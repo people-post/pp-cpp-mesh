@@ -70,6 +70,19 @@ MeshPeerLinkSnapshot DisclosureGatedPeerLinks::GetLinkSnapshot(const std::string
   return snap;
 }
 
+MeshPeerLinkSnapshot DisclosureGatedPeerLinks::PublishedLinkSnapshot(const std::string& peer_key) const {
+  MeshPeerLinkSnapshot snap = inner_.PublishedLinkSnapshot(peer_key);
+  // MayDial, from the published state: neither read waits for the lane.
+  if (!gate_.AllowsDirect(peer_key) && !inner_.PublishedIsConnected(peer_key)) {
+    snap.has_endpoint = false; // there is an address, but not one we may dial
+  }
+  return snap;
+}
+
+bool DisclosureGatedPeerLinks::PublishedIsConnected(const std::string& peer_key) const {
+  return inner_.PublishedIsConnected(peer_key);
+}
+
 pp::amp::LinkSnapshotEx DisclosureGatedPeerLinks::SnapshotByPeerId(const std::string& peer_id) const {
   return inner_.SnapshotByPeerId(peer_id);
 }

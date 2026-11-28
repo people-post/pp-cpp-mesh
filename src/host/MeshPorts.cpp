@@ -236,6 +236,14 @@ public:
     return runtime_.WithIoLock([&] { return links_.IsConnected(peer_key); });
   }
 
+  MeshPeerLinkSnapshot PublishedLinkSnapshot(const std::string& peer_key) const override {
+    return ToMeshPeerLinkSnapshot(runtime_.LinkState()->GetLinkSnapshot(peer_key)); // no io lock
+  }
+
+  bool PublishedIsConnected(const std::string& peer_key) const override {
+    return runtime_.LinkState()->IsConnected(peer_key);
+  }
+
   bool IsConnectedRelayed(const std::string& peer_id) const override {
     return runtime_.WithIoLock([&] {
       const auto snap = links_.GetSnapshotByPeerId(peer_id, pp::amp::TransportClass::Carrier);
