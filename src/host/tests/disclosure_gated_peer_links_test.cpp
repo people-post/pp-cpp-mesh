@@ -77,5 +77,51 @@ TEST(DisclosureGatedPeerLinksTest, AllowedPeerDialsAsBefore) {
   EXPECT_EQ(Associate(harness, gated, harness.peer_id_b), std::optional<bool>(true));
 }
 
+/** A few link walks on both sides (each a housekeeping interval apart): what changed is published. */
+void Walks(test::AmpMeshHarness& harness) {
+  for (int i = 0; i < 4; ++i) {
+    harness.PumpUntil([] { return false; }, 20);
+    harness.clock->Advance(pp::amp::kDefaultHousekeepingInterval.count());
+  }
+}
+
+// pp-browser #816: the UI reads link state from what the lane published, never under the io lock, and through the
+// gate it gets the same answers the direct reads give.
+TEST(DisclosureGatedPeerLinksTest, ThePublishedReadsAnswerAsTheDirectOnesThroughTheGate) {
+  auto created = test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto& harness = **created;
+  harness.ep_a->SetAcceptEnabled(true);
+  harness.ep_b->SetAcceptEnabled(true);
+  harness.runtime_a->PublishLinkState();
+  ASSERT_TRUE(static_cast<bool>(harness.chat_links_a->RegisterEndpoint(harness.peer_id_b, harness.ma_b)));
+
+  AddressDisclosureGate gate;
+  AddressDisclosurePolicy contacts_only;
+  contacts_only.audience = DirectAudience::Contacts;
+  gate.Publish(contacts_only);
+  DisclosureGatedPeerLinks gated(*harness.chat_links_a, gate);
+  auto expect_same = [&](const char* when) {
+    const MeshPeerLinkSnapshot direct = gated.GetLinkSnapshot(harness.peer_id_b);
+    const MeshPeerLinkSnapshot published = gated.PublishedLinkSnapshot(harness.peer_id_b);
+    EXPECT_EQ(published.phase, direct.phase) << when;
+    EXPECT_EQ(published.has_endpoint, direct.has_endpoint) << when;
+    EXPECT_EQ(published.multiaddr, direct.multiaddr) << when;
+    EXPECT_EQ(gated.PublishedIsConnected(harness.peer_id_b), gated.IsConnected(harness.peer_id_b)) << when;
+  };
+
+  Walks(harness);
+  EXPECT_FALSE(gated.PublishedLinkSnapshot(harness.peer_id_b).has_endpoint) << "booked, but not ours to dial";
+  expect_same("outside the audience, no link");
+
+  ASSERT_TRUE(static_cast<bool>(harness.chat_links_b->RegisterEndpoint(harness.peer_id_a, harness.ma_a)));
+  ASSERT_EQ(Associate(harness, *harness.chat_links_b, harness.peer_id_a), std::optional<bool>(true));
+  harness.PumpUntil([&] { return harness.chat_links_a->IsConnected(harness.peer_id_b); }, 2000);
+  Walks(harness);
+  EXPECT_TRUE(gated.PublishedIsConnected(harness.peer_id_b));
+  EXPECT_TRUE(gated.PublishedLinkSnapshot(harness.peer_id_b).has_endpoint) << "the peer's own link may carry it";
+  expect_same("over the link the peer opened");
+}
+
 } // namespace
 } // namespace pp::mesh

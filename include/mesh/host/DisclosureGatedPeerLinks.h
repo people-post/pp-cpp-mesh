@@ -33,6 +33,8 @@ public:
   bool IsConnectedRelayed(const std::string& peer_id) const override;
   bool IsConnected(const std::string& peer_key) const override;
   bool IsReachable(const std::string& peer_id) const override;
+  MeshPeerLinkSnapshot PublishedLinkSnapshot(const std::string& peer_key) const override;
+  bool PublishedIsConnected(const std::string& peer_key) const override;
   void MarkWarm(const std::string& peer_key) override;
   void ClearDialBackoff(const std::string& peer_key) override;
   void AbortInflightDial(const std::string& peer_key) override;
