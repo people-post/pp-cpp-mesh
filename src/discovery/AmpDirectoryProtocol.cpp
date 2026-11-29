@@ -2,7 +2,7 @@
 namespace pp::mesh {
 
 AmpDirectoryProtocol::AmpDirectoryProtocol(pp::amp::MeshRuntime& runtime, IoPump io_pump, WorkerPost post_worker)
-    : server_(runtime, std::move(post_worker)), client_(runtime, std::move(io_pump)) {}
+    : server_(runtime, std::move(post_worker)), client_(runtime, std::move(io_pump)), runtime_(runtime) {}
 
 void AmpDirectoryProtocol::Configure(AmpDirectoryProtocolConfig config) {
   server_.Configure(config);
@@ -15,6 +15,7 @@ void AmpDirectoryProtocol::Start() {
 }
 
 void AmpDirectoryProtocol::Stop() {
+  lane_calls_.InvalidateAndWait(); // a request still queued is dropped; one running finishes first
   client_.Stop();
   server_.Stop();
 }

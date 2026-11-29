@@ -8,7 +8,8 @@ AmpDhtProtocol::AmpDhtProtocol(pp::amp::MeshRuntime& runtime, WorkerPost post_wo
           runtime, store_, table_,
           [this](const std::string& peer_id, const std::string& dial_addr) { client_.NoteHeard(peer_id, dial_addr); },
           std::move(post_worker)),
-      client_(runtime, store_, table_) {}
+      client_(runtime, store_, table_),
+      runtime_(runtime) {}
 
 void AmpDhtProtocol::Configure(AmpDhtProtocolConfig config) {
   config_ = std::move(config);
@@ -30,6 +31,7 @@ void AmpDhtProtocol::Start() {
 }
 
 void AmpDhtProtocol::Stop() {
+  lane_calls_.InvalidateAndWait(); // a lookup still queued is dropped; one running finishes first
   client_.Stop();
   server_.Stop();
 }
