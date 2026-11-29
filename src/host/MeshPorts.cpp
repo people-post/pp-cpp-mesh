@@ -317,6 +317,31 @@ public:
     return IsReachable(peer_id);
   }
 
+  std::optional<std::string> PublishedPreferredMultiaddr(const std::string& peer_id) const override {
+    if (auto pending = PendingMultiaddr(peer_id)) {
+      return pending; // registered, not yet in the book: newer than either answer below
+    }
+    if (const auto view = PublishedView()) {
+      return view->PreferredMultiaddr(peer_id);
+    }
+    return PreferredMultiaddr(peer_id);
+  }
+
+  bool PublishedIsConnectedRelayed(const std::string& peer_id) const override {
+    if (const auto view = PublishedView()) {
+      return view->SnapshotCarrierConnected(peer_id);
+    }
+    return IsConnectedRelayed(peer_id);
+  }
+
+  bool PublishedIsConnectedDirect(const std::string& peer_key) const override {
+    if (const auto view = PublishedView()) {
+      return view->SnapshotAdpConnected(peer_key) ||
+             (view->IsConnected(peer_key) && !view->GetLinkSnapshot(peer_key).carrier_backed);
+    }
+    return IChatPeerLinks::PublishedIsConnectedDirect(peer_key); // the live reads
+  }
+
   bool IsConnectedRelayed(const std::string& peer_id) const override {
     return runtime_.WithIoLock([&] {
       const auto snap = links_.GetSnapshotByPeerId(peer_id, pp::amp::TransportClass::Carrier);
@@ -405,6 +430,16 @@ private:
       std::erase_if(pending_, [now](const auto& entry) { return now - entry.second.noted > kPendingFor; });
     }
     pending_[peer_key] = PendingEndpoint{multiaddr, now};
+  }
+
+  /** The address of a registration still on its way to the book. */
+  std::optional<std::string> PendingMultiaddr(const std::string& peer_key) const {
+    std::lock_guard lock(pending_mu_);
+    const auto it = pending_.find(peer_key);
+    if (it == pending_.end() || std::chrono::steady_clock::now() - it->second.noted > kPendingFor) {
+      return std::nullopt;
+    }
+    return it->second.multiaddr;
   }
 
   /** `snap` with a registration still on its way to the book. */

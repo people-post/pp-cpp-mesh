@@ -193,6 +193,22 @@ public:
   }
   virtual bool PublishedIsConnected(const std::string& peer_key) const { return IsConnected(peer_key); }
   virtual bool PublishedIsReachable(const std::string& peer_id) const { return IsReachable(peer_id); }
+  /** PreferredMultiaddr and IsConnectedRelayed, published as above. */
+  virtual std::optional<std::string> PublishedPreferredMultiaddr(const std::string& peer_id) const {
+    return PreferredMultiaddr(peer_id);
+  }
+  virtual bool PublishedIsConnectedRelayed(const std::string& peer_id) const { return IsConnectedRelayed(peer_id); }
+  /**
+   * A Connected link to the peer that is direct, not over a relay carrier: by PeerId, presence prefers the ADP link
+   * when both exist (A024/A026); by a dial alias, its own link must not be a carrier. Published as above.
+   */
+  virtual bool PublishedIsConnectedDirect(const std::string& peer_key) const {
+    const pp::amp::LinkSnapshotEx by_peer = SnapshotByPeerId(peer_key);
+    if (by_peer.transport == pp::amp::TransportClass::Adp && by_peer.base.phase == pp::amp::PeerLinkPhase::Connected) {
+      return true;
+    }
+    return IsConnected(peer_key) && !GetLinkSnapshot(peer_key).carrier_backed;
+  }
 
   virtual void MarkWarm(const std::string& peer_key) = 0;
 

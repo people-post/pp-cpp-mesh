@@ -226,5 +226,37 @@ TEST(AmpLinkCallsOffLaneTest, AGatedSendOutsideTheAudienceNeverWaitsAndNeverDial
   EXPECT_EQ(associated, std::optional<bool>(true)) << "over the link the peer opened";
 }
 
+// A call plans its paths with the dial registry's reads, from its owner after every task (pp-browser #816, step 5c):
+// published, they answer as the live reads and never wait for the lane's turn.
+TEST(AmpLinkCallsOffLaneTest, TheDialRegistrysReadsArePublishedAndNeverWait) {
+  auto created = test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto& harness = **created;
+  harness.ep_b->SetAcceptEnabled(true);
+  harness.runtime_a->PublishLinkState();
+  Links& links = harness.chat_a();
+  ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint(harness.peer_id_b, harness.ma_b)));
+  std::optional<bool> associated;
+  links.EnsureAssociation(harness.peer_id_b, [&](Links::LinkRoe result) { associated = result.isOk(); });
+  harness.PumpUntil([&] { return associated.has_value(); }, 2000);
+  ASSERT_EQ(associated, std::optional<bool>(true));
+  for (int i = 0; i < 5; ++i) {
+    harness.PumpBoth();
+  }
+  EXPECT_EQ(links.PublishedPreferredMultiaddr(harness.peer_id_b), links.PreferredMultiaddr(harness.peer_id_b));
+  EXPECT_EQ(links.PublishedIsConnectedRelayed(harness.peer_id_b), links.IsConnectedRelayed(harness.peer_id_b));
+  EXPECT_TRUE(links.PublishedIsConnectedDirect(harness.peer_id_b)) << "an ADP link, not a carrier";
+  EXPECT_FALSE(links.PublishedIsConnectedRelayed(harness.peer_id_b));
+  EXPECT_FALSE(links.PublishedIsConnectedDirect("nobody"));
+  {
+    LaneHeld held(*harness.runtime_a);
+    EXPECT_TRUE(ReturnsAtOnce([&] {
+      return links.PublishedIsConnectedDirect(harness.peer_id_b) &&
+             links.PublishedPreferredMultiaddr(harness.peer_id_b).has_value() &&
+             !links.PublishedIsConnectedRelayed(harness.peer_id_b);
+    })) << "a published read waited for the lane";
+  }
+}
+
 } // namespace
 } // namespace pp::mesh

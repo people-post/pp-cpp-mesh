@@ -39,6 +39,9 @@ public:
   MeshPeerLinkSnapshot PublishedLinkSnapshot(const std::string& peer_key) const override;
   bool PublishedIsConnected(const std::string& peer_key) const override;
   bool PublishedIsReachable(const std::string& peer_id) const override;
+  std::optional<std::string> PublishedPreferredMultiaddr(const std::string& peer_id) const override;
+  bool PublishedIsConnectedRelayed(const std::string& peer_id) const override;
+  bool PublishedIsConnectedDirect(const std::string& peer_key) const override;
   void MarkWarm(const std::string& peer_key) override;
   void ClearDialBackoff(const std::string& peer_key) override;
   void AbortInflightDial(const std::string& peer_key) override;
