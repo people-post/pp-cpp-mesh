@@ -7,6 +7,8 @@
 #include "mesh/dht/serve/DhtServer.h"
 
 #include "amp/link/MeshRuntime.h"
+#include "amp/link/NamedTask.h"
+#include "common/Lifetime.h"
 #include <chrono>
 #include <functional>
 #include <optional>
@@ -62,8 +64,20 @@ public:
     return std::chrono::milliseconds(DhtClient::kGateCheckMs);
   }
 
+  /**
+   * Any thread. The lookup runs on the io lane, where the DHT's state is: off it, it is posted, never waiting for the
+   * lane's turn (pp-browser #816), and one still queued when Stop runs is dropped unanswered. `on_done` runs where the
+   * lookup finishes.
+   */
   void FindPeer(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done) {
-    client_.FindPeer(target_peer_id, std::move(on_done));
+    if (runtime_.OnDriverThread()) {
+      client_.FindPeer(target_peer_id, std::move(on_done));
+      return;
+    }
+    runtime_.PostToIo(pp::amp::Named("find a peer in the DHT",
+                                     lane_calls_.Bind([this, target_peer_id, on_done = std::move(on_done)]() mutable {
+                                       client_.FindPeer(target_peer_id, std::move(on_done));
+                                     })));
   }
 
   /** Drop routing contacts the reach record holds down now (Tick does it every 30 s). */
@@ -81,6 +95,9 @@ private:
   AmpDhtProtocolConfig config_;
   DhtServer server_;
   DhtClient client_;
+  pp::amp::MeshRuntime& runtime_;
+  /** FindPeer's posts: dropped once Stop has run. */
+  pp::Lifetime lane_calls_;
 };
 
 } // namespace pp::mesh
