@@ -141,6 +141,32 @@ public:
                            ChannelCb on_complete) = 0;
   virtual void EstablishNestedOverCarrier(const std::string& peer_key, std::shared_ptr<pp::amp::ChannelSession> carrier,
                                           bool initiator, LinkCb on_complete) = 0;
+  /**
+   * EnsureAssociation / OpenChannel over a link that is up now, never a new dial: refused EndpointNotRegistered with
+   * `refused` when none is. The check and the use are one step on the io lane, so a link that went meanwhile is never
+   * dialled again (DisclosureGatedPeerLinks: a peer outside the audience never learns our address from us), and the
+   * caller never waits for the lane's turn (pp-browser #816). Default (fakes, links with no lane): IsConnected, then the
+   * plain call.
+   */
+  virtual void EnsureExistingAssociation(const std::string& peer_key, std::string refused, LinkCb on_complete) {
+    if (!IsConnected(peer_key)) {
+      if (on_complete) {
+        on_complete(Failure::Of(Err::EndpointNotRegistered, std::move(refused)));
+      }
+      return;
+    }
+    EnsureAssociation(peer_key, std::move(on_complete));
+  }
+  virtual void OpenChannelOnExistingLink(const std::string& peer_key, const std::string& protocol_id,
+                                         pp::amp::ChannelPolicy policy, std::string refused, ChannelCb on_complete) {
+    if (!IsConnected(peer_key)) {
+      if (on_complete) {
+        on_complete(ChannelRoe(Failure::Of(Err::EndpointNotRegistered, std::move(refused))));
+      }
+      return;
+    }
+    OpenChannel(peer_key, protocol_id, std::move(policy), std::move(on_complete));
+  }
 
   virtual void SetProtocolHandler(const std::string& protocol_id, ProtocolHandler handler) = 0;
   virtual void RemoveProtocolHandler(const std::string& protocol_id) = 0;

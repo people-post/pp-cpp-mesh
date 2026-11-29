@@ -26,6 +26,9 @@ public:
                    ChannelCb on_complete) override;
   void EstablishNestedOverCarrier(const std::string& peer_key, std::shared_ptr<pp::amp::ChannelSession> carrier,
                                   bool initiator, LinkCb on_complete) override;
+  void EnsureExistingAssociation(const std::string& peer_key, std::string refused, LinkCb on_complete) override;
+  void OpenChannelOnExistingLink(const std::string& peer_key, const std::string& protocol_id,
+                                 pp::amp::ChannelPolicy policy, std::string refused, ChannelCb on_complete) override;
   void SetProtocolHandler(const std::string& protocol_id, ProtocolHandler handler) override;
   void RemoveProtocolHandler(const std::string& protocol_id) override;
   MeshPeerLinkSnapshot GetLinkSnapshot(const std::string& peer_key) const override;
