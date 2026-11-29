@@ -1,3 +1,4 @@
+#include "amp/L3/ChannelPolicy.h"
 #include "mesh/host/DisclosureGatedPeerLinks.h"
 #include "mesh/host/MeshPorts.h"
 #include "mesh/testing/mesh_test_harness.h"
@@ -166,6 +167,63 @@ TEST(AmpLinkCallsOffLaneTest, ASendRightAfterARegistrationReachesThePeer) {
   links.EnsureAssociation(harness.peer_id_b, [&](Links::LinkRoe result) { associated = result.isOk(); });
   harness.PumpUntil([&] { return associated.has_value(); }, 2000);
   EXPECT_EQ(associated, std::optional<bool>(true));
+}
+
+// The address-disclosure gate (projects/privacy T1) dials a peer outside the audience never, and only uses a link that
+// is up: checked on the lane where it is used, so a gated send never waits for the lane's turn (pp-browser #816).
+TEST(AmpLinkCallsOffLaneTest, AGatedSendOutsideTheAudienceNeverWaitsAndNeverDials) {
+  auto created = test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto& harness = **created;
+  harness.ep_a->SetAcceptEnabled(true);
+  harness.ep_b->SetAcceptEnabled(true);
+  ASSERT_TRUE(static_cast<bool>(harness.chat_a().RegisterEndpoint(harness.peer_id_b, harness.ma_b)));
+  harness.PumpBoth();
+  AddressDisclosureGate gate;
+  AddressDisclosurePolicy contacts_only;
+  contacts_only.audience = DirectAudience::Contacts; // b is not one
+  gate.Publish(contacts_only);
+  DisclosureGatedPeerLinks gated(harness.chat_a(), gate);
+
+  std::optional<Links::Failure> refused;
+  std::optional<Links::Failure> channel_refused;
+  {
+    LaneHeld held(*harness.runtime_a);
+    EXPECT_TRUE(ReturnsAtOnce([&] {
+      gated.EnsureAssociation(harness.peer_id_b, [&](Links::LinkRoe result) {
+        if (!result) {
+          refused = result.error();
+        }
+      });
+      gated.OpenChannel(harness.peer_id_b, "/test/gated/1", pp::amp::ControlJsonChannelPolicy(),
+                        [&](Links::ChannelRoe result) {
+                          if (!result) {
+                            channel_refused = result.error();
+                          }
+                        });
+      return true;
+    })) << "a gated send waited for the lane";
+  }
+  harness.PumpUntil([&] { return refused.has_value() && channel_refused.has_value(); }, 200);
+  ASSERT_TRUE(refused.has_value());
+  EXPECT_TRUE(Links::IsEndpointNotRegistered(*refused));
+  ASSERT_TRUE(channel_refused.has_value());
+  EXPECT_TRUE(Links::IsEndpointNotRegistered(*channel_refused));
+  for (int i = 0; i < 20; ++i) {
+    harness.PumpBoth();
+  }
+  EXPECT_FALSE(harness.chat_a().IsConnected(harness.peer_id_b)) << "nothing was dialled";
+
+  // The peer dials us: that link may carry our traffic, and the gated association uses it.
+  ASSERT_TRUE(static_cast<bool>(harness.chat_b().RegisterEndpoint(harness.peer_id_a, harness.ma_a)));
+  std::optional<bool> b_associated;
+  harness.chat_b().EnsureAssociation(harness.peer_id_a, [&](Links::LinkRoe result) { b_associated = result.isOk(); });
+  harness.PumpUntil([&] { return harness.chat_a().IsConnected(harness.peer_id_b); }, 2000);
+  ASSERT_TRUE(harness.chat_a().IsConnected(harness.peer_id_b));
+  std::optional<bool> associated;
+  gated.EnsureAssociation(harness.peer_id_b, [&](Links::LinkRoe result) { associated = result.isOk(); });
+  harness.PumpUntil([&] { return associated.has_value(); }, 2000);
+  EXPECT_EQ(associated, std::optional<bool>(true)) << "over the link the peer opened";
 }
 
 } // namespace

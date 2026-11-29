@@ -242,6 +242,36 @@ public:
            });
   }
 
+  void EnsureExistingAssociation(const std::string& peer_key, std::string refused, LinkCb on_complete) override {
+    OnLane("ensure an existing association",
+           [&links = links_, peer_key, refused = std::move(refused), on_complete = std::move(on_complete)] {
+             if (!links.IsConnected(peer_key)) { // checked where the link is used: no link, no dial
+               if (on_complete) {
+                 on_complete(Failure::Of(Err::EndpointNotRegistered, refused));
+               }
+               return;
+             }
+             links.EnsureAssociation(
+                 peer_key, [on_complete](pp::amp::PeerLinkManager::LinkRoe result) { on_complete(ToLinkRoe(result)); });
+           });
+  }
+
+  void OpenChannelOnExistingLink(const std::string& peer_key, const std::string& protocol_id,
+                                 pp::amp::ChannelPolicy policy, std::string refused, ChannelCb on_complete) override {
+    OnLane("open a channel on an existing link", [&links = links_, peer_key, protocol_id, policy = std::move(policy),
+                                                  refused = std::move(refused), on_complete = std::move(on_complete)] {
+      if (!links.IsConnected(peer_key)) {
+        if (on_complete) {
+          on_complete(ChannelRoe(Failure::Of(Err::EndpointNotRegistered, refused)));
+        }
+        return;
+      }
+      links.OpenChannel(peer_key, protocol_id, policy, [on_complete](pp::amp::PeerLinkManager::ChannelRoe result) {
+        on_complete(ToChannelRoe(result));
+      });
+    });
+  }
+
   void SetProtocolHandler(const std::string& protocol_id, ProtocolHandler handler) override {
     runtime_.WithIoLock([&] { links_.SetProtocolHandler(protocol_id, std::move(handler)); });
   }

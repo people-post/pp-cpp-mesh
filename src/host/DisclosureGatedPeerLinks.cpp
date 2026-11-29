@@ -27,24 +27,35 @@ Roe<void> DisclosureGatedPeerLinks::RegisterEndpoints(const std::string& peer_ke
 }
 
 void DisclosureGatedPeerLinks::EnsureAssociation(const std::string& peer_key, LinkCb on_complete) {
-  if (!MayDial(peer_key)) {
-    if (on_complete) {
-      on_complete(Failure::Of(Err::EndpointNotRegistered, kNotDisclosed));
-    }
+  if (gate_.AllowsDirect(peer_key)) {
+    inner_.EnsureAssociation(peer_key, std::move(on_complete));
     return;
   }
-  inner_.EnsureAssociation(peer_key, std::move(on_complete));
+  // Outside the audience: only over a link that is up, checked on the io lane where it is used (no wait for the lane's
+  // turn here, and a link that went meanwhile is never dialled again: pp-browser #816).
+  inner_.EnsureExistingAssociation(peer_key, kNotDisclosed, std::move(on_complete));
 }
 
 void DisclosureGatedPeerLinks::OpenChannel(const std::string& peer_key, const std::string& protocol_id,
                                            pp::amp::ChannelPolicy policy, ChannelCb on_complete) {
-  if (!MayDial(peer_key)) { // opening a channel dials first when no link is up
-    if (on_complete) {
-      on_complete(ChannelRoe(Failure::Of(Err::EndpointNotRegistered, kNotDisclosed)));
-    }
+  if (gate_.AllowsDirect(peer_key)) {
+    inner_.OpenChannel(peer_key, protocol_id, std::move(policy), std::move(on_complete));
     return;
   }
-  inner_.OpenChannel(peer_key, protocol_id, std::move(policy), std::move(on_complete));
+  // Opening a channel dials first when no link is up: outside the audience, an existing link only (as above).
+  inner_.OpenChannelOnExistingLink(peer_key, protocol_id, std::move(policy), kNotDisclosed, std::move(on_complete));
+}
+
+void DisclosureGatedPeerLinks::EnsureExistingAssociation(const std::string& peer_key, std::string refused,
+                                                         LinkCb on_complete) {
+  inner_.EnsureExistingAssociation(peer_key, std::move(refused), std::move(on_complete)); // never dials
+}
+
+void DisclosureGatedPeerLinks::OpenChannelOnExistingLink(const std::string& peer_key, const std::string& protocol_id,
+                                                         pp::amp::ChannelPolicy policy, std::string refused,
+                                                         ChannelCb on_complete) {
+  inner_.OpenChannelOnExistingLink(peer_key, protocol_id, std::move(policy), std::move(refused),
+                                   std::move(on_complete));
 }
 
 void DisclosureGatedPeerLinks::EstablishNestedOverCarrier(const std::string& peer_key,

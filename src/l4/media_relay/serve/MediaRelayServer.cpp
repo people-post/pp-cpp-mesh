@@ -17,6 +17,7 @@
 #include "common/ValueJson.h"
 #include "common/metrics/MetricsRegistry.h"
 #include "common/Lifetime.h"
+#include "mesh/shared/LaneFramePoster.h"
 
 #include <algorithm>
 #include <atomic>
@@ -126,6 +127,8 @@ struct MediaRelayServer::Impl {
   pp::Lifetime deferred;
   /** IoTick / protocol handler — Invalidate only on Stop (survives mid-life Abort). */
   pp::Lifetime lifetime;
+  /** SendLocal's fan-outs onto the io lane: posted, never waiting for its turn (pp-browser #816). */
+  LaneFramePoster frame_poster;
 
   struct HostParticipant {
     std::string peer_id;
@@ -1116,13 +1119,20 @@ bool MediaRelayServer::SendLocal(const MediaDataFrame& frame) {
     session = impl_->local_session_;
     from_peer = impl_->local_peer_id_;
   }
-  // The local participant's sender is the capture thread: enqueue onto the other participants'
-  // channels under the runtime io lock (io-affine sessions; see CallMediaLegCoordinator::SendMedia).
-  // Io lock → `mu` (Fanout locks it) is the io tick's order.
-  const std::vector<uint8_t> body = EncodeMediaDataFrame(frame);
+  // The local participant's sender is the capture thread: the fan-out onto the other participants' channels runs on the
+  // io lane (io-affine sessions; see CallMediaLegCoordinator::SendMedia), posted, never waiting for the lane's turn
+  // (pp-browser #816), and only while the server lasts. Io lane → `mu` (Fanout locks it) is the io tick's order. A
+  // frame past the poster's cap is dropped, as a lossy media frame is.
+  auto body = std::make_shared<const std::vector<uint8_t>>(EncodeMediaDataFrame(frame));
   impl_->metrics.frames_received.Inc();
-  impl_->metrics.bytes_received.Inc(body.size());
-  runtime_.WithIoLock([&]() { impl_->Fanout(session, from_peer, /*from_remote=*/false, frame, body); });
+  impl_->metrics.bytes_received.Inc(body->size());
+  auto fanout = impl_->lifetime.Bind([impl = impl_.get(), session, from_peer, frame, body] {
+    impl->Fanout(session, from_peer, /*from_remote=*/false, frame, *body);
+  });
+  (void)impl_->frame_poster.Post(runtime_, [fanout] {
+    fanout();
+    return true;
+  });
   return true;
 }
 
