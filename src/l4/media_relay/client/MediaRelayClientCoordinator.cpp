@@ -1091,13 +1091,15 @@ MediaRelayRoe<void> MediaRelayClientCoordinator::Subscribe(const uint32_t stream
   sub.set("op", "subscribe");
   sub.setJsonUInt("stream_id", stream_id);
   sub.setJsonUInt("channel_id", channel_id);
-  // Written outside `mu`, under the io lock (see SendFrame).
-  const bool sent = runtime_.WithIoLock([&]() { return channel->EnqueueOutbound(JsonToBody(common::DumpJson(sub))); });
-  if (!sent) {
-    std::lock_guard lock(impl_->mu);
-    impl_->client_.subscriptions.erase(key);
-    return Failure::Of(Err::NotAttached, "not attached");
-  }
+  // Written on the io lane, outside `mu` (see SendFrame), posted: the caller (a call's owner, a viewer) never waits for
+  // the lane's turn (pp-browser #816). A write the channel refuses means it failed: the subscription is dropped there,
+  // and the channel's loss reaches the caller as a transport loss.
+  impl_->PostIo([impl = impl_.get(), key, channel, body = JsonToBody(common::DumpJson(sub))]() {
+    if (!channel->EnqueueOutbound(body)) {
+      std::lock_guard lock(impl->mu);
+      impl->client_.subscriptions.erase(key);
+    }
+  });
   return {};
 }
 
@@ -1120,9 +1122,9 @@ MediaRelayRoe<void> MediaRelayClientCoordinator::Unsubscribe(const uint32_t stre
   unsub.set("op", "unsubscribe");
   unsub.setJsonUInt("stream_id", stream_id);
   unsub.setJsonUInt("channel_id", channel_id);
-  // Written outside `mu`, under the io lock (see SendFrame). Lost with the channel: the relay drops the
-  // subscription with the participant anyway.
-  (void)runtime_.WithIoLock([&]() { return channel->EnqueueOutbound(JsonToBody(common::DumpJson(unsub))); });
+  // Written on the io lane, outside `mu` (see SendFrame), posted: never waiting for its turn (pp-browser #816). Lost
+  // with the channel: the relay drops the subscription with the participant anyway.
+  impl_->PostIo([channel, body = JsonToBody(common::DumpJson(unsub))]() { (void)channel->EnqueueOutbound(body); });
   return {};
 }
 

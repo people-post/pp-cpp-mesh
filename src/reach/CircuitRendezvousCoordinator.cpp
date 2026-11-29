@@ -649,20 +649,27 @@ void CircuitRendezvousCoordinator::EnsureBootstrapSeedParkedAsync(std::function<
     return;
   }
   const std::unordered_set<std::string> seed_ids(ids.begin(), ids.end());
-  park->listener_id =
-      park->links->AddPeerConnectedListener(deferred_.Bind([this, park, seed_ids](const std::string& peer_id) {
-        if (seed_ids.count(peer_id) > 0) {
-          PostIoOrRun(deferred_.Bind([this, park]() { CheckSeedPark(park, /*at_deadline=*/false); }));
-        }
-      }));
   {
     std::lock_guard lock(parks_mu_);
     std::erase_if(parks_, [](const std::weak_ptr<SeedPark>& weak) { return weak.expired(); });
     parks_.push_back(park);
   }
-  // The first check, on the lane after the reserve posted above: settles at once when enough seeds
-  // are Connected already, or when the record holds every one down.
-  PostIoOrRun(deferred_.Bind([this, park]() { CheckSeedPark(park, /*at_deadline=*/false); }));
+  // On the lane, after the reserve posted above: the listener, then the first check, which settles at once when enough
+  // seeds are Connected already, or when the record holds every one down. The calls owner asks for this: adding the
+  // listener from here waited for the lane's turn (pp-browser #816). One task, so no connect falls between the two; a
+  // park that settled before it ran (its deadline) adds none.
+  PostIoOrRun(deferred_.Bind([this, park, seed_ids]() {
+    if (park->settled.load(std::memory_order_acquire)) {
+      return;
+    }
+    park->listener_id.store(
+        park->links->AddPeerConnectedListener(deferred_.Bind([this, park, seed_ids](const std::string& peer_id) {
+          if (seed_ids.count(peer_id) > 0) {
+            PostIoOrRun(deferred_.Bind([this, park]() { CheckSeedPark(park, /*at_deadline=*/false); }));
+          }
+        })));
+    CheckSeedPark(park, /*at_deadline=*/false);
+  }));
   // The deadline always answers: on the lane while the mesh runs; Invalidate (mesh stop) abandons
   // the park with `false` instead of checking links that may be gone.
   park->deadline_timer = lane->PostAfter(std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 12000),
