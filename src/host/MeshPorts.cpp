@@ -253,27 +253,28 @@ public:
     return runtime_.WithIoLock([&] { return links_.IsConnected(peer_key); });
   }
 
-  // On the lane the live state (its thread holds the lane: no wait), so a callback right after a link came up sees it;
-  // anywhere else what the lane published (no io lock).
+  // Anywhere but the lane, what the lane published (no io lock). On the lane the live state (its thread holds the lane:
+  // no wait), so a callback right after a link came up sees it; and the live state too while nothing is published (a
+  // host that does not publish, or before the first publish), so a reader is never told "unreachable" for want of one.
   MeshPeerLinkSnapshot PublishedLinkSnapshot(const std::string& peer_key) const override {
-    if (runtime_.OnDriverThread()) {
-      return GetLinkSnapshot(peer_key);
+    if (const auto view = PublishedView()) {
+      return ToMeshPeerLinkSnapshot(view->GetLinkSnapshot(peer_key));
     }
-    return ToMeshPeerLinkSnapshot(runtime_.LinkState()->GetLinkSnapshot(peer_key));
+    return GetLinkSnapshot(peer_key);
   }
 
   bool PublishedIsConnected(const std::string& peer_key) const override {
-    if (runtime_.OnDriverThread()) {
-      return IsConnected(peer_key);
+    if (const auto view = PublishedView()) {
+      return view->IsConnected(peer_key);
     }
-    return runtime_.LinkState()->IsConnected(peer_key);
+    return IsConnected(peer_key);
   }
 
   bool PublishedIsReachable(const std::string& peer_id) const override {
-    if (runtime_.OnDriverThread()) {
-      return IsReachable(peer_id);
+    if (const auto view = PublishedView()) {
+      return view->IsReachable(peer_id);
     }
-    return runtime_.LinkState()->IsReachable(peer_id);
+    return IsReachable(peer_id);
   }
 
   bool IsConnectedRelayed(const std::string& peer_id) const override {
@@ -343,6 +344,15 @@ public:
   }
 
 private:
+  /** The lane's published view, for a reader off the lane; null on the lane or while nothing is published. */
+  std::shared_ptr<const pp::amp::LinkStateView> PublishedView() const {
+    if (runtime_.OnDriverThread()) {
+      return nullptr;
+    }
+    auto view = runtime_.LinkState();
+    return view->generation > 0 ? view : nullptr;
+  }
+
   /** `fn` on the lane: at once on the driver's thread (it holds the lane), else posted, named for the slow-turn log. */
   void OnLane(const char* name, std::function<void()> fn) const {
     if (runtime_.OnDriverThread()) {

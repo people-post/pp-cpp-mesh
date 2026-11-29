@@ -128,5 +128,24 @@ TEST(AmpLinkCallsOffLaneTest, ThePublishedReachabilityIsGatedAsTheDirectOne) {
   EXPECT_FALSE(gated.PublishedIsReachable("someone else")) << "outside the audience, no link: not reachable";
 }
 
+// A host that does not publish (or before the lane's first publish): the published reads are the live ones, so the
+// send path is never told "unreachable" for want of a view.
+TEST(AmpLinkCallsOffLaneTest, WhileNothingIsPublishedThePublishedReadsAreTheLiveOnes) {
+  auto created = test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto& harness = **created;
+  harness.ep_b->SetAcceptEnabled(true);
+  Links& links = harness.chat_a();
+  ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint(harness.peer_id_b, harness.ma_b)));
+  std::optional<bool> associated;
+  links.EnsureAssociation(harness.peer_id_b, [&](Links::LinkRoe result) { associated = result.isOk(); });
+  harness.PumpUntil([&] { return associated.has_value(); }, 2000);
+  ASSERT_EQ(associated, std::optional<bool>(true));
+  ASSERT_EQ(harness.runtime_a->LinkState()->generation, 0u) << "this host does not publish";
+  EXPECT_TRUE(links.PublishedIsConnected(harness.peer_id_b));
+  EXPECT_TRUE(links.PublishedIsReachable(harness.peer_id_b));
+  EXPECT_TRUE(links.PublishedLinkSnapshot(harness.peer_id_b).has_endpoint);
+}
+
 } // namespace
 } // namespace pp::mesh

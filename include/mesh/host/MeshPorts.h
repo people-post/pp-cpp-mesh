@@ -159,7 +159,8 @@ public:
    * MeshRuntime::PublishLinkState, which the host turns on): a registration or a link event is in the view at the end
    * of its turn, anything else within a housekeeping interval. On the lane's own thread they are the live reads. For a
    * thread that must not wait for the lane — a UI, inside a platform callback, the send path (pp-browser #816).
-   * Unavailable / false until the first publish. Default (fakes, links with no lane): the direct reads.
+   * While nothing is published (a host that does not publish, or before the lane's first publish) they are the direct
+   * reads, so nobody is told "unreachable" for want of a view. Default (fakes, links with no lane): the direct reads.
    */
   virtual MeshPeerLinkSnapshot PublishedLinkSnapshot(const std::string& peer_key) const {
     return GetLinkSnapshot(peer_key);
