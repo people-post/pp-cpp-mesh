@@ -155,15 +155,17 @@ public:
   virtual bool IsConnected(const std::string& peer_key) const = 0;
   virtual bool IsReachable(const std::string& peer_id) const = 0;
   /**
-   * Any thread, with no io lock: GetLinkSnapshot and IsConnected as the io lane last published them (Amp's
-   * MeshRuntime::PublishLinkState, which the host turns on; at most a housekeeping interval old). For a thread that
-   * must not wait for the lane — a UI, inside a platform callback (pp-browser #816). Unavailable / false until the
-   * first publish. Default (fakes, links with no lane): the direct reads.
+   * Any thread, with no io lock: GetLinkSnapshot, IsConnected and IsReachable as the io lane last published them (Amp's
+   * MeshRuntime::PublishLinkState, which the host turns on): a registration or a link event is in the view at the end
+   * of its turn, anything else within a housekeeping interval. On the lane's own thread they are the live reads. For a
+   * thread that must not wait for the lane — a UI, inside a platform callback, the send path (pp-browser #816).
+   * Unavailable / false until the first publish. Default (fakes, links with no lane): the direct reads.
    */
   virtual MeshPeerLinkSnapshot PublishedLinkSnapshot(const std::string& peer_key) const {
     return GetLinkSnapshot(peer_key);
   }
   virtual bool PublishedIsConnected(const std::string& peer_key) const { return IsConnected(peer_key); }
+  virtual bool PublishedIsReachable(const std::string& peer_id) const { return IsReachable(peer_id); }
 
   virtual void MarkWarm(const std::string& peer_key) = 0;
 
