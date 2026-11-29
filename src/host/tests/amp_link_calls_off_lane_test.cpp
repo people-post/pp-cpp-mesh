@@ -82,9 +82,12 @@ TEST(AmpLinkCallsOffLaneTest, ARegistrationIsRefusedAtOnceOrInTheBookAfterATurn)
   EXPECT_FALSE(static_cast<bool>(links.RegisterEndpoint(harness.peer_id_b, "not a multiaddr"))) << "refused at once";
   EXPECT_FALSE(static_cast<bool>(links.RegisterEndpoints(harness.peer_id_b, {"junk", "more junk"})));
   ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint(harness.peer_id_b, harness.ma_b)));
-  EXPECT_FALSE(links.GetLinkSnapshot(harness.peer_id_b).has_endpoint) << "posted: not in the book yet";
+  EXPECT_TRUE(links.GetLinkSnapshot(harness.peer_id_b).has_endpoint) << "a read right after sees it, before the book";
+  EXPECT_TRUE(links.PublishedLinkSnapshot(harness.peer_id_b).has_endpoint);
+  EXPECT_FALSE(harness.mgr_a().GetLinkSnapshot(harness.peer_id_b).has_endpoint) << "posted: not in the book yet";
   harness.PumpBoth();
-  EXPECT_TRUE(links.GetLinkSnapshot(harness.peer_id_b).has_endpoint) << "in the book after the next turn";
+  EXPECT_TRUE(harness.mgr_a().GetLinkSnapshot(harness.peer_id_b).has_endpoint) << "in the book after the next turn";
+  EXPECT_TRUE(links.GetLinkSnapshot(harness.peer_id_b).has_endpoint);
 }
 
 TEST(AmpLinkCallsOffLaneTest, OnTheLaneTheyRunAtOnce) {
@@ -145,6 +148,24 @@ TEST(AmpLinkCallsOffLaneTest, WhileNothingIsPublishedThePublishedReadsAreTheLive
   EXPECT_TRUE(links.PublishedIsConnected(harness.peer_id_b));
   EXPECT_TRUE(links.PublishedIsReachable(harness.peer_id_b));
   EXPECT_TRUE(links.PublishedLinkSnapshot(harness.peer_id_b).has_endpoint);
+}
+
+// The send right after a registration (a contact's addresses changed, then a message): it sees the endpoint, and what
+// it posts (open a channel) runs after the registration, so it dials.
+TEST(AmpLinkCallsOffLaneTest, ASendRightAfterARegistrationReachesThePeer) {
+  auto created = test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto& harness = **created;
+  harness.ep_b->SetAcceptEnabled(true);
+  harness.runtime_a->PublishLinkState();
+  harness.PumpBoth();
+  Links& links = harness.chat_a();
+  ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint(harness.peer_id_b, harness.ma_b)));
+  ASSERT_TRUE(links.PublishedLinkSnapshot(harness.peer_id_b).has_endpoint) << "the send's reachability check";
+  std::optional<bool> associated;
+  links.EnsureAssociation(harness.peer_id_b, [&](Links::LinkRoe result) { associated = result.isOk(); });
+  harness.PumpUntil([&] { return associated.has_value(); }, 2000);
+  EXPECT_EQ(associated, std::optional<bool>(true));
 }
 
 } // namespace

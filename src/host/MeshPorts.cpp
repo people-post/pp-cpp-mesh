@@ -11,6 +11,8 @@
 #include "mesh/shared/AmpChannelOpen.h"
 
 #include <chrono>
+#include <mutex>
+#include <unordered_map>
 
 namespace pp::mesh {
 
@@ -190,6 +192,7 @@ public:
     if (auto checked = pp::amp::DialBook::CheckEndpoint(multiaddr); !checked) {
       return checked;
     }
+    NotePending(peer_key, multiaddr);
     OnLane("register an endpoint", [&links = links_, peer_key, multiaddr] {
       LogIfRefused(links.RegisterEndpoint(peer_key, multiaddr), peer_key);
     });
@@ -199,6 +202,12 @@ public:
   Roe<void> RegisterEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) override {
     if (auto checked = pp::amp::DialBook::CheckEndpoints(multiaddrs); !checked) {
       return checked;
+    }
+    for (const std::string& ma : multiaddrs) {
+      if (pp::amp::DialBook::CheckEndpoint(ma)) {
+        NotePending(peer_key, ma); // the first that parses: the book's preferred
+        break;
+      }
     }
     OnLane("register endpoints", [&links = links_, peer_key, multiaddrs] {
       LogIfRefused(links.RegisterEndpoints(peer_key, multiaddrs), peer_key);
@@ -242,7 +251,8 @@ public:
   }
 
   MeshPeerLinkSnapshot GetLinkSnapshot(const std::string& peer_key) const override {
-    return runtime_.WithIoLock([&] { return ToMeshPeerLinkSnapshot(links_.GetLinkSnapshot(peer_key)); });
+    return WithPending(peer_key,
+                       runtime_.WithIoLock([&] { return ToMeshPeerLinkSnapshot(links_.GetLinkSnapshot(peer_key)); }));
   }
 
   pp::amp::LinkSnapshotEx SnapshotByPeerId(const std::string& peer_id) const override {
@@ -258,7 +268,7 @@ public:
   // host that does not publish, or before the first publish), so a reader is never told "unreachable" for want of one.
   MeshPeerLinkSnapshot PublishedLinkSnapshot(const std::string& peer_key) const override {
     if (const auto view = PublishedView()) {
-      return ToMeshPeerLinkSnapshot(view->GetLinkSnapshot(peer_key));
+      return WithPending(peer_key, ToMeshPeerLinkSnapshot(view->GetLinkSnapshot(peer_key)));
     }
     return GetLinkSnapshot(peer_key);
   }
@@ -344,6 +354,48 @@ public:
   }
 
 private:
+  /**
+   * A registration answered and posted, not yet in the book: a read right after it (the send that follows) sees its
+   * endpoint, and what it then posts runs after the registration. Kept until a read finds the endpoint itself, or for
+   * kPendingFor at most.
+   */
+  struct PendingEndpoint {
+    std::string multiaddr;
+    std::chrono::steady_clock::time_point noted;
+  };
+  static constexpr std::chrono::seconds kPendingFor{2};
+
+  void NotePending(const std::string& peer_key, const std::string& multiaddr) const {
+    if (runtime_.OnDriverThread()) {
+      return; // registered at once
+    }
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard lock(pending_mu_);
+    if (pending_.size() >= 256) {
+      std::erase_if(pending_, [now](const auto& entry) { return now - entry.second.noted > kPendingFor; });
+    }
+    pending_[peer_key] = PendingEndpoint{multiaddr, now};
+  }
+
+  /** `snap` with a registration still on its way to the book. */
+  MeshPeerLinkSnapshot WithPending(const std::string& peer_key, MeshPeerLinkSnapshot snap) const {
+    std::lock_guard lock(pending_mu_);
+    const auto it = pending_.find(peer_key);
+    if (it == pending_.end()) {
+      return snap;
+    }
+    if (snap.has_endpoint || std::chrono::steady_clock::now() - it->second.noted > kPendingFor) {
+      pending_.erase(it); // in the book (or long since)
+      return snap;
+    }
+    snap.has_endpoint = true;
+    snap.multiaddr = it->second.multiaddr;
+    if (snap.phase == MeshPeerLinkPhase::Unavailable) {
+      snap.phase = MeshPeerLinkPhase::Idle;
+    }
+    return snap;
+  }
+
   /** The lane's published view, for a reader off the lane; null on the lane or while nothing is published. */
   std::shared_ptr<const pp::amp::LinkStateView> PublishedView() const {
     if (runtime_.OnDriverThread()) {
@@ -372,6 +424,8 @@ private:
 
   pp::amp::MeshRuntime& runtime_;
   pp::amp::PeerLinkManager& links_;
+  mutable std::mutex pending_mu_;
+  mutable std::unordered_map<std::string, PendingEndpoint> pending_;
 };
 
 std::unique_ptr<IChatPeerLinks> NewAmpChatPeerLinks(pp::amp::MeshRuntime& runtime) {
