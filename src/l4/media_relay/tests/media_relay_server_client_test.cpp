@@ -510,18 +510,20 @@ TEST_F(MediaRelayServerClientTest, AV4FrameWithExtensionsCrossesTheHopAsItWasSen
     harness_->PumpBoth();
   }
 
-  std::lock_guard lock(got_mu);
-  ASSERT_EQ(at_hop.size(), 1u) << "only the subscribed stream's fresh frame";
-  EXPECT_EQ(EncodeMediaDataFrame(at_hop[0]), EncodeMediaDataFrame(from_guest)) << "header and payload as sent";
-  EXPECT_EQ(at_hop[0].capture_ts, from_guest.capture_ts);
-  EXPECT_EQ(at_hop[0].extensions, from_guest.extensions);
-  auto opened = OpenMediaFrame(key, context, 1, at_hop[0]);
-  ASSERT_TRUE(opened) << opened.error().message;
-  EXPECT_EQ(*opened, (std::vector<uint8_t>{'v', 'i', 'd'}));
-  ASSERT_EQ(at_guest.size(), 1u);
-  EXPECT_EQ(EncodeMediaDataFrame(at_guest[0]), EncodeMediaDataFrame(to_guest));
-  EXPECT_TRUE(OpenMediaFrame(key, context, 1, at_guest[0]));
-
+  {
+    // Let go before detaching: the frame callbacks take got_mu on the lane, under the io lock, and Detach takes it.
+    std::lock_guard lock(got_mu);
+    ASSERT_EQ(at_hop.size(), 1u) << "only the subscribed stream's fresh frame";
+    EXPECT_EQ(EncodeMediaDataFrame(at_hop[0]), EncodeMediaDataFrame(from_guest)) << "header and payload as sent";
+    EXPECT_EQ(at_hop[0].capture_ts, from_guest.capture_ts);
+    EXPECT_EQ(at_hop[0].extensions, from_guest.extensions);
+    auto opened = OpenMediaFrame(key, context, 1, at_hop[0]);
+    ASSERT_TRUE(opened) << opened.error().message;
+    EXPECT_EQ(*opened, (std::vector<uint8_t>{'v', 'i', 'd'}));
+    ASSERT_EQ(at_guest.size(), 1u);
+    EXPECT_EQ(EncodeMediaDataFrame(at_guest[0]), EncodeMediaDataFrame(to_guest));
+    EXPECT_TRUE(OpenMediaFrame(key, context, 1, at_guest[0]));
+  }
   client_->Detach();
   hop_client_->Detach();
 }

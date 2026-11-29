@@ -1,7 +1,9 @@
 #include "mesh/host/MeshPorts.h"
 
 #include "amp/link/AdpMultiaddr.h"
+#include "amp/link/DialBook.h"
 #include "amp/link/MeshRuntime.h"
+#include "amp/link/NamedTask.h"
 #include "amp/link/PeerLinkManager.h"
 #include "amp/link/Types.h"
 #include "common/Logger.h"
@@ -9,6 +11,8 @@
 #include "mesh/shared/AmpChannelOpen.h"
 
 #include <chrono>
+#include <mutex>
+#include <unordered_map>
 
 namespace pp::mesh {
 
@@ -174,46 +178,68 @@ class AmpChatPeerLinks final : public IChatPeerLinks {
 public:
   explicit AmpChatPeerLinks(pp::amp::MeshRuntime& runtime) : runtime_(runtime), links_(runtime.Links()) {}
 
+  // Calls that answer by callback, or not at all, never wait for a drive turn off the lane (pp-browser #816): they run
+  // at once on the driver's thread and are posted from any other. A posted call captures only what the runtime owns (its
+  // link manager): a post the runtime drops (Stop) never runs. Registration is answered at once (DialBook's check) and
+  // posted. Reads, binding a channel and protocol handlers still take the io lock: a read answers now; a handler set or
+  // removed is in force when the call returns.
+
   std::optional<std::string> PreferredMultiaddr(const std::string& peer_id) const override {
     return runtime_.WithIoLock([&] { return links_.PreferredMultiaddr(peer_id); });
   }
 
   Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
-    return runtime_.WithIoLock([&] { return links_.RegisterEndpoint(peer_key, multiaddr); });
+    if (auto checked = pp::amp::DialBook::CheckEndpoint(multiaddr); !checked) {
+      return checked;
+    }
+    NotePending(peer_key, multiaddr);
+    OnLane("register an endpoint", [&links = links_, peer_key, multiaddr] {
+      LogIfRefused(links.RegisterEndpoint(peer_key, multiaddr), peer_key);
+    });
+    return {};
   }
 
   Roe<void> RegisterEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) override {
-    return runtime_.WithIoLock([&] { return links_.RegisterEndpoints(peer_key, multiaddrs); });
+    if (auto checked = pp::amp::DialBook::CheckEndpoints(multiaddrs); !checked) {
+      return checked;
+    }
+    for (const std::string& ma : multiaddrs) {
+      if (pp::amp::DialBook::CheckEndpoint(ma)) {
+        NotePending(peer_key, ma); // the first that parses: the book's preferred
+        break;
+      }
+    }
+    OnLane("register endpoints", [&links = links_, peer_key, multiaddrs] {
+      LogIfRefused(links.RegisterEndpoints(peer_key, multiaddrs), peer_key);
+    });
+    return {};
   }
 
   void EnsureAssociation(const std::string& peer_key, LinkCb on_complete) override {
-    runtime_.WithIoLock([&] {
-      links_.EnsureAssociation(peer_key,
-                               [on_complete = std::move(on_complete)](pp::amp::PeerLinkManager::LinkRoe result) {
-                                 on_complete(ToLinkRoe(result));
-                               });
+    OnLane("ensure an association", [&links = links_, peer_key, on_complete = std::move(on_complete)] {
+      links.EnsureAssociation(
+          peer_key, [on_complete](pp::amp::PeerLinkManager::LinkRoe result) { on_complete(ToLinkRoe(result)); });
     });
   }
 
   void OpenChannel(const std::string& peer_key, const std::string& protocol_id, pp::amp::ChannelPolicy policy,
                    ChannelCb on_complete) override {
-    runtime_.WithIoLock([&] {
-      links_.OpenChannel(peer_key, protocol_id, std::move(policy),
-                         [on_complete = std::move(on_complete)](pp::amp::PeerLinkManager::ChannelRoe result) {
-                           on_complete(ToChannelRoe(result));
-                         });
+    OnLane("open a channel", [&links = links_, peer_key, protocol_id, policy = std::move(policy),
+                              on_complete = std::move(on_complete)] {
+      links.OpenChannel(peer_key, protocol_id, policy, [on_complete](pp::amp::PeerLinkManager::ChannelRoe result) {
+        on_complete(ToChannelRoe(result));
+      });
     });
   }
 
   void EstablishNestedOverCarrier(const std::string& peer_key, std::shared_ptr<pp::amp::ChannelSession> carrier,
                                   bool initiator, LinkCb on_complete) override {
-    runtime_.WithIoLock([&] {
-      links_.EstablishNestedOverCarrier(
-          peer_key, std::move(carrier), initiator,
-          [on_complete = std::move(on_complete)](pp::amp::PeerLinkManager::LinkRoe result) {
-            on_complete(ToLinkRoe(result));
-          });
-    });
+    OnLane("establish a nested link",
+           [&links = links_, peer_key, carrier = std::move(carrier), initiator, on_complete = std::move(on_complete)] {
+             links.EstablishNestedOverCarrier(
+                 peer_key, carrier, initiator,
+                 [on_complete](pp::amp::PeerLinkManager::LinkRoe result) { on_complete(ToLinkRoe(result)); });
+           });
   }
 
   void SetProtocolHandler(const std::string& protocol_id, ProtocolHandler handler) override {
@@ -225,7 +251,8 @@ public:
   }
 
   MeshPeerLinkSnapshot GetLinkSnapshot(const std::string& peer_key) const override {
-    return runtime_.WithIoLock([&] { return ToMeshPeerLinkSnapshot(links_.GetLinkSnapshot(peer_key)); });
+    return WithPending(peer_key,
+                       runtime_.WithIoLock([&] { return ToMeshPeerLinkSnapshot(links_.GetLinkSnapshot(peer_key)); }));
   }
 
   pp::amp::LinkSnapshotEx SnapshotByPeerId(const std::string& peer_id) const override {
@@ -236,12 +263,28 @@ public:
     return runtime_.WithIoLock([&] { return links_.IsConnected(peer_key); });
   }
 
+  // Anywhere but the lane, what the lane published (no io lock). On the lane the live state (its thread holds the lane:
+  // no wait), so a callback right after a link came up sees it; and the live state too while nothing is published (a
+  // host that does not publish, or before the first publish), so a reader is never told "unreachable" for want of one.
   MeshPeerLinkSnapshot PublishedLinkSnapshot(const std::string& peer_key) const override {
-    return ToMeshPeerLinkSnapshot(runtime_.LinkState()->GetLinkSnapshot(peer_key)); // no io lock
+    if (const auto view = PublishedView()) {
+      return WithPending(peer_key, ToMeshPeerLinkSnapshot(view->GetLinkSnapshot(peer_key)));
+    }
+    return GetLinkSnapshot(peer_key);
   }
 
   bool PublishedIsConnected(const std::string& peer_key) const override {
-    return runtime_.LinkState()->IsConnected(peer_key);
+    if (const auto view = PublishedView()) {
+      return view->IsConnected(peer_key);
+    }
+    return IsConnected(peer_key);
+  }
+
+  bool PublishedIsReachable(const std::string& peer_id) const override {
+    if (const auto view = PublishedView()) {
+      return view->IsReachable(peer_id);
+    }
+    return IsReachable(peer_id);
   }
 
   bool IsConnectedRelayed(const std::string& peer_id) const override {
@@ -256,36 +299,40 @@ public:
   }
 
   void MarkWarm(const std::string& peer_key) override {
-    runtime_.WithIoLock([&] { links_.MarkWarm(peer_key); });
+    OnLane("mark a link warm", [&links = links_, peer_key] { links.MarkWarm(peer_key); });
   }
 
   void ClearDialBackoff(const std::string& peer_key) override {
-    runtime_.WithIoLock([&] { links_.ClearDialBackoff(peer_key); });
+    OnLane("clear a dial backoff", [&links = links_, peer_key] { links.ClearDialBackoff(peer_key); });
   }
 
   void AbortInflightDial(const std::string& peer_key) override {
-    runtime_.WithIoLock([&] { links_.AbortInflightDial(peer_key); });
+    OnLane("abort a dial", [&links = links_, peer_key] { links.AbortInflightDial(peer_key); });
   }
 
   void VerifyLink(const std::string& peer_key, const std::chrono::milliseconds heard_within,
                   std::function<void(bool alive)> done) override {
-    runtime_.WithIoLock([&] { links_.VerifyLink(peer_key, heard_within, std::move(done)); });
+    OnLane("verify a link", [&links = links_, peer_key, heard_within, done = std::move(done)] {
+      links.VerifyLink(peer_key, heard_within, done);
+    });
   }
 
   void DropLink(const std::string& peer_key) override {
     // Amp schedules the drop on Tick (reason "requested" in the MeshLink log); both ends evict.
-    const size_t n = runtime_.RequestDropLink(peer_key);
-    if (n > 0) {
-      MeshPortsLog().info << "amp link drop requested peer_key=" << peer_key << " links=" << n;
-    }
+    OnLane("drop a link", [&links = links_, peer_key] {
+      const size_t n = links.RequestDropLink(peer_key);
+      if (n > 0) {
+        MeshPortsLog().info << "amp link drop requested peer_key=" << peer_key << " links=" << n;
+      }
+    });
   }
 
   void WhenChannelOpen(const std::string& peer_key, uint32_t channel_id, int64_t deadline_ms,
                        std::function<void(bool ok)> done) override {
     // IChatPeerLinks contract: steady_clock epoch ms. Amp WhenChannelOpen wants Amp clock.
-    runtime_.WithIoLock([&] {
+    OnLane("wait for a channel to open", [&links = links_, peer_key, channel_id, deadline_ms, done = std::move(done)] {
       const auto steady_deadline = std::chrono::steady_clock::time_point(std::chrono::milliseconds(deadline_ms));
-      AmpWhenChannelOpen(links_, peer_key, channel_id, steady_deadline, std::move(done));
+      AmpWhenChannelOpen(links, peer_key, channel_id, steady_deadline, done);
     });
   }
 
@@ -307,8 +354,78 @@ public:
   }
 
 private:
+  /**
+   * A registration answered and posted, not yet in the book: a read right after it (the send that follows) sees its
+   * endpoint, and what it then posts runs after the registration. Kept until a read finds the endpoint itself, or for
+   * kPendingFor at most.
+   */
+  struct PendingEndpoint {
+    std::string multiaddr;
+    std::chrono::steady_clock::time_point noted;
+  };
+  static constexpr std::chrono::seconds kPendingFor{2};
+
+  void NotePending(const std::string& peer_key, const std::string& multiaddr) const {
+    if (runtime_.OnDriverThread()) {
+      return; // registered at once
+    }
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard lock(pending_mu_);
+    if (pending_.size() >= 256) {
+      std::erase_if(pending_, [now](const auto& entry) { return now - entry.second.noted > kPendingFor; });
+    }
+    pending_[peer_key] = PendingEndpoint{multiaddr, now};
+  }
+
+  /** `snap` with a registration still on its way to the book. */
+  MeshPeerLinkSnapshot WithPending(const std::string& peer_key, MeshPeerLinkSnapshot snap) const {
+    std::lock_guard lock(pending_mu_);
+    const auto it = pending_.find(peer_key);
+    if (it == pending_.end()) {
+      return snap;
+    }
+    if (snap.has_endpoint || std::chrono::steady_clock::now() - it->second.noted > kPendingFor) {
+      pending_.erase(it); // in the book (or long since)
+      return snap;
+    }
+    snap.has_endpoint = true;
+    snap.multiaddr = it->second.multiaddr;
+    if (snap.phase == MeshPeerLinkPhase::Unavailable) {
+      snap.phase = MeshPeerLinkPhase::Idle;
+    }
+    return snap;
+  }
+
+  /** The lane's published view, for a reader off the lane; null on the lane or while nothing is published. */
+  std::shared_ptr<const pp::amp::LinkStateView> PublishedView() const {
+    if (runtime_.OnDriverThread()) {
+      return nullptr;
+    }
+    auto view = runtime_.LinkState();
+    return view->generation > 0 ? view : nullptr;
+  }
+
+  /** `fn` on the lane: at once on the driver's thread (it holds the lane), else posted, named for the slow-turn log. */
+  void OnLane(const char* name, std::function<void()> fn) const {
+    if (runtime_.OnDriverThread()) {
+      runtime_.WithIoLock(fn);
+      return;
+    }
+    runtime_.PostToIo(pp::amp::Named(name, std::move(fn)));
+  }
+
+  /** A posted registration the check let through is refused only if the check and the book disagree: say so. */
+  static void LogIfRefused(const Roe<void>& registered, const std::string& peer_key) {
+    if (!registered) {
+      MeshPortsLog().warning << "amp endpoint registration refused on the lane peer_key=" << peer_key << ": "
+                             << registered.error().message;
+    }
+  }
+
   pp::amp::MeshRuntime& runtime_;
   pp::amp::PeerLinkManager& links_;
+  mutable std::mutex pending_mu_;
+  mutable std::unordered_map<std::string, PendingEndpoint> pending_;
 };
 
 std::unique_ptr<IChatPeerLinks> NewAmpChatPeerLinks(pp::amp::MeshRuntime& runtime) {

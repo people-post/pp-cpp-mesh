@@ -8,6 +8,7 @@
 #include "mesh/l4/media_relay/MediaRelayFrames.h"
 #include "common/ValueJson.h"
 #include "mesh/shared/AmpChannelOpen.h"
+#include "mesh/shared/LaneFramePoster.h"
 #include "common/Lifetime.h"
 #include "common/Logger.h"
 
@@ -97,6 +98,8 @@ struct MediaRelayClientCoordinator::Impl {
   std::atomic<uint64_t> next_id{1};
   /** Media frames dropped while the hop's data lane was not open (opening, or reopening after it ended). */
   std::atomic<uint64_t> lane_wait_drops{0};
+  /** SendFrame's frames onto the data lane: posted to the io lane, never waiting for its turn (pp-browser #816). */
+  LaneFramePoster frame_poster;
   pp::amp::MeshRuntime::IoTickId io_tick_id = 0;
   /** PostIo(raw Impl*) — Invalidate on AbortInflight (Stop calls Abort). */
   pp::Lifetime deferred;
@@ -1143,15 +1146,13 @@ MediaRelayRoe<void> MediaRelayClientCoordinator::SendFrame(const MediaDataFrame&
     }
     return Failure::Of(Err::NotAttached, "not attached");
   }
-  // The channel session is io-affine: senders (the engine's capture thread) enqueue under the
-  // runtime io lock, or they race the mesh pump on the same mux (failed writes, SIGSEGV). And not
-  // under `mu`: a failed write fails the channel synchronously, and its closed callback
-  // (HandleClientTransportLost) takes `mu` — enqueueing under it deadlocked the sending thread
-  // and then the mesh pump. Order: io lock → mu, as the io tick.
-  const std::vector<uint8_t> body = EncodeMediaDataFrame(frame);
-  const bool queued = runtime_.WithIoLock([&]() { return channel->EnqueueOutbound(body); });
-  if (!queued) {
-    return Failure::Of(Err::NotAttached, "not attached");
+  // The channel session is io-affine: the enqueue runs on the io lane, posted from the sender (the engine's capture
+  // thread), never waiting for the lane's turn (pp-browser #816), or they race the mesh pump on the same mux (failed
+  // writes, SIGSEGV). And not under `mu`: a failed write fails the channel synchronously, and its closed callback
+  // (HandleClientTransportLost) takes `mu`. Order: io lock → mu, as the io tick.
+  auto body = std::make_shared<std::vector<uint8_t>>(EncodeMediaDataFrame(frame));
+  if (!impl_->frame_poster.Post(runtime_, [channel, body] { return channel->EnqueueOutbound(std::move(*body)); })) {
+    return Failure::Of(Err::NotAttached, "send queue full");
   }
   return {};
 }

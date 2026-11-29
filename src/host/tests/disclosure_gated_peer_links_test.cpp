@@ -33,6 +33,7 @@ TEST(DisclosureGatedPeerLinksTest, DialsOnlyTheAudienceOrOverAnExistingLink) {
   harness.ep_a->SetAcceptEnabled(true);
   harness.ep_b->SetAcceptEnabled(true);
   ASSERT_TRUE(static_cast<bool>(harness.chat_links_a->RegisterEndpoint(harness.peer_id_b, harness.ma_b)));
+  harness.PumpBoth(); // a registration off the lane is posted: in the book after the next turn
 
   AddressDisclosureGate gate;
   AddressDisclosurePolicy contacts_only;
@@ -64,6 +65,7 @@ TEST(DisclosureGatedPeerLinksTest, AllowedPeerDialsAsBefore) {
   auto& harness = **created;
   harness.ep_b->SetAcceptEnabled(true);
   ASSERT_TRUE(static_cast<bool>(harness.chat_links_a->RegisterEndpoint(harness.peer_id_b, harness.ma_b)));
+  harness.PumpBoth(); // a registration off the lane is posted: in the book after the next turn
 
   AddressDisclosureGate gate;
   AddressDisclosurePolicy contacts;
