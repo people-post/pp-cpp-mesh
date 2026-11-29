@@ -175,7 +175,8 @@ std::vector<std::string> MeshConnectivity::ChoosePeers(const std::vector<std::st
   std::vector<ReachCandidate> view;
   view.reserve(candidates.size());
   for (const std::string& id : candidates) {
-    view.push_back({id, chat && chat->links.IsConnected(id), reach_record_->Facts(id, gen)});
+    // Published (no wait for the lane's turn off it: pp-browser #816).
+    view.push_back({id, chat && chat->links.PublishedIsConnected(id), reach_record_->Facts(id, gen)});
   }
   return ChooseForJob(view, PeerReachRecord::NowMs(), max);
 }
@@ -526,7 +527,7 @@ bool MeshConnectivity::PeerLanConfirmed(const std::string& peer_id) const {
   }
   MeshHost* m = mesh();
   auto chat = m ? m->ChatDeps() : std::nullopt;
-  return chat && chat->links.IsConnected(peer_id);
+  return chat && chat->links.PublishedIsConnected(peer_id); // published: the calls owner asks
 }
 
 // --- reach ----------------------------------------------------------------------------------------

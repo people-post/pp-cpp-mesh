@@ -233,15 +233,17 @@ public:
     return {};
   }
 
+  // The reads below are what the io lane published (the live reads on the lane): a call plans its paths with them from
+  // its owner, after every task, and must not wait for the lane's turn (pp-browser #816).
   bool IsDialable(const std::string& peer_key) const override {
     if (amp_links_) {
-      if (amp_links_->GetLinkSnapshot(peer_key).has_endpoint) {
+      if (amp_links_->PublishedLinkSnapshot(peer_key).has_endpoint) {
         return true;
       }
       // L3.25b: successful punch may leave a Connected PeerLink under PeerId before/without
       // a separate endpoint row — SoftMigrate should still treat that as direct-dialable.
       // A hop reached through a circuit is Connected too: by a link nested through it.
-      if (amp_links_->IsConnected(peer_key)) {
+      if (amp_links_->PublishedIsConnected(peer_key)) {
         return true;
       }
     }
@@ -249,24 +251,15 @@ public:
   }
 
   bool IsConnected(const std::string& peer_key) const override {
-    return amp_links_ && amp_links_->IsConnected(peer_key);
+    return amp_links_ && amp_links_->PublishedIsConnected(peer_key);
   }
 
   bool IsConnectedRelayed(const std::string& peer_key) const override {
-    return amp_links_ && amp_links_->IsConnectedRelayed(peer_key);
+    return amp_links_ && amp_links_->PublishedIsConnectedRelayed(peer_key);
   }
 
   bool IsConnectedDirect(const std::string& peer_key) const override {
-    if (!amp_links_) {
-      return false;
-    }
-    // By PeerId: presence prefers the ADP link when both ADP and carrier exist (A024/A026).
-    const pp::amp::LinkSnapshotEx by_peer = amp_links_->SnapshotByPeerId(peer_key);
-    if (by_peer.transport == pp::amp::TransportClass::Adp && by_peer.base.phase == pp::amp::PeerLinkPhase::Connected) {
-      return true;
-    }
-    // Dial alias (account: …): its own link must not be a carrier.
-    return amp_links_->IsConnected(peer_key) && !amp_links_->GetLinkSnapshot(peer_key).carrier_backed;
+    return amp_links_ && amp_links_->PublishedIsConnectedDirect(peer_key);
   }
 
   void EnsureAssociation(const std::string& peer_key, IChatPeerLinks::LinkCb on_done) override {
@@ -286,7 +279,7 @@ public:
 
   std::optional<std::string> PreferredMultiaddr(const std::string& peer_key) const override {
     if (amp_links_) {
-      if (auto amp_ma = amp_links_->PreferredMultiaddr(peer_key)) {
+      if (auto amp_ma = amp_links_->PublishedPreferredMultiaddr(peer_key)) {
         return amp_ma;
       }
     }

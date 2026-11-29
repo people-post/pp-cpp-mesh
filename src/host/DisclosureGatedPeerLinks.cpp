@@ -94,6 +94,18 @@ bool DisclosureGatedPeerLinks::PublishedIsConnected(const std::string& peer_key)
   return inner_.PublishedIsConnected(peer_key);
 }
 
+std::optional<std::string> DisclosureGatedPeerLinks::PublishedPreferredMultiaddr(const std::string& peer_id) const {
+  return inner_.PublishedPreferredMultiaddr(peer_id); // as PreferredMultiaddr: booking an address discloses nothing
+}
+
+bool DisclosureGatedPeerLinks::PublishedIsConnectedRelayed(const std::string& peer_id) const {
+  return inner_.PublishedIsConnectedRelayed(peer_id);
+}
+
+bool DisclosureGatedPeerLinks::PublishedIsConnectedDirect(const std::string& peer_key) const {
+  return inner_.PublishedIsConnectedDirect(peer_key);
+}
+
 bool DisclosureGatedPeerLinks::PublishedIsReachable(const std::string& peer_id) const {
   // As IsReachable, from the published state: a read dials nothing, so the gate may look at it too.
   if (!gate_.AllowsDirect(peer_id) && !inner_.PublishedIsConnected(peer_id)) {
