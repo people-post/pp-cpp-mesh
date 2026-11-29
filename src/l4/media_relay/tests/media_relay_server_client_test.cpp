@@ -444,6 +444,48 @@ TEST_F(MediaRelayServerClientTest, MediaTakesTheDataLaneBothWays) {
 // Frame v4 through the hop: a sealed frame with a capture time and extensions reaches the subscriber as it was sent,
 // both ways, and opens. The hop routes by the core only: a stream nobody subscribed to, and a stale lossy video
 // frame (an older seq, no mark), do not reach it.
+// A call's owner (or a viewer) subscribes and unsubscribes: posted to the io lane, never waiting for its turn
+// (pp-browser #816, step 5c). The hop still learns of it once the lane is free.
+TEST_F(MediaRelayServerClientTest, SubscribingNeverWaitsForTheLane) {
+  const std::string call_id = "call-subscribe-posted";
+  MediaRelayQuoteRequest req;
+  req.session_id = call_id;
+  req.participants = 2;
+  Wait<MediaRelayQuote> quote_wait;
+  ASSERT_TRUE(client_->StartQuote("hop", req, quote_wait.Fn(), 8000));
+  quote_wait.PumpUntilDone(*harness_);
+  ASSERT_TRUE(quote_wait.result);
+  Wait<MediaRelayAttachResult> attach_wait;
+  ASSERT_TRUE(client_->StartAttach(
+      "hop", quote_wait.result->quote_id, call_id, call_id, [](MediaDataFrame) {}, attach_wait.Fn(), 8000));
+  attach_wait.PumpUntilDone(*harness_);
+  ASSERT_TRUE(attach_wait.result);
+
+  std::promise<void> holding;
+  std::promise<void> let_go;
+  std::thread lane([&] {
+    harness_->runtime_a->WithIoLock([&] {
+      holding.set_value();
+      let_go.get_future().wait(); // a drive turn that does not end
+    });
+  });
+  holding.get_future().wait();
+  auto calls = std::async(std::launch::async, [&] {
+    const bool subscribed = static_cast<bool>(client_->Subscribe(7, VideoChannel(1)));
+    const bool unsubscribed = static_cast<bool>(client_->Unsubscribe(7, VideoChannel(1)));
+    return subscribed && unsubscribed;
+  });
+  const bool returned = calls.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+  let_go.set_value();
+  lane.join();
+  ASSERT_TRUE(returned) << "a subscribe waited for the lane";
+  EXPECT_TRUE(calls.get());
+  for (int i = 0; i < 20; ++i) {
+    harness_->PumpBoth(); // the posted writes go out
+  }
+  client_->Detach();
+}
+
 TEST_F(MediaRelayServerClientTest, AV4FrameWithExtensionsCrossesTheHopAsItWasSent) {
   const std::string call_id = "call-frame-v4";
   MediaRelayQuoteRequest req;
