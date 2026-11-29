@@ -1214,12 +1214,15 @@ MediaRelayClientHealth MediaRelayClientCoordinator::HealthSnapshot() const {
   if (relay_key.empty()) {
     return health; // detached, or on this device's own hop: no link to a relay
   }
-  // Under the link strand only (IO callbacks take `mu` inside it).
-  pp::amp::LinkHandle link{};
-  runtime_.Links().WithLiveLinkByDialKey(relay_key, [&](pp::amp::PeerLink& live) { link = live.Handle(); });
-  if (const auto stats = runtime_.Links().LinkConnectionStats(link)) {
+  // What the io lane published (no io lock off the lane: read after every task of the call's owner, pp-browser #816),
+  // and not under `mu` (IO callbacks take `mu` inside the lane).
+  const auto link = runtime_.PublishedLinkByDialKey(relay_key);
+  if (!link) {
+    return health;
+  }
+  if (const auto stats = runtime_.PublishedConnectionStats(*link)) {
     health.link_available = true;
-    health.link_id = link.id.value;
+    health.link_id = link->id.value;
     health.reliable_sent = stats->reliable_sent;
     health.retransmits = stats->retransmits;
     health.srtt_ms = stats->srtt_ms;
