@@ -1,11 +1,11 @@
 # Multi-hop circuit relay — plan
 
-> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-browser/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-browser/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
+> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-dude/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
 
 **Status:** Spec / ADR only — **not implemented** (today is single-hop)  
 **Stack ADR:** [H008](DECISIONS.md#h008--multi-hop-circuit-chains-planned)  
-**Pricing ADR:** [N024](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/DECISIONS.md#n024--immediate-relay-as-service-broker)  
-**Scope / partition model:** [RELAY_SCOPE.md](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/RELAY_SCOPE.md)  
+**Pricing ADR:** [N024](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DECISIONS.md#n024--immediate-relay-as-service-broker)  
+**Scope / partition model:** [RELAY_SCOPE.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md)  
 **Today’s code:** `CircuitRelayService::RelayBridge` — one relay, one direct dial to target
 
 ## Problem
@@ -25,8 +25,8 @@ This doc plans **multi-hop custom circuit** (`/pp-mesh/circuit-relay`) evolution
 ## Goals
 
 1. **Transitive partition bridging** — escape islands where no single relay sees both consumer and target.
-2. **Same product story** — contact-first, scope escalation, circuit last resort ([H002](DECISIONS.md#h002--publish-in-stack--punch--circuit--fail), [N023](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/DECISIONS.md#n023--relay-scope-and-domain-bridging-not-geography-tiers)).
-3. **Simple consumer UX** — **A** chooses and pays **one immediate relay R1** only ([N024](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/DECISIONS.md#n024--immediate-relay-as-service-broker)).
+2. **Same product story** — contact-first, scope escalation, circuit last resort ([H002](DECISIONS.md#h002--publish-in-stack--punch--circuit--fail), [N023](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DECISIONS.md#n023--relay-scope-and-domain-bridging-not-geography-tiers)).
+3. **Simple consumer UX** — **A** chooses and pays **one immediate relay R1** only ([N024](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DECISIONS.md#n024--immediate-relay-as-service-broker)).
 4. **Provider economics** — **R1** selects upstream relays and downstream **`media_relay`**; bundles cost + SLA into one quote to A.
 
 ## Non-goals (v1 plan)
@@ -34,7 +34,7 @@ This doc plans **multi-hop custom circuit** (`/pp-mesh/circuit-relay`) evolution
 - libp2p circuit v2 as the product path (stay on custom `/pp-mesh/circuit-relay` evolution).
 - Consumer-visible hop-by-hop quote UI (A sees one quote from R1).
 - Hardcoded maximum relay count in protocol or binary (limit comes from **config only**).
-- Multi-hop **media bit paths** through several SFUs for **group calls** — brokered calls still use **one** subcontracted blind `media_relay` hop B behind R1; circuit multi-hop is reachability plumbing ([H005](DECISIONS.md#h005--circuit-last-resort-bill-media-hop) direct vs brokered). Live **broadcast** may use a degree-capped media tree under [peer-scoped-broadcast MEDIA_TREE](https://github.com/people-post/pp-browser/blob/main/projects/peer-scoped-broadcast/MEDIA_TREE.md) (Spine F) — still not via circuit legs.
+- Multi-hop **media bit paths** through several SFUs for **group calls** — brokered calls still use **one** subcontracted blind `media_relay` hop B behind R1; circuit multi-hop is reachability plumbing ([H005](DECISIONS.md#h005--circuit-last-resort-bill-media-hop) direct vs brokered). Live **broadcast** may use a degree-capped media tree under [peer-scoped-broadcast MEDIA_TREE](https://github.com/people-post/pp-dude/blob/main/projects/peer-scoped-broadcast/MEDIA_TREE.md) (Spine F) — still not via circuit legs.
 
 ## Topology model
 
@@ -74,7 +74,7 @@ On the **brokered** path, R1 is experienced as “the hop” at **R1’s price**
 
 ### Consumer (A)
 
-1. Build eligible **immediate relay** candidates ([`OrderCircuitHops`](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/RELAY_SCOPE.md#code-anchors-ns1-landed--ns2-open), scope escalation [N023](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/DECISIONS.md#n023--relay-scope-and-domain-bridging-not-geography-tiers)).
+1. Build eligible **immediate relay** candidates ([`OrderCircuitHops`](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md#code-anchors-ns1-landed--ns2-open), scope escalation [N023](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DECISIONS.md#n023--relay-scope-and-domain-bridging-not-geography-tiers)).
 2. Score **R1**: dialable from A, affinity, **bundled price**, reputation, advertised SLA/latency class.
 3. **Quote + accept with R1** (rate + ceiling when paid; latency/delivery tier in quote metadata).
 4. R1 completes path + (if call) media attach; A holds opaque session with R1.
@@ -114,7 +114,7 @@ R1’s bundled quote is “deliver A to **this call’s B** at tier T,” not �
 | B′ with **unchanged** retail rate/ceiling and tier T | May **auto-extend** if wholesale equivalent; optional lightweight ack in UI |
 | A can **direct-dial B′** | **Direct attach** (H005); no broker |
 
-Paid: must not exceed accepted **billing ceiling** without re-accept ([N019](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/DECISIONS.md#n019--media_relay--budgets-quotes-no-surprise-bills) / V022).
+Paid: must not exceed accepted **billing ceiling** without re-accept ([N019](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DECISIONS.md#n019--media_relay--budgets-quotes-no-surprise-bills) / V022).
 
 **Messaging / non-call circuit:** target PeerId may still be fixed by app intent; same rule — R1 re-picks **path**, not the agreed destination identity, unless the app session explicitly delegates hop choice to R1.
 
@@ -153,8 +153,8 @@ Extend `/pp-mesh/circuit/1.0.0` with a **v2** frame family (exact JSON fields TB
 | Layer | Owns |
 |-------|------|
 | [media-hop-reachability](README.md) | Protocol v2, hop limit config, tunnel handles |
-| [p2p-mesh](https://github.com/people-post/pp-browser/tree/main/projects/p2p-mesh) | Broker quotes, bridge score, R1 upstream scorer, settlement |
-| [p2p-av-calls](https://github.com/people-post/pp-browser/tree/main/projects/p2p-av-calls) | SoftMigrate **direct** vs **brokered** attach consume |
+| [p2p-mesh](https://github.com/people-post/pp-dude/tree/main/projects/p2p-mesh) | Broker quotes, bridge score, R1 upstream scorer, settlement |
+| [p2p-av-calls](https://github.com/people-post/pp-dude/tree/main/projects/p2p-av-calls) | SoftMigrate **direct** vs **brokered** attach consume |
 
 ## Relationship to landed work
 
@@ -168,7 +168,7 @@ Extend `/pp-mesh/circuit/1.0.0` with a **v2** frame family (exact JSON fields TB
 
 ## Phasing
 
-See [PHASES.md § L3.5](PHASES.md#l35--multi-hop-circuit-v2) and [p2p-mesh PHASES § ns3](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/PHASES.md#ns3--multi-hop-circuit-policy).
+See [PHASES.md § L3.5](PHASES.md#l35--multi-hop-circuit-v2) and [p2p-mesh PHASES § ns3](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/PHASES.md#ns3--multi-hop-circuit-policy).
 
 1. **Docs + ADRs** (H008, N024, this file) — **done**
 2. **ns2 / ns3** — bridge score; R1 broker quote + upstream scorer
@@ -179,4 +179,4 @@ See [PHASES.md § L3.5](PHASES.md#l35--multi-hop-circuit-v2) and [p2p-mesh PHASE
 
 - [DESIGN.md](DESIGN.md) — stack vs policy split
 - [DECISIONS.md H005](DECISIONS.md#h005--circuit-last-resort-bill-media-hop) — direct vs brokered attach
-- [LIBP2P_UPSTREAM.md](https://github.com/people-post/pp-browser/blob/main/docs/architecture/LIBP2P_UPSTREAM.md) — fork notes (add at implementation)
+- [LIBP2P_UPSTREAM.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/LIBP2P_UPSTREAM.md) — fork notes (add at implementation)

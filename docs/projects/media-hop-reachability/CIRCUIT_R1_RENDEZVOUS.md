@@ -1,6 +1,6 @@
 # Circuit R1 rendezvous — dialer-authoritative hop meet
 
-> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-browser/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-browser/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
+> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-dude/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
 
 **Status:** Spec / ADR — **not implemented** (today: independent dialer search + answerer multi-reserve)  
 **Stack ADR:** [H011](DECISIONS.md#h011--circuit-r1-rendezvous-dialer-authoritative)  
@@ -235,4 +235,4 @@ optional<string> LastGoodCircuitR1(peer);  // L3.1b
 - [DECISIONS.md H010](DECISIONS.md#h010--circuit-startbridge-attempt-budget-not-exhaustive-search) — budget
 - [DECISIONS.md H011](DECISIONS.md#h011--circuit-r1-rendezvous-dialer-authoritative) — this ADR
 - [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md) — transitive path behind R1
-- [HARD_LAB.md](https://github.com/people-post/pp-browser/blob/main/packaging/pp-node/HARD_LAB.md) — dual-NAT gates
+- [HARD_LAB.md](https://github.com/people-post/pp-dude/blob/main/packaging/pp-node/HARD_LAB.md) — dual-NAT gates

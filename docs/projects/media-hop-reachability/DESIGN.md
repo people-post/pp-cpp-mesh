@@ -1,11 +1,11 @@
 # Media hop reachability — design
 
-> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-browser/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-browser/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
+> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-dude/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
 
 **Authoritative specification** for dial-by-PeerId inside the **Amp mesh** stack.  
 **Execution order:** [PHASES.md](PHASES.md). **What's landed:** [CURRENT_STATE.md](CURRENT_STATE.md). **Rationale:** [DECISIONS.md](DECISIONS.md).
 
-**Related:** [p2p-mesh](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/DESIGN.md) (relay **policy**), [RELAY_SCOPE.md](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/RELAY_SCOPE.md) (scope), [NETWORKING.md](https://github.com/people-post/pp-browser/blob/main/docs/architecture/NETWORKING.md), [CALLS.md](https://github.com/people-post/pp-browser/blob/main/docs/architecture/CALLS.md), [MESH.md](https://github.com/people-post/pp-browser/blob/main/docs/architecture/MESH.md)
+**Related:** [p2p-mesh](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DESIGN.md) (relay **policy**), [RELAY_SCOPE.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md) (scope), [NETWORKING.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/NETWORKING.md), [CALLS.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/CALLS.md), [MESH.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/MESH.md)
 
 ---
 
@@ -44,15 +44,15 @@ flowchart TB
 ## Goals
 
 1. **Dial a media hop by PeerId** using Amp mesh reachability (publish, punch, circuit).
-2. Preserve **blind** hop semantics + app E2E call keys (see [p2p-av-calls](https://github.com/people-post/pp-browser/blob/main/projects/p2p-av-calls/DECISIONS.md)).
+2. Preserve **blind** hop semantics + app E2E call keys (see [p2p-av-calls](https://github.com/people-post/pp-dude/blob/main/projects/p2p-av-calls/DECISIONS.md)).
 3. One peer stack — app layers **consume** dialability; they do not reimplement NAT traversal.
 
 ## Non-goals
 
 - App protocols that mimic ICE (`call_hop_addrs`, STUN-over-signaling).
 - WebRTC for hop dial.
-- Open public hop market (mesh policy — [p2p-mesh](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/DESIGN.md)).
-- Relay scope, bridge score, pricing, or settle (mesh — [RELAY_SCOPE.md](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/RELAY_SCOPE.md)).
+- Open public hop market (mesh policy — [p2p-mesh](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DESIGN.md)).
+- Relay scope, bridge score, pricing, or settle (mesh — [RELAY_SCOPE.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md)).
 - Putting SoftMigrate / pricing inside Amp or the punch coordinator.
 - Reviving libp2p Host/TCP DCUtR as the product punch path (A017).
 
@@ -63,8 +63,8 @@ flowchart TB
 | Layer | Owns |
 |-------|------|
 | **This project (stack)** | Discovery, listen/observed addrs, reachability probes, peer address book, **Amp Coordinated Punch**, circuit evolution, `IsPeerDialable` |
-| **[p2p-mesh](https://github.com/people-post/pp-browser/tree/main/projects/p2p-mesh)** | Who may be a hop (contacts ∪ seed), relay scope, budgets, incentives, settle; who may act as punch introducer (policy) |
-| **[p2p-av-calls](https://github.com/people-post/pp-browser/tree/main/projects/p2p-av-calls)** | SoftMigrate / attach **consume** “is dialable?” |
+| **[p2p-mesh](https://github.com/people-post/pp-dude/tree/main/projects/p2p-mesh)** | Who may be a hop (contacts ∪ seed), relay scope, budgets, incentives, settle; who may act as punch introducer (policy) |
+| **[p2p-av-calls](https://github.com/people-post/pp-dude/tree/main/projects/p2p-av-calls)** | SoftMigrate / attach **consume** “is dialable?” |
 | **HTTP Brief** | Message inbox durability (not hop dial) |
 
 Do **not** expand this project to cover scope routing or incentives — that splits ownership locked in H001.
@@ -165,7 +165,7 @@ With multiple dialable relays, nested call-media needs both ends on the **same**
 
 When single-hop cannot reach target B, immediate relay R1 may subcontract upstream R2 within a hop cap. Consumer A still scores and pays **R1 only**.
 
-Full protocol and session model: [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md). Bridge score integration: [RELAY_SCOPE.md](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/RELAY_SCOPE.md).
+Full protocol and session model: [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md). Bridge score integration: [RELAY_SCOPE.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md).
 
 ---
 

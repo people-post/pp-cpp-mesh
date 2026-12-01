@@ -1,11 +1,11 @@
 # Mesh Directory — Amp twin (spec)
 
-> Moved from pp-browser `docs/contracts/MESH_DIRECTORY_AMP.md` at [3e407e3](https://github.com/people-post/pp-browser/blob/3e407e342320719794edd3025c0c7a632bb5f13a/docs/contracts/MESH_DIRECTORY_AMP.md) (pp-browser [CR025](https://github.com/people-post/pp-browser/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)). Links back into pp-browser point at its `main`.
+> Moved from pp-browser `docs/contracts/MESH_DIRECTORY_AMP.md` at [3e407e3](https://github.com/people-post/pp-dude/blob/3e407e342320719794edd3025c0c7a632bb5f13a/docs/contracts/MESH_DIRECTORY_AMP.md) (pp-browser [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)). Links back into pp-browser point at its `main`.
 
 **Tier:** contract (N029 nd4)  
 **Status:** Draft v1  
 **Date:** 2026-09-02  
-**Related:** [N029](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/DECISIONS.md#n029--name-directory-north-star-chain-later-http-now), [PRE_CHAIN_PLAN](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/PRE_CHAIN_PLAN.md), [MESH_DIRECTORY.md](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/MESH_DIRECTORY.md), [SERVICE_ENDPOINTS.md](https://github.com/people-post/pp-browser/blob/main/docs/contracts/SERVICE_ENDPOINTS.md), [AMP-CHANNEL.md](https://github.com/people-post/pp-cpp-amp/blob/main/docs/contracts/AMP-CHANNEL.md), [MESH_DHT.md](https://github.com/people-post/pp-browser/blob/main/docs/contracts/MESH_DHT.md)
+**Related:** [N029](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DECISIONS.md#n029--name-directory-north-star-chain-later-http-now), [PRE_CHAIN_PLAN](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/PRE_CHAIN_PLAN.md), [MESH_DIRECTORY.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/MESH_DIRECTORY.md), [SERVICE_ENDPOINTS.md](https://github.com/people-post/pp-dude/blob/main/docs/contracts/SERVICE_ENDPOINTS.md), [AMP-CHANNEL.md](https://github.com/people-post/pp-cpp-amp/blob/main/docs/contracts/AMP-CHANNEL.md), [MESH_DHT.md](https://github.com/people-post/pp-dude/blob/main/docs/contracts/MESH_DHT.md)
 
 ## Purpose
 
