@@ -224,8 +224,25 @@ bool ShouldSkipUpnpForListen(const std::string& bound_listen_multiaddr) {
 
 std::vector<std::string> BuildAmpReachabilityProbeTargets(const std::string& amp_listen_multiaddr,
                                                           const std::string& local_peer_id,
-                                                          const std::string& upnp_external_ip) {
+                                                          const std::string& upnp_external_ip,
+                                                          const std::vector<std::string>& advertised_multiaddrs) {
   std::vector<std::string> targets;
+  // The seed only dials a target on the requester's observed host, so the advertised public address is
+  // what makes NAT/EIP hosts (private NIC, wildcard listen) probeable.
+  for (const std::string& ma : advertised_multiaddrs) {
+    // Configured entries may omit /p2p/ (EnsurePeerIdSuffix adds it), so no full ParseAdpMultiaddr here.
+    if (ma.find("/adp/") == std::string::npos || !UdpPortFromMultiaddr(ma)) {
+      continue;
+    }
+    const std::string host = IpHostFromMultiaddrPrefix(ma);
+    std::array<int, 4> octets{};
+    const bool public_v4 = ma.rfind("/ip4/", 0) == 0 && ParseIpv4Octets(host, octets) && octets[0] != 0 &&
+                           octets[0] != 127 && IsPublicIpv4(host);
+    const bool global_v6 = ma.rfind("/ip6/", 0) == 0 && host != "::" && IsGlobalIpv6(host);
+    if (public_v4 || global_v6) {
+      AppendUnique(targets, EnsurePeerIdSuffix(ma, local_peer_id));
+    }
+  }
   const auto port = UdpPortFromMultiaddr(amp_listen_multiaddr);
   if (!port || *port <= 0) {
     AppendUnique(targets, EnsurePeerIdSuffix(amp_listen_multiaddr, local_peer_id));
@@ -261,6 +278,24 @@ std::vector<std::string> BuildAmpReachabilityProbeTargets(const std::string& amp
   }
   AppendUnique(targets, EnsurePeerIdSuffix(amp_listen_multiaddr, local_peer_id));
   return RankAmpDialMultiaddrs(std::move(targets));
+}
+
+std::string BuildObservedHostProbeTarget(const std::string& observed_multiaddr, const std::string& amp_listen_multiaddr,
+                                         const std::string& local_peer_id) {
+  const auto port = UdpPortFromMultiaddr(amp_listen_multiaddr);
+  if (!port || *port <= 0 || *port > 65535) {
+    return {};
+  }
+  const std::string host = IpHostFromMultiaddrPrefix(observed_multiaddr);
+  std::array<int, 4> octets{};
+  const bool public_v4 = observed_multiaddr.rfind("/ip4/", 0) == 0 && ParseIpv4Octets(host, octets) &&
+                         octets[0] != 0 && octets[0] != 127 && IsPublicIpv4(host);
+  const bool global_v6 = observed_multiaddr.rfind("/ip6/", 0) == 0 && host != "::" && IsGlobalIpv6(host);
+  if (!public_v4 && !global_v6) {
+    return {};
+  }
+  const std::string family = public_v4 ? "/ip4/" : "/ip6/";
+  return EnsurePeerIdSuffix(family + host + pp::amp::AdpUdpSegment(static_cast<uint16_t>(*port)), local_peer_id);
 }
 
 std::vector<std::string> EnumerateDialableLanIpv4Hosts() {

@@ -65,6 +65,8 @@ struct MeshHostConfig {
   std::function<void()> on_reachability_updated;
   /** Bootstrap peers for seed dial (ADP multiaddrs preferred for dial-back). */
   std::vector<std::string> bootstrap_peers;
+  /** Public ADP multiaddrs this node advertises; used as dial-back probe targets (NAT/EIP hosts). */
+  std::vector<std::string> advertise_multiaddrs;
 
   /**
    * Peer mesh on/off. When true, bind UDP + AmpStack (D10 hard-require).
@@ -317,6 +319,7 @@ private:
   std::string amp_last_error_;
   std::string last_error_;
   std::vector<std::string> bootstrap_peers_;
+  std::vector<std::string> advertise_multiaddrs_;
 };
 
 } // namespace pp::mesh

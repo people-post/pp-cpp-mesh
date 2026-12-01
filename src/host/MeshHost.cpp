@@ -63,6 +63,7 @@ Roe<void> MeshHost::Start(const MeshHostConfig& config) {
   }
 
   bootstrap_peers_ = config.bootstrap_peers;
+  advertise_multiaddrs_ = config.advertise_multiaddrs;
   reachability_ = std::make_unique<ReachabilityEngine>();
   // B26: always refresh ch0 / punch candidates when dial-back or UPnP lands, then notify product.
   // Runs on the io lane (the probe's): the link / punch updates belong there too, after it.
@@ -576,6 +577,7 @@ void MeshHost::Stop() {
   }
   StopAmp();
   bootstrap_peers_.clear();
+  advertise_multiaddrs_.clear();
 }
 
 void MeshHost::Tick() {
@@ -768,6 +770,7 @@ AmpReachabilityProbeDeps MeshHost::MakeReachabilityDeps(bool try_upnp_first) con
   deps.amp_listen_multiaddr = amp_listen_multiaddr_;
   deps.local_peer_id = amp_->LocalPeerId();
   deps.bootstrap_peers = bootstrap_peers_;
+  deps.advertised_multiaddrs = advertise_multiaddrs_;
   deps.io_pump = MakeL4IoPump();
   deps.post_worker = MakeL4WorkerPost(executors_.blocking); // UPnP discovery blocks (~2 s)
   deps.post_io = MakeL4IoPost();

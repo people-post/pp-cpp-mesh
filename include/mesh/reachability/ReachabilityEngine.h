@@ -37,6 +37,8 @@ struct AmpReachabilityProbeDeps {
   /** The mesh's io lane: where the probe's steps run (null: inline — no Amp, nothing to probe). */
   std::shared_ptr<pp::SerialExecutor> lane;
   bool try_upnp_first = false;
+  /** Configured public ADP multiaddrs; the seed can only dial back a target on our observed host. */
+  std::vector<std::string> advertised_multiaddrs;
 };
 
 /**
