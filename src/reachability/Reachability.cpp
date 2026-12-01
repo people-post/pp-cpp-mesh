@@ -288,8 +288,8 @@ std::string BuildObservedHostProbeTarget(const std::string& observed_multiaddr, 
   }
   const std::string host = IpHostFromMultiaddrPrefix(observed_multiaddr);
   std::array<int, 4> octets{};
-  const bool public_v4 = observed_multiaddr.rfind("/ip4/", 0) == 0 && ParseIpv4Octets(host, octets) &&
-                         octets[0] != 0 && octets[0] != 127 && IsPublicIpv4(host);
+  const bool public_v4 = observed_multiaddr.rfind("/ip4/", 0) == 0 && ParseIpv4Octets(host, octets) && octets[0] != 0 &&
+                         octets[0] != 127 && IsPublicIpv4(host);
   const bool global_v6 = observed_multiaddr.rfind("/ip6/", 0) == 0 && host != "::" && IsGlobalIpv6(host);
   if (!public_v4 && !global_v6) {
     return {};

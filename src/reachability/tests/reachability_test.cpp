@@ -35,8 +35,8 @@ TEST(ReachabilityTest, BuildAmpProbeTargetsIncludesPeerId) {
 }
 
 TEST(ReachabilityTest, ProbeTargetsPutAdvertisedPublicIpv4First) {
-  const auto targets = pp::mesh::BuildAmpReachabilityProbeTargets(
-      "/ip6/::/udp/443/adp/2", "12D3KooWTest", "", {"/ip4/203.0.113.7/udp/443/adp/2/p2p/12D3KooWTest"});
+  const auto targets = pp::mesh::BuildAmpReachabilityProbeTargets("/ip6/::/udp/443/adp/2", "12D3KooWTest", "",
+                                                                  {"/ip4/203.0.113.7/udp/443/adp/2/p2p/12D3KooWTest"});
   // NICs of the test host may add targets of their own; the advertised one must still precede the wildcard.
   const auto advertised = std::find(targets.begin(), targets.end(), "/ip4/203.0.113.7/udp/443/adp/2/p2p/12D3KooWTest");
   ASSERT_NE(advertised, targets.end());
@@ -84,11 +84,11 @@ TEST(ReachabilityTest, ObservedHostProbeTargetUsesListenPort) {
 }
 
 TEST(ReachabilityTest, ObservedHostProbeTargetRejectsNonPublicOrPortless) {
-  EXPECT_TRUE(pp::mesh::BuildObservedHostProbeTarget("/ip4/10.0.0.5/udp/50123/adp/2", "/ip6/::/udp/443/adp/2", "p")
-                  .empty());
+  EXPECT_TRUE(
+      pp::mesh::BuildObservedHostProbeTarget("/ip4/10.0.0.5/udp/50123/adp/2", "/ip6/::/udp/443/adp/2", "p").empty());
   EXPECT_TRUE(pp::mesh::BuildObservedHostProbeTarget("", "/ip6/::/udp/443/adp/2", "p").empty());
-  EXPECT_TRUE(pp::mesh::BuildObservedHostProbeTarget("/ip4/198.51.100.9/udp/50123/adp/2", "/ip6/::/adp/2", "p")
-                  .empty());
+  EXPECT_TRUE(
+      pp::mesh::BuildObservedHostProbeTarget("/ip4/198.51.100.9/udp/50123/adp/2", "/ip6/::/adp/2", "p").empty());
 }
 
 TEST(ReachabilityTest, SkipUpnpForPublicListen) {
