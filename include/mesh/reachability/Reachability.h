@@ -67,10 +67,20 @@ std::string IpHostFromMultiaddrPrefix(const std::string& multiaddr);
 /**
  * Build Amp dial-back probe targets (D8): global IPv6, public IPv4 + UPnP external + bound listen.
  * Preference: global `/ip6` before public `/ip4` before private listen.
+ * `advertised_multiaddrs` (configured public ADP addrs): only public IPv4 / global IPv6 entries are used;
+ * wildcard, loopback and private entries are ignored.
  */
 std::vector<std::string> BuildAmpReachabilityProbeTargets(const std::string& amp_listen_multiaddr,
                                                           const std::string& local_peer_id,
-                                                          const std::string& upnp_external_ip);
+                                                          const std::string& upnp_external_ip,
+                                                          const std::vector<std::string>& advertised_multiaddrs = {});
+
+/**
+ * Retry target from the seed's observed endpoint: observed public host + our listen UDP port.
+ * Empty when the observed host is not public or the listen multiaddr has no port.
+ */
+std::string BuildObservedHostProbeTarget(const std::string& observed_multiaddr, const std::string& amp_listen_multiaddr,
+                                         const std::string& local_peer_id);
 
 /** UDP port from `/udp/<n>` in a multiaddr, if present. */
 std::optional<int> UdpPortFromMultiaddr(const std::string& multiaddr);

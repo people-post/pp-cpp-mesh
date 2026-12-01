@@ -8,6 +8,7 @@
 #include "mesh/shared/AmpParkUntil.h"
 #include "common/ValueJson.h"
 
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <memory>
@@ -52,6 +53,34 @@ std::optional<std::string> FirstAdpBootstrap(const std::vector<std::string>& boo
     }
   }
   return std::nullopt;
+}
+
+void ApplyDialBackResult(ReachabilitySnapshot& result, DialBackClient::ProbeRoe& probed) {
+  if (probed) {
+    result.signals.dial_back_ok = probed->ok;
+    result.signals.dial_back_dialed = probed->dialed;
+    result.signals.dial_back_observed = probed->observed;
+    if (!probed->ok) {
+      result.signals.dial_back_error = probed->error;
+    } else {
+      const std::string host = IpHostFromMultiaddrPrefix(probed->dialed);
+      if (probed->dialed.rfind("/ip6/", 0) == 0 && IsGlobalIpv6(host)) {
+        result.signals.has_global_ipv6 = true;
+      }
+    }
+    // B26: seed-observed reflexive counts as a public IPv4 listen signal for chrome.
+    if (!probed->observed.empty()) {
+      const std::string oh = IpHostFromMultiaddrPrefix(probed->observed);
+      if (probed->observed.rfind("/ip4/", 0) == 0 && IsPublicIpv4(oh)) {
+        result.signals.has_public_listen_ip = true;
+      }
+      if (probed->observed.rfind("/ip6/", 0) == 0 && IsGlobalIpv6(oh)) {
+        result.signals.has_global_ipv6 = true;
+      }
+    }
+  } else {
+    result.signals.dial_back_error = probed.error().message;
+  }
 }
 
 } // namespace
@@ -229,59 +258,54 @@ void ReachabilityEngine::ProbeSeed(AmpReachabilityProbeDeps deps, ReachabilitySn
   // Settles when seed dial callback runs or seed dial times out (not when ProbeAsync ends).
   auto seed_settled = std::make_shared<std::atomic<bool>>(false);
   const auto seed_deadline = Clock::now() + std::chrono::milliseconds(10000);
-  deps.links->EnsureAssociation(
-      seed_key, [deps, result, seed_key, seed_settled, finish_once,
-                 upnp_ip = upnp_external_ip_](pp::amp::PeerLinkManager::LinkRoe dial_result) mutable {
-        if (seed_settled->exchange(true, std::memory_order_acq_rel)) {
-          return; // seed dial already timed out
-        }
-        if (!dial_result) {
-          result.signals.seed_dial_ok = false;
-          result.signals.seed_dial_error = dial_result.error().message;
-          finish_once(std::move(result));
-          return;
-        }
-        result.signals.seed_dial_ok = true;
+  deps.links->EnsureAssociation(seed_key, [deps, result, seed_key, seed_settled, finish_once,
+                                           upnp_ip = upnp_external_ip_](
+                                              pp::amp::PeerLinkManager::LinkRoe dial_result) mutable {
+    if (seed_settled->exchange(true, std::memory_order_acq_rel)) {
+      return; // seed dial already timed out
+    }
+    if (!dial_result) {
+      result.signals.seed_dial_ok = false;
+      result.signals.seed_dial_error = dial_result.error().message;
+      finish_once(std::move(result));
+      return;
+    }
+    result.signals.seed_dial_ok = true;
 
-        if (!deps.dial_back->IsStarted()) {
-          result.signals.dial_back_error = "dial-back service not started";
-          finish_once(std::move(result));
-          return;
-        }
+    if (!deps.dial_back->IsStarted()) {
+      result.signals.dial_back_error = "dial-back service not started";
+      finish_once(std::move(result));
+      return;
+    }
 
-        const auto targets = BuildAmpReachabilityProbeTargets(deps.amp_listen_multiaddr, deps.local_peer_id, upnp_ip);
-        deps.dial_back->ProbeAsync(
-            seed_key, targets,
-            [result = std::move(result), finish_once](DialBackClient::ProbeRoe probed) mutable {
-              if (probed) {
-                result.signals.dial_back_ok = probed->ok;
-                result.signals.dial_back_dialed = probed->dialed;
-                result.signals.dial_back_observed = probed->observed;
-                if (!probed->ok) {
-                  result.signals.dial_back_error = probed->error;
-                } else {
-                  const std::string host = IpHostFromMultiaddrPrefix(probed->dialed);
-                  if (probed->dialed.rfind("/ip6/", 0) == 0 && IsGlobalIpv6(host)) {
-                    result.signals.has_global_ipv6 = true;
-                  }
-                }
-                // B26: seed-observed reflexive counts as a public IPv4 listen signal for chrome.
-                if (!probed->observed.empty()) {
-                  const std::string oh = IpHostFromMultiaddrPrefix(probed->observed);
-                  if (probed->observed.rfind("/ip4/", 0) == 0 && IsPublicIpv4(oh)) {
-                    result.signals.has_public_listen_ip = true;
-                  }
-                  if (probed->observed.rfind("/ip6/", 0) == 0 && IsGlobalIpv6(oh)) {
-                    result.signals.has_global_ipv6 = true;
-                  }
-                }
-              } else {
-                result.signals.dial_back_error = probed.error().message;
-              }
-              finish_once(std::move(result));
-            },
-            8000);
-      });
+    const auto targets = BuildAmpReachabilityProbeTargets(deps.amp_listen_multiaddr, deps.local_peer_id, upnp_ip,
+                                                          deps.advertised_multiaddrs);
+    auto first_targets = targets;
+    deps.dial_back->ProbeAsync(
+        seed_key, targets,
+        [deps, seed_key, first_targets = std::move(first_targets), result = std::move(result),
+         finish_once](DialBackClient::ProbeRoe probed) mutable {
+          // One retry per round: the seed's observed host is what it will agree to dial back, which
+          // covers NAT hosts with no advertised address.
+          if (probed && !probed->ok) {
+            const std::string retry =
+                BuildObservedHostProbeTarget(probed->observed, deps.amp_listen_multiaddr, deps.local_peer_id);
+            if (!retry.empty() && std::find(first_targets.begin(), first_targets.end(), retry) == first_targets.end()) {
+              deps.dial_back->ProbeAsync(
+                  seed_key, {retry},
+                  [result = std::move(result), finish_once](DialBackClient::ProbeRoe retried) mutable {
+                    ApplyDialBackResult(result, retried);
+                    finish_once(std::move(result));
+                  },
+                  8000);
+              return;
+            }
+          }
+          ApplyDialBackResult(result, probed);
+          finish_once(std::move(result));
+        },
+        8000);
+  });
 
   // Product: MeshPump + PostAfter — never park a thread on the seed dial.
   // Harness without post_after/post_io: AmpParkUntil + Tick until seed settles.

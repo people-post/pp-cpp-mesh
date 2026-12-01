@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 TEST(ReachabilityTest, PrivateIpv4Classification) {
   EXPECT_TRUE(pp::mesh::IsPrivateIpv4("10.0.0.1"));
   EXPECT_TRUE(pp::mesh::IsPrivateIpv4("192.168.1.4"));
@@ -30,6 +32,63 @@ TEST(ReachabilityTest, BuildAmpProbeTargetsIncludesPeerId) {
   const auto targets = pp::mesh::BuildAmpReachabilityProbeTargets("/ip4/0.0.0.0/udp/18517/adp/2", "12D3KooWTest", "");
   ASSERT_FALSE(targets.empty());
   EXPECT_NE(targets.back().find("/p2p/12D3KooWTest"), std::string::npos);
+}
+
+TEST(ReachabilityTest, ProbeTargetsPutAdvertisedPublicIpv4First) {
+  const auto targets = pp::mesh::BuildAmpReachabilityProbeTargets("/ip6/::/udp/443/adp/2", "12D3KooWTest", "",
+                                                                  {"/ip4/203.0.113.7/udp/443/adp/2/p2p/12D3KooWTest"});
+  // NICs of the test host may add targets of their own; the advertised one must still precede the wildcard.
+  const auto advertised = std::find(targets.begin(), targets.end(), "/ip4/203.0.113.7/udp/443/adp/2/p2p/12D3KooWTest");
+  ASSERT_NE(advertised, targets.end());
+  EXPECT_LT(advertised, targets.end() - 1);
+  EXPECT_EQ(targets.back(), "/ip6/::/udp/443/adp/2/p2p/12D3KooWTest");
+}
+
+TEST(ReachabilityTest, ProbeTargetsAddPeerIdToAdvertised) {
+  const auto targets = pp::mesh::BuildAmpReachabilityProbeTargets("/ip6/::/udp/443/adp/2", "12D3KooWTest", "",
+                                                                  {"/ip4/203.0.113.7/udp/443/adp/2"});
+  EXPECT_NE(std::find(targets.begin(), targets.end(), "/ip4/203.0.113.7/udp/443/adp/2/p2p/12D3KooWTest"),
+            targets.end());
+}
+
+TEST(ReachabilityTest, ProbeTargetsWithoutAdvertisedKeepWildcardListen) {
+  const auto with_empty =
+      pp::mesh::BuildAmpReachabilityProbeTargets("/ip4/0.0.0.0/udp/18517/adp/2", "12D3KooWTest", "", {});
+  const auto without = pp::mesh::BuildAmpReachabilityProbeTargets("/ip4/0.0.0.0/udp/18517/adp/2", "12D3KooWTest", "");
+  EXPECT_EQ(with_empty, without);
+  ASSERT_FALSE(without.empty());
+  EXPECT_EQ(without.back(), "/ip4/0.0.0.0/udp/18517/adp/2/p2p/12D3KooWTest");
+}
+
+TEST(ReachabilityTest, ProbeTargetsIgnoreWildcardLoopbackAndPrivateAdvertised) {
+  const auto baseline = pp::mesh::BuildAmpReachabilityProbeTargets("/ip6/::/udp/443/adp/2", "12D3KooWTest", "");
+  const auto targets = pp::mesh::BuildAmpReachabilityProbeTargets(
+      "/ip6/::/udp/443/adp/2", "12D3KooWTest", "",
+      {"/ip4/0.0.0.0/udp/443/adp/2", "/ip4/127.0.0.1/udp/443/adp/2", "/ip4/10.0.0.5/udp/443/adp/2",
+       "/ip4/192.168.1.4/udp/443/adp/2", "/ip6/::/udp/443/adp/2", "/ip6/fe80::1/udp/443/adp/2", "not-a-multiaddr"});
+  EXPECT_EQ(targets, baseline);
+}
+
+TEST(ReachabilityTest, ProbeTargetsDedupeAdvertised) {
+  const auto targets = pp::mesh::BuildAmpReachabilityProbeTargets(
+      "/ip6/::/udp/443/adp/2", "12D3KooWTest", "",
+      {"/ip4/203.0.113.7/udp/443/adp/2", "/ip4/203.0.113.7/udp/443/adp/2/p2p/12D3KooWTest"});
+  EXPECT_EQ(std::count(targets.begin(), targets.end(), "/ip4/203.0.113.7/udp/443/adp/2/p2p/12D3KooWTest"), 1);
+}
+
+TEST(ReachabilityTest, ObservedHostProbeTargetUsesListenPort) {
+  const auto target = pp::mesh::BuildObservedHostProbeTarget("/ip4/198.51.100.9/udp/50123/adp/2/p2p/seed",
+                                                             "/ip6/::/udp/443/adp/2", "12D3KooWTest");
+  EXPECT_EQ(target.rfind("/ip4/198.51.100.9/udp/443/adp/", 0), 0u);
+  EXPECT_NE(target.find("/p2p/12D3KooWTest"), std::string::npos);
+}
+
+TEST(ReachabilityTest, ObservedHostProbeTargetRejectsNonPublicOrPortless) {
+  EXPECT_TRUE(
+      pp::mesh::BuildObservedHostProbeTarget("/ip4/10.0.0.5/udp/50123/adp/2", "/ip6/::/udp/443/adp/2", "p").empty());
+  EXPECT_TRUE(pp::mesh::BuildObservedHostProbeTarget("", "/ip6/::/udp/443/adp/2", "p").empty());
+  EXPECT_TRUE(
+      pp::mesh::BuildObservedHostProbeTarget("/ip4/198.51.100.9/udp/50123/adp/2", "/ip6/::/adp/2", "p").empty());
 }
 
 TEST(ReachabilityTest, SkipUpnpForPublicListen) {
