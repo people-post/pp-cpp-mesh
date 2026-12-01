@@ -1,12 +1,12 @@
 # Amp Coordinated Punch (ACP) — plan
 
-> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-browser/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-browser/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
+> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-dude/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
 
 **Status:** Spec accepted; **L3.25a–c complete** — seed/contact introducer cold punch, PeerId address-book upsert, SoftMigrate dialability via punch-before-circuit, upgrade-from-circuit (R1→direct demote). Gap tests: dual-dial A026 race + sync-window expiry → circuit fallback.
 **Stack ADR:** [H009](DECISIONS.md#h009--amp-coordinated-punch-acp)  
 **Preference order:** [H002](DECISIONS.md#h002--publish-in-stack--punch--circuit--fail)  
 **Underlay:** Amp UDP (D10 / A017) — not libp2p DCUtR as a product path  
-**Related:** dial-back / UPnP ([D8](https://github.com/people-post/pp-browser/blob/main/projects/adp/DECISIONS.md)), circuit ([H005](DECISIONS.md#h005--circuit-last-resort-bill-media-hop), [H008](DECISIONS.md#h008--multi-hop-circuit-chains-planned)), keepalive ([pp-cpp-amp KEEPALIVE](https://github.com/people-post/pp-cpp-amp/blob/main/docs/KEEPALIVE.md))
+**Related:** dial-back / UPnP ([D8](https://github.com/people-post/pp-dude/blob/main/projects/adp/DECISIONS.md)), circuit ([H005](DECISIONS.md#h005--circuit-last-resort-bill-media-hop), [H008](DECISIONS.md#h008--multi-hop-circuit-chains-planned)), keepalive ([pp-cpp-amp KEEPALIVE](https://github.com/people-post/pp-cpp-amp/blob/main/docs/KEEPALIVE.md))
 
 ## Problem
 
@@ -33,7 +33,7 @@ This doc plans **Amp Coordinated Punch (ACP)** — a DCUtR-*shaped* protocol own
 - Reviving libp2p Host/TCP DCUtR as the product punch path (A017 purge stands).
 - Claiming **symmetric NAT / carrier CGNAT** coverage in hard-lab or UX before measured.
 - Replacing multi-hop circuit ([H008](DECISIONS.md#h008--multi-hop-circuit-chains-planned)) — punch and multi-hop are **parallel**: punch for punchable pairs; multi-hop for unpunchable partitions.
-- Putting introducer eligibility, pricing, or scope escalation inside Amp — mesh policy owns who may introduce ([RELAY_SCOPE.md](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/RELAY_SCOPE.md)).
+- Putting introducer eligibility, pricing, or scope escalation inside Amp — mesh policy owns who may introduce ([RELAY_SCOPE.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md)).
 
 ## Preference order (H002)
 
@@ -133,7 +133,7 @@ Do not implement punch as “send more keepalives.”
 ## Testing
 
 - Loopback / dual-stack fixtures first (deterministic sync window).
-- Hard-lab NAT shapes only after v1 lands — do **not** claim CGNAT / symmetric-NAT punch coverage early ([hard-lab](https://github.com/people-post/pp-browser/blob/main/projects/hard-lab/DESIGN.md), [HARD_LAB.md](https://github.com/people-post/pp-browser/blob/main/packaging/pp-node/HARD_LAB.md)).
+- Hard-lab NAT shapes only after v1 lands — do **not** claim CGNAT / symmetric-NAT punch coverage early ([hard-lab](https://github.com/people-post/pp-dude/blob/main/projects/hard-lab/DESIGN.md), [HARD_LAB.md](https://github.com/people-post/pp-dude/blob/main/packaging/pp-node/HARD_LAB.md)).
   - Wave 5 **N-HARD-CGNAT-ISH** proves forced/circuit hop under dual-SNAT — **not** ACP punch success.
   - Phase-2 **B-HARD-CALL-NAT-PRODUCT**: punch miss is OK when nested circuit wins.
   - **N-HARD-HOLEPUNCH** stays Wave 7 until measured punch shapes exist.

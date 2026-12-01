@@ -1,8 +1,8 @@
 # Media hop reachability — decisions
 
-> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-browser/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-browser/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
+> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-dude/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
 
-Call: [V026](https://github.com/people-post/pp-browser/blob/main/projects/p2p-av-calls/DECISIONS.md#v026--libp2p-only-call-media-http--libp2p-networking). Mesh: [N022](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/DECISIONS.md#n022--libp2p-investment-http-settle-preferred-chain-backup). Amp mesh: [NETWORKING.md](https://github.com/people-post/pp-browser/blob/main/docs/architecture/NETWORKING.md), [MESH.md](https://github.com/people-post/pp-browser/blob/main/docs/architecture/MESH.md).
+Call: [V026](https://github.com/people-post/pp-dude/blob/main/projects/p2p-av-calls/DECISIONS.md#v026--libp2p-only-call-media-http--libp2p-networking). Mesh: [N022](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DECISIONS.md#n022--libp2p-investment-http-settle-preferred-chain-backup). Amp mesh: [NETWORKING.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/NETWORKING.md), [MESH.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/MESH.md).
 
 ---
 
@@ -51,8 +51,8 @@ Call: [V026](https://github.com/people-post/pp-browser/blob/main/projects/p2p-av
 
 | Mode | When | Payer / quote |
 |------|------|----------------|
-| **Direct attach** | A dials **`media_relay` hop B** directly (stack dialable; no broker) | **A pays B** — N019 quote/ceiling on B ([V022](https://github.com/people-post/pp-browser/blob/main/projects/p2p-av-calls/DECISIONS.md)) |
-| **Brokered attach** | A uses **immediate relay R1** for path and/or media (multi-hop, partition, or R1-as-service) | **A pays R1 only** — bundled circuit + subcontracted media + SLA ([N024](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/DECISIONS.md#n024--immediate-relay-as-service-broker)) |
+| **Direct attach** | A dials **`media_relay` hop B** directly (stack dialable; no broker) | **A pays B** — N019 quote/ceiling on B ([V022](https://github.com/people-post/pp-dude/blob/main/projects/p2p-av-calls/DECISIONS.md)) |
+| **Brokered attach** | A uses **immediate relay R1** for path and/or media (multi-hop, partition, or R1-as-service) | **A pays R1 only** — bundled circuit + subcontracted media + SLA ([N024](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DECISIONS.md#n024--immediate-relay-as-service-broker)) |
 
 Direct attach remains the simple volunteer / friend-SFU path. Brokered attach is the unified commercial face when R1 orchestrates reachability and downstream `media_relay` capacity.
 
@@ -66,7 +66,7 @@ Direct attach remains the simple volunteer / friend-SFU path. Brokered attach is
 **Status:** Accepted (updated 2026-08-01 — **N025**)  
 **Decision:** Mobile **defaults** to Client: no always-on listen, no always-on `media_relay`, no Node capability UI.
 
-**Planned exception ([N025](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/DECISIONS.md#n025--mobile-call-scoped-listen-on-wifi-not-full-node)):** **Ephemeral listen** on **Wi‑Fi** during a **foreground call** (and optional later **Wi‑Fi helper** toggle) so peers can dial by PeerId on LAN and in-call mobile hops can attach. Scope and relay admission remain **contacts / in-call only** — not public infrastructure.
+**Planned exception ([N025](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DECISIONS.md#n025--mobile-call-scoped-listen-on-wifi-not-full-node)):** **Ephemeral listen** on **Wi‑Fi** during a **foreground call** (and optional later **Wi‑Fi helper** toggle) so peers can dial by PeerId on LAN and in-call mobile hops can attach. Scope and relay admission remain **contacts / in-call only** — not public infrastructure.
 
 Idle background reachability still uses **outbound dial + circuit** (and later punch when an introducer Session exists), not persistent mobile listen.
 
@@ -95,7 +95,7 @@ Idle background reachability still uses **outbound dial + circuit** (and later p
 **Status:** Accepted (plan only — **not implemented**)  
 **Date:** 2026-08-01  
 **Updated:** 2026-09-04 (parallel to ACP; not a substitute for punch)  
-**Decision:** Custom circuit must evolve from **single-hop** to **multi-hop transitive paths** (A → immediate relay **R1** → optional upstream **R2+** → target **B**). Consumer **selects and contracts with R1 only** ([N024](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/DECISIONS.md#n024--immediate-relay-as-service-broker)). R1 chooses upstream relays and (when brokered) subcontracted **`media_relay`** capacity on B.
+**Decision:** Custom circuit must evolve from **single-hop** to **multi-hop transitive paths** (A → immediate relay **R1** → optional upstream **R2+** → target **B**). Consumer **selects and contracts with R1 only** ([N024](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DECISIONS.md#n024--immediate-relay-as-service-broker)). R1 chooses upstream relays and (when brokered) subcontracted **`media_relay`** capacity on B.
 
 **Hop limit:** Configurable **`circuit_relay.max_hops`** (default **3** relay legs on path). The stack must **not** hardcode a protocol maximum — honor whatever limit ops/config sets (including &gt; 3). Loop detection and per-hop admission still apply.
 

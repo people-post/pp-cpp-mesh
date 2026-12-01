@@ -1,6 +1,6 @@
 # Media hop reachability — phases
 
-> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-browser/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-browser/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
+> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-dude/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
 
 **[DESIGN.md](DESIGN.md) is the authoritative specification** (stack model, consume API). **This file orders work only** — checklists and traceability. Rationale: [DECISIONS.md](DECISIONS.md). Implementation truth: [CURRENT_STATE.md](CURRENT_STATE.md).
 
@@ -43,7 +43,7 @@ Docs: [CIRCUIT_R1_RENDEZVOUS.md](CIRCUIT_R1_RENDEZVOUS.md), [H011](DECISIONS.md#
 - [x] **L3.1c (stack)** — `PreferLateReserve` + `OnRelayChosen` / `chosen_circuit_r1_` cache
 - [x] **L3.1c (wire)** — Additive `call_circuit_r1` control → answerer `PreferLateReserve` (H007 carve-out)
 - [x] **L3.1d** — `hard-w5` STACK green (rendezvous park + `AnnounceCircuitR1` flush after Invite; teardown AbortInflight drops Finish cbs; OutboundStarted does not regress DirectConnecting)
-- [x] **B27 (client)** — reserve keyed by handler PeerId; ServeDial keying logs; PeerConnected re-park on rendezvous surface; same-relay not-reg re-announces R1 (see [CROSS_NETWORK_B25_B31.md](https://github.com/people-post/pp-browser/blob/main/projects/p2p-av-calls/CROSS_NETWORK_B25_B31.md))
+- [x] **B27 (client)** — reserve keyed by handler PeerId; ServeDial keying logs; PeerConnected re-park on rendezvous surface; same-relay not-reg re-announces R1 (see [CROSS_NETWORK_B25_B31.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-av-calls/CROSS_NETWORK_B25_B31.md))
 
 ## L3.25 — Amp Coordinated Punch
 
@@ -59,7 +59,7 @@ Docs: [HOLE_PUNCH.md](HOLE_PUNCH.md), [H009](DECISIONS.md#h009--amp-coordinated-
 
 ## L3.5 — Multi-hop circuit v2
 
-Docs: [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md), [H008](DECISIONS.md#h008--multi-hop-circuit-chains-planned), mesh [N024](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/DECISIONS.md#n024--immediate-relay-as-service-broker). **Later** when single-hop cannot reach B (R1↛B, R2 can). **Parallel** to L3.25 punch.
+Docs: [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md), [H008](DECISIONS.md#h008--multi-hop-circuit-chains-planned), mesh [N024](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DECISIONS.md#n024--immediate-relay-as-service-broker). **Later** when single-hop cannot reach B (R1↛B, R2 can). **Parallel** to L3.25 punch.
 
 - [x] ADR + spec (H008, N024, MULTI_HOP_CIRCUIT) — **done**
 - [ ] Protocol v2: `bridge_path`, nested `sub_bridge`, `circuit_relay.max_hops` (default 3, config-only limit), loop detection

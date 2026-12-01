@@ -5,7 +5,7 @@ services it composes — connectivity (dial registry, listen book), reach and re
 (dial-back, hole punching, LAN mDNS, UPnP), a DHT, a directory, and circuit and media relays (both
 ends). Namespace `pp::mesh`, includes `mesh/…`.
 
-It moved here from [pp-browser](https://github.com/people-post/pp-browser) (`src/domain/mesh/`) with
+It moved here from [pp-dude](https://github.com/people-post/pp-dude) (`src/domain/mesh/`) with
 its history; pp-browser and its headless node `pp-node` are its first consumers.
 
 ## Rules

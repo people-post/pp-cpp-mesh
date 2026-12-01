@@ -1,11 +1,11 @@
 # Media hop reachability
 
-> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-browser/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-browser/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
+> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-dude/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
 
 **Status:** L1–L3 shipped in Amp mesh; L3.25 punch + L3.5 multi-hop planned (parallel); L4 SoftMigrate consume in progress  
 **Owner:** Hongwei + agents  
 
-**Related:** [p2p-mesh](https://github.com/people-post/pp-browser/tree/main/projects/p2p-mesh) (relay policy), [NETWORKING.md](https://github.com/people-post/pp-browser/blob/main/docs/architecture/NETWORKING.md), [MESH.md](https://github.com/people-post/pp-browser/blob/main/docs/architecture/MESH.md), [p2p-av-calls](https://github.com/people-post/pp-browser/tree/main/projects/p2p-av-calls) (V026), [CALLS.md](https://github.com/people-post/pp-browser/blob/main/docs/architecture/CALLS.md)
+**Related:** [p2p-mesh](https://github.com/people-post/pp-dude/tree/main/projects/p2p-mesh) (relay policy), [NETWORKING.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/NETWORKING.md), [MESH.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/MESH.md), [p2p-av-calls](https://github.com/people-post/pp-dude/tree/main/projects/p2p-av-calls) (V026), [CALLS.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/CALLS.md)
 
 ## One-line goal
 
@@ -43,7 +43,7 @@ flowchart LR
 | Amp Coordinated Punch | [HOLE_PUNCH.md](HOLE_PUNCH.md) |
 | Circuit R1 rendezvous (multi-candidate meet) | [CIRCUIT_R1_RENDEZVOUS.md](CIRCUIT_R1_RENDEZVOUS.md) |
 | Multi-hop circuit protocol | [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md) |
-| Who may relay, scope, pricing | [p2p-mesh DESIGN](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/DESIGN.md), [RELAY_SCOPE.md](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/RELAY_SCOPE.md) |
+| Who may relay, scope, pricing | [p2p-mesh DESIGN](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DESIGN.md), [RELAY_SCOPE.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md) |
 | What's in the repo today? | [CURRENT_STATE.md](CURRENT_STATE.md) |
 | Build order | [PHASES.md](PHASES.md) |
 | Why we chose X | [DECISIONS.md](DECISIONS.md) |
@@ -53,11 +53,11 @@ flowchart LR
 | Layer | Owns |
 |-------|------|
 | **Amp + `src/lib/mesh/`** | Discovery, listen/observed addrs, reachability probes, punch, circuit, dial |
-| **p2p-mesh policy** | Who may be a hop (contacts ∪ seed), **relay scope / domain bridging** ([RELAY_SCOPE.md](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/RELAY_SCOPE.md)), budgets, incentives, settle; introducer eligibility policy |
+| **p2p-mesh policy** | Who may be a hop (contacts ∪ seed), **relay scope / domain bridging** ([RELAY_SCOPE.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md)), budgets, incentives, settle; introducer eligibility policy |
 | **p2p-av-calls** | SoftMigrate / attach **consume** “is dialable?” |
 | **This project** | Spec for the **in-stack** program; thin consume notes |
 
-**Out of scope here:** App-only `call_hop_addrs` / ICE-like gather over chat. Relay scope, bridge score, and scope escalation — [p2p-mesh RELAY_SCOPE.md](https://github.com/people-post/pp-browser/blob/main/projects/p2p-mesh/RELAY_SCOPE.md).
+**Out of scope here:** App-only `call_hop_addrs` / ICE-like gather over chat. Relay scope, bridge score, and scope escalation — [p2p-mesh RELAY_SCOPE.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md).
 
 ## Documents
 
