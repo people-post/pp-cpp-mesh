@@ -18,7 +18,7 @@ namespace pp::mesh {
 namespace {
 
 TEST(DhtRecordCodecTest, SignVerifyRoundTrip) {
-  auto keys = pp::crypto::MlDsa::GenerateKeyPair();
+  auto keys = crypto::MlDsa::GenerateKeyPair();
   ASSERT_TRUE(static_cast<bool>(keys));
 
   PeerRoutingRecord record;
@@ -36,7 +36,7 @@ TEST(DhtRecordCodecTest, SignVerifyRoundTrip) {
 }
 
 TEST(DhtRecordCodecTest, SignVerifyRoundTripWithCapabilities) {
-  auto keys = pp::crypto::MlDsa::GenerateKeyPair();
+  auto keys = crypto::MlDsa::GenerateKeyPair();
   ASSERT_TRUE(static_cast<bool>(keys));
 
   PeerRoutingRecord record;
@@ -62,8 +62,8 @@ TEST(DhtRecordCodecTest, SignVerifyRoundTripWithCapabilities) {
 
 // A record that carries its signer's key can be checked by anyone, not only over its subject's link.
 TEST(DhtRecordCodecTest, ARecordWithItsKeyChecksOnItsOwn) {
-  auto keys = pp::crypto::MlDsa::GenerateKeyPair();
-  auto other = pp::crypto::MlDsa::GenerateKeyPair();
+  auto keys = crypto::MlDsa::GenerateKeyPair();
+  auto other = crypto::MlDsa::GenerateKeyPair();
   ASSERT_TRUE(static_cast<bool>(keys));
   ASSERT_TRUE(static_cast<bool>(other));
 
@@ -93,14 +93,14 @@ TEST(DhtRecordCodecTest, ARecordWithItsKeyChecksOnItsOwn) {
   EXPECT_FALSE(VerifyPeerRoutingRecordStandalone(altered));
 
   PeerRoutingRecord raw_key = *parsed; // v1's untyped key: its first byte is not an algorithm this build knows
-  raw_key.public_key_b64 = pp::crypto::Base64Encode(keys->public_key);
+  raw_key.public_key_b64 = crypto::Base64Encode(keys->public_key);
   EXPECT_FALSE(VerifyPeerRoutingRecordStandalone(raw_key));
 }
 
 // v2 keys and signatures are typed blobs (pp-cpp-crypto AlgId): id 1 (ml-dsa-65), then the raw bytes; the PeerId is
 // still derived from the raw key.
 TEST(DhtRecordCodecTest, KeyAndSignatureAreTypedBlobs) {
-  auto keys = pp::crypto::MlDsa::GenerateKeyPair();
+  auto keys = crypto::MlDsa::GenerateKeyPair();
   ASSERT_TRUE(static_cast<bool>(keys));
   PeerRoutingRecord record;
   record.peer_id = pp::amp::PeerIdFromIdentityKey(keys->public_key);
@@ -109,16 +109,16 @@ TEST(DhtRecordCodecTest, KeyAndSignatureAreTypedBlobs) {
   record.multiaddrs = {"/ip4/203.0.113.1/udp/443/adp/2/p2p/" + record.peer_id};
   auto signed_record = SignPeerRoutingRecord(record, keys->secret_key);
   ASSERT_TRUE(static_cast<bool>(signed_record));
-  auto signature = pp::crypto::Base64Decode(signed_record->signature_b64);
+  auto signature = crypto::Base64Decode(signed_record->signature_b64);
   ASSERT_TRUE(static_cast<bool>(signature));
-  ASSERT_EQ(signature->size(), 1 + pp::crypto::kMlDsa65SignatureBytes);
-  EXPECT_EQ((*signature)[0], pp::crypto::kSignatureAlgMlDsa65);
+  ASSERT_EQ(signature->size(), 1 + crypto::kMlDsa65SignatureBytes);
+  EXPECT_EQ((*signature)[0], crypto::kSignatureAlgMlDsa65);
   auto key_b64 = PeerRoutingPublicKeyB64(keys->public_key);
   ASSERT_TRUE(static_cast<bool>(key_b64));
-  auto key = pp::crypto::Base64Decode(*key_b64);
+  auto key = crypto::Base64Decode(*key_b64);
   ASSERT_TRUE(static_cast<bool>(key));
-  ASSERT_EQ(key->size(), 1 + pp::crypto::kMlDsa65PublicKeyBytes);
-  EXPECT_EQ((*key)[0], pp::crypto::kSignatureAlgMlDsa65);
+  ASSERT_EQ(key->size(), 1 + crypto::kMlDsa65PublicKeyBytes);
+  EXPECT_EQ((*key)[0], crypto::kSignatureAlgMlDsa65);
   EXPECT_TRUE(std::equal(keys->public_key.begin(), keys->public_key.end(), key->begin() + 1));
   EXPECT_FALSE(static_cast<bool>(PeerRoutingPublicKeyB64(std::vector<uint8_t>(10, 1)))) << "not an ml-dsa-65 key";
 
@@ -144,7 +144,7 @@ TEST(DhtRecordCodecTest, KeyAndSignatureAreTypedBlobs) {
 // The extension area is signed: an entry added, dropped or changed on the way breaks the signature; a critical
 // entry this build does not understand makes a verified record "update needed".
 TEST(DhtRecordCodecTest, TheExtensionAreaIsSignedAndKept) {
-  auto keys = pp::crypto::MlDsa::GenerateKeyPair();
+  auto keys = crypto::MlDsa::GenerateKeyPair();
   ASSERT_TRUE(static_cast<bool>(keys));
   PeerRoutingRecord record;
   record.peer_id = pp::amp::PeerIdFromIdentityKey(keys->public_key);

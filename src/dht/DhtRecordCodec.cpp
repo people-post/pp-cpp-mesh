@@ -29,12 +29,12 @@ void AppendLenPrefixedUtf8(std::vector<uint8_t>& out, std::string_view text) {
   out.insert(out.end(), text.begin(), text.end());
 }
 
-/** Base64 of possibly nothing: pp::crypto::Base64Decode must not be given an empty string (libsodium gets a null pointer). */
-Roe<pp::crypto::ByteVector> DecodeB64(const std::string& b64) {
+/** Base64 of possibly nothing: crypto::Base64Decode must not be given an empty string (libsodium gets a null pointer). */
+Roe<crypto::ByteVector> DecodeB64(const std::string& b64) {
   if (b64.empty()) {
-    return pp::crypto::ByteVector{};
+    return crypto::ByteVector{};
   }
-  return pp::crypto::Base64Decode(b64);
+  return crypto::Base64Decode(b64);
 }
 
 PeerRoutingRecordFailure Fail(const PeerRoutingRecordErr err, std::string message) {
@@ -42,15 +42,15 @@ PeerRoutingRecordFailure Fail(const PeerRoutingRecordErr err, std::string messag
 }
 
 /** A typed blob in base64 (steps 2–3): not base64, id 0 or a wrong size → Malformed; an unknown id → UnknownAlgorithm. */
-PeerRoutingRecordRoe<pp::crypto::TypedBlob> DecodeTypedB64(const pp::crypto::BlobKind kind, const std::string& b64,
-                                                           const std::string_view field) {
+PeerRoutingRecordRoe<crypto::TypedBlob> DecodeTypedB64(const crypto::BlobKind kind, const std::string& b64,
+                                                       const std::string_view field) {
   auto bytes = DecodeB64(b64);
   if (!bytes) {
     return Fail(PeerRoutingRecordErr::Malformed, std::string(field) + " is not base64");
   }
-  auto blob = pp::crypto::DecodeTypedBlob(kind, *bytes);
+  auto blob = crypto::DecodeTypedBlob(kind, *bytes);
   if (!blob) {
-    if (pp::crypto::IsUnknownAlgorithm(blob.error())) {
+    if (crypto::IsUnknownAlgorithm(blob.error())) {
       return Fail(PeerRoutingRecordErr::UnknownAlgorithm,
                   std::string(field) + ": an algorithm this build does not know (update needed)");
     }
@@ -146,7 +146,7 @@ common::Object PeerRoutingRecordToObject(const PeerRoutingRecord& record) {
     object.set("capabilities", caps);
   }
   if (!record.ext.empty()) {
-    object.set("ext_b64", pp::crypto::Base64Encode(record.ext.EncodeEntries())); // writers omit an empty area
+    object.set("ext_b64", crypto::Base64Encode(record.ext.EncodeEntries())); // writers omit an empty area
   }
   object.set("signature_b64", record.signature_b64);
   if (!record.public_key_b64.empty()) {
@@ -220,12 +220,12 @@ PeerRoutingRecordRoe<PeerRoutingRecord> PeerRoutingRecordFromObject(const common
   }
   record.public_key_b64 = object.getString("public_key_b64").value_or("");
   // 3. The algorithms (and the typed blobs' sizes).
-  if (auto signature = DecodeTypedB64(pp::crypto::BlobKind::kSignature, record.signature_b64, "signature_b64");
+  if (auto signature = DecodeTypedB64(crypto::BlobKind::kSignature, record.signature_b64, "signature_b64");
       !signature) {
     return signature.error();
   }
   if (!record.public_key_b64.empty()) {
-    if (auto key = DecodeTypedB64(pp::crypto::BlobKind::kSignaturePublicKey, record.public_key_b64, "public_key_b64");
+    if (auto key = DecodeTypedB64(crypto::BlobKind::kSignaturePublicKey, record.public_key_b64, "public_key_b64");
         !key) {
       return key.error();
     }
@@ -234,48 +234,47 @@ PeerRoutingRecordRoe<PeerRoutingRecord> PeerRoutingRecordFromObject(const common
 }
 
 Roe<PeerRoutingRecord> SignPeerRoutingRecord(PeerRoutingRecord record, std::span<const uint8_t> device_signing_secret) {
-  if (device_signing_secret.size() != pp::crypto::kMlDsa65SecretKeyBytes) {
+  if (device_signing_secret.size() != crypto::kMlDsa65SecretKeyBytes) {
     return Error("invalid signing secret size");
   }
   const auto sign_bytes = BuildPeerRoutingSignBytes(record);
-  pp::crypto::ByteVector secret(device_signing_secret.begin(), device_signing_secret.end());
-  auto signature = pp::crypto::MlDsa::Sign(secret, sign_bytes);
+  crypto::ByteVector secret(device_signing_secret.begin(), device_signing_secret.end());
+  auto signature = crypto::MlDsa::Sign(secret, sign_bytes);
   if (!signature) {
     return signature.error();
   }
-  auto typed =
-      pp::crypto::EncodeTypedBlob(pp::crypto::BlobKind::kSignature, pp::crypto::kSignatureAlgMlDsa65, *signature);
+  auto typed = crypto::EncodeTypedBlob(crypto::BlobKind::kSignature, crypto::kSignatureAlgMlDsa65, *signature);
   if (!typed) {
     return typed.error();
   }
-  record.signature_b64 = pp::crypto::Base64Encode(*typed);
+  record.signature_b64 = crypto::Base64Encode(*typed);
   return record;
 }
 
 Roe<std::string> PeerRoutingPublicKeyB64(std::span<const uint8_t> ml_dsa_65_public_key) {
-  auto typed = pp::crypto::EncodeTypedBlob(pp::crypto::BlobKind::kSignaturePublicKey, pp::crypto::kSignatureAlgMlDsa65,
-                                           ml_dsa_65_public_key);
+  auto typed = crypto::EncodeTypedBlob(crypto::BlobKind::kSignaturePublicKey, crypto::kSignatureAlgMlDsa65,
+                                       ml_dsa_65_public_key);
   if (!typed) {
     return typed.error();
   }
-  return pp::crypto::Base64Encode(*typed);
+  return crypto::Base64Encode(*typed);
 }
 
 PeerRoutingRecordRoe<void> VerifyPeerRoutingRecord(const PeerRoutingRecord& record,
                                                    std::span<const uint8_t> signing_public_key) {
-  if (signing_public_key.size() != pp::crypto::kMlDsa65PublicKeyBytes) {
+  if (signing_public_key.size() != crypto::kMlDsa65PublicKeyBytes) {
     return Fail(PeerRoutingRecordErr::BadSignature, "signing key is not an ml-dsa-65 key");
   }
-  auto signature = DecodeTypedB64(pp::crypto::BlobKind::kSignature, record.signature_b64, "signature_b64");
+  auto signature = DecodeTypedB64(crypto::BlobKind::kSignature, record.signature_b64, "signature_b64");
   if (!signature) {
     return signature.error();
   }
-  if (signature->alg->id != pp::crypto::kSignatureAlgMlDsa65) {
+  if (signature->alg->id != crypto::kSignatureAlgMlDsa65) {
     return Fail(PeerRoutingRecordErr::BadSignature, "signature of another algorithm than its key");
   }
   const auto sign_bytes = BuildPeerRoutingSignBytes(record);
-  pp::crypto::ByteVector public_key(signing_public_key.begin(), signing_public_key.end());
-  auto verified = pp::crypto::MlDsa::Verify(public_key, sign_bytes, signature->body);
+  crypto::ByteVector public_key(signing_public_key.begin(), signing_public_key.end());
+  auto verified = crypto::MlDsa::Verify(public_key, sign_bytes, signature->body);
   if (!verified || !*verified) {
     return Fail(PeerRoutingRecordErr::BadSignature, "bad signature");
   }
@@ -286,11 +285,11 @@ PeerRoutingRecordRoe<void> VerifyPeerRoutingRecordStandalone(const PeerRoutingRe
   if (record.public_key_b64.empty()) {
     return Fail(PeerRoutingRecordErr::Malformed, "record carries no public key");
   }
-  auto key = DecodeTypedB64(pp::crypto::BlobKind::kSignaturePublicKey, record.public_key_b64, "public_key_b64");
+  auto key = DecodeTypedB64(crypto::BlobKind::kSignaturePublicKey, record.public_key_b64, "public_key_b64");
   if (!key) {
     return key.error();
   }
-  if (key->alg->id != pp::crypto::kSignatureAlgMlDsa65) { // the only key a PeerId (key type 4) derives from today
+  if (key->alg->id != crypto::kSignatureAlgMlDsa65) { // the only key a PeerId (key type 4) derives from today
     return Fail(PeerRoutingRecordErr::BadSignature, "public key of another algorithm than its PeerId");
   }
   if (pp::amp::PeerIdFromIdentityKey(key->body) != record.peer_id) { // identities hash the raw key

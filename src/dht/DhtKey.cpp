@@ -51,7 +51,7 @@ std::optional<DhtKey> DhtKeyOfPeerId(const std::string_view peer_id) {
   if (!multihash || multihash->empty()) {
     return std::nullopt;
   }
-  pp::crypto::EnsureSodiumInit();
+  crypto::EnsureSodiumInit();
   std::vector<uint8_t> input(kKeyDomain, kKeyDomain + sizeof(kKeyDomain)); // includes the NUL
   input.insert(input.end(), multihash->begin(), multihash->end());
   DhtKey key{};

@@ -48,18 +48,18 @@ constexpr const char* kSignerPeerId = "QmSeCALxg91P6cB5CT6Tx19gYZSyeP5q6QHHRMhy7
 /** Operator 1's seed there: a valid ML-DSA-65 key that is not the subject's. */
 constexpr const char* kOtherSeedHex = "0101010101010101010101010101010101010101010101010101010101010101";
 
-std::string Sha256Hex(const pp::crypto::ByteVector& data) {
-  pp::crypto::ByteVector digest(crypto_hash_sha256_BYTES);
+std::string Sha256Hex(const crypto::ByteVector& data) {
+  crypto::ByteVector digest(crypto_hash_sha256_BYTES);
   crypto_hash_sha256(digest.data(), data.data(), data.size());
-  return pp::crypto::BytesToHex(digest);
+  return crypto::BytesToHex(digest);
 }
 
-pp::crypto::MlDsaKeyPair KeysFromSeed(const char* seed_hex) {
-  auto seed = pp::crypto::HexToBytes(seed_hex);
+crypto::MlDsaKeyPair KeysFromSeed(const char* seed_hex) {
+  auto seed = crypto::HexToBytes(seed_hex);
   EXPECT_TRUE(static_cast<bool>(seed));
-  auto keys = pp::crypto::MlDsa::GenerateKeyPairFromSeed(seed ? *seed : pp::crypto::ByteVector{});
+  auto keys = crypto::MlDsa::GenerateKeyPairFromSeed(seed ? *seed : crypto::ByteVector{});
   EXPECT_TRUE(static_cast<bool>(keys));
-  return keys ? *keys : pp::crypto::MlDsaKeyPair{};
+  return keys ? *keys : crypto::MlDsaKeyPair{};
 }
 
 PeerRoutingRecord FixedInput() {
@@ -124,16 +124,16 @@ int64_t StepOf(const PeerRoutingRecordErr err) {
 
 /** A typed blob in base64 with its algorithm id byte replaced. */
 std::string WithAlgId(const std::string& typed_b64, const uint8_t id) {
-  auto bytes = pp::crypto::Base64Decode(typed_b64);
+  auto bytes = crypto::Base64Decode(typed_b64);
   EXPECT_TRUE(bytes && !bytes->empty());
   if (!bytes || bytes->empty()) {
     return typed_b64;
   }
   (*bytes)[0] = id;
-  return pp::crypto::Base64Encode(*bytes);
+  return crypto::Base64Encode(*bytes);
 }
 
-Object SignedObject(PeerRoutingRecord record, const pp::crypto::MlDsaKeyPair& keys) {
+Object SignedObject(PeerRoutingRecord record, const crypto::MlDsaKeyPair& keys) {
   auto signed_record = SignPeerRoutingRecord(std::move(record), keys.secret_key);
   EXPECT_TRUE(static_cast<bool>(signed_record));
   auto key = PeerRoutingPublicKeyB64(keys.public_key);
@@ -165,14 +165,14 @@ Value SignedBytesRow(const std::string& name, const std::string& about, const Ex
   Object row;
   row.set("name", name);
   row.set("about", about);
-  row.set("ext_b64", pp::crypto::Base64Encode(ext.EncodeEntries()));
-  row.set("signed_bytes_hex", pp::crypto::BytesToHex(BuildPeerRoutingSignBytes(record)));
+  row.set("ext_b64", crypto::Base64Encode(ext.EncodeEntries()));
+  row.set("signed_bytes_hex", crypto::BytesToHex(BuildPeerRoutingSignBytes(record)));
   return common::ObjectValue(std::move(row));
 }
 
 Object BuildVectors() {
-  const pp::crypto::MlDsaKeyPair keys = KeysFromSeed(kSignerSeedHex);
-  const pp::crypto::MlDsaKeyPair other = KeysFromSeed(kOtherSeedHex);
+  const crypto::MlDsaKeyPair keys = KeysFromSeed(kSignerSeedHex);
+  const crypto::MlDsaKeyPair other = KeysFromSeed(kOtherSeedHex);
 
   Object root;
   root.set("format", "pp-cpp-mesh dht record vectors v1");
@@ -317,7 +317,7 @@ TEST(DhtRecordVectorsTest, TheFileIsWhatThisBuildMakes) {
 }
 
 TEST(DhtRecordVectorsTest, TheSignerIsTheSeededDeviceKey) {
-  const pp::crypto::MlDsaKeyPair keys = KeysFromSeed(kSignerSeedHex);
+  const crypto::MlDsaKeyPair keys = KeysFromSeed(kSignerSeedHex);
   EXPECT_EQ(Sha256Hex(keys.public_key), kSignerPublicKeySha256Hex) << "pp-cpp-crypto's seeded keygen moved";
   EXPECT_EQ(pp::amp::PeerIdFromIdentityKey(keys.public_key), kSignerPeerId);
 }
@@ -332,22 +332,22 @@ TEST(DhtRecordVectorsTest, TheSignedBytesAreFrozen) {
     ASSERT_NE(row, nullptr);
     const std::string name = row->getString("name").value_or("");
     const std::string ext_b64 = row->getString("ext_b64").value_or("x");
-    auto entries = ext_b64.empty() ? Roe<pp::crypto::ByteVector>(pp::crypto::ByteVector{})
-                                   : pp::crypto::Base64Decode(ext_b64); // "" is the empty area
+    auto entries = ext_b64.empty() ? Roe<crypto::ByteVector>(crypto::ByteVector{})
+                                   : crypto::Base64Decode(ext_b64); // "" is the empty area
     ASSERT_TRUE(static_cast<bool>(entries)) << name;
     auto ext = ExtArea::DecodeEntries(*entries);
     ASSERT_TRUE(static_cast<bool>(ext)) << name;
     PeerRoutingRecord record = FixedInput();
     record.ext = *ext;
-    const pp::crypto::ByteVector bytes = BuildPeerRoutingSignBytes(record);
-    EXPECT_EQ(pp::crypto::BytesToHex(bytes), row->getString("signed_bytes_hex").value_or("")) << name;
+    const crypto::ByteVector bytes = BuildPeerRoutingSignBytes(record);
+    EXPECT_EQ(crypto::BytesToHex(bytes), row->getString("signed_bytes_hex").value_or("")) << name;
     // The header (§ 1.4): the domain without -vN, 00, the version byte; the area last.
     const std::string domain(kPeerRoutingRecordDomain);
     ASSERT_GT(bytes.size(), domain.size() + 2);
     EXPECT_EQ(std::string(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(domain.size())), domain);
     EXPECT_EQ(bytes[domain.size()], 0x00);
     EXPECT_EQ(bytes[domain.size() + 1], kPeerRoutingRecordVersion);
-    const pp::crypto::ByteVector area = ext->Encode();
+    const crypto::ByteVector area = ext->Encode();
     ASSERT_GE(bytes.size(), area.size());
     EXPECT_TRUE(std::equal(area.begin(), area.end(), bytes.end() - static_cast<std::ptrdiff_t>(area.size()))) << name;
   }
@@ -361,7 +361,7 @@ TEST(DhtRecordVectorsTest, EveryRecordReadsAsFrozen) {
   ASSERT_NE(rows, nullptr);
   ASSERT_NE(signed_bytes, nullptr);
   ASSERT_EQ(rows->elements.size(), 12u);
-  const pp::crypto::MlDsaKeyPair keys = KeysFromSeed(kSignerSeedHex);
+  const crypto::MlDsaKeyPair keys = KeysFromSeed(kSignerSeedHex);
   for (const Value& item : rows->elements) {
     const Object* row = common::asObject(item);
     ASSERT_NE(row, nullptr);
@@ -377,7 +377,7 @@ TEST(DhtRecordVectorsTest, EveryRecordReadsAsFrozen) {
       EXPECT_EQ(read->public_key_b64, PeerRoutingPublicKeyB64(keys.public_key).valueOr("")) << name;
       EXPECT_TRUE(static_cast<bool>(VerifyPeerRoutingRecord(*read, keys.public_key))) << name;
       // Its signed bytes are one of the frozen rows.
-      const std::string hex = pp::crypto::BytesToHex(BuildPeerRoutingSignBytes(*read));
+      const std::string hex = crypto::BytesToHex(BuildPeerRoutingSignBytes(*read));
       bool frozen = false;
       for (const Value& bytes_row : signed_bytes->elements) {
         frozen = frozen || common::asObject(bytes_row)->getString("signed_bytes_hex").value_or("") == hex;

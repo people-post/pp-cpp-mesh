@@ -60,15 +60,15 @@ void WriteHeader(const MediaDataFrame& frame, uint8_t* out) {
 
 /** The header then `tail`, into a buffer sized once (growing one from the header trips GCC 12's -Warray-bounds). */
 template <typename Tail>
-pp::crypto::ByteVector HeaderThen(const MediaDataFrame& frame, const Tail& tail) {
+crypto::ByteVector HeaderThen(const MediaDataFrame& frame, const Tail& tail) {
   const size_t header_bytes = MediaFrameHeaderBytes(frame);
-  pp::crypto::ByteVector out(header_bytes + tail.size());
+  crypto::ByteVector out(header_bytes + tail.size());
   WriteHeader(frame, out.data());
   std::copy(tail.begin(), tail.end(), out.begin() + static_cast<std::ptrdiff_t>(header_bytes));
   return out;
 }
 
-pp::crypto::ByteVector Aad(const MediaDataFrame& frame, const std::string& context) {
+crypto::ByteVector Aad(const MediaDataFrame& frame, const std::string& context) {
   return HeaderThen(frame, context);
 }
 
@@ -192,7 +192,7 @@ Roe<MediaDataFrame> DecodeMediaDataFrame(const std::vector<uint8_t>& body) {
 }
 
 uint64_t NewMediaSenderInstance() {
-  pp::crypto::EnsureSodiumInit();
+  crypto::EnsureSodiumInit();
   uint64_t v = 0;
   while (v == 0) {
     randombytes_buf(&v, sizeof(v));
@@ -212,8 +212,8 @@ std::array<uint8_t, kMediaFrameNonceBytes> MediaFrameNonce(const uint8_t channel
   return nonce;
 }
 
-Roe<void> SealMediaFrame(const pp::crypto::ByteVector& media_key, const std::string& context,
-                         const uint32_t media_epoch, MediaDataFrame& frame, const std::vector<uint8_t>& plaintext) {
+Roe<void> SealMediaFrame(const crypto::ByteVector& media_key, const std::string& context, const uint32_t media_epoch,
+                         MediaDataFrame& frame, const std::vector<uint8_t>& plaintext) {
   if (media_key.empty()) {
     return Error("media key required");
   }
@@ -228,8 +228,8 @@ Roe<void> SealMediaFrame(const pp::crypto::ByteVector& media_key, const std::str
   }
   const auto nonce =
       MediaFrameNonce(static_cast<uint8_t>(frame.channel_id), frame.stream_id, frame.instance, frame.seq, media_epoch);
-  auto sealed = pp::crypto::XChaCha20Poly1305::Seal(media_key, plaintext, Aad(frame, context),
-                                                    pp::crypto::ByteVector(nonce.begin(), nonce.end()));
+  auto sealed = crypto::XChaCha20Poly1305::Seal(media_key, plaintext, Aad(frame, context),
+                                                crypto::ByteVector(nonce.begin(), nonce.end()));
   if (!sealed) {
     return sealed.error();
   }
@@ -237,7 +237,7 @@ Roe<void> SealMediaFrame(const pp::crypto::ByteVector& media_key, const std::str
   return Roe<void>();
 }
 
-Roe<std::vector<uint8_t>> OpenMediaFrame(const pp::crypto::ByteVector& media_key, const std::string& context,
+Roe<std::vector<uint8_t>> OpenMediaFrame(const crypto::ByteVector& media_key, const std::string& context,
                                          const uint32_t media_epoch, const MediaDataFrame& frame) {
   if (media_key.empty()) {
     return Error("media key required");
@@ -247,10 +247,10 @@ Roe<std::vector<uint8_t>> OpenMediaFrame(const pp::crypto::ByteVector& media_key
   }
   const auto nonce =
       MediaFrameNonce(static_cast<uint8_t>(frame.channel_id), frame.stream_id, frame.instance, frame.seq, media_epoch);
-  pp::crypto::XChaCha20Poly1305::Sealed sealed;
+  crypto::XChaCha20Poly1305::Sealed sealed;
   sealed.nonce.assign(nonce.begin(), nonce.end());
   sealed.ciphertext = frame.payload;
-  return pp::crypto::XChaCha20Poly1305::Open(media_key, sealed, Aad(frame, context));
+  return crypto::XChaCha20Poly1305::Open(media_key, sealed, Aad(frame, context));
 }
 
 bool MediaFrameSendGuard::Admit(const uint64_t instance, const uint32_t media_epoch, const uint8_t channel,

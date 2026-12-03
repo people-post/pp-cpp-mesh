@@ -32,7 +32,7 @@ TEST(AmpIpv6DialTest, PreferGlobalIpv6WhenRegisteringMixedAddrs) {
   const auto addr = pp::adp::IpEndpoint::V6(bytes, 19001);
   auto io = std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr);
   auto ep = std::make_unique<pp::adp::Endpoint>(io, clock);
-  auto keys = pp::crypto::MlDsa::GenerateKeyPair();
+  auto keys = crypto::MlDsa::GenerateKeyPair();
   ASSERT_TRUE(static_cast<bool>(keys));
   pp::amp::MshIdentity id;
   id.ml_dsa_secret_key = std::move(keys->secret_key);
@@ -78,8 +78,8 @@ TEST(AmpIpv6DialTest, EnsureAssociationOverMemoryIoIpv6) {
   auto ep_b = std::make_unique<pp::adp::Endpoint>(io_b, clock);
   ep_b->SetAcceptEnabled(true);
 
-  auto alice_keys = pp::crypto::MlDsa::GenerateKeyPair();
-  auto bob_keys = pp::crypto::MlDsa::GenerateKeyPair();
+  auto alice_keys = crypto::MlDsa::GenerateKeyPair();
+  auto bob_keys = crypto::MlDsa::GenerateKeyPair();
   ASSERT_TRUE(static_cast<bool>(alice_keys));
   ASSERT_TRUE(static_cast<bool>(bob_keys));
   pp::amp::MshIdentity alice;
@@ -92,7 +92,7 @@ TEST(AmpIpv6DialTest, EnsureAssociationOverMemoryIoIpv6) {
   // pp-cpp-amp >= v2.8.0 fails an outbound dial whose authenticated identity is not the dialed
   // PeerId; map the fixture's fixed label to bob's real key (same fix as amp's MeshLinkTest).
   pp::amp::PeerLinkConfig config_a;
-  config_a.peer_id_from_identity = [bob_pub = bob.ml_dsa_public_key](const pp::crypto::ByteVector& pk) -> std::string {
+  config_a.peer_id_from_identity = [bob_pub = bob.ml_dsa_public_key](const crypto::ByteVector& pk) -> std::string {
     return pk == bob_pub ? "QmBob6" : pp::amp::IdentityPublicKeyFingerprint(pk);
   };
   pp::amp::PeerLinkManager mgr_a(*ep_a, alice, "QmAlice6", config_a);

@@ -10,20 +10,20 @@
 namespace pp::mesh {
 namespace {
 
-DirectoryKeyShape TypedBlobShape(const pp::crypto::BlobKind kind, std::span<const uint8_t> bytes) {
-  auto blob = pp::crypto::DecodeTypedBlob(kind, bytes);
+DirectoryKeyShape TypedBlobShape(const crypto::BlobKind kind, std::span<const uint8_t> bytes) {
+  auto blob = crypto::DecodeTypedBlob(kind, bytes);
   if (blob) {
     return DirectoryKeyShape::Ok;
   }
-  return pp::crypto::IsUnknownAlgorithm(blob.error()) ? DirectoryKeyShape::UpdateNeeded : DirectoryKeyShape::Malformed;
+  return crypto::IsUnknownAlgorithm(blob.error()) ? DirectoryKeyShape::UpdateNeeded : DirectoryKeyShape::Malformed;
 }
 
-/** Empty or not base64: nullopt (pp::crypto::Base64Decode must not be given an empty string). */
-std::optional<pp::crypto::ByteVector> DecodeB64(const std::string& b64) {
+/** Empty or not base64: nullopt (crypto::Base64Decode must not be given an empty string). */
+std::optional<crypto::ByteVector> DecodeB64(const std::string& b64) {
   if (b64.empty()) {
     return std::nullopt;
   }
-  auto bytes = pp::crypto::Base64Decode(b64);
+  auto bytes = crypto::Base64Decode(b64);
   if (!bytes || bytes->empty()) {
     return std::nullopt;
   }
@@ -232,12 +232,12 @@ Roe<std::vector<MeshNodeHit>> MeshNodeHitsFromJsonArray(const common::Array& nod
 
 DirectoryKeyShape SigningPublicKeyShape(const std::string& b64) {
   auto bytes = DecodeB64(b64);
-  return bytes ? TypedBlobShape(pp::crypto::BlobKind::kSignaturePublicKey, *bytes) : DirectoryKeyShape::Malformed;
+  return bytes ? TypedBlobShape(crypto::BlobKind::kSignaturePublicKey, *bytes) : DirectoryKeyShape::Malformed;
 }
 
 DirectoryKeyShape KemPublicKeyShape(const std::string& b64) {
   auto bytes = DecodeB64(b64);
-  return bytes ? TypedBlobShape(pp::crypto::BlobKind::kKemPublicKey, *bytes) : DirectoryKeyShape::Malformed;
+  return bytes ? TypedBlobShape(crypto::BlobKind::kKemPublicKey, *bytes) : DirectoryKeyShape::Malformed;
 }
 
 DirectoryKeyShape KemBindingShape(const std::string& b64) {
@@ -270,7 +270,7 @@ DirectoryKeyShape KemBindingShape(const std::string& b64) {
     return DirectoryKeyShape::Malformed; // past the end, or bytes left over
   }
   // 3. The signature's algorithm (and size).
-  return TypedBlobShape(pp::crypto::BlobKind::kSignature, std::span<const uint8_t>(*bytes).subspan(offset));
+  return TypedBlobShape(crypto::BlobKind::kSignature, std::span<const uint8_t>(*bytes).subspan(offset));
 }
 
 } // namespace pp::mesh

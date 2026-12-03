@@ -41,13 +41,13 @@ TEST(AmpDirectoryProtocolTest, ListMeshNodesReturnsSeedSnapshot) {
   published.capabilities.ledger_gateway = true;
   // The account's keys as a key card carries them (typed blobs, the KEM binding v2): carried, not verified.
   published.signing_public_key_b64 = PeerRoutingPublicKeyB64(harness->bob.ml_dsa_public_key).valueOr("");
-  pp::crypto::ByteVector kem(1 + 1184, 0x11);
-  kem[0] = pp::crypto::kKemAlgMlKem768;
-  published.kem_public_key_b64 = pp::crypto::Base64Encode(kem);
-  pp::crypto::ByteVector binding{kKemBindingVersion, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0c, 0xee};
-  binding.push_back(pp::crypto::kSignatureAlgMlDsa65);
-  binding.insert(binding.end(), pp::crypto::kMlDsa65SignatureBytes, 0x22);
-  published.kem_binding_b64 = pp::crypto::Base64Encode(binding);
+  crypto::ByteVector kem(1 + 1184, 0x11);
+  kem[0] = crypto::kKemAlgMlKem768;
+  published.kem_public_key_b64 = crypto::Base64Encode(kem);
+  crypto::ByteVector binding{kKemBindingVersion, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0c, 0xee};
+  binding.push_back(crypto::kSignatureAlgMlDsa65);
+  binding.insert(binding.end(), crypto::kMlDsa65SignatureBytes, 0x22);
+  published.kem_binding_b64 = crypto::Base64Encode(binding);
   ASSERT_EQ(KemBindingShape(*published.kem_binding_b64), DirectoryKeyShape::Ok);
   DirectoryEndpoint ep;
   ep.peer_id = harness->peer_id_b;

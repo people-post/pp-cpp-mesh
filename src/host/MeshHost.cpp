@@ -90,7 +90,7 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   identity.ml_dsa_public_key.assign(host_cfg.device_ml_dsa_public_key->begin(),
                                     host_cfg.device_ml_dsa_public_key->end());
 
-  auto peer_id = pp::crypto::PeerIdFromMlDsaPublicKey(identity.ml_dsa_public_key);
+  auto peer_id = crypto::PeerIdFromMlDsaPublicKey(identity.ml_dsa_public_key);
   if (!peer_id) {
     return peer_id.error();
   }
