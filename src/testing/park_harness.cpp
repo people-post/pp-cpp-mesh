@@ -73,14 +73,14 @@ ParkHarness::~ParkHarness() {
 
 pp::Roe<std::unique_ptr<MeshHost>> ParkHarness::MakeHost(const pp::adp::IpEndpoint& addr, std::string* peer_id,
                                                          std::string* multiaddr, const int64_t delay_ms) {
-  auto keys = pp::MlDsa::GenerateKeyPair();
+  auto keys = pp::crypto::MlDsa::GenerateKeyPair();
   if (!keys) {
     return keys.error();
   }
   pp::amp::MshIdentity identity;
   identity.ml_dsa_secret_key = std::move(keys->secret_key);
   identity.ml_dsa_public_key = std::move(keys->public_key);
-  auto id = pp::PeerIdFromMlDsaPublicKey(identity.ml_dsa_public_key);
+  auto id = pp::crypto::PeerIdFromMlDsaPublicKey(identity.ml_dsa_public_key);
   if (!id) {
     return id.error();
   }
@@ -125,11 +125,11 @@ pp::Roe<std::string> ParkHarness::AddRelay(const RelayKind kind, const bool seed
     }
   } else {
     // An identity nobody holds, at an address nothing reads: the phone's handshakes go unanswered.
-    auto keys = pp::MlDsa::GenerateKeyPair();
+    auto keys = pp::crypto::MlDsa::GenerateKeyPair();
     if (!keys) {
       return keys.error();
     }
-    auto id = pp::PeerIdFromMlDsaPublicKey(keys->public_key);
+    auto id = pp::crypto::PeerIdFromMlDsaPublicKey(keys->public_key);
     if (!id) {
       return id.error();
     }

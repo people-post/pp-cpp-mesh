@@ -12,15 +12,15 @@ namespace {
 
 /** A typed blob (id ‖ body of `size` bytes) in base64. */
 std::string Typed(const uint8_t id, const size_t size, const uint8_t fill = 0x5a) {
-  pp::ByteVector bytes(1 + size, fill);
+  pp::crypto::ByteVector bytes(1 + size, fill);
   bytes[0] = id;
-  return pp::Base64Encode(bytes);
+  return pp::crypto::Base64Encode(bytes);
 }
 
 /** A KEM binding blob: version ‖ ext area ‖ u64 BE length ‖ typed signature (`tail` bytes appended after). */
 std::string Binding(const uint8_t version, const uint8_t sig_id = 1, const pp::ExtArea& ext = {}, const size_t tail = 0,
-                    const size_t sig_size = pp::kMlDsa65SignatureBytes) {
-  pp::ByteVector bytes{version};
+                    const size_t sig_size = pp::crypto::kMlDsa65SignatureBytes) {
+  pp::crypto::ByteVector bytes{version};
   ext.AppendTo(bytes);
   const uint64_t length = 1 + sig_size;
   for (int shift = 56; shift >= 0; shift -= 8) {
@@ -28,14 +28,14 @@ std::string Binding(const uint8_t version, const uint8_t sig_id = 1, const pp::E
   }
   bytes.push_back(sig_id);
   bytes.insert(bytes.end(), sig_size + tail, 0x33);
-  return pp::Base64Encode(bytes);
+  return pp::crypto::Base64Encode(bytes);
 }
 
 MeshNodeHit HitWithKeys() {
   MeshNodeHit hit;
   hit.account_id = "account:abc";
-  hit.signing_public_key_b64 = Typed(pp::kSignatureAlgMlDsa65, pp::kMlDsa65PublicKeyBytes);
-  hit.kem_public_key_b64 = Typed(pp::kKemAlgMlKem768, 1184);
+  hit.signing_public_key_b64 = Typed(pp::crypto::kSignatureAlgMlDsa65, pp::crypto::kMlDsa65PublicKeyBytes);
+  hit.kem_public_key_b64 = Typed(pp::crypto::kKemAlgMlKem768, 1184);
   hit.kem_binding_b64 = Binding(kKemBindingVersion);
   DirectoryEndpoint ep;
   ep.peer_id = "QmNode";
@@ -62,7 +62,7 @@ TEST(MeshNodeHitCodecTest, KeysAndTheirBindingRoundTrip) {
 TEST(MeshNodeHitCodecTest, AHitWithoutABindingDecodesWithoutOne) {
   MeshNodeHit hit;
   hit.account_id = "account:node-1";
-  hit.kem_public_key_b64 = Typed(pp::kKemAlgMlKem768, 1184);
+  hit.kem_public_key_b64 = Typed(pp::crypto::kKemAlgMlKem768, 1184);
 
   auto decoded = MeshNodeHitFromObject(MeshNodeHitToObject(hit));
   ASSERT_TRUE(decoded) << decoded.error().message;
@@ -72,16 +72,19 @@ TEST(MeshNodeHitCodecTest, AHitWithoutABindingDecodesWithoutOne) {
 
 TEST(MeshNodeHitCodecTest, KeyShapesFollowTheReceiversOrder) {
   using S = DirectoryKeyShape;
-  EXPECT_EQ(SigningPublicKeyShape(Typed(1, pp::kMlDsa65PublicKeyBytes)), S::Ok);
+  EXPECT_EQ(SigningPublicKeyShape(Typed(1, pp::crypto::kMlDsa65PublicKeyBytes)), S::Ok);
   EXPECT_EQ(SigningPublicKeyShape(Typed(2, 10)), S::UpdateNeeded) << "an unknown id: its size is unknown too";
-  EXPECT_EQ(SigningPublicKeyShape(Typed(0, pp::kMlDsa65PublicKeyBytes)), S::Malformed) << "id 0 is invalid";
+  EXPECT_EQ(SigningPublicKeyShape(Typed(0, pp::crypto::kMlDsa65PublicKeyBytes)), S::Malformed) << "id 0 is invalid";
   EXPECT_EQ(SigningPublicKeyShape(Typed(1, 100)), S::Malformed) << "a known id with the wrong size";
-  EXPECT_EQ(SigningPublicKeyShape(pp::Base64Encode(pp::ByteVector(pp::kMlDsa65PublicKeyBytes, 1))), S::Malformed)
+  EXPECT_EQ(
+      SigningPublicKeyShape(pp::crypto::Base64Encode(pp::crypto::ByteVector(pp::crypto::kMlDsa65PublicKeyBytes, 1))),
+      S::Malformed)
       << "v1's raw key";
   EXPECT_EQ(SigningPublicKeyShape(""), S::Malformed);
   EXPECT_EQ(SigningPublicKeyShape("***"), S::Malformed);
   EXPECT_EQ(KemPublicKeyShape(Typed(1, 1184)), S::Ok);
-  EXPECT_EQ(KemPublicKeyShape(Typed(1, pp::kMlDsa65PublicKeyBytes)), S::Malformed) << "a signing key is not a KEM key";
+  EXPECT_EQ(KemPublicKeyShape(Typed(1, pp::crypto::kMlDsa65PublicKeyBytes)), S::Malformed)
+      << "a signing key is not a KEM key";
   EXPECT_EQ(KemPublicKeyShape(Typed(9, 4)), S::UpdateNeeded);
 
   EXPECT_EQ(KemBindingShape(Binding(2)), S::Ok);
@@ -91,15 +94,18 @@ TEST(MeshNodeHitCodecTest, KeyShapesFollowTheReceiversOrder) {
       << "entries are kept: a critical one is the app's to judge, after it verifies";
   EXPECT_EQ(KemBindingShape(Binding(3, 7, {}, 5, 2)), S::UpdateNeeded) << "a newer binding: nothing after it is read";
   EXPECT_EQ(KemBindingShape(Binding(1)), S::Older);
-  EXPECT_EQ(KemBindingShape(pp::Base64Encode(pp::ByteVector(pp::kMlDsa65SignatureBytes, 0x01))), S::Older)
+  EXPECT_EQ(KemBindingShape(pp::crypto::Base64Encode(pp::crypto::ByteVector(pp::crypto::kMlDsa65SignatureBytes, 0x01))),
+            S::Older)
       << "v1's bare signature";
   EXPECT_EQ(KemBindingShape(Binding(2, 2, {}, 0, 50)), S::UpdateNeeded) << "a signature of an unknown algorithm";
   EXPECT_EQ(KemBindingShape(Binding(2, 0)), S::Malformed);
   EXPECT_EQ(KemBindingShape(Binding(2, 1, {}, 0, 100)), S::Malformed) << "a wrong signature size";
   EXPECT_EQ(KemBindingShape(Binding(2, 1, {}, 1)), S::Malformed) << "a byte left over";
-  EXPECT_EQ(KemBindingShape(pp::Base64Encode(pp::ByteVector{2, 0, 0, 0, 0, 0, 0, 0, 3, 0x80})), S::Malformed)
+  EXPECT_EQ(KemBindingShape(pp::crypto::Base64Encode(pp::crypto::ByteVector{2, 0, 0, 0, 0, 0, 0, 0, 3, 0x80})),
+            S::Malformed)
       << "an area past the end";
-  EXPECT_EQ(KemBindingShape(pp::Base64Encode(pp::ByteVector{2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})), S::Malformed)
+  EXPECT_EQ(KemBindingShape(pp::crypto::Base64Encode(pp::crypto::ByteVector{2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})),
+            S::Malformed)
       << "no room for the signature's length";
 }
 
@@ -125,8 +131,10 @@ TEST(MeshNodeHitCodecTest, KeysAreKeptFlaggedOrDroppedAndTheRowStays) {
 
   common::Object v1 = MeshNodeHitToObject(HitWithKeys()); // what a v9 node served
   v1.erase("kem_binding_b64");
-  v1.set("kem_binding_signature_b64", pp::Base64Encode(pp::ByteVector(pp::kMlDsa65SignatureBytes, 1)));
-  v1.set("signing_public_key_b64", pp::Base64Encode(pp::ByteVector(pp::kMlDsa65PublicKeyBytes, 1)));
+  v1.set("kem_binding_signature_b64",
+         pp::crypto::Base64Encode(pp::crypto::ByteVector(pp::crypto::kMlDsa65SignatureBytes, 1)));
+  v1.set("signing_public_key_b64",
+         pp::crypto::Base64Encode(pp::crypto::ByteVector(pp::crypto::kMlDsa65PublicKeyBytes, 1)));
   auto old = MeshNodeHitFromObject(v1);
   ASSERT_TRUE(old) << "the row stays";
   EXPECT_FALSE(old->signing_public_key_b64.has_value()) << "an untyped key is malformed: dropped";

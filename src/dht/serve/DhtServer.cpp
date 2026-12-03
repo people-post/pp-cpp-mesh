@@ -43,14 +43,15 @@ common::Object MakeErrorResponse(const std::string& req_id, const std::string& c
 
 /** A record's `public_key_b64` names the sender's key: the same typed blob, whatever its base64 spelling. */
 bool SameTypedKey(const std::string& record_key_b64, const std::string& own_key_b64) {
-  auto record_key = pp::Base64Decode(record_key_b64);
-  auto own_key = pp::Base64Decode(own_key_b64);
+  auto record_key = pp::crypto::Base64Decode(record_key_b64);
+  auto own_key = pp::crypto::Base64Decode(own_key_b64);
   return record_key && own_key && *record_key == *own_key;
 }
 
 /** `signature_algs` on a record's `bad_version`: the names of the signature algorithms this build verifies. */
 common::Value SignatureAlgNames() {
-  const pp::AlgInfo* alg = pp::FindAlg(pp::AlgKind::kSignature, pp::kSignatureAlgMlDsa65);
+  const pp::crypto::AlgInfo* alg =
+      pp::crypto::FindAlg(pp::crypto::AlgKind::kSignature, pp::crypto::kSignatureAlgMlDsa65);
   return common::makeArray({common::Value(std::string(alg ? alg->name : "ml-dsa-65"))});
 }
 
