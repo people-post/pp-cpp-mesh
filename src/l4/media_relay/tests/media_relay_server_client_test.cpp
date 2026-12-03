@@ -521,7 +521,7 @@ TEST_F(MediaRelayServerClientTest, AV4FrameWithExtensionsCrossesTheHopAsItWasSen
     harness_->PumpBoth();
   }
 
-  const ByteVector key(32, 0x5a);
+  const crypto::ByteVector key(32, 0x5a);
   const std::string context = "call-media-sfu|" + call_id;
   const auto sealed = [&](uint32_t stream, uint32_t seq, uint8_t mark) {
     MediaDataFrame f;

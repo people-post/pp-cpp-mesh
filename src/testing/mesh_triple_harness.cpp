@@ -18,9 +18,9 @@ pp::Roe<std::unique_ptr<AmpMeshTripleHarness>> AmpMeshTripleHarness::Create() {
   harness->ep_r->SetAcceptEnabled(true);
   harness->ep_b->SetAcceptEnabled(true);
 
-  auto alice_keys = pp::MlDsa::GenerateKeyPair();
-  auto relay_keys = pp::MlDsa::GenerateKeyPair();
-  auto bob_keys = pp::MlDsa::GenerateKeyPair();
+  auto alice_keys = crypto::MlDsa::GenerateKeyPair();
+  auto relay_keys = crypto::MlDsa::GenerateKeyPair();
+  auto bob_keys = crypto::MlDsa::GenerateKeyPair();
   if (!alice_keys || !relay_keys || !bob_keys) {
     return pp::Error("amp triple harness: keygen failed");
   }

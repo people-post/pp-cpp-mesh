@@ -62,19 +62,19 @@ ExtArea CriticalArea() {
 
 /** A typed blob in base64 with its algorithm id byte replaced. */
 std::string WithAlgId(const std::string& typed_b64, const uint8_t id) {
-  auto bytes = pp::Base64Decode(typed_b64);
+  auto bytes = crypto::Base64Decode(typed_b64);
   if (!bytes || bytes->empty()) {
     ADD_FAILURE() << "not a typed blob";
     return typed_b64;
   }
   (*bytes)[0] = id;
-  return pp::Base64Encode(*bytes);
+  return crypto::Base64Encode(*bytes);
 }
 
 // ---- the record (V3) ----
 
 TEST(DhtRecordVersionTest, AV2RecordIsSupportedAV1IsOlderAndOthersAreUpdateNeeded) {
-  auto keys = pp::MlDsa::GenerateKeyPair();
+  auto keys = crypto::MlDsa::GenerateKeyPair();
   ASSERT_TRUE(static_cast<bool>(keys));
   PeerRoutingRecord record;
   record.peer_id = "12D3KooWTestPeer";
@@ -350,7 +350,7 @@ TEST_F(DhtVersionCompatTest, ARecordWeCannotReadIsSkippedAndNotCountedAgainstThe
   // One that verifies and carries an unknown critical entry: update needed, after the signature.
   std::map<std::string, common::Object> critical_records; // by PeerId: each verifies on its own
   for (int i = 0; i < 4; ++i) {
-    auto keys = pp::MlDsa::GenerateKeyPair();
+    auto keys = crypto::MlDsa::GenerateKeyPair();
     ASSERT_TRUE(static_cast<bool>(keys));
     PeerRoutingRecord record;
     record.peer_id = pp::amp::PeerIdFromIdentityKey(keys->public_key);

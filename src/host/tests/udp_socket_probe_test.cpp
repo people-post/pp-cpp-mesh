@@ -56,12 +56,12 @@ protected:
   void Attach(const std::shared_ptr<pp::adp::DatagramIo>& io) { Attach(io, clock_); }
 
   void Attach(const std::shared_ptr<pp::adp::DatagramIo>& io, const std::shared_ptr<pp::adp::Clock>& clock) {
-    auto keys = pp::MlDsa::GenerateKeyPair();
+    auto keys = crypto::MlDsa::GenerateKeyPair();
     ASSERT_TRUE(static_cast<bool>(keys));
     pp::amp::MshIdentity identity;
     identity.ml_dsa_secret_key = std::move(keys->secret_key);
     identity.ml_dsa_public_key = std::move(keys->public_key);
-    auto peer_id = pp::PeerIdFromMlDsaPublicKey(identity.ml_dsa_public_key);
+    auto peer_id = crypto::PeerIdFromMlDsaPublicKey(identity.ml_dsa_public_key);
     ASSERT_TRUE(static_cast<bool>(peer_id));
     pp::amp::AmpStack::Config cfg;
     cfg.identity = std::move(identity);

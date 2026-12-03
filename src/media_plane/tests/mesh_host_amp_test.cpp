@@ -30,14 +30,14 @@ namespace {
 std::unique_ptr<pp::amp::AmpStack> MakeTestAmpStack(const std::shared_ptr<pp::adp::Clock>& clock,
                                                     const std::shared_ptr<pp::adp::DatagramIo>& io,
                                                     std::string* peer_id_out) {
-  auto keys = pp::MlDsa::GenerateKeyPair();
+  auto keys = crypto::MlDsa::GenerateKeyPair();
   if (!keys) {
     return nullptr;
   }
   pp::amp::MshIdentity identity;
   identity.ml_dsa_secret_key = std::move(keys->secret_key);
   identity.ml_dsa_public_key = std::move(keys->public_key);
-  auto peer_id = pp::PeerIdFromMlDsaPublicKey(identity.ml_dsa_public_key);
+  auto peer_id = crypto::PeerIdFromMlDsaPublicKey(identity.ml_dsa_public_key);
   if (!peer_id) {
     return nullptr;
   }

@@ -6,7 +6,7 @@
 namespace pp::mesh::test {
 
 pp::Roe<std::string> DeriveTestPeerId(const pp::amp::ByteVector& identity_public_key) {
-  return pp::PeerIdFromMlDsaPublicKey(identity_public_key);
+  return crypto::PeerIdFromMlDsaPublicKey(identity_public_key);
 }
 
 pp::amp::PeerLinkConfig AmpMeshTestLinkConfig() {
