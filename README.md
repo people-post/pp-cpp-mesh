@@ -51,6 +51,10 @@ Project notes that moved here from pp-browser keep their decision ids and live u
 [media-hop-reachability](docs/projects/media-hop-reachability/README.md) (dialling a hop by PeerId: the
 address book, punching, circuits, R1 rendezvous; H001–H013).
 
+## Proposals
+
+[docs/ADR_HOST_API.md](docs/ADR_HOST_API.md) — what a host is given (proposed 2026-12-07, not accepted): a node, a policy, a reach request, a channel port, a snapshot, a lookup.
+
 ## Contracts
 
 Wire contracts this library alone implements, under `docs/contracts/`:

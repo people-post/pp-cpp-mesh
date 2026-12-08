@@ -3,6 +3,8 @@
 How a mesh instance uses threads, and what it asks of the application that hosts it. Decided in
 pp-browser on 2026-10-19 (its `docs/architecture/THREADING.md` keeps the history and the app's side).
 
+A proposed narrowing of what a host calls — a node, a policy, a reach request, a channel port, a snapshot, a lookup — is [ADR_HOST_API](ADR_HOST_API.md) (proposed, not accepted). The lanes below stay as they are.
+
 ## Lanes
 
 A mesh runs on two kinds of thread:

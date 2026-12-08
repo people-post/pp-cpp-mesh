@@ -365,6 +365,7 @@ Each step ships on its own (unit tests + the pp-browser labs):
 ## Related
 
 - THREADING.md (here) — lanes, and rule 1 (candidate policy is the app's).
+- [ADR_HOST_API.md](ADR_HOST_API.md) (proposed, not accepted) — the reach request and the snapshots here are the host's reach surface; the coordinators stay inside.
 - [contracts/MESH_DIRECTORY_AMP.md](contracts/MESH_DIRECTORY_AMP.md) (here); pp-browser `docs/contracts/MESH_DHT.md`,
   `docs/ops/CONFIGURATION.md` (Mesh DHT, Trusted relays only), `docs/architecture/MESH.md`.
 - [projects/media-hop-reachability/DECISIONS.md](projects/media-hop-reachability/DECISIONS.md) (here)
