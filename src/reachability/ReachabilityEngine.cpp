@@ -1,6 +1,7 @@
 #include "mesh/reachability/ReachabilityEngine.h"
 
 #include "amp/link/AdpMultiaddr.h"
+#include "amp/link/AmpRuntime.h"
 #include "amp/link/PeerId.h"
 #include "mesh/reachability/dial_back/client/DialBackClient.h"
 #include "mesh/reachability/NatTraversal.h"

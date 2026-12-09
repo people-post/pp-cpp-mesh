@@ -32,7 +32,7 @@ TEST(ReachabilityEngineProbeTest, ItUsesTheLinkToTheSeedThatIsAlreadyUp) {
 
   ReachabilityEngine engine;
   AmpReachabilityProbeDeps deps;
-  deps.links = &h->mgr_a();
+  deps.links = h->runtime_a.get();
   deps.dial_back = &dial_back;
   deps.amp_listen_multiaddr = h->ma_a;
   deps.local_peer_id = h->peer_id_a;

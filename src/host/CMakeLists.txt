@@ -6,7 +6,6 @@ pp_mesh_add_folder_library(host
     MeshLinkEventLog.cpp
     DisclosureGatedPeerLinks.cpp
     MeshPorts.cpp
-    MeshPumpThread.cpp
     UdpSocketProbe.cpp
   DEPS reachability dht discovery circuit media_relay shared)
 
