@@ -1,5 +1,6 @@
 #include "mesh/reachability/punch/serve/PunchServer.h"
 
+#include "mesh/reachability/punch/PunchBurst.h"
 #include "common/metrics/MetricsRegistry.h"
 
 #include "amp/L3/ChannelSession.h"
@@ -344,8 +345,8 @@ struct PunchServer::Impl {
       });
     };
     const int window = sync.window_ms > 0 ? sync.window_ms : 2000;
-    runtime->BurstDial(sync.peer_addrs, std::chrono::milliseconds(window),
-                       [complete](pp::amp::BurstDialResult r) { (*complete)(ToPunchBurst(std::move(r))); });
+    PrimeThenBurst(*runtime, sync.peer_addrs, std::chrono::milliseconds(window),
+                   [complete](pp::amp::BurstDialResult r) { (*complete)(ToPunchBurst(std::move(r))); });
   }
 
   /** pp_punch_served_total{role} (pp-browser docs/contracts/NODE_METRICS.md § Reachability). */

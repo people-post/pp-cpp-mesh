@@ -47,6 +47,8 @@ public:
   }
   /** Connected over a direct (ADP) link — IsConnected also counts a relay carrier link. */
   virtual bool IsConnectedDirect(const std::string& peer_key) const { return IsConnected(peer_key); }
+  /** Connected over a direct link the punch made (Amp's LinkPathKind::Punched), whichever dial took it. */
+  virtual bool IsConnectedPunched(const std::string& /*peer_key*/) const { return false; }
   /** A relay carrier link is Connected (whether or not a direct one is too). */
   virtual bool IsConnectedRelayed(const std::string& peer_key) const {
     return IsConnected(peer_key) && !IsConnectedDirect(peer_key);
@@ -260,6 +262,14 @@ public:
 
   bool IsConnectedDirect(const std::string& peer_key) const override {
     return amp_links_ && amp_links_->PublishedIsConnectedDirect(peer_key);
+  }
+
+  bool IsConnectedPunched(const std::string& peer_key) const override {
+    if (!amp_links_) {
+      return false;
+    }
+    const pp::amp::LinkSnapshotEx link = amp_links_->SnapshotByPeerId(peer_key);
+    return link.base.phase == pp::amp::PeerLinkPhase::Connected && link.path_kind == pp::amp::LinkPathKind::Punched;
   }
 
   void EnsureAssociation(const std::string& peer_key, IChatPeerLinks::LinkCb on_done) override {

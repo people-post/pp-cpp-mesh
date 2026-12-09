@@ -1,5 +1,6 @@
 #include "mesh/reachability/punch/client/PunchClientCoordinator.h"
 
+#include "mesh/reachability/punch/PunchBurst.h"
 #include "amp/L3/ChannelSession.h"
 #include "amp/link/AdpMultiaddr.h"
 #include "amp/link/PeerLink.h"
@@ -64,22 +65,22 @@ void PunchClientCoordinator::TrySignalingPunchBurstAsync(const std::vector<std::
     }
   }
   const int burst_window = window_ms > 0 ? window_ms : 2000;
-  runtime_.BurstDial(sanitized, std::chrono::milliseconds(burst_window),
-                     [this, on_done = std::move(on_done), remote_peer_id](pp::amp::BurstDialResult r) mutable {
-                       PunchBurstResult burst = ToPunchBurst(std::move(r));
-                       PublishIfPunchConnected(runtime_, remote_peer_id, burst);
-                       PunchResult result;
-                       result.epoch_id = "signaling";
-                       result.ok = burst.ok;
-                       result.winner_multiaddr = burst.dialed;
-                       result.error = burst.ok ? "" : burst.error;
-                       if (burst.ok) {
-                         on_done(result);
-                       } else {
-                         on_done(PunchRoe::error(
-                             Failure::Of(Err::PunchFailed, burst.error.empty() ? "punch burst failed" : burst.error)));
-                       }
-                     });
+  PrimeThenBurst(runtime_, sanitized, std::chrono::milliseconds(burst_window),
+                 [this, on_done = std::move(on_done), remote_peer_id](pp::amp::BurstDialResult r) mutable {
+                   PunchBurstResult burst = ToPunchBurst(std::move(r));
+                   PublishIfPunchConnected(runtime_, remote_peer_id, burst);
+                   PunchResult result;
+                   result.epoch_id = "signaling";
+                   result.ok = burst.ok;
+                   result.winner_multiaddr = burst.dialed;
+                   result.error = burst.ok ? "" : burst.error;
+                   if (burst.ok) {
+                     on_done(result);
+                   } else {
+                     on_done(PunchRoe::error(
+                         Failure::Of(Err::PunchFailed, burst.error.empty() ? "punch burst failed" : burst.error)));
+                   }
+                 });
 }
 
 PunchClientCoordinator::PunchRoe PunchClientCoordinator::TryColdPunch(const std::string& introducer_peer_key,
@@ -265,10 +266,10 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
                             }
                           };
                           const int burst_window = sync.window_ms > 0 ? sync.window_ms : 2000;
-                          runtime_.BurstDial(sync.peer_addrs, std::chrono::milliseconds(burst_window),
-                                             [apply = std::move(apply)](pp::amp::BurstDialResult r) mutable {
-                                               apply(ToPunchBurst(std::move(r)));
-                                             });
+                          PrimeThenBurst(runtime_, sync.peer_addrs, std::chrono::milliseconds(burst_window),
+                                         [apply = std::move(apply)](pp::amp::BurstDialResult r) mutable {
+                                           apply(ToPunchBurst(std::move(r)));
+                                         });
                         };
                         // Leave mux before dial/burst start.
                         PostStrand(std::move(run_burst));
