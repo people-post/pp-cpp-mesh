@@ -331,19 +331,31 @@ private:
       Emit(o);
       return;
     }
-    for (int i = 0; i < count; ++i) {
-      std::string text = "lab " + std::to_string(i);
-      (void)channel->session->Send(std::vector<uint8_t>(text.begin(), text.end()));
+    // The channel is the io lane's (the driver thread's): send on it there, never from this (stdin) thread.
+    auto session = std::move(channel->session);
+    host_.RunOnLane([&session, count]() {
+      for (int i = 0; i < count; ++i) {
+        std::string text = "lab " + std::to_string(i);
+        (void)session->Send(std::vector<uint8_t>(text.begin(), text.end()));
+      }
+    });
+    int received = 0;
+    {
+      // Released before anything takes the lane's lock: the frame handler takes the two the other way round.
+      std::unique_lock lock(tally->mu);
+      tally->cv.wait_for(lock, timeout, [&] { return tally->received >= count; });
+      received = tally->received;
     }
-    std::unique_lock lock(tally->mu);
-    tally->cv.wait_for(lock, timeout, [&] { return tally->received >= count; });
     Object o = Event("echo");
-    o.set("ok", tally->received >= count);
+    o.set("ok", received >= count);
     o.set("sent", static_cast<int64_t>(count));
-    o.set("received", static_cast<int64_t>(tally->received));
+    o.set("received", static_cast<int64_t>(received));
     o.set("relayed", host_.Amp()->Runtime().SnapshotByPeerId(peer).transport == pp::amp::TransportClass::Carrier);
     Emit(o);
-    channel->session->Close();
+    host_.RunOnLane([&session]() {
+      session->Close();
+      session.reset(); // its last reference goes on the lane too
+    });
   }
 
   /** Park on a bootstrap seed (a reservation on its relay): what makes this node reachable through a circuit. */
