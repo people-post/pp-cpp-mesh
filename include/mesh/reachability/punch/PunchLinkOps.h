@@ -2,12 +2,12 @@
 
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/link/MeshRuntime.h"
-#include "amp/link/PeerLinkManager.h"
 #include "mesh/reachability/punch/PunchBurst.h"
 #include "common/CodedFailure.h"
 
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 namespace pp::mesh {
@@ -39,7 +39,7 @@ enum class PunchErr : int32_t {
 
 using PunchFailure = CodedFailure<PunchErr>;
 
-PunchFailure WrapPunchLinkFailure(const pp::amp::PeerLinkManager::Failure& child);
+PunchFailure WrapPunchLinkFailure(const pp::amp::LinkFailure& child);
 
 /** Control JSON that stays open across connect / offer → sync. */
 pp::amp::ChannelPolicy PunchJsonChannelPolicy(std::chrono::milliseconds read_timeout);
@@ -53,7 +53,12 @@ PunchBurstResult ToPunchBurst(pp::amp::BurstDialResult r);
  * After a burst: count an already-direct link as success and publish the winning address for
  * `known_peer_id` (or the PeerId in the dialed multiaddr).
  */
-void PublishIfPunchConnected(pp::amp::PeerLinkManager& links, const std::string& known_peer_id,
-                             PunchBurstResult& burst);
+void PublishIfPunchConnected(pp::amp::MeshRuntime& runtime, const std::string& known_peer_id, PunchBurstResult& burst);
+
+/**
+ * The dial key of the Connected link to `peer_id` (the peer's ADP link if Connected, else its carrier
+ * link if Connected, else any Connected link to it); none when nothing to it is Connected.
+ */
+std::optional<std::string> ConnectedLinkKeyOfPeer(const pp::amp::MeshRuntime& runtime, const std::string& peer_id);
 
 } // namespace pp::mesh

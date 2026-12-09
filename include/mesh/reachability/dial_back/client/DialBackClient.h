@@ -25,9 +25,7 @@ public:
   using IoPump = std::function<void()>;
 
   /** Map immediate link-manager failure → dial-back Err (never inspect ADP/PeerLink codes). */
-  static Failure WrapLinkFailure(const pp::amp::PeerLinkManager::Failure& child) {
-    return WrapDialBackLinkFailure(child);
-  }
+  static Failure WrapLinkFailure(const pp::amp::LinkFailure& child) { return WrapDialBackLinkFailure(child); }
 
   explicit DialBackClient(pp::amp::MeshRuntime& runtime, IoPump io_pump = {});
 

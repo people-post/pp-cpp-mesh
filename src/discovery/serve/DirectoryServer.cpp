@@ -49,7 +49,6 @@ struct DirectoryServer::Impl {
   AmpDirectoryNodesProvider nodes_provider;
   std::vector<MeshNodeHit> nodes_snapshot;
 
-  pp::amp::PeerLinkManager& Links() { return runtime->Links(); }
   /** IO lane for InboundReply. */
   InboundReply::IoPost IoPost() {
     return [rt = runtime](std::function<void()> task) { rt->PostToIo(std::move(task)); };
@@ -74,7 +73,7 @@ struct DirectoryServer::Impl {
     }
     const std::string remote_peer = remote_peer_id;
     auto session_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
-    *session_holder = Links().BindChannelOnLink(
+    *session_holder = runtime->BindChannel(
         handle, channel_id, InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy()),
         [this, session_holder, remote_peer](Roe<std::vector<uint8_t>> frame) {
           auto session = *session_holder;
@@ -170,7 +169,7 @@ void DirectoryServer::Start() {
   }
   started_ = true;
   impl_->stopped.store(false, std::memory_order_release);
-  runtime_.Links().SetProtocolHandler(
+  runtime_.SetProtocolHandler(
       kDirectoryProtocolId,
       impl_->deferred.Bind([impl = impl_.get()](pp::amp::LinkHandle handle, const std::string& remote_peer_id,
                                                 const uint32_t channel_id) {
@@ -184,7 +183,7 @@ void DirectoryServer::Stop() {
   }
   started_ = false;
   impl_->stopped.store(true, std::memory_order_release);
-  runtime_.Links().RemoveProtocolHandler(kDirectoryProtocolId);
+  runtime_.RemoveProtocolHandler(kDirectoryProtocolId);
   impl_->deferred.Invalidate();
 }
 

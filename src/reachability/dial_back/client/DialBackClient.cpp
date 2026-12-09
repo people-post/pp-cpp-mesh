@@ -50,7 +50,7 @@ void DialBackClient::ProbeAsync(const std::string& seed_peer_key, const std::vec
     (*finish_once)(ProbeRoe::error(Failure::Of(Err::NotStarted, "amp dial-back service not started")));
     return;
   }
-  if (!runtime_.Links().GetLinkSnapshot(seed_peer_key).has_endpoint) {
+  if (!runtime_.GetLinkSnapshot(seed_peer_key).has_endpoint) {
     (*finish_once)(ProbeRoe::error(Failure::Of(Err::EndpointNotRegistered, "seed peer endpoint not registered")));
     return;
   }
@@ -83,23 +83,22 @@ void DialBackClient::ProbeAsync(const std::string& seed_peer_key, const std::vec
   };
 
   const auto read_timeout = RemainingTimeout(deadline);
-  runtime_.Links().EnsureAssociation(seed_peer_key, [this, seed_peer_key, request_json, finish, session, deadline,
-                                                     read_timeout,
-                                                     settled](pp::amp::PeerLinkManager::LinkRoe assoc) mutable {
+  runtime_.EnsureAssociation(seed_peer_key, [this, seed_peer_key, request_json, finish, session, deadline, read_timeout,
+                                             settled](pp::amp::LinkRoe assoc) mutable {
     if (!assoc) {
       (*finish)(ProbeRoe::error(WrapLinkFailure(assoc.error())));
       return;
     }
-    runtime_.Links().OpenChannel(
+    runtime_.OpenChannel(
         seed_peer_key, kDialBackProtocolId, pp::amp::ControlJsonChannelPolicy(read_timeout),
         [this, seed_peer_key, request_json, finish, session, deadline, read_timeout,
-         settled](pp::amp::PeerLinkManager::ChannelRoe channel) mutable {
+         settled](pp::amp::ChannelRoe channel) mutable {
           if (!channel) {
             (*finish)(ProbeRoe::error(WrapLinkFailure(channel.error())));
             return;
           }
           AmpWhenChannelOpen(
-              runtime_.Links(), seed_peer_key, *channel, deadline,
+              runtime_, seed_peer_key, *channel, deadline,
               [this, seed_peer_key, channel_id = *channel, request_json, finish, session, deadline, read_timeout,
                settled](bool open) mutable {
                 if (!open) {

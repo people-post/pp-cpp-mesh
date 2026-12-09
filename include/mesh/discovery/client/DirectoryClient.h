@@ -40,7 +40,7 @@ public:
   using RpcRoe = CodedRoe<common::Object, Err>;
   using IoPump = std::function<void()>;
 
-  static Failure WrapLinkFailure(const pp::amp::PeerLinkManager::Failure& child);
+  static Failure WrapLinkFailure(const pp::amp::LinkFailure& child);
 
   explicit DirectoryClient(pp::amp::MeshRuntime& runtime, IoPump io_pump = {});
 

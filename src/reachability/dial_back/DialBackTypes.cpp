@@ -6,34 +6,34 @@
 
 namespace pp::mesh {
 
-DialBackFailure WrapDialBackLinkFailure(const pp::amp::PeerLinkManager::Failure& child) {
+DialBackFailure WrapDialBackLinkFailure(const pp::amp::LinkFailure& child) {
   using Err = DialBackErr;
   using Failure = DialBackFailure;
   switch (child.GetCode()) {
-    case pp::amp::PeerLinkManager::Err::EndpointNotRegistered:
+    case pp::amp::LinkErr::EndpointNotRegistered:
       return Failure::Of(Err::EndpointNotRegistered,
                          detail::AppendFrom("dial-back: endpoint not registered", "link", child.message));
-    case pp::amp::PeerLinkManager::Err::DialTimeout:
+    case pp::amp::LinkErr::DialTimeout:
       return Failure::Of(Err::Timeout, detail::AppendFrom("dial-back: dial timed out", "link", child.message));
-    case pp::amp::PeerLinkManager::Err::ChannelOpenFailed:
+    case pp::amp::LinkErr::ChannelOpenFailed:
       return Failure::Of(Err::ChannelFailed,
                          detail::AppendFrom("dial-back: channel open failed", "link", child.message));
-    case pp::amp::PeerLinkManager::Err::DialInBackoff:
-    case pp::amp::PeerLinkManager::Err::TooManyConcurrentDials:
-    case pp::amp::PeerLinkManager::Err::MaxLinksReached:
-    case pp::amp::PeerLinkManager::Err::AssociationNotReady:
-    case pp::amp::PeerLinkManager::Err::LinkNotFound:
-    case pp::amp::PeerLinkManager::Err::NestedCarrierIncomplete:
-    case pp::amp::PeerLinkManager::Err::HandshakeFailed:
-    case pp::amp::PeerLinkManager::Err::TransportFailed:
-    case pp::amp::PeerLinkManager::Err::DualDialLost:
+    case pp::amp::LinkErr::DialInBackoff:
+    case pp::amp::LinkErr::TooManyConcurrentDials:
+    case pp::amp::LinkErr::MaxLinksReached:
+    case pp::amp::LinkErr::AssociationNotReady:
+    case pp::amp::LinkErr::LinkNotFound:
+    case pp::amp::LinkErr::NestedCarrierIncomplete:
+    case pp::amp::LinkErr::HandshakeFailed:
+    case pp::amp::LinkErr::TransportFailed:
+    case pp::amp::LinkErr::DualDialLost:
       return Failure::Of(Err::LinkFailed, detail::AppendFrom("dial-back: link failed", "link", child.message));
-    case pp::amp::PeerLinkManager::Err::VersionMismatch:
+    case pp::amp::LinkErr::VersionMismatch:
       return Failure::Of(
           Err::VersionMismatch,
           detail::AppendFrom("dial-back: the seed speaks another link version, update needed", "link", child.message));
-    case pp::amp::PeerLinkManager::Err::Ok:
-    case pp::amp::PeerLinkManager::Err::Generic:
+    case pp::amp::LinkErr::Ok:
+    case pp::amp::LinkErr::Generic:
       break;
   }
   return Failure::Of(Err::Generic, detail::AppendFrom("dial-back: link error", "link", child.message));

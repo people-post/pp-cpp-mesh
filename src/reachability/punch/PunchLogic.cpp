@@ -225,8 +225,11 @@ bool PunchWindowOpen(int64_t start_ms, int window_ms, int64_t now_ms) {
   return now_ms >= start_ms && (now_ms - start_ms) <= static_cast<int64_t>(window_ms);
 }
 
-void PublishPunchWinnerAddrs(pp::amp::PeerLinkManager& links, const std::string& known_peer_id,
-                             const std::string& winner_multiaddr) {
+namespace {
+
+/** PublishPunchWinnerAddrs on whichever holds the dial book (`links`: MeshRuntime or PeerLinkManager). */
+template <typename Links>
+void PublishWinnerAddrs(Links& links, const std::string& known_peer_id, const std::string& winner_multiaddr) {
   if (winner_multiaddr.empty()) {
     return;
   }
@@ -247,6 +250,18 @@ void PublishPunchWinnerAddrs(pp::amp::PeerLinkManager& links, const std::string&
       (void)links.RegisterEndpoint(known_peer_id, *preferred);
     }
   }
+}
+
+} // namespace
+
+void PublishPunchWinnerAddrs(pp::amp::MeshRuntime& runtime, const std::string& known_peer_id,
+                             const std::string& winner_multiaddr) {
+  PublishWinnerAddrs(runtime, known_peer_id, winner_multiaddr);
+}
+
+void PublishPunchWinnerAddrs(pp::amp::PeerLinkManager& links, const std::string& known_peer_id,
+                             const std::string& winner_multiaddr) {
+  PublishWinnerAddrs(links, known_peer_id, winner_multiaddr);
 }
 
 std::optional<std::string> PickPunchIntroducer(const std::vector<std::string>& contact_peer_ids,

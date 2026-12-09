@@ -26,7 +26,7 @@ public:
   using PunchRoe = PunchClientCoordinator::PunchRoe;
   using IoPump = PunchClientCoordinator::IoPump;
 
-  static Failure WrapLinkFailure(const pp::amp::PeerLinkManager::Failure& child) { return WrapPunchLinkFailure(child); }
+  static Failure WrapLinkFailure(const pp::amp::LinkFailure& child) { return WrapPunchLinkFailure(child); }
 
   /** `metrics`: where it records (its MeshHost's registry). */
   explicit AmpPunchCoordinator(pp::amp::MeshRuntime& runtime, IoPump io_pump = {},

@@ -73,7 +73,7 @@ public:
   };
 
   /** Map immediate link-manager failure → DHT Err (never inspect ADP/PeerLink codes). */
-  static Failure WrapLinkFailure(const pp::amp::PeerLinkManager::Failure& child);
+  static Failure WrapLinkFailure(const pp::amp::LinkFailure& child);
 
   /** The publish gate and our addresses are looked at no more often than this (ticks are many). */
   static constexpr int64_t kGateCheckMs = 1000;

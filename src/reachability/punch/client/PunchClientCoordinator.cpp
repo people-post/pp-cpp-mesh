@@ -56,7 +56,7 @@ void PunchClientCoordinator::TrySignalingPunchBurstAsync(const std::vector<std::
   for (const std::string& ma : sanitized) {
     if (auto parsed = pp::amp::ParseAdpMultiaddr(ma)) {
       if (!parsed->peer_id.empty()) {
-        (void)runtime_.Links().RegisterEndpoint(parsed->peer_id, ma);
+        (void)runtime_.RegisterEndpoint(parsed->peer_id, ma);
         if (remote_peer_id.empty()) {
           remote_peer_id = parsed->peer_id;
         }
@@ -67,7 +67,7 @@ void PunchClientCoordinator::TrySignalingPunchBurstAsync(const std::vector<std::
   runtime_.BurstDial(sanitized, std::chrono::milliseconds(burst_window),
                      [this, on_done = std::move(on_done), remote_peer_id](pp::amp::BurstDialResult r) mutable {
                        PunchBurstResult burst = ToPunchBurst(std::move(r));
-                       PublishIfPunchConnected(runtime_.Links(), remote_peer_id, burst);
+                       PublishIfPunchConnected(runtime_, remote_peer_id, burst);
                        PunchResult result;
                        result.epoch_id = "signaling";
                        result.ok = burst.ok;
@@ -128,7 +128,7 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
     (*finish_once)(PunchRoe::error(Failure::Of(Err::NotStarted, "amp punch coordinator not started")));
     return;
   }
-  if (!runtime_.Links().GetLinkSnapshot(introducer_peer_key).has_endpoint) {
+  if (!runtime_.GetLinkSnapshot(introducer_peer_key).has_endpoint) {
     (*finish_once)(PunchRoe::error(Failure::Of(Err::EndpointNotRegistered, "introducer endpoint not registered")));
     return;
   }
@@ -164,17 +164,17 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
   };
 
   const auto read_timeout = PunchRemainingTimeout(deadline);
-  runtime_.Links().EnsureAssociation(introducer_peer_key, [this, introducer_peer_key, target_peer_id, request_json,
-                                                           finish, session, deadline, read_timeout,
-                                                           settled](pp::amp::PeerLinkManager::LinkRoe assoc) mutable {
+  runtime_.EnsureAssociation(introducer_peer_key, [this, introducer_peer_key, target_peer_id, request_json, finish,
+                                                   session, deadline, read_timeout,
+                                                   settled](pp::amp::LinkRoe assoc) mutable {
     if (!assoc) {
       (*finish)(PunchRoe::error(WrapPunchLinkFailure(assoc.error())));
       return;
     }
-    runtime_.Links().OpenChannel(
+    runtime_.OpenChannel(
         introducer_peer_key, kAmpPunchProtocolId, PunchJsonChannelPolicy(read_timeout),
         [this, introducer_peer_key, target_peer_id, request_json, finish, session, deadline, read_timeout,
-         settled](pp::amp::PeerLinkManager::ChannelRoe channel) mutable {
+         settled](pp::amp::ChannelRoe channel) mutable {
           if (!channel) {
             (*finish)(PunchRoe::error(WrapPunchLinkFailure(channel.error())));
             return;
@@ -182,8 +182,9 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
           AmpScheduleWhenChannelOpen(
               [this](std::function<void()> fn) { PostStrand(std::move(fn)); }, io_pump_,
               [this, introducer_peer_key, channel_id = *channel]() {
-                auto* link = runtime_.Links().FindLink(introducer_peer_key);
-                return link && link->Mux() && link->Mux()->State(channel_id) == pp::amp::ChannelState::Open;
+                const auto state =
+                    runtime_.GetChannelState(runtime_.SnapshotByDialKey(introducer_peer_key).handle, channel_id);
+                return state && *state == pp::amp::ChannelState::Open;
               },
               deadline,
               [this, introducer_peer_key, channel_id = *channel, target_peer_id, request_json, finish, session,
@@ -218,7 +219,7 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
                           return false;
                         }
                         if (result->ok) {
-                          PublishPunchWinnerAddrs(runtime_.Links(), target_peer_id, result->winner_multiaddr);
+                          PublishPunchWinnerAddrs(runtime_, target_peer_id, result->winner_multiaddr);
                           (*finish)(*result);
                         } else {
                           // The introducer's refusal, by its code (docs/ERRORS.md).
@@ -245,12 +246,12 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
                           for (const std::string& ma : SanitizePunchAddrs(sync.peer_addrs)) {
                             if (auto parsed = pp::amp::ParseAdpMultiaddr(ma)) {
                               if (!parsed->peer_id.empty()) {
-                                (void)runtime_.Links().RegisterEndpoint(parsed->peer_id, ma);
+                                (void)runtime_.RegisterEndpoint(parsed->peer_id, ma);
                               }
                             }
                           }
                           auto apply = [this, finish, target_peer_id, epoch = sync.epoch_id](PunchBurstResult burst) {
-                            PublishIfPunchConnected(runtime_.Links(), target_peer_id, burst);
+                            PublishIfPunchConnected(runtime_, target_peer_id, burst);
                             PunchResult result;
                             result.epoch_id = epoch;
                             result.ok = burst.ok;

@@ -32,9 +32,7 @@ public:
   using WorkerPost = DhtServer::WorkerPost;
 
   /** Map immediate link-manager failure → DHT Err (never inspect ADP/PeerLink codes). */
-  static Failure WrapLinkFailure(const pp::amp::PeerLinkManager::Failure& child) {
-    return DhtClient::WrapLinkFailure(child);
-  }
+  static Failure WrapLinkFailure(const pp::amp::LinkFailure& child) { return DhtClient::WrapLinkFailure(child); }
 
   AmpDhtProtocol(pp::amp::MeshRuntime& runtime, WorkerPost post_worker = {});
 

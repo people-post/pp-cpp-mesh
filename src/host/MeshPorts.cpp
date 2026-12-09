@@ -4,7 +4,6 @@
 #include "amp/link/DialBook.h"
 #include "amp/link/MeshRuntime.h"
 #include "amp/link/NamedTask.h"
-#include "amp/link/PeerLinkManager.h"
 #include "amp/link/Types.h"
 #include "common/Logger.h"
 #include "mesh/host/AmpLinkErr.h"
@@ -41,27 +40,26 @@ MeshPeerLinkPhase ToPhase(pp::amp::PeerLinkPhase phase) {
   return MeshPeerLinkPhase::Unavailable;
 }
 
-IChatPeerLinks::LinkRoe ToLinkRoe(const pp::amp::PeerLinkManager::LinkRoe& result) {
+IChatPeerLinks::LinkRoe ToLinkRoe(const pp::amp::LinkRoe& result) {
   if (result) {
     return {};
   }
   return IChatPeerLinks::LinkRoe::error(ToMeshLinkFailure(result.error()));
 }
 
-IChatPeerLinks::ChannelRoe ToChannelRoe(const pp::amp::PeerLinkManager::ChannelRoe& result) {
+IChatPeerLinks::ChannelRoe ToChannelRoe(const pp::amp::ChannelRoe& result) {
   if (result) {
     return *result;
   }
   return IChatPeerLinks::ChannelRoe::error(ToMeshLinkFailure(result.error()));
 }
 
-// IChatPeerLinks::Err is Amp's PeerLinkManager::Err, code for code (MeshPorts.h keeps Amp's link headers out of
+// IChatPeerLinks::Err is Amp's LinkErr, code for code (MeshPorts.h keeps Amp's link headers out of
 // feature code, so it is its own enum): each value is Amp's, and Generic is last in both — so neither has a code
 // the other lacks between them. ToMeshLinkErr below names every Amp code, so one Amp adds fails the build there.
-#define PP_MESH_SAME_LINK_ERR(name)                                                                                 \
-  static_assert(                                                                                                    \
-      static_cast<int32_t>(IChatPeerLinks::Err::name) == static_cast<int32_t>(pp::amp::PeerLinkManager::Err::name), \
-      "IChatPeerLinks::Err::" #name " is not Amp's PeerLinkManager::Err::" #name)
+#define PP_MESH_SAME_LINK_ERR(name)                                                                              \
+  static_assert(static_cast<int32_t>(IChatPeerLinks::Err::name) == static_cast<int32_t>(pp::amp::LinkErr::name), \
+                "IChatPeerLinks::Err::" #name " is not Amp's LinkErr::" #name)
 PP_MESH_SAME_LINK_ERR(Ok);
 PP_MESH_SAME_LINK_ERR(EndpointNotRegistered);
 PP_MESH_SAME_LINK_ERR(DialInBackoff);
@@ -91,8 +89,8 @@ PP_MESH_SAME_LINK_ERR(Generic);
 #pragma warning(1 : 4062) // off by default: on, and an error
 #pragma warning(error : 4062)
 #endif
-IChatPeerLinks::Err ToMeshLinkErr(const pp::amp::PeerLinkManager::Err code) {
-  using Amp = pp::amp::PeerLinkManager::Err;
+IChatPeerLinks::Err ToMeshLinkErr(const pp::amp::LinkErr code) {
+  using Amp = pp::amp::LinkErr;
   using Mesh = IChatPeerLinks::Err;
   switch (code) {
     case Amp::Ok:
@@ -134,7 +132,7 @@ IChatPeerLinks::Err ToMeshLinkErr(const pp::amp::PeerLinkManager::Err code) {
 #pragma warning(pop)
 #endif
 
-IChatPeerLinks::Failure ToMeshLinkFailure(const pp::amp::PeerLinkManager::Failure& failure) {
+IChatPeerLinks::Failure ToMeshLinkFailure(const pp::amp::LinkFailure& failure) {
   return IChatPeerLinks::Failure::Of(ToMeshLinkErr(failure.GetCode()), failure.message);
 }
 
@@ -176,16 +174,16 @@ std::optional<uint16_t> UdpPortFromAdpMultiaddr(const std::string& multiaddr) {
  */
 class AmpChatPeerLinks final : public IChatPeerLinks {
 public:
-  explicit AmpChatPeerLinks(pp::amp::MeshRuntime& runtime) : runtime_(runtime), links_(runtime.Links()) {}
+  explicit AmpChatPeerLinks(pp::amp::MeshRuntime& runtime) : runtime_(runtime) {}
 
   // Calls that answer by callback, or not at all, never wait for a drive turn off the lane (pp-browser #816): they run
-  // at once on the driver's thread and are posted from any other. A posted call captures only what the runtime owns (its
-  // link manager): a post the runtime drops (Stop) never runs. Registration is answered at once (DialBook's check) and
+  // at once on the driver's thread and are posted from any other. A posted call captures only the runtime: a post the
+  // runtime drops (Stop) never runs. Registration is answered at once (DialBook's check) and
   // posted. Reads, binding a channel and protocol handlers still take the io lock: a read answers now; a handler set or
   // removed is in force when the call returns.
 
   std::optional<std::string> PreferredMultiaddr(const std::string& peer_id) const override {
-    return runtime_.WithIoLock([&] { return links_.PreferredMultiaddr(peer_id); });
+    return runtime_.WithIoLock([&] { return runtime_.PreferredMultiaddr(peer_id); });
   }
 
   Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
@@ -193,8 +191,8 @@ public:
       return checked;
     }
     NotePending(peer_key, multiaddr);
-    OnLane("register an endpoint", [&links = links_, peer_key, multiaddr] {
-      LogIfRefused(links.RegisterEndpoint(peer_key, multiaddr), peer_key);
+    OnLane("register an endpoint", [&runtime = runtime_, peer_key, multiaddr] {
+      LogIfRefused(runtime.RegisterEndpoint(peer_key, multiaddr), peer_key);
     });
     return {};
   }
@@ -209,88 +207,84 @@ public:
         break;
       }
     }
-    OnLane("register endpoints", [&links = links_, peer_key, multiaddrs] {
-      LogIfRefused(links.RegisterEndpoints(peer_key, multiaddrs), peer_key);
+    OnLane("register endpoints", [&runtime = runtime_, peer_key, multiaddrs] {
+      LogIfRefused(runtime.RegisterEndpoints(peer_key, multiaddrs), peer_key);
     });
     return {};
   }
 
   void EnsureAssociation(const std::string& peer_key, LinkCb on_complete) override {
-    OnLane("ensure an association", [&links = links_, peer_key, on_complete = std::move(on_complete)] {
-      links.EnsureAssociation(
-          peer_key, [on_complete](pp::amp::PeerLinkManager::LinkRoe result) { on_complete(ToLinkRoe(result)); });
+    OnLane("ensure an association", [&runtime = runtime_, peer_key, on_complete = std::move(on_complete)] {
+      runtime.EnsureAssociation(peer_key, [on_complete](pp::amp::LinkRoe result) { on_complete(ToLinkRoe(result)); });
     });
   }
 
   void OpenChannel(const std::string& peer_key, const std::string& protocol_id, pp::amp::ChannelPolicy policy,
                    ChannelCb on_complete) override {
-    OnLane("open a channel", [&links = links_, peer_key, protocol_id, policy = std::move(policy),
+    OnLane("open a channel", [&runtime = runtime_, peer_key, protocol_id, policy = std::move(policy),
                               on_complete = std::move(on_complete)] {
-      links.OpenChannel(peer_key, protocol_id, policy, [on_complete](pp::amp::PeerLinkManager::ChannelRoe result) {
-        on_complete(ToChannelRoe(result));
-      });
+      runtime.OpenChannel(peer_key, protocol_id, policy,
+                          [on_complete](pp::amp::ChannelRoe result) { on_complete(ToChannelRoe(result)); });
     });
   }
 
   void EstablishNestedOverCarrier(const std::string& peer_key, std::shared_ptr<pp::amp::ChannelSession> carrier,
                                   bool initiator, LinkCb on_complete) override {
-    OnLane("establish a nested link",
-           [&links = links_, peer_key, carrier = std::move(carrier), initiator, on_complete = std::move(on_complete)] {
-             links.EstablishNestedOverCarrier(
-                 peer_key, carrier, initiator,
-                 [on_complete](pp::amp::PeerLinkManager::LinkRoe result) { on_complete(ToLinkRoe(result)); });
-           });
+    OnLane("establish a nested link", [&runtime = runtime_, peer_key, carrier = std::move(carrier), initiator,
+                                       on_complete = std::move(on_complete)] {
+      runtime.EstablishNestedOverCarrier(peer_key, carrier, initiator,
+                                         [on_complete](pp::amp::LinkRoe result) { on_complete(ToLinkRoe(result)); });
+    });
   }
 
   void EnsureExistingAssociation(const std::string& peer_key, std::string refused, LinkCb on_complete) override {
-    OnLane("ensure an existing association",
-           [&links = links_, peer_key, refused = std::move(refused), on_complete = std::move(on_complete)] {
-             if (!links.IsConnected(peer_key)) { // checked where the link is used: no link, no dial
-               if (on_complete) {
-                 on_complete(Failure::Of(Err::EndpointNotRegistered, refused));
-               }
-               return;
-             }
-             links.EnsureAssociation(
-                 peer_key, [on_complete](pp::amp::PeerLinkManager::LinkRoe result) { on_complete(ToLinkRoe(result)); });
-           });
+    OnLane("ensure an existing association", [&runtime = runtime_, peer_key, refused = std::move(refused),
+                                              on_complete = std::move(on_complete)] {
+      if (!runtime.IsConnected(peer_key)) { // checked where the link is used: no link, no dial
+        if (on_complete) {
+          on_complete(Failure::Of(Err::EndpointNotRegistered, refused));
+        }
+        return;
+      }
+      runtime.EnsureAssociation(peer_key, [on_complete](pp::amp::LinkRoe result) { on_complete(ToLinkRoe(result)); });
+    });
   }
 
   void OpenChannelOnExistingLink(const std::string& peer_key, const std::string& protocol_id,
                                  pp::amp::ChannelPolicy policy, std::string refused, ChannelCb on_complete) override {
-    OnLane("open a channel on an existing link", [&links = links_, peer_key, protocol_id, policy = std::move(policy),
-                                                  refused = std::move(refused), on_complete = std::move(on_complete)] {
-      if (!links.IsConnected(peer_key)) {
-        if (on_complete) {
-          on_complete(ChannelRoe(Failure::Of(Err::EndpointNotRegistered, refused)));
-        }
-        return;
-      }
-      links.OpenChannel(peer_key, protocol_id, policy, [on_complete](pp::amp::PeerLinkManager::ChannelRoe result) {
-        on_complete(ToChannelRoe(result));
-      });
-    });
+    OnLane("open a channel on an existing link",
+           [&runtime = runtime_, peer_key, protocol_id, policy = std::move(policy), refused = std::move(refused),
+            on_complete = std::move(on_complete)] {
+             if (!runtime.IsConnected(peer_key)) {
+               if (on_complete) {
+                 on_complete(ChannelRoe(Failure::Of(Err::EndpointNotRegistered, refused)));
+               }
+               return;
+             }
+             runtime.OpenChannel(peer_key, protocol_id, policy,
+                                 [on_complete](pp::amp::ChannelRoe result) { on_complete(ToChannelRoe(result)); });
+           });
   }
 
   void SetProtocolHandler(const std::string& protocol_id, ProtocolHandler handler) override {
-    runtime_.WithIoLock([&] { links_.SetProtocolHandler(protocol_id, std::move(handler)); });
+    runtime_.WithIoLock([&] { runtime_.SetProtocolHandler(protocol_id, std::move(handler)); });
   }
 
   void RemoveProtocolHandler(const std::string& protocol_id) override {
-    runtime_.WithIoLock([&] { links_.RemoveProtocolHandler(protocol_id); });
+    runtime_.WithIoLock([&] { runtime_.RemoveProtocolHandler(protocol_id); });
   }
 
   MeshPeerLinkSnapshot GetLinkSnapshot(const std::string& peer_key) const override {
     return WithPending(peer_key,
-                       runtime_.WithIoLock([&] { return ToMeshPeerLinkSnapshot(links_.GetLinkSnapshot(peer_key)); }));
+                       runtime_.WithIoLock([&] { return ToMeshPeerLinkSnapshot(runtime_.GetLinkSnapshot(peer_key)); }));
   }
 
   pp::amp::LinkSnapshotEx SnapshotByPeerId(const std::string& peer_id) const override {
-    return runtime_.WithIoLock([&] { return links_.GetSnapshotByPeerId(peer_id); });
+    return runtime_.WithIoLock([&] { return runtime_.SnapshotByPeerId(peer_id); });
   }
 
   bool IsConnected(const std::string& peer_key) const override {
-    return runtime_.WithIoLock([&] { return links_.IsConnected(peer_key); });
+    return runtime_.WithIoLock([&] { return runtime_.IsConnected(peer_key); });
   }
 
   // Anywhere but the lane, what the lane published (no io lock). On the lane the live state (its thread holds the lane:
@@ -344,42 +338,42 @@ public:
 
   bool IsConnectedRelayed(const std::string& peer_id) const override {
     return runtime_.WithIoLock([&] {
-      const auto snap = links_.GetSnapshotByPeerId(peer_id, pp::amp::TransportClass::Carrier);
+      const auto snap = runtime_.SnapshotByPeerId(peer_id, pp::amp::TransportClass::Carrier);
       return snap.transport == pp::amp::TransportClass::Carrier && snap.base.phase == pp::amp::PeerLinkPhase::Connected;
     });
   }
 
   bool IsReachable(const std::string& peer_id) const override {
-    return runtime_.WithIoLock([&] { return links_.IsReachable(peer_id); });
+    return runtime_.WithIoLock([&] { return runtime_.IsReachable(peer_id); });
   }
 
   void ClearWarm(const std::string& peer_key) override {
-    OnLane("clear a link's warmth", [&links = links_, peer_key] { links.ClearWarm(peer_key); });
+    OnLane("clear a link's warmth", [&runtime = runtime_, peer_key] { runtime.ClearWarm(peer_key); });
   }
 
   void MarkWarm(const std::string& peer_key) override {
-    OnLane("mark a link warm", [&links = links_, peer_key] { links.MarkWarm(peer_key); });
+    OnLane("mark a link warm", [&runtime = runtime_, peer_key] { runtime.MarkWarm(peer_key); });
   }
 
   void ClearDialBackoff(const std::string& peer_key) override {
-    OnLane("clear a dial backoff", [&links = links_, peer_key] { links.ClearDialBackoff(peer_key); });
+    OnLane("clear a dial backoff", [&runtime = runtime_, peer_key] { runtime.ClearDialBackoff(peer_key); });
   }
 
   void AbortInflightDial(const std::string& peer_key) override {
-    OnLane("abort a dial", [&links = links_, peer_key] { links.AbortInflightDial(peer_key); });
+    OnLane("abort a dial", [&runtime = runtime_, peer_key] { runtime.AbortInflightDial(peer_key); });
   }
 
   void VerifyLink(const std::string& peer_key, const std::chrono::milliseconds heard_within,
                   std::function<void(bool alive)> done) override {
-    OnLane("verify a link", [&links = links_, peer_key, heard_within, done = std::move(done)] {
-      links.VerifyLink(peer_key, heard_within, done);
+    OnLane("verify a link", [&runtime = runtime_, peer_key, heard_within, done = std::move(done)] {
+      runtime.VerifyLink(peer_key, heard_within, done);
     });
   }
 
   void DropLink(const std::string& peer_key) override {
     // Amp schedules the drop on Tick (reason "requested" in the MeshLink log); both ends evict.
-    OnLane("drop a link", [&links = links_, peer_key] {
-      const size_t n = links.RequestDropLink(peer_key);
+    OnLane("drop a link", [&runtime = runtime_, peer_key] {
+      const size_t n = runtime.RequestDropLink(peer_key);
       if (n > 0) {
         MeshPortsLog().info << "amp link drop requested peer_key=" << peer_key << " links=" << n;
       }
@@ -389,10 +383,11 @@ public:
   void WhenChannelOpen(const std::string& peer_key, uint32_t channel_id, int64_t deadline_ms,
                        std::function<void(bool ok)> done) override {
     // IChatPeerLinks contract: steady_clock epoch ms. Amp WhenChannelOpen wants Amp clock.
-    OnLane("wait for a channel to open", [&links = links_, peer_key, channel_id, deadline_ms, done = std::move(done)] {
-      const auto steady_deadline = std::chrono::steady_clock::time_point(std::chrono::milliseconds(deadline_ms));
-      AmpWhenChannelOpen(links, peer_key, channel_id, steady_deadline, done);
-    });
+    OnLane("wait for a channel to open",
+           [&runtime = runtime_, peer_key, channel_id, deadline_ms, done = std::move(done)] {
+             const auto steady_deadline = std::chrono::steady_clock::time_point(std::chrono::milliseconds(deadline_ms));
+             AmpWhenChannelOpen(runtime, peer_key, channel_id, steady_deadline, done);
+           });
   }
 
   std::shared_ptr<pp::amp::ChannelSession> BindChannel(const std::string& peer_key, uint32_t channel_id,
@@ -400,7 +395,7 @@ public:
                                                        pp::amp::ChannelSession::FrameHandler on_frame,
                                                        pp::amp::ChannelSession::ClosedCallback on_closed) override {
     return runtime_.WithIoLock([&] {
-      return links_.BindChannel(peer_key, channel_id, std::move(policy), std::move(on_frame), std::move(on_closed));
+      return runtime_.BindChannel(peer_key, channel_id, std::move(policy), std::move(on_frame), std::move(on_closed));
     });
   }
 
@@ -408,7 +403,7 @@ public:
       pp::amp::LinkHandle link, uint32_t channel_id, pp::amp::ChannelPolicy policy,
       pp::amp::ChannelSession::FrameHandler on_frame, pp::amp::ChannelSession::ClosedCallback on_closed) override {
     return runtime_.WithIoLock([&] {
-      return links_.BindChannelOnLink(link, channel_id, std::move(policy), std::move(on_frame), std::move(on_closed));
+      return runtime_.BindChannel(link, channel_id, std::move(policy), std::move(on_frame), std::move(on_closed));
     });
   }
 
@@ -492,7 +487,6 @@ private:
   }
 
   pp::amp::MeshRuntime& runtime_;
-  pp::amp::PeerLinkManager& links_;
   mutable std::mutex pending_mu_;
   mutable std::unordered_map<std::string, PendingEndpoint> pending_;
 };

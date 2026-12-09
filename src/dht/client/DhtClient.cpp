@@ -36,31 +36,31 @@ std::chrono::milliseconds ControlTimeout(const MeshDhtConfig& tunables) {
 
 } // namespace
 
-DhtClient::Failure DhtClient::WrapLinkFailure(const pp::amp::PeerLinkManager::Failure& child) {
+DhtClient::Failure DhtClient::WrapLinkFailure(const pp::amp::LinkFailure& child) {
   switch (child.GetCode()) {
-    case pp::amp::PeerLinkManager::Err::EndpointNotRegistered:
+    case pp::amp::LinkErr::EndpointNotRegistered:
       return Failure::Of(Err::EndpointNotRegistered,
                          detail::AppendFrom("dht: endpoint not registered", "link", child.message));
-    case pp::amp::PeerLinkManager::Err::DialTimeout:
+    case pp::amp::LinkErr::DialTimeout:
       return Failure::Of(Err::Timeout, detail::AppendFrom("dht: dial timed out", "link", child.message));
-    case pp::amp::PeerLinkManager::Err::ChannelOpenFailed:
+    case pp::amp::LinkErr::ChannelOpenFailed:
       return Failure::Of(Err::ChannelFailed, detail::AppendFrom("dht: channel open failed", "link", child.message));
-    case pp::amp::PeerLinkManager::Err::DialInBackoff:
-    case pp::amp::PeerLinkManager::Err::TooManyConcurrentDials:
-    case pp::amp::PeerLinkManager::Err::MaxLinksReached:
-    case pp::amp::PeerLinkManager::Err::AssociationNotReady:
-    case pp::amp::PeerLinkManager::Err::LinkNotFound:
-    case pp::amp::PeerLinkManager::Err::NestedCarrierIncomplete:
-    case pp::amp::PeerLinkManager::Err::HandshakeFailed:
-    case pp::amp::PeerLinkManager::Err::TransportFailed:
-    case pp::amp::PeerLinkManager::Err::DualDialLost:
+    case pp::amp::LinkErr::DialInBackoff:
+    case pp::amp::LinkErr::TooManyConcurrentDials:
+    case pp::amp::LinkErr::MaxLinksReached:
+    case pp::amp::LinkErr::AssociationNotReady:
+    case pp::amp::LinkErr::LinkNotFound:
+    case pp::amp::LinkErr::NestedCarrierIncomplete:
+    case pp::amp::LinkErr::HandshakeFailed:
+    case pp::amp::LinkErr::TransportFailed:
+    case pp::amp::LinkErr::DualDialLost:
       return Failure::Of(Err::LinkFailed, detail::AppendFrom("dht: link failed", "link", child.message));
-    case pp::amp::PeerLinkManager::Err::VersionMismatch:
+    case pp::amp::LinkErr::VersionMismatch:
       return Failure::Of(
           Err::VersionMismatch,
           detail::AppendFrom("dht: the peer speaks another link version, update needed", "link", child.message));
-    case pp::amp::PeerLinkManager::Err::Ok:
-    case pp::amp::PeerLinkManager::Err::Generic:
+    case pp::amp::LinkErr::Ok:
+    case pp::amp::LinkErr::Generic:
       break;
   }
   return Failure::Of(Err::Generic, detail::AppendFrom("dht: link error", "link", child.message));
@@ -157,11 +157,11 @@ void DhtClient::NoteAnswered(const std::string& peer_key, const common::Object& 
   if (!response.getIf<bool>("participant").value_or(false)) {
     return;
   }
-  const pp::amp::PeerLink* link = runtime_.Links().FindLink(peer_key);
-  if (!link) {
+  const pp::amp::LinkSnapshotEx link = runtime_.SnapshotByDialKey(peer_key);
+  if (!link.handle.valid()) {
     return;
   }
-  const std::string peer_id = link->RemotePeerId();
+  const std::string peer_id = link.peer_id;
   if (its_record && its_record->peer_id == peer_id) {
     NoteHeard(peer_id, PeerRoutingRecordDialAddr(*its_record));
   } else if (auto stored = store_.Get(peer_id)) {
@@ -182,8 +182,8 @@ void DhtClient::PingContact(const DhtContact& contact) {
       return;
     }
   }
-  if (!runtime_.Links().GetLinkSnapshot(contact.peer_id).has_endpoint) {
-    (void)runtime_.Links().RegisterEndpoint(contact.peer_id, contact.multiaddr);
+  if (!runtime_.GetLinkSnapshot(contact.peer_id).has_endpoint) {
+    (void)runtime_.RegisterEndpoint(contact.peer_id, contact.multiaddr);
   }
   common::Object request;
   request.set("op", "ping");
@@ -208,7 +208,7 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
     on_response(RpcRoe::error(Failure::Of(Err::NotStarted, "dht service stopped")));
     return;
   }
-  if (!runtime_.Links().GetLinkSnapshot(peer_key).has_endpoint) {
+  if (!runtime_.GetLinkSnapshot(peer_key).has_endpoint) {
     on_response(RpcRoe::error(Failure::Of(Err::EndpointNotRegistered, "dht peer endpoint not registered")));
     return;
   }
@@ -228,16 +228,15 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
     on_response(std::move(value));
   };
 
-  runtime_.Links().EnsureAssociation(peer_key, [this, peer_key, request_json, finish, session_holder, deadline,
-                                                timeout](pp::amp::PeerLinkManager::LinkRoe assoc) mutable {
+  runtime_.EnsureAssociation(peer_key, [this, peer_key, request_json, finish, session_holder, deadline,
+                                        timeout](pp::amp::LinkRoe assoc) mutable {
     if (!assoc) {
       finish(RpcRoe::error(WrapLinkFailure(assoc.error())));
       return;
     }
-    runtime_.Links().OpenChannel(
+    runtime_.OpenChannel(
         peer_key, kDhtProtocolId, pp::amp::ControlJsonChannelPolicy(timeout),
-        [this, peer_key, request_json, finish, session_holder, deadline,
-         timeout](pp::amp::PeerLinkManager::ChannelRoe channel) mutable {
+        [this, peer_key, request_json, finish, session_holder, deadline, timeout](pp::amp::ChannelRoe channel) mutable {
           if (!channel) {
             finish(RpcRoe::error(WrapLinkFailure(channel.error())));
             return;
@@ -256,7 +255,7 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
             });
           }
           AmpWhenChannelOpen(
-              runtime_.Links(), peer_key, channel_id, deadline,
+              runtime_, peer_key, channel_id, deadline,
               [this, peer_key, channel_id, request_json, finish, session_holder, timeout,
                not_served](bool open) mutable {
                 if (!IsStarted()) {
@@ -268,7 +267,7 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
                                                    : Failure::Of(Err::ChannelFailed, "dht channel open failed")));
                   return;
                 }
-                *session_holder = runtime_.Links().BindChannel(
+                *session_holder = runtime_.BindChannel(
                     peer_key, channel_id, pp::amp::ControlJsonChannelPolicy(timeout),
                     [finish](Roe<std::vector<uint8_t>> frame) {
                       if (!frame) {
@@ -453,7 +452,7 @@ void DhtClient::NoteWarmResult(const std::string& peer_key, const bool found) {
 }
 
 bool DhtClient::HeldDown(const std::string& peer_id) const {
-  return config_.reach_held_down && config_.reach_held_down(peer_id) && !runtime_.Links().IsConnected(peer_id);
+  return config_.reach_held_down && config_.reach_held_down(peer_id) && !runtime_.IsConnected(peer_id);
 }
 
 void DhtClient::SweepIfDue() {
@@ -634,8 +633,8 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
 void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::string& target_peer_id,
                            std::function<void(CodedRoe<DhtLookupAnswer, Err>)> done) {
   const std::string& peer_key = candidate.peer_key;
-  if (!candidate.hint_addr.empty() && !runtime_.Links().GetLinkSnapshot(peer_key).has_endpoint) {
-    (void)runtime_.Links().RegisterEndpoint(peer_key, candidate.hint_addr); // dialling it proves the PeerId
+  if (!candidate.hint_addr.empty() && !runtime_.GetLinkSnapshot(peer_key).has_endpoint) {
+    (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr); // dialling it proves the PeerId
   }
   common::Object request;
   request.set("op", "find_peer");
@@ -655,8 +654,8 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
         bool saw_bad = false;
         DhtLookupAnswer answer;
         std::optional<PeerRoutingRecord> self_answer; // the responder's own, verified
-        const pp::amp::PeerLink* answering_link = runtime_.Links().FindLink(peer_key);
-        const std::string responder = answering_link ? answering_link->RemotePeerId() : std::string();
+        const pp::amp::LinkSnapshotEx answering_link = runtime_.SnapshotByDialKey(peer_key);
+        const std::string responder = answering_link.peer_id;
         const int64_t now_sec = static_cast<int64_t>(std::time(nullptr));
         if (const common::Array* records = resp->getArray("records")) {
           for (const common::Value& item : records->elements) {
@@ -683,7 +682,7 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
             bool from_subject = false;
             if (!responder.empty() && responder == target_peer_id) {
               // Its subject answered: the session proved the key; the signature must hold.
-              const pp::amp::ByteVector& key = answering_link->RemoteIdentityPublicKey();
+              const pp::amp::ByteVector key = runtime_.RemoteIdentity(answering_link.handle);
               auto own_key = PeerRoutingPublicKeyB64(key);
               if (!own_key || !VerifyPeerRoutingRecord(*parsed, key)) {
                 saw_bad = true;
