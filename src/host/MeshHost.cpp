@@ -871,6 +871,13 @@ void MeshHost::RunReachabilityProbeBlocking(bool try_upnp_first) {
   reachability_->RunProbeBlocking(MakeReachabilityDeps(try_upnp_first));
 }
 
+std::optional<pp::amp::AmpGuest> MeshHost::AmpGuest() {
+  if (!amp_) {
+    return std::nullopt;
+  }
+  return amp_->Runtime().Guest();
+}
+
 std::string MeshHost::LocalPeerId() const {
   return amp_ ? amp_->LocalPeerId() : std::string{};
 }

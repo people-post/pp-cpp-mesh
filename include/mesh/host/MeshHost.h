@@ -12,6 +12,7 @@
 #include "mesh/host/MeshIdentityConfig.h"
 #include "mesh/host/MeshPorts.h"
 #include "amp/link/AmpDriver.h"
+#include "amp/link/AmpGuest.h"
 #include "mesh/host/MeshPumpThread.h"
 #include "mesh/host/UdpSocketProbe.h"
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
@@ -263,6 +264,12 @@ public:
   std::string ReachabilityOpsStatusJson() const;
   /** One copy of what an operator reads (MeshOperatorSnapshot). Not from the io lane's own callbacks. */
   MeshOperatorSnapshot OperatorSnapshot();
+  /**
+   * The guest view of this node's Amp (pp-cpp-amp's AmpGuest, v7.6; pp-dude CR031 step 6): what a library hosted on
+   * this mesh uses — ports, the lane, the clock, dial registration, counts — instead of Amp(), which leaves at v12. None
+   * while Amp is down. It and every port it made are good until Stop: stop the hosted library first.
+   */
+  std::optional<pp::amp::AmpGuest> AmpGuest();
 
 private:
   /** The io lane's last open-channel count (OperatorSnapshot posts the next). */

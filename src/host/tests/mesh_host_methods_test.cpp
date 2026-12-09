@@ -1,5 +1,6 @@
 #include "amp/L1/Clock.h"
 #include "amp/L1/MemoryDatagramIo.h"
+#include "amp/L3/ChannelPolicy.h"
 #include "amp/link/AdpMultiaddr.h"
 #include "amp/link/AmpStack.h"
 #include "crypto/MlDsa.h"
@@ -10,8 +11,11 @@
 #include <gtest/gtest.h>
 #include <sodium.h>
 
+#include <chrono>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 // The host methods (pp-dude CR031 step 4b): what a host reads and sets on MeshHost instead of through the pointers
 // that leave at v12. Each answers safely while Amp is down.
@@ -93,6 +97,7 @@ TEST(MeshHostMethodsTest, WhileAmpIsDownEachAnswersSafely) {
   EXPECT_FALSE(host.SetDirectoryNodes({}));
   EXPECT_EQ(host.DhtOpsStatusJson(), "{}");
   EXPECT_FALSE(host.OperatorSnapshot().running);
+  EXPECT_FALSE(host.AmpGuest().has_value());
 }
 
 TEST(MeshHostMethodsTest, TheWireVersionsAreThisBuildsConstants) {
@@ -139,6 +144,39 @@ TEST(MeshHostMethodsTest, AConnectedPeerShowsInTheMethodsAndTheSnapshot) {
   EXPECT_FALSE(second.open_channels_by_protocol.empty()) << "the capability channel, counted on the lane";
 
   h.a.RemoveLinkEventListener(listener);
+  h.a.Stop();
+  h.b.Stop();
+}
+
+// The guest view (CR031 step 6): a library hosted on the mesh — pp-ledger in pp-node — serves and opens through it,
+// with no Amp(). A's guest opens B's guest's protocol by B's dial key.
+TEST(MeshHostMethodsTest, AHostedLibraryServesAndOpensThroughTheGuest) {
+  TwoHosts h;
+  ASSERT_TRUE(h.Attach());
+  auto guest_a = h.a.AmpGuest();
+  auto guest_b = h.b.AmpGuest();
+  ASSERT_TRUE(guest_a && guest_b);
+  EXPECT_EQ(guest_a->LocalPeerId(), h.peer_a);
+
+  auto served = guest_b->Port("/test/guest/1", pp::amp::ControlJsonChannelPolicy());
+  auto took = std::make_shared<int>(0);
+  ASSERT_TRUE(served->Serve([took](pp::amp::PortChannel ch) {
+    ++*took;
+    ch.session->SetFrameHandler([](pp::Roe<std::vector<uint8_t>>) { return true; });
+  }));
+  ASSERT_TRUE(guest_a->RegisterEndpoint("b", h.ma_b).isOk());
+  auto port = guest_a->Port("/test/guest/1", pp::amp::ControlJsonChannelPolicy());
+  auto opened = std::make_shared<std::optional<pp::amp::PortOpenRoe>>();
+  port->Open("b", std::chrono::seconds(10), {}, [opened](pp::amp::PortOpenRoe r) { *opened = std::move(r); });
+  h.RunUntil([&] { return opened->has_value() && *took > 0; });
+  ASSERT_TRUE(opened->has_value());
+  ASSERT_TRUE((*opened)->isOk()) << (*opened)->error().message;
+  EXPECT_EQ((*opened)->value().peer_id, h.peer_b);
+  EXPECT_EQ(*took, 1);
+  EXPECT_EQ(guest_a->CountLinks(), 1u);
+
+  port.reset();
+  served.reset();
   h.a.Stop();
   h.b.Stop();
 }

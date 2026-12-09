@@ -63,6 +63,9 @@ methods (pp-dude capability-repos CR031, step 4b), not through the pointers it a
   handlers, done)`, `Warm` / `ClearWarm`. An open reaches the peer first (dial, punch or relay, with the bootstrap-seed
   park), then opens through Amp's port by PeerId, within `within`, with one `PortOpenErr`. Null while not wired; a
   rewire or stop detaches it (its opens answer `LinkGone`): make a new port after one.
+- **The guest view** (`AmpGuest()`, step 6): pp-cpp-amp's `AmpGuest` of this node's Amp — ports, the lane, the clock,
+  dial registration, counts — for a library hosted on the mesh (pp-ledger in pp-node), instead of `Amp()`. None while
+  Amp is down; good until `Stop`.
 - **The role** (`MeshHostConfig::role`, step 4d): Desktop, Phone or ServingNode — a host serving others is a
   ServingNode whatever it says. It picks the link table and turns on Amp's budgets (`MakeMeshLinkConfig`,
   `BudgetsFor`; Amp leaves them off in v7.x):
@@ -73,7 +76,7 @@ methods (pp-dude capability-repos CR031, step 4b), not through the pointers it a
   | datagrams naming no association, per source a second | 32 | 64 | 256 (a CGNAT address fronts many phones) |
   | sources counted a window | 4096 | 4096 | 16384 |
   | plain datagrams per association before keys | 256 | 256 | 256 (a handshake at 2 s RTT needs ~128) |
-  | channel opens per peer a second | 32 | 64 | 128 |
+  | channel opens per peer a second | 32 | 64 | 2048 (a hosted ledger opens one per request) |
   | a peer's rekeys answered at most every | 10 s | 10 s | 10 s |
 
   What they turned away is in the operator snapshot (`budgets`), beside the role.
