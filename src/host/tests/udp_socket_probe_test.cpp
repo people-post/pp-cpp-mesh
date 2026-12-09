@@ -83,10 +83,6 @@ protected:
     host_.Tick();
   }
 
-  void Probe() {
-    host_.ProbeUdpSocket([this](const UdpSocketProbeResult& r) { result_ = r; });
-  }
-
   /** EnsureUdpSocketAlive, driven until it answered. */
   std::optional<UdpSocketCheck> Ensure() {
     std::optional<UdpSocketCheck> check;
@@ -109,36 +105,6 @@ protected:
   std::optional<UdpSocketProbeResult> result_;
 };
 
-TEST_F(UdpSocketProbeTest, ALiveSocketHearsItself) {
-  Attach(std::make_shared<pp::adp::MemoryDatagramIo>(hub_, addr_));
-  Probe();
-  DriveFor(2000);
-  ASSERT_TRUE(result_.has_value());
-  EXPECT_TRUE(result_->ok) << result_->error;
-}
-
-TEST_F(UdpSocketProbeTest, ASocketThatCannotSendIsDeadAtOnce) {
-  auto io = std::make_shared<pp::adp::MemoryDatagramIo>(hub_, addr_);
-  io->SetUnreachable(addr_, true);
-  Attach(io);
-  Probe();
-  host_.Tick();
-  ASSERT_TRUE(result_.has_value()) << "a failed send needs no wait";
-  EXPECT_FALSE(result_->ok);
-  EXPECT_NE(result_->error.find("unreachable"), std::string::npos) << result_->error;
-}
-
-TEST_F(UdpSocketProbeTest, ASocketThatHearsNothingIsDeadAfterTwoTries) {
-  Attach(std::make_shared<DeafDatagramIo>(std::make_shared<pp::adp::MemoryDatagramIo>(hub_, addr_), false));
-  Probe();
-  DriveFor((kUdpSocketProbeFirstWait + kUdpSocketProbeSecondWait).count() - 100);
-  EXPECT_FALSE(result_.has_value()) << "one quiet window is not enough";
-  DriveFor(500);
-  ASSERT_TRUE(result_.has_value());
-  EXPECT_FALSE(result_->ok);
-  EXPECT_EQ(result_->error, "nothing received");
-}
-
 TEST_F(UdpSocketProbeTest, ALiveSocketIsLeftAlone) {
   auto io = std::make_shared<DeafDatagramIo>(std::make_shared<pp::adp::MemoryDatagramIo>(hub_, addr_), true);
   ASSERT_TRUE(static_cast<bool>(io->Reopen())); // hears from the start
@@ -159,7 +125,7 @@ TEST_F(UdpSocketProbeTest, ADeadSocketIsReopenedAndHearsAgain) {
   EXPECT_FALSE(check->was_alive);
   EXPECT_TRUE(check->reopened);
   EXPECT_TRUE(check->alive) << check->error;
-  EXPECT_EQ(check->error, "nothing received");
+  EXPECT_NE(check->error.find("nothing received"), std::string::npos) << check->error; // Amp adds how long
   EXPECT_EQ(io->reopens_, 1);
 }
 
@@ -262,13 +228,16 @@ TEST_F(UdpSocketProbeTest, AnOsSocketBoundToAnyHearsItselfOverLoopback) {
   }
   ASSERT_TRUE(static_cast<bool>(bound)) << bound.error().message;
   Attach(std::shared_ptr<pp::adp::DatagramIo>(std::move(*bound)), std::make_shared<pp::adp::WallClock>());
-  Probe();
-  for (int i = 0; i < 300 && !result_; ++i) {
+  std::optional<UdpSocketCheck> check;
+  host_.SetOnUdpSocketCheck([&check](const UdpSocketCheck& c) { check = c; });
+  host_.EnsureUdpSocketAlive(UdpSocketCheckReason::Requested);
+  for (int i = 0; i < 300 && !check; ++i) {
     host_.Tick();
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
-  ASSERT_TRUE(result_.has_value());
-  EXPECT_TRUE(result_->ok) << result_->error;
+  host_.SetOnUdpSocketCheck({});
+  ASSERT_TRUE(check.has_value());
+  EXPECT_TRUE(check->was_alive) << check->error;
 }
 
 TEST(UdpSocketProbeTargetTest, AnUnboundAddressProbesLoopbackOfItsFamily) {

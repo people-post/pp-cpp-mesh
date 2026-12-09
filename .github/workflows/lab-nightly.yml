@@ -60,4 +60,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: python3 tools/lab/nightly_issues.py lab-out/summary.json
+        run: python3 build/_deps/pp_cpp_amp-src/tools/lab/nightly_issues.py lab-out/summary.json
