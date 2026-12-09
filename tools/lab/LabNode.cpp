@@ -10,6 +10,7 @@
 //      {"cmd":"reach","peer":"<PeerId>","timeout_ms":30000}
 //      {"cmd":"echo","peer":"<PeerId>","count":20,"timeout_ms":10000}
 //      {"cmd":"park","timeout_ms":15000}   (park on a bootstrap seed, as a callee does)
+//      {"cmd":"warm","peer":"<PeerId>"}     (keep the link up while idle, as a product holds one)
 //      {"cmd":"snapshot"}   {"cmd":"quit"}
 // Out: {"event":"ready","peer_id":...,"listen":[...]}, then one answer per command (`"event"` names it; `"ok"`).
 
@@ -220,6 +221,11 @@ public:
       Reach(cmd);
     } else if (name == "echo") {
       Echo(cmd);
+    } else if (name == "warm") {
+      port_->Warm(cmd.getString("peer").value_or(""));
+      Object o = Event("warm");
+      o.set("ok", true);
+      Emit(o);
     } else if (name == "park") {
       Park(cmd);
     } else if (name == "snapshot") {

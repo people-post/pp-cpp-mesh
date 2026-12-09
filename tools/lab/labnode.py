@@ -84,6 +84,9 @@ class LabNode:
             "echo", 2 * timeout_ms / 1000 + 10, cmd="echo", peer=peer.peer_id, count=count, timeout_ms=timeout_ms
         )
 
+    def warm(self, peer):
+        return self.command("warm", 10, cmd="warm", peer=peer.peer_id)
+
     def park(self, timeout_ms=15000):
         return self.command("park", timeout_ms / 1000 + 10, cmd="park", timeout_ms=timeout_ms)
 
