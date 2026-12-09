@@ -49,7 +49,7 @@ MeshRoleBudgets BudgetsFor(const MeshRole role) {
       return {.per_source = 256,
               .max_sources = 16384,
               .per_association = 256,
-              .opens = 128,
+              .opens = 2048,
               .min_rekey_interval = seconds(10)};
   }
   return {};

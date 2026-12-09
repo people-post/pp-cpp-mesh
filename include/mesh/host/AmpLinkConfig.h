@@ -80,7 +80,8 @@ struct MeshRoleBudgets {
   uint32_t per_association = 0;
   /**
    * Channel opens one peer may send a second. A serving node's allows a relay in front of many clients opening a
-   * circuit's carrier channel each to it.
+   * circuit's carrier channel each to it, and a hosted ledger's RPC, one channel a request: honest clients measured
+   * ~125 a second each, a ledger relay forwards thousands a second to its beacon (pp-dude CR031 step 6).
    */
   uint32_t opens = 0;
   /** A peer's rekey requests answered at most this often (Amp rekeys only when asked; one held completes late). */
