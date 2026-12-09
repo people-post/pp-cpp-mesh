@@ -280,6 +280,7 @@ private:
 
   bool AnyConnected(const Attempt& a) const;
   bool AnyConnectedDirect(const Attempt& a) const;
+  bool AnyConnectedPunched(const Attempt& a) const;
   bool AnyDialable(const Attempt& a) const;
   bool AnyCircuitHop(const Attempt& a) const;
   bool AnyConnectedRelayed(const Attempt& a) const;

@@ -427,6 +427,12 @@ bool PeerReachCoordinator::AnyConnectedDirect(const Attempt& a) const {
                              [dial](const std::string& k) { return dial->IsConnectedDirect(k); });
 }
 
+bool PeerReachCoordinator::AnyConnectedPunched(const Attempt& a) const {
+  IDialRegistry* dial = dial_.load(std::memory_order_acquire);
+  return dial && std::any_of(a.req.keys.begin(), a.req.keys.end(),
+                             [dial](const std::string& k) { return dial->IsConnectedPunched(k); });
+}
+
 bool PeerReachCoordinator::AnyDialable(const Attempt& a) const {
   IDialRegistry* dial = dial_.load(std::memory_order_acquire);
   return dial && std::any_of(a.req.keys.begin(), a.req.keys.end(),
@@ -567,7 +573,7 @@ bool PeerReachCoordinator::TrySettleConnected(const AttemptPtr& a) {
   // The relay carrier also reads "connected" — only ADP counts as direct / punched.
   if (a->req.exclude_direct || AnyCircuitHop(*a) || !AnyConnectedDirect(*a)) {
     r.kind = PeerLinkKind::Relayed;
-  } else if (a->punch_kicked) {
+  } else if (a->punch_kicked || AnyConnectedPunched(*a)) {
     r.kind = PeerLinkKind::Punched;
   } else {
     r.kind = PeerLinkKind::Direct;
@@ -788,7 +794,10 @@ void PeerReachCoordinator::OnAssociationDone(const AttemptPtr& a, IChatPeerLinks
     a->assoc_done = true;
     if (connected_now) {
       PeerReachResult r;
-      r.kind = direct_now ? PeerLinkKind::Direct : PeerLinkKind::Relayed;
+      // A dial that lands while the peer is punched took the way the punch opened (Amp marks the link Punched).
+      r.kind = !direct_now               ? PeerLinkKind::Relayed
+               : AnyConnectedPunched(*a) ? PeerLinkKind::Punched
+                                         : PeerLinkKind::Direct;
       log().info << "EnsureAssociation ok peer=" << a->Primary() << " path=" << PeerLinkKindName(r.kind);
       Finish(a, r);
       return;

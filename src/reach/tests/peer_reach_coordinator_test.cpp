@@ -42,6 +42,12 @@ public:
     std::lock_guard lock(mu);
     return connected.count(peer_key) > 0 && carrier_only.count(peer_key) == 0;
   }
+  bool IsConnectedPunched(const std::string& peer_key) const override {
+    std::lock_guard lock(mu);
+    return links_punched && connected.count(peer_key) > 0 && carrier_only.count(peer_key) == 0;
+  }
+  /** The links that connect are the punch's (Amp marks them Punched: a punch toward the peer was under way). */
+  bool links_punched = false;
   void EnsureAssociation(const std::string& peer_key, IChatPeerLinks::LinkCb on_done) override {
     ensure_calls.fetch_add(1);
     bool ok = false;
@@ -264,6 +270,18 @@ TEST_F(PeerReachCoordinatorTest, PublicPreferredDialsDirect) {
   ASSERT_TRUE(*out->result);
   EXPECT_EQ((*out->result)->kind, PeerLinkKind::Direct);
   EXPECT_EQ(circuit_->calls.load(), 0);
+}
+
+// A dial that lands on the way a punch opened (Amp marks the link Punched) settles the reach Punched, not Direct:
+// calls and the reach's memory read the kind (the mesh's lab, L2).
+TEST_F(PeerReachCoordinatorTest, ADialThatLandsOnAPunchedLinkIsPunched) {
+  dial_->endpoints[kPeer] = kPublicMa;
+  dial_->ensure_connects = true;
+  dial_->links_punched = true;
+  auto out = Run(Request());
+  ASSERT_TRUE(WaitDone(out, std::chrono::seconds(5)));
+  ASSERT_TRUE(*out->result);
+  EXPECT_EQ((*out->result)->kind, PeerLinkKind::Punched);
 }
 
 // B31 / V049: a dial miss re-dials within budget, then pivots to a circuit (Reach builds one).
