@@ -53,15 +53,27 @@ MeshRoleBudgets BudgetsFor(const MeshRole role) {
               .max_sources = 16384,
               .per_association = 256,
               .opens = 2048,
-              .min_rekey_interval = seconds(10)};
+              .min_rekey_interval = seconds(10),
+              .turn_budget = milliseconds(10)};
   }
   return {};
 }
 
-pp::amp::PeerLinkConfig MakeMeshLinkConfig(const MeshRole role, const size_t server_links) {
+MeshRoleBudgets EffectiveBudgets(const MeshRole role, const MeshTuning& tuning) {
+  MeshRoleBudgets budgets = BudgetsFor(role);
+  budgets.per_source = tuning.per_source.value_or(budgets.per_source);
+  budgets.max_sources = tuning.max_sources.value_or(budgets.max_sources);
+  budgets.per_association = tuning.per_association.value_or(budgets.per_association);
+  budgets.opens = tuning.opens.value_or(budgets.opens);
+  budgets.min_rekey_interval = tuning.min_rekey_interval.value_or(budgets.min_rekey_interval);
+  budgets.turn_budget = tuning.turn_budget.value_or(budgets.turn_budget);
+  return budgets;
+}
+
+pp::amp::PeerLinkConfig MakeMeshLinkConfig(const MeshRole role, const size_t server_links, const MeshTuning& tuning) {
   pp::amp::PeerLinkConfig config = MakeProductAmpLinkConfig(
       role == MeshRole::ServingNode ? AmpLinkTable::Server : AmpLinkTable::Device, server_links);
-  const MeshRoleBudgets budgets = BudgetsFor(role);
+  const MeshRoleBudgets budgets = EffectiveBudgets(role, tuning);
   config.budgets.pre_session.per_source = budgets.per_source;
   config.budgets.pre_session.max_sources = budgets.max_sources;
   config.budgets.pre_session.window_ms = 1000;

@@ -110,6 +110,13 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   const bool serves_others = role == MeshRole::ServingNode;
   serves_others_ = serves_others;
   role_ = role;
+  // The role's preset with the configuration's overrides (MeshTuning), checked before the socket is bound: a bad value
+  // fails the start instead of running with it.
+  limits_ = EffectiveBudgets(role, config.tuning);
+  pp::amp::PeerLinkConfig link_config = MakeMeshLinkConfig(role, config.capacity.links, config.tuning);
+  if (auto valid = pp::amp::ValidatePeerLinkConfig(link_config); !valid) {
+    return valid.error();
+  }
   pp::adp::UdpSocketOptions socket_options;
   if (serves_others) {
     socket_options.receive_buffer_bytes = kServerUdpBufferBytes;
@@ -129,7 +136,7 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   pp::amp::AmpStack::Config amp_cfg;
   amp_cfg.identity = std::move(identity);
   amp_cfg.local_peer_id = *peer_id;
-  amp_cfg.link_config = MakeMeshLinkConfig(role, config.capacity.links);
+  amp_cfg.link_config = std::move(link_config);
   max_links_ = amp_cfg.link_config.max_links;
 
   auto stack = pp::amp::AmpStack::Create(std::move(io), amp_clock_, std::move(amp_cfg));
@@ -154,7 +161,7 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   (*stack)->Runtime().SetRefuseUnhandledOpens(true);
   amp_ = std::move(*stack);
   // The role's lane turn budget (a device's 10 ms; a serving node none), and the host's slow-turn observers.
-  amp_->Runtime().SetTurnBudget(BudgetsFor(role).turn_budget);
+  amp_->Runtime().SetTurnBudget(limits_.turn_budget);
   ApplySlowTurnReporter();
   WatchSocketChecks();
   ApplyAddressDisclosureToAmp();
@@ -1075,6 +1082,7 @@ MeshOperatorSnapshot MeshHost::OperatorSnapshot() {
   snap.running = true;
   snap.local_peer_id = amp_->LocalPeerId();
   snap.role = role_;
+  snap.limits = limits_;
   snap.serving = Serving();
   if (reachability_) {
     snap.reachability = reachability_->Snapshot();

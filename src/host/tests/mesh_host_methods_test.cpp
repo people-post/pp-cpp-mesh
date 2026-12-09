@@ -338,12 +338,12 @@ TEST(MeshHostMethodsTest, SlowTurnObserversFanOutAndSurviveARestart) {
 
 // The lane's turn budget by role (v11.3; pp-dude set 10 ms itself before): a phone's and a desktop's lane yields after
 // 10 ms of posted tasks, a serving node's runs them through. Seen in Amp's count of turns that stopped at the budget.
-TEST(MeshHostMethodsTest, TheLanesTurnBudgetFollowsTheRole) {
+TEST(MeshHostMethodsTest, TheLanesTurnBudgetFollowsTheRoleAndItsTuning) {
   EXPECT_EQ(BudgetsFor(MeshRole::Phone).turn_budget, std::chrono::milliseconds(10));
   EXPECT_EQ(BudgetsFor(MeshRole::Desktop).turn_budget, std::chrono::milliseconds(10));
-  EXPECT_EQ(BudgetsFor(MeshRole::ServingNode).turn_budget, std::chrono::microseconds(0));
+  EXPECT_EQ(BudgetsFor(MeshRole::ServingNode).turn_budget, std::chrono::milliseconds(10));
 
-  const auto over_budget = [](MeshRole role) -> uint64_t {
+  const auto over_budget = [](MeshRole role, MeshTuning tuning = {}) -> uint64_t {
     auto keys = crypto::MlDsa::GenerateKeyPair();
     EXPECT_TRUE(keys);
     MeshHost host{MeshExecutors{}, MetricsRegistry::Global()};
@@ -352,6 +352,7 @@ TEST(MeshHostMethodsTest, TheLanesTurnBudgetFollowsTheRole) {
     config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
     config.host.device_ml_dsa_public_key = std::move(keys->public_key);
     config.role = role;
+    config.tuning = tuning;
     EXPECT_TRUE(host.Start(config).isOk());
     // A burst on the lane: six tasks of 15 ms, posted together.
     auto ran = std::make_shared<std::atomic<int>>(0);
@@ -371,7 +372,39 @@ TEST(MeshHostMethodsTest, TheLanesTurnBudgetFollowsTheRole) {
   };
   EXPECT_GT(over_budget(MeshRole::Phone), 0u) << "a phone's lane yields to the socket mid-burst";
   EXPECT_GT(over_budget(MeshRole::Desktop), 0u);
-  EXPECT_EQ(over_budget(MeshRole::ServingNode), 0u) << "a serving node's runs unbudgeted";
+  EXPECT_GT(over_budget(MeshRole::ServingNode), 0u);
+  EXPECT_EQ(over_budget(MeshRole::ServingNode, MeshTuning{.turn_budget = std::chrono::microseconds(0)}), 0u)
+      << "the configuration turns it off";
+}
+
+// The configuration overrides the role's preset field by field (MeshTuning); the operator snapshot says what the host
+// runs with; a configuration Amp refuses fails the start before the socket is bound.
+TEST(MeshHostMethodsTest, TheConfigurationOverridesThePresetAndTheSnapshotSaysTheLimits) {
+  const auto start = [](MeshHost& host, MeshTuning tuning) {
+    auto keys = crypto::MlDsa::GenerateKeyPair();
+    EXPECT_TRUE(keys);
+    MeshHostConfig config;
+    config.mesh_enabled = true;
+    config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
+    config.host.device_ml_dsa_public_key = std::move(keys->public_key);
+    config.role = MeshRole::Desktop;
+    config.tuning = tuning;
+    return host.Start(config);
+  };
+
+  MeshHost tuned{MeshExecutors{}, MetricsRegistry::Global()};
+  ASSERT_TRUE(start(tuned, MeshTuning{.opens = 7, .min_rekey_interval = std::chrono::seconds(30)}).isOk());
+  const MeshRoleBudgets limits = tuned.OperatorSnapshot().limits;
+  EXPECT_EQ(limits.opens, 7u);
+  EXPECT_EQ(limits.min_rekey_interval, std::chrono::seconds(30));
+  EXPECT_EQ(limits.per_source, BudgetsFor(MeshRole::Desktop).per_source) << "an unset field keeps the role's";
+  EXPECT_EQ(limits.turn_budget, BudgetsFor(MeshRole::Desktop).turn_budget);
+  tuned.Stop();
+
+  MeshHost refused{MeshExecutors{}, MetricsRegistry::Global()};
+  const auto started = start(refused, MeshTuning{.max_sources = 0}); // a per-source budget with no source counted
+  EXPECT_FALSE(started.isOk());
+  EXPECT_FALSE(refused.OperatorSnapshot().running);
 }
 
 // The role (step 4d): a host runs as what its product says, unless it serves others — then it is a serving node (its

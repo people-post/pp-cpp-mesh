@@ -96,9 +96,12 @@ methods (pp-dude capability-repos CR031, step 4b; more at v11.3, step 8), not th
   | plain datagrams per association before keys | 256 | 256 | 256 (a handshake at 2 s RTT needs ~128) |
   | channel opens per peer a second | 32 | 64 | 2048 (a hosted ledger opens one per request) |
   | a peer's rekeys answered at most every | 10 s | 10 s | 10 s |
-  | io lane turn budget (v11.3: posted tasks and timers yield to the socket after it) | 10 ms | 10 ms | none |
+  | io lane turn budget (v11.3: posted tasks and timers yield to the socket after it) | 10 ms | 10 ms | 10 ms |
 
-  What they turned away is in the operator snapshot (`budgets`), beside the role.
+  These are defaults: **`MeshHostConfig::tuning`** (`MeshTuning`, v11.3) overrides any of them field by field — an
+  unset field keeps the role's, 0 turns that limit off — for an operator's or a product's configuration;
+  `capacity.links` sizes the table. Amp checks the result, and a bad one fails `Start`. The operator snapshot says
+  what the host runs with (`limits`) beside what the budgets turned away (`budgets`) and the role.
 
 Each answers safely while Amp is down.
 

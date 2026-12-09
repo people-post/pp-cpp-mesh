@@ -64,6 +64,8 @@ struct MeshHostConfig {
    * host_* above) is a ServingNode whatever this says; a product sets Phone on a phone.
    */
   MeshRole role = MeshRole::Desktop;
+  /** Overrides of the role's preset (each set field replaces the role's value; the operator's and product's config). */
+  MeshTuning tuning{};
   /** What a node serving others takes on (links, parked, bridges, group calls); a device ignores it. */
   MeshCapacityConfig capacity{};
   RelayPricingConfig media_relay_pricing{};
@@ -395,6 +397,8 @@ private:
   bool serves_others_ = false;
   /** The role it runs as (a ServingNode when it serves others): its link table and Amp's budgets. */
   MeshRole role_ = MeshRole::Desktop;
+  /** The budgets it runs with: the role's preset with MeshHostConfig::tuning applied. */
+  MeshRoleBudgets limits_{};
   /** The pump's busy share reached full (load tick): new inbound links are refused before their handshake. */
   std::atomic<bool> pump_saturated_{false};
   /** The bound socket (shared with the stack), for its buffers and kernel drops. */

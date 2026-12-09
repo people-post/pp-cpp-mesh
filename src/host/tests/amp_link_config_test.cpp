@@ -69,3 +69,22 @@ TEST(AmpLinkConfigTest, TheRolePicksTheTable) {
   EXPECT_EQ(pp::mesh::MakeMeshLinkConfig(MeshRole::Desktop).keepalive_warm_interval,
             MakeProductAmpLinkConfig().keepalive_warm_interval);
 }
+
+// MeshTuning: each set field replaces the role's value, one unset keeps it, 0 turns a limit off; MakeMeshLinkConfig
+// carries the result to Amp.
+TEST(AmpLinkConfigTest, TheConfigurationOverridesTheRolesPresetFieldByField) {
+  using pp::mesh::MeshRole;
+  using pp::mesh::MeshTuning;
+  const MeshTuning tuning{.per_source = 1000, .opens = 0};
+  const auto budgets = pp::mesh::EffectiveBudgets(MeshRole::ServingNode, tuning);
+  EXPECT_EQ(budgets.per_source, 1000u);
+  EXPECT_EQ(budgets.opens, 0u);
+  EXPECT_EQ(budgets.max_sources, pp::mesh::BudgetsFor(MeshRole::ServingNode).max_sources);
+  const pp::amp::PeerLinkConfig config = pp::mesh::MakeMeshLinkConfig(MeshRole::ServingNode, 0, tuning);
+  EXPECT_EQ(config.budgets.pre_session.per_source, 1000u);
+  EXPECT_EQ(config.budgets.opens.per_window, 0u) << "0 turns the open budget off";
+  EXPECT_TRUE(pp::amp::ValidatePeerLinkConfig(config).isOk());
+  EXPECT_EQ(pp::mesh::MakeMeshLinkConfig(MeshRole::Phone).budgets.opens.per_window,
+            pp::mesh::BudgetsFor(MeshRole::Phone).opens)
+      << "no tuning: the preset";
+}

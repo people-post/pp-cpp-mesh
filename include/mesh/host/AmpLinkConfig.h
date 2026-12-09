@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace pp::mesh {
 
@@ -90,17 +91,36 @@ struct MeshRoleBudgets {
    * How long one turn of the io lane runs its posted tasks and timers before it yields to the socket, the link walk
    * and keepalives (Amp's SetTurnBudget; the rest run in the next turn, at once). A device's lane carries the app's
    * bursts — a reconnect storm, a large sync — that must not starve its calls: 10 ms, as pp-dude set it itself until
-   * v11.3. A serving node runs none (0): its lane is the mesh's own work, measured without one.
+   * v11.3, for every role (pp-dude's desktop node role is a serving node; a burst on a node's lane must not starve
+   * its keepalives either). 0: no budget.
    */
   std::chrono::microseconds turn_budget{0};
 };
+/** The role's preset: the defaults a host takes unless its configuration overrides them (MeshTuning). */
 MeshRoleBudgets BudgetsFor(MeshRole role);
 
 /**
- * PeerLinkConfig for the product mesh (MeshHost) — tests use the same config: the role's link table (a ServingNode's
- * sized by `server_links`, as MakeProductAmpLinkConfig's Server table) and its budgets on.
+ * What a host's configuration overrides of its role's preset (MeshHostConfig::tuning; pp-dude CR031 step 8): each
+ * field set replaces the role's value, one unset keeps it. 0 turns that limit off (Amp's meaning). pp-node's operator
+ * config and the product's config fill it; the link table's size is `MeshHostConfig::capacity.links`.
  */
-pp::amp::PeerLinkConfig MakeMeshLinkConfig(MeshRole role, size_t server_links = 0);
+struct MeshTuning {
+  std::optional<uint32_t> per_source;
+  std::optional<size_t> max_sources;
+  std::optional<uint32_t> per_association;
+  std::optional<uint32_t> opens;
+  std::optional<std::chrono::milliseconds> min_rekey_interval;
+  std::optional<std::chrono::microseconds> turn_budget;
+};
+/** The role's preset with `tuning`'s overrides applied: what the host runs with (the operator snapshot says it). */
+MeshRoleBudgets EffectiveBudgets(MeshRole role, const MeshTuning& tuning);
+
+/**
+ * PeerLinkConfig for the product mesh (MeshHost) — tests use the same config: the role's link table (a ServingNode's
+ * sized by `server_links`, as MakeProductAmpLinkConfig's Server table) and its budgets on, `tuning`'s overrides
+ * applied (EffectiveBudgets). Amp's ValidatePeerLinkConfig checks the result; MeshHost::Start fails on a bad one.
+ */
+pp::amp::PeerLinkConfig MakeMeshLinkConfig(MeshRole role, size_t server_links = 0, const MeshTuning& tuning = {});
 
 /**
  * How many connections the Amp endpoint accepts for a link table: every link a peer opens is one, plus the handshakes
