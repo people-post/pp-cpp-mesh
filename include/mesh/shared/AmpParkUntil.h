@@ -8,7 +8,7 @@
 
 namespace pp::mesh {
 
-/** MeshRuntime::PostAfter — Amp-clock delayed work (deadlines / sync windows). */
+/** AmpRuntime::PostAfter — Amp-clock delayed work (deadlines / sync windows). */
 using MeshIoAfter = std::function<void(std::chrono::milliseconds, std::function<void()>)>;
 
 /**
@@ -32,7 +32,7 @@ inline void AmpParkUntil(const std::function<bool()>& done, const std::chrono::s
 
 /**
  * Wait until `is_open` (channel Opening→Open) without blocking MeshPump.
- * When `post_io` is set (MeshRuntime::PostToIo), poll via io queue. Otherwise AmpParkUntil.
+ * When `post_io` is set (AmpRuntime::PostToIo), poll via io queue. Otherwise AmpParkUntil.
  */
 inline void AmpScheduleWhenChannelOpen(const std::function<void(std::function<void()>)>& post_io,
                                        const std::function<void()>& io_pump, const std::function<bool()>& is_open,
@@ -81,7 +81,7 @@ inline void AmpScheduleWhenChannelOpen(const std::function<void(std::function<vo
 
 /**
  * Fire `on_timeout` once if still unsettled at `deadline`.
- * Prefer `io_after` (MeshRuntime::PostAfter) — one Amp-clock timer, no busy PostToIo poll.
+ * Prefer `io_after` (AmpRuntime::PostAfter) — one Amp-clock timer, no busy PostToIo poll.
  * Else with `post_io`, re-queues until deadline (legacy).
  * Do **not** AmpParkUntil here: this helper is invoked from channel/Open callbacks on the
  * Drive stack; parking+io_pump would nest Drive (refused). Sync facades AmpParkUntil outside.

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "mesh/l4/media_relay/MediaRelayBundleLogic.h"
 #include "mesh/l4/media_relay/MediaRelayErr.h"
 #include "mesh/l4/media_relay/MediaRelayTypes.h"
@@ -16,7 +16,7 @@
 namespace pp::mesh {
 
 /**
- * Client side of `/pp-mesh/datagram-relay/1.0.0` on MeshRuntime ([A022]): outbound quote and
+ * Client side of `/pp-mesh/datagram-relay/1.0.0` on AmpRuntime ([A022]): outbound quote and
  * accept → attach bundles to a hop, then the one attached client session (subscribe / send /
  * frames / loss observers). Both its channels — control (reliable) and the data lane (best effort, all
  * media) — ride the hop's link: direct, or nested through a circuit relay when the hop is reachable only
@@ -37,7 +37,7 @@ public:
   static Failure WrapLinkFailure(const pp::amp::LinkFailure& link);
   using FrameHandler = std::function<void(MediaDataFrame)>;
 
-  explicit MediaRelayClientCoordinator(pp::amp::MeshRuntime& runtime, MediaRelayServer* local_server = nullptr);
+  explicit MediaRelayClientCoordinator(pp::amp::AmpRuntime& runtime, MediaRelayServer* local_server = nullptr);
   ~MediaRelayClientCoordinator();
 
   MediaRelayClientCoordinator(const MediaRelayClientCoordinator&) = delete;
@@ -81,7 +81,7 @@ public:
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
-  pp::amp::MeshRuntime& runtime_;
+  pp::amp::AmpRuntime& runtime_;
 };
 
 } // namespace pp::mesh

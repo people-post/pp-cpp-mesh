@@ -74,7 +74,7 @@ std::vector<uint8_t> ErrorBody(const CircuitRefusal refusal, const std::string& 
 using RefusalFailure = CodedFailure<CircuitRefusal>;
 
 CodedRoe<std::pair<std::string, std::string>, CircuitRefusal> NormalizeAmpCircuitTarget(
-    pp::amp::MeshRuntime& runtime, const CircuitBridgeTarget& target, std::string& registered_key) {
+    pp::amp::AmpRuntime& runtime, const CircuitBridgeTarget& target, std::string& registered_key) {
   if (target.target_multiaddr.empty() && target.target_peer_id.empty()) {
     return RefusalFailure::Of(CircuitRefusal::BadRequest, "missing circuit bridge target");
   }
@@ -169,7 +169,7 @@ struct CircuitRelayMetrics {
 struct CircuitRelayServer::Impl {
   explicit Impl(MetricsRegistry& registry) : metrics(CircuitRelayMetrics::In(registry)) {}
 
-  pp::amp::MeshRuntime* runtime = nullptr;
+  pp::amp::AmpRuntime* runtime = nullptr;
   /** This mesh's operator metrics (its MeshHost's registry). */
   CircuitRelayMetrics metrics;
   std::mutex mu;
@@ -180,7 +180,7 @@ struct CircuitRelayServer::Impl {
   std::atomic<bool> stopped{true};
   std::atomic<bool> serve_inbound{true};
   std::atomic<uint64_t> next_id{1};
-  pp::amp::MeshRuntime::IoTickId io_tick_id = 0;
+  pp::amp::AmpRuntime::IoTickId io_tick_id = 0;
   pp::amp::PeerConnectedListenerId peer_connected_listener_id_ = 0;
   /** PostIo(raw Impl*) — Invalidate on AbortInflight (Stop calls Abort). */
   pp::Lifetime deferred;
@@ -589,7 +589,7 @@ struct CircuitRelayServer::Impl {
     // would stay full after the parks ended, with no one asking again.
     std::lock_guard lock(mu);
     (void)PublishLoadLocked(MeshService::Park);
-    return next == Clock::time_point::max() ? pp::amp::MeshRuntime::kIoTickIdle
+    return next == Clock::time_point::max() ? pp::amp::AmpRuntime::kIoTickIdle
                                             : std::chrono::ceil<std::chrono::milliseconds>(next - now);
   }
 
@@ -1016,7 +1016,7 @@ struct CircuitRelayServer::Impl {
   }
 };
 
-CircuitRelayServer::CircuitRelayServer(pp::amp::MeshRuntime& runtime, MetricsRegistry& metrics)
+CircuitRelayServer::CircuitRelayServer(pp::amp::AmpRuntime& runtime, MetricsRegistry& metrics)
     : impl_(std::make_unique<Impl>(metrics)), runtime_(runtime) {
   impl_->runtime = &runtime_;
 }
@@ -1033,7 +1033,7 @@ void CircuitRelayServer::Start() {
   auto tick =
       impl_->lifetime.Bind([impl = impl_.get()](std::chrono::milliseconds* due) { *due = impl->TickDeadlines(); });
   impl_->io_tick_id = runtime_.AddIoDueTick([tick = std::move(tick)] {
-    auto due = pp::amp::MeshRuntime::kIoTickIdle; // stopped: nothing due
+    auto due = pp::amp::AmpRuntime::kIoTickIdle; // stopped: nothing due
     tick(&due);
     return due;
   });

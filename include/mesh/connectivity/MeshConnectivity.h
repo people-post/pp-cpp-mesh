@@ -1,5 +1,6 @@
 #pragma once
 
+#include "amp/L3/ChannelPolicy.h"
 #include "common/Error.h"
 #include "common/Module.h"
 #include "mesh/types/MeshHopTypes.h"
@@ -20,6 +21,8 @@
 #include <unordered_map>
 #include <vector>
 namespace pp::mesh {
+
+class MeshPort;
 
 /**
  * What connectivity needs from the product. Hop candidates are not here: they are product policy
@@ -86,7 +89,8 @@ struct MeshLocalView {
  * media_relay client lives in `MeshMediaRelay`, which builds on this.
  *
  * The owner sequences rewires: dependents holding `Dial()` / `CircuitReach()` must be detached
- * before `Wire`, `ResetDialRegistry`, `ResetAfterMeshStop` or teardown replace them.
+ * before `Wire`, `ResetDialRegistry`, `ResetAfterMeshStop` or teardown replace them. The ports it
+ * makes (`Port`) are detached by those edges themselves (and by `InvalidateAsyncOps`).
  *
  * Threading (docs/THREADING.md): its state lives on the wired mesh's io lane
  * (`MeshHost::IoLane`), next to the Amp state it drives; unwired, on the caller of an edge.
@@ -165,6 +169,16 @@ public:
   MeshHost* Mesh() const { return mesh(); }
 
   /**
+   * A protocol to a peer (`MeshPort`, the mesh's half of the protocol port; pp-dude CR031 step 4c-4):
+   * serve `protocol_id`, open it to a peer by PeerId (reached first: dial, punch or relay, with the
+   * bootstrap-seed park), warm a peer. Null when not wired (no mesh, or Amp down). The port belongs
+   * to this wiring: `Wire`, `ResetDialRegistry`, `InvalidateAsyncOps`, `ResetAfterMeshStop` and
+   * `Clear` detach it (its opens answer LinkGone) — make a new one after a rewire. Setup: an app
+   * thread, never the lane (an edge).
+   */
+  std::shared_ptr<MeshPort> Port(const std::string& protocol_id, pp::amp::ChannelPolicy policy);
+
+  /**
    * Liveness of the objects handed out to consumers' async work (dial registry, circuit reach, and
    * `MeshMediaRelay`'s relay client): bumped on the owner before any of them is replaced or freed.
    */
@@ -227,6 +241,11 @@ private:
   void WireCircuitHopReach(MeshHost* m, const MeshIoContext& io);
   /** Feed the record from `m`'s Amp link events (once per Amp stack). */
   void WireReachRecord(MeshHost* m);
+  /**
+   * In an edge, before the objects the ports reach through (dial registry, circuit reach, the mesh)
+   * are replaced or stopped: detach every port made so far (on the lane while there is one).
+   */
+  void DetachPorts();
 
   MeshConnectivityDeps deps_;
   std::function<void(const std::string&)> on_relay_chosen_;
@@ -256,6 +275,8 @@ private:
   const void* reach_record_amp_ = nullptr; // the Amp stack already feeding it (edges only)
   PunchIntroducerWalk punch_;
   CircuitRendezvousCoordinator rendezvous_;
+  /** The ports made for the current wiring (edges only): detached by the next rewire or stop. */
+  std::vector<std::weak_ptr<MeshPort>> ports_;
   pp::Lifetime deferred_;
   pp::Lifetime objects_;
   /** Everything Post()ed: the destructor drops what is queued and waits for one running. */

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 
 #include <chrono>
 #include <string>
@@ -8,7 +8,7 @@
 
 namespace pp::mesh {
 
-/** Adapter from MeshRuntime::BurstDialResult for ACP result publish. */
+/** Adapter from AmpRuntime::BurstDialResult for ACP result publish. */
 struct PunchBurstResult {
   bool ok = false;
   std::string dialed;
@@ -16,7 +16,7 @@ struct PunchBurstResult {
 };
 
 /** True when Connected ADP exists for peer_id (not carrier). */
-bool PeerAlreadyConnectedDirect(const pp::amp::MeshRuntime& runtime, const std::string& peer_id);
+bool PeerAlreadyConnectedDirect(const pp::amp::AmpRuntime& runtime, const std::string& peer_id);
 
 /**
  * NAT primers before a punch's burst (the mesh's lab, L2): TTL 2 passes a home NAT, 3 a carrier NAT behind it; both die
@@ -31,7 +31,7 @@ inline constexpr std::chrono::milliseconds kPunchPrimerHold{300};
  * A punch's burst through Amp's BurstDial with NAT primers (kPunchPrimerTtls, at once) and kPunchPrimerHold before the
  * burst; a link to the peer that lands meanwhile counts as punched (Amp v7.3). `on_done` as BurstDial's. On the io lane.
  */
-void PrimeThenBurst(pp::amp::MeshRuntime& runtime, std::vector<std::string> multiaddrs,
-                    std::chrono::milliseconds window, pp::amp::MeshRuntime::BurstDialCb on_done);
+void PrimeThenBurst(pp::amp::AmpRuntime& runtime, std::vector<std::string> multiaddrs, std::chrono::milliseconds window,
+                    pp::amp::AmpRuntime::BurstDialCb on_done);
 
 } // namespace pp::mesh

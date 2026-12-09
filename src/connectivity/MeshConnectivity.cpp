@@ -1,5 +1,7 @@
 #include "mesh/connectivity/MeshConnectivity.h"
 
+#include "mesh/connectivity/MeshPort.h"
+
 #include "mesh/reach/PeerReachSelect.h"
 
 #include "mesh/reach/AmpCircuitHopReach.h"
@@ -132,10 +134,14 @@ void MeshConnectivity::Wire() {
   // From now on the state lives on this mesh's io lane (docs/THREADING.md).
   auto lane = m ? m->IoLane() : nullptr;
   if (auto old = StateLane(); old && old != lane) {
-    old->RunAndWait([this]() { deferred_.Invalidate(); }); // rewired onto another mesh unreset
+    old->RunAndWait([this]() { // rewired onto another mesh unreset
+      deferred_.Invalidate();
+      DetachPorts(); // their reach lives on the old lane
+    });
   }
   SetStateLane(lane);
   RunEdge([&]() {
+    DetachPorts(); // the circuit reach and the registry's links are replaced below
     MeshIoContext io;
     if (auto chat = m ? m->ChatDeps() : std::nullopt) {
       // Exclusive Amp Drive: io_pump is empty; MeshPump (or a harness Tick loop) progresses Amp.
@@ -384,6 +390,33 @@ void MeshConnectivity::BindTestPath(IDialRegistry* dial, ICircuitHopReach* circu
   });
 }
 
+std::shared_ptr<MeshPort> MeshConnectivity::Port(const std::string& protocol_id, pp::amp::ChannelPolicy policy) {
+  std::shared_ptr<MeshPort> port;
+  RunEdge([&]() {
+    MeshHost* m = wired_ ? mesh() : nullptr;
+    pp::amp::AmpStack* amp = m ? m->Amp() : nullptr;
+    auto lane = StateLane();
+    if (!amp || !lane || !Dial()) {
+      return; // not wired: no port
+    }
+    port = std::shared_ptr<MeshPort>(
+        new MeshPort(*this, *m, amp->Runtime().Port(protocol_id, policy), lane, protocol_id, std::move(policy)));
+    std::erase_if(ports_, [](const std::weak_ptr<MeshPort>& p) { return p.expired(); });
+    ports_.push_back(port);
+  });
+  return port;
+}
+
+void MeshConnectivity::DetachPorts() {
+  // In an edge: on the lane, or on the caller once the lane dropped it (a stopped mesh).
+  auto ports = std::exchange(ports_, {});
+  for (const auto& weak : ports) {
+    if (auto port = weak.lock()) {
+      port->Detach();
+    }
+  }
+}
+
 IDialRegistry* MeshConnectivity::Dial() const {
   return test_dial_ ? test_dial_ : dial_registry_.get();
 }
@@ -394,6 +427,7 @@ ICircuitHopReach* MeshConnectivity::CircuitReach() const {
 
 void MeshConnectivity::InvalidateAsyncOps() {
   RunEdge([&]() {
+    DetachPorts(); // first: their reach parks on the rendezvous and dials through the objects below
     rendezvous_.Invalidate();
     wired_ = false;
     PublishLocalView({}); // consumers stop seeing the mesh about to be torn down
@@ -411,6 +445,7 @@ void MeshConnectivity::InvalidateAsyncOps() {
 
 void MeshConnectivity::ResetDialRegistry() {
   RunEdge([&]() {
+    DetachPorts();
     objects_.Invalidate();
     dial_registry_.reset();
   });
@@ -418,7 +453,8 @@ void MeshConnectivity::ResetDialRegistry() {
 
 void MeshConnectivity::ResetAfterMeshStop() {
   std::lock_guard edge(edge_mu_);
-  RunEdge([&]() { // the runtime has stopped (or gone): on the caller, under its io lock while it lasts
+  RunEdge([&]() {  // the runtime has stopped (or gone): on the caller, under its io lock while it lasts
+    DetachPorts(); // InvalidateAsyncOps did, before the mesh stopped (Amp's ports need their runtime)
     objects_.Invalidate();
     deferred_.Invalidate();
     dial_registry_.reset();

@@ -17,7 +17,7 @@ namespace {
 /** While it lives, another thread holds the io lane (a drive turn that does not end). */
 class LaneHeld {
 public:
-  explicit LaneHeld(pp::amp::MeshRuntime& runtime) {
+  explicit LaneHeld(pp::amp::AmpRuntime& runtime) {
     thread_ = std::thread([&runtime, this] {
       runtime.WithIoLock([this] {
         holding_.set_value();

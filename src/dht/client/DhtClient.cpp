@@ -79,7 +79,7 @@ int64_t DhtClient::NextPublishBackoffSeconds(const int64_t previous_seconds, con
   return previous_seconds <= 0 ? kPublishRetrySeconds : std::min(previous_seconds * 2, cap);
 }
 
-DhtClient::DhtClient(pp::amp::MeshRuntime& runtime, DhtRecordStore& store, DhtRoutingTable& table)
+DhtClient::DhtClient(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, DhtRoutingTable& table)
     : runtime_(runtime), store_(store), table_(table) {}
 
 void DhtClient::Configure(const AmpDhtProtocolConfig& config) {

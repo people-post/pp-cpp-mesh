@@ -21,7 +21,7 @@ std::vector<uint8_t> JsonToBody(const std::string& json_utf8) {
 
 } // namespace
 
-PunchClientCoordinator::PunchClientCoordinator(pp::amp::MeshRuntime& runtime, IoPump io_pump)
+PunchClientCoordinator::PunchClientCoordinator(pp::amp::AmpRuntime& runtime, IoPump io_pump)
     : runtime_(runtime), io_pump_(std::move(io_pump)) {}
 
 void PunchClientCoordinator::TryColdPunchAsync(const std::string& introducer_peer_key,
@@ -105,7 +105,7 @@ PunchClientCoordinator::PunchRoe PunchClientCoordinator::RunPunch(const std::str
   const auto deadline = Clock::now() + std::chrono::milliseconds(window + 4000);
   RunPunchAsync(introducer_peer_key, target_peer_id, my_addrs, window_ms, reason,
                 [wait](PunchRoe value) { wait.Finish(std::move(value)); });
-  // Park outside mux — caller IoPump must drain PostToIo (MeshRuntime::Pump / harness PumpAll).
+  // Park outside mux — caller IoPump must drain PostToIo (AmpRuntime::Pump / harness PumpAll).
   AmpParkUntil([&] { return wait.IsSettled(); }, deadline, io_pump_);
   return wait.Wait(std::chrono::milliseconds(1), Failure::Of(Err::Timeout, "punch: cold punch timed out"));
 }

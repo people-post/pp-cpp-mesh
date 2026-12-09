@@ -34,7 +34,7 @@ std::string MakeEpochId(const std::string& local_peer_id) {
   return "ep-" + local_peer_id.substr(0, std::min<size_t>(local_peer_id.size(), 8)) + "-" + std::to_string(ticks);
 }
 
-std::string ResolvePeerKey(pp::amp::MeshRuntime& runtime, const std::string& peer_id) {
+std::string ResolvePeerKey(pp::amp::AmpRuntime& runtime, const std::string& peer_id) {
   if (peer_id.empty()) {
     return {};
   }
@@ -56,7 +56,7 @@ std::string ResolvePeerKey(pp::amp::MeshRuntime& runtime, const std::string& pee
 struct PunchServer::Impl {
   explicit Impl(MetricsRegistry& registry) : metrics(registry) {}
 
-  pp::amp::MeshRuntime* runtime = nullptr;
+  pp::amp::AmpRuntime* runtime = nullptr;
   /** This mesh's operator metrics (its MeshHost's registry). */
   MetricsRegistry& metrics;
   IoPump io_pump; // AmpParkUntil only — never call from SM / PostToIo work
@@ -70,7 +70,7 @@ struct PunchServer::Impl {
     return [this](std::function<void()> fn) { PostStrand(std::move(fn)); };
   }
 
-  /** Non-teardown SM work on MeshRuntime IO strand (connect/offer continuations). */
+  /** Non-teardown SM work on AmpRuntime IO strand (connect/offer continuations). */
   void PostStrand(std::function<void()> fn) {
     if (!fn) {
       return;
@@ -82,7 +82,7 @@ struct PunchServer::Impl {
     fn();
   }
 
-  /** Teardown lane — Abort / Close / on_done (MeshRuntime::PostDeferred). */
+  /** Teardown lane — Abort / Close / on_done (AmpRuntime::PostDeferred). */
   void PostDeferred(std::function<void()> fn) {
     if (!fn) {
       return;
@@ -469,7 +469,7 @@ struct PunchServer::Impl {
   }
 };
 
-PunchServer::PunchServer(pp::amp::MeshRuntime& runtime, IoPump io_pump, MetricsRegistry& metrics)
+PunchServer::PunchServer(pp::amp::AmpRuntime& runtime, IoPump io_pump, MetricsRegistry& metrics)
     : impl_(std::make_unique<Impl>(metrics)), runtime_(runtime) {
   impl_->runtime = &runtime_;
   impl_->io_pump = std::move(io_pump);

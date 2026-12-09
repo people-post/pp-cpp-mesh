@@ -4,7 +4,7 @@
 #include "mesh/discovery/client/DirectoryClient.h"
 #include "mesh/discovery/serve/DirectoryServer.h"
 #include "mesh/types/IDirectoryClient.h"
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "amp/link/NamedTask.h"
 #include "common/Lifetime.h"
 #include <functional>
@@ -28,7 +28,7 @@ public:
 
   static Failure WrapLinkFailure(const pp::amp::LinkFailure& child) { return DirectoryClient::WrapLinkFailure(child); }
 
-  AmpDirectoryProtocol(pp::amp::MeshRuntime& runtime, IoPump io_pump = {}, WorkerPost post_worker = {});
+  AmpDirectoryProtocol(pp::amp::AmpRuntime& runtime, IoPump io_pump = {}, WorkerPost post_worker = {});
 
   AmpDirectoryProtocol(const AmpDirectoryProtocol&) = delete;
   AmpDirectoryProtocol& operator=(const AmpDirectoryProtocol&) = delete;
@@ -61,7 +61,7 @@ public:
 private:
   DirectoryServer server_;
   DirectoryClient client_;
-  pp::amp::MeshRuntime& runtime_;
+  pp::amp::AmpRuntime& runtime_;
   /** ListMeshNodesAsync's posts: dropped once Stop has run. */
   pp::Lifetime lane_calls_;
 };

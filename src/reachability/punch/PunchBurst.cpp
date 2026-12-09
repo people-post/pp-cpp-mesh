@@ -5,7 +5,7 @@
 
 namespace pp::mesh {
 
-bool PeerAlreadyConnectedDirect(const pp::amp::MeshRuntime& runtime, const std::string& peer_id) {
+bool PeerAlreadyConnectedDirect(const pp::amp::AmpRuntime& runtime, const std::string& peer_id) {
   if (peer_id.empty()) {
     return false;
   }
@@ -13,8 +13,8 @@ bool PeerAlreadyConnectedDirect(const pp::amp::MeshRuntime& runtime, const std::
   return runtime.IsConnectedToPeerId(peer_id);
 }
 
-void PrimeThenBurst(pp::amp::MeshRuntime& runtime, std::vector<std::string> multiaddrs,
-                    const std::chrono::milliseconds window, pp::amp::MeshRuntime::BurstDialCb on_done) {
+void PrimeThenBurst(pp::amp::AmpRuntime& runtime, std::vector<std::string> multiaddrs,
+                    const std::chrono::milliseconds window, pp::amp::AmpRuntime::BurstDialCb on_done) {
   pp::amp::BurstDialOptions options;
   options.primer_ttls.assign(std::begin(kPunchPrimerTtls), std::end(kPunchPrimerTtls));
   options.hold = kPunchPrimerHold;

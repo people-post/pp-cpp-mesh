@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "mesh/dht/DhtRateLimiter.h"
 #include "mesh/dht/DhtRecordStore.h"
 #include "mesh/dht/DhtRoutingTable.h"
@@ -34,7 +34,7 @@ public:
     uint64_t store_rejected = 0;
   };
 
-  DhtServer(pp::amp::MeshRuntime& runtime, DhtRecordStore& store, const DhtRoutingTable& table, NoteHeard note_heard,
+  DhtServer(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, const DhtRoutingTable& table, NoteHeard note_heard,
             WorkerPost post_worker = {});
   ~DhtServer();
 
@@ -52,7 +52,7 @@ public:
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
-  pp::amp::MeshRuntime& runtime_;
+  pp::amp::AmpRuntime& runtime_;
   bool started_ = false;
 };
 

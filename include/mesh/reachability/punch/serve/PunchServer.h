@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "common/metrics/MetricsRegistry.h"
 #include "mesh/types/AddressDisclosure.h"
 #include "mesh/reachability/punch/PunchLinkOps.h"
@@ -27,7 +27,7 @@ public:
   /** Only for AmpScheduleWhenChannelOpen parks (harness sole driver). Empty when MeshPump owns Drive. */
   using IoPump = std::function<void()>;
 
-  explicit PunchServer(pp::amp::MeshRuntime& runtime, IoPump io_pump = {},
+  explicit PunchServer(pp::amp::AmpRuntime& runtime, IoPump io_pump = {},
                        MetricsRegistry& metrics = MetricsRegistry::Global());
   ~PunchServer();
 
@@ -50,7 +50,7 @@ public:
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
-  pp::amp::MeshRuntime& runtime_;
+  pp::amp::AmpRuntime& runtime_;
   std::vector<std::string> local_addrs_;
   bool started_ = false;
 };

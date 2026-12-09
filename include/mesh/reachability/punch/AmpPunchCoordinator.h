@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common/metrics/MetricsRegistry.h"
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "mesh/reachability/punch/PunchLinkOps.h"
 #include "mesh/reachability/punch/PunchTypes.h"
 #include "mesh/reachability/punch/client/PunchClientCoordinator.h"
@@ -29,7 +29,7 @@ public:
   static Failure WrapLinkFailure(const pp::amp::LinkFailure& child) { return WrapPunchLinkFailure(child); }
 
   /** `metrics`: where it records (its MeshHost's registry). */
-  explicit AmpPunchCoordinator(pp::amp::MeshRuntime& runtime, IoPump io_pump = {},
+  explicit AmpPunchCoordinator(pp::amp::AmpRuntime& runtime, IoPump io_pump = {},
                                MetricsRegistry& metrics = MetricsRegistry::Global())
       : metrics_(metrics), server_(runtime, io_pump, metrics), client_(runtime, io_pump) {
     RegisterPunchMetrics();

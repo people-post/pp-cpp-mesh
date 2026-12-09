@@ -1,7 +1,7 @@
 #pragma once
 
 #include "amp/L3/ChannelPolicy.h"
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "mesh/reachability/punch/PunchBurst.h"
 #include "common/CodedFailure.h"
 
@@ -53,12 +53,12 @@ PunchBurstResult ToPunchBurst(pp::amp::BurstDialResult r);
  * After a burst: count an already-direct link as success and publish the winning address for
  * `known_peer_id` (or the PeerId in the dialed multiaddr).
  */
-void PublishIfPunchConnected(pp::amp::MeshRuntime& runtime, const std::string& known_peer_id, PunchBurstResult& burst);
+void PublishIfPunchConnected(pp::amp::AmpRuntime& runtime, const std::string& known_peer_id, PunchBurstResult& burst);
 
 /**
  * The dial key of the Connected link to `peer_id` (the peer's ADP link if Connected, else its carrier
  * link if Connected, else any Connected link to it); none when nothing to it is Connected.
  */
-std::optional<std::string> ConnectedLinkKeyOfPeer(const pp::amp::MeshRuntime& runtime, const std::string& peer_id);
+std::optional<std::string> ConnectedLinkKeyOfPeer(const pp::amp::AmpRuntime& runtime, const std::string& peer_id);
 
 } // namespace pp::mesh

@@ -6,7 +6,7 @@ scenario fails."""
 import sys
 
 from labnode import LabNode
-from netlab import run
+from netlab import run, sh
 
 
 class MeshNode(LabNode):
@@ -22,6 +22,26 @@ class MeshNode(LabNode):
         return self.command(
             "echo", 2 * timeout_ms / 1000 + 10, cmd="echo", peer=peer.peer_id, count=count, timeout_ms=timeout_ms
         )
+
+    def port_echo(self, peer, count=20, timeout_ms=45000):
+        """The mesh's port: reach + open in one, then `count` frames echoed; `kind` is the channel's link."""
+        return self.command(
+            "port_echo", timeout_ms / 1000 + 25, cmd="port_echo", peer=peer.peer_id, count=count, timeout_ms=timeout_ms
+        )
+
+    def port_open(self, peer, timeout_ms=45000):
+        """As port_echo's open, the channel held (port_send, port_close)."""
+        return self.command("port_open", timeout_ms / 1000 + 15, cmd="port_open", peer=peer.peer_id, timeout_ms=timeout_ms)
+
+    def port_send(self, count=20, timeout_ms=10000):
+        return self.command("port_send", timeout_ms / 1000 + 15, cmd="port_send", count=count, timeout_ms=timeout_ms)
+
+    def port_close(self):
+        return self.command("port_close", 15, cmd="port_close")
+
+    def upgrade(self, peer, timeout_ms=20000):
+        """Punch a relayed peer direct, the circuit's relay introducing (a relayed call's upgrade)."""
+        return self.command("upgrade", timeout_ms / 1000 + 10, cmd="upgrade", peer=peer.peer_id, timeout_ms=timeout_ms)
 
     def warm(self, peer):
         return self.command("warm", 10, cmd="warm", peer=peer.peer_id)
@@ -51,6 +71,8 @@ def same_lan(s):
     s.expect("reach", reached.get("ok") and reached.get("kind") == "direct", reached)
     echoed = a.echo(b, 20)
     s.expect("echo", echoed.get("received") == 20 and not echoed.get("relayed"), echoed)
+    ported = a.port_echo(b, 20)
+    s.expect("port echo", ported.get("received") == 20 and ported.get("kind") == "direct", ported)
 
 
 def punched(s):
@@ -82,6 +104,8 @@ def punched(s):
     if reached.get("ok"):
         echoed = a.echo(b, 20)
         s.expect("echo", echoed.get("received") == 20 and not echoed.get("relayed"), echoed)
+        ported = a.port_echo(b, 20)
+        s.expect("port echo", ported.get("received") == 20 and ported.get("kind") == "punched", ported)
 
 
 def relayed(s):
@@ -106,11 +130,67 @@ def relayed(s):
     if reached.get("ok"):
         echoed = a.echo(b, 20)
         s.expect("echo", echoed.get("received") == 20 and echoed.get("relayed"), echoed)
+        ported = a.port_echo(b, 20)
+        s.expect("port echo", ported.get("received") == 20 and ported.get("kind") == "relayed", ported)
 
 
+def drop_udp_from(ns, ip):
+    """In `ns`, drop every UDP datagram from `ip` (undo: allow_udp)."""
+    sh(f"ip netns exec {ns} nft add table inet l4drop")
+    sh(f"ip netns exec {ns} nft 'add chain inet l4drop in {{ type filter hook input priority 0; }}'")
+    sh(f"ip netns exec {ns} nft add rule inet l4drop in ip saddr {ip} meta l4proto udp drop")
 
 
-SCENARIOS = {"L1": same_lan, "L2": punched, "L3": relayed}
+def allow_udp(ns):
+    sh(f"ip netns exec {ns} nft delete table inet l4drop")
+
+
+def relayed_then_direct(s):
+    """L4 — relayed, then a direct path opens. L2's shape (each peer behind its own cone NAT, two core routers between,
+    20 ms per access link) with a relay seed in the middle, and each peer dropping UDP from the other's NAT: no punch
+    can work. A channel opened through the mesh's port goes relayed; then the drops go and a direct link lands (the
+    circuit's relay introduces a punch, as a relayed call upgrades). Expect: the open channel stays on its relayed link
+    and still carries frames; a new open goes direct (the port opens by PeerId: Amp picks the peer's link)."""
+    n = s.net
+    n.routed_internet()
+    n.bridge("lana")
+    n.bridge("lanb")
+    n.host("relay", "mid", "11.0.0.10/24")
+    n.service_routes("relay")
+    n.router("ra", "edgea", "11.0.1.2/24", "lana", "10.1.0.1/24", "cone", wan_gateway="11.0.1.1")
+    n.router("rb", "edgeb", "11.0.2.2/24", "lanb", "10.2.0.1/24", "cone", wan_gateway="11.0.2.1")
+    n.host("a", "lana", "10.1.0.2/24", "10.1.0.1")
+    n.host("b", "lanb", "10.2.0.2/24", "10.2.0.1")
+    for router in ("ra", "rb"):
+        n.netem(router, "wan", "delay 20ms")
+    drop_udp_from("a", "11.0.2.2")  # b's NAT: whatever b sends, a drops
+    drop_udp_from("b", "11.0.1.2")
+    relay = s.node("relay", "relay", "--relay")
+    seed = s.addr(relay, "11.0.0.10")
+    a = s.node("a", "a", "--seed", seed)
+    b = s.node("b", "b", "--seed", seed)
+    s.expect("b parks on the relay", b.park(20000).get("ok"), "")
+    a.register(b, s.addr(b, "10.2.0.2"))  # what b advertises: its private address
+    held = a.port_open(b, 45000)
+    s.expect("held channel opens relayed", held.get("ok") and held.get("kind") == "relayed", held)
+    if not held.get("ok"):
+        return
+    before = a.port_send(20)
+    s.expect("held channel echoes (relayed)", before.get("received") == 20 and before.get("kind") == "relayed", before)
+
+    allow_udp("a")
+    allow_udp("b")
+    upgraded = a.upgrade(b, 20000)
+    s.expect("a direct link lands", upgraded.get("ok") and upgraded.get("direct_links", 0) >= 1, upgraded)
+
+    after = a.port_send(20)
+    s.expect("held channel stays on its link", after.get("received") == 20 and after.get("kind") == "relayed", after)
+    fresh = a.port_echo(b, 20)
+    s.expect("a new open goes direct", fresh.get("received") == 20 and not fresh.get("relayed"), fresh)
+    a.port_close()
+
+
+SCENARIOS = {"L1": same_lan, "L2": punched, "L3": relayed, "L4": relayed_then_direct}
 
 if __name__ == "__main__":
     sys.exit(run(SCENARIOS, MeshNode))

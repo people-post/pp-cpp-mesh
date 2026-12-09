@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "mesh/dht/DhtRateLimiter.h"
 #include "mesh/discovery/DirectoryTypes.h"
 #include <functional>
@@ -19,7 +19,7 @@ class DirectoryServer {
 public:
   using WorkerPost = std::function<void(std::function<void()>)>;
 
-  explicit DirectoryServer(pp::amp::MeshRuntime& runtime, WorkerPost post_worker = {});
+  explicit DirectoryServer(pp::amp::AmpRuntime& runtime, WorkerPost post_worker = {});
   ~DirectoryServer();
 
   DirectoryServer(const DirectoryServer&) = delete;
@@ -37,7 +37,7 @@ public:
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
-  pp::amp::MeshRuntime& runtime_;
+  pp::amp::AmpRuntime& runtime_;
   bool started_ = false;
 };
 

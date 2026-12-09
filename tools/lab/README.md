@@ -13,6 +13,11 @@ run by hand).
   | `{"cmd":"register","peer":P,"multiaddr":M}` | `{"event":"register","ok":…}` (through the mesh's dial registry) |
   | `{"cmd":"reach","peer":P,"timeout_ms":N}` | `{"event":"reach","ok":…,"kind":"direct"\|"punched"\|"relayed","ms":…}` |
   | `{"cmd":"echo","peer":P,"count":N,"timeout_ms":N}` | `{"event":"echo","ok":…,"sent":…,"received":…,"relayed":…}` |
+  | `{"cmd":"port_echo","peer":P,"count":N,"timeout_ms":N}` | the same through the mesh's port (`MeshPort`: reach + open in one); `"kind"`: the channel's link (`direct`\|`punched`\|`relayed`) |
+  | `{"cmd":"port_open","peer":P,"timeout_ms":N}` | `{"event":"port_open","ok":…,"kind":…}` (the channel held) |
+  | `{"cmd":"port_send","count":N,"timeout_ms":N}` | `{"event":"port_send","ok":…,"received":…,"kind":…}` (on the held channel; `kind`: its link now, `gone` when it went) |
+  | `{"cmd":"port_close"}` | `{"event":"port_close","ok":true}` |
+  | `{"cmd":"upgrade","peer":P,"timeout_ms":N}` | `{"event":"upgrade","ok":…,"direct_links":…,"relayed_links":…}` (punch a relayed peer direct, the circuit's relay introducing) |
   | `{"cmd":"park","timeout_ms":N}` | `{"event":"park","ok":…}` (park on a bootstrap seed, as a callee does) |
   | `{"cmd":"warm","peer":P}` | `{"event":"warm","ok":true}` (keep the link up while idle, as a product holds one) |
   | `{"cmd":"snapshot"}` | `{"event":"snapshot",…}` (the operator snapshot: links, datagrams, relay) |
@@ -41,5 +46,9 @@ pull requests: run it by hand (`workflow_dispatch`, or `run.sh` locally) for a c
   | L1 | Two peers on one LAN behind a router; a relay seed outside | A direct link (the same-LAN dial) |
   | L2 | Each peer behind its own cone NAT, two core routers between, 20 ms per access link; an introducer | A punched link, usable (NAT primers and a hold before the burst; without them a NAT gave its side another port and 5 punches in 10 failed) |
   | L3 | Each peer behind its own symmetric NAT; a relay seed | A relayed link (the target parked on the relay) |
+  | L4 | L2's shape with a relay seed in the middle; each peer drops the other's NAT's UDP, then stops | A port's channel opens relayed; once a direct link lands (the relay introduces a punch) the open channel stays on its relayed link and a new open goes direct |
 
-  Next: L4 (relayed, then a direct path opens: open channels stay, new ones go direct), L5 (CGNAT), L6 (L3 under loss).
+  L1–L3 also open through the mesh's port (`port_echo`) and expect its channel on the same kind of link. L4 needs
+  pp-cpp-amp v7.5 (its port takes a direct link over a relayed one under the key; v7.4 kept opening relayed).
+
+  Next: L5 (CGNAT), L6 (L3 under loss).

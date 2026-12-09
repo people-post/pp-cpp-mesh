@@ -1,7 +1,7 @@
 #pragma once
 
 #include "amp/L3/ChannelSession.h"
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "mesh/l4/circuit/CircuitBridgeTarget.h"
 #include "mesh/l4/circuit/CircuitBundleLogic.h"
 #include "mesh/l4/circuit/CircuitRelayTypes.h"
@@ -28,7 +28,7 @@ struct CircuitTunnelBridgeResult {
 };
 
 /**
- * Client side of `/pp-mesh/circuit/1.0.0` on MeshRuntime ([A022]): ask a relay to bridge to a
+ * Client side of `/pp-mesh/circuit/1.0.0` on AmpRuntime ([A022]): ask a relay to bridge to a
  * target (`StartBridge`), or park on a relay so it can bridge to us without dialing into our NAT
  * (`StartReserve`). MeshHost Starts one whenever Amp is up. SoftMigrate NAT adopts the bridged
  * ChannelSession via AmpCircuitHopRegistry ([A020] / D9 step 5c).
@@ -49,7 +49,7 @@ public:
   /** A relay's refusal (its ack's code). */
   static Failure FromRefusal(CircuitRefusal refusal, const std::string& relay_text);
 
-  explicit CircuitClientCoordinator(pp::amp::MeshRuntime& runtime);
+  explicit CircuitClientCoordinator(pp::amp::AmpRuntime& runtime);
   ~CircuitClientCoordinator();
 
   CircuitClientCoordinator(const CircuitClientCoordinator&) = delete;
@@ -104,7 +104,7 @@ public:
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
-  pp::amp::MeshRuntime& runtime_;
+  pp::amp::AmpRuntime& runtime_;
 };
 
 } // namespace pp::mesh

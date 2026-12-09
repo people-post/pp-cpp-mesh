@@ -1,7 +1,7 @@
 #pragma once
 
 #include "amp/link/LinkEvents.h"
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 
 #include <string>
 
@@ -19,13 +19,13 @@ std::string FormatLinkEventForLog(const pp::amp::LinkEvent& event);
  * Connected / PathChanged at INFO, Dropped of a connected link at WARNING, failed
  * dial attempts at DEBUG (punch bursts create many). Listener lives as long as `runtime`.
  */
-void InstallMeshLinkEventLog(pp::amp::MeshRuntime& runtime);
+void InstallMeshLinkEventLog(pp::amp::AmpRuntime& runtime);
 
 /**
  * Count every Amp link event in the operator metrics (pp-browser docs/contracts/NODE_METRICS.md § Links:
  * connects, drops by reason / stage, path changes) and feed its round trips into the RTT
  * histogram. Listeners live as long as `runtime`.
  */
-void InstallMeshLinkMetrics(pp::amp::MeshRuntime& runtime, MetricsRegistry& metrics);
+void InstallMeshLinkMetrics(pp::amp::AmpRuntime& runtime, MetricsRegistry& metrics);
 
 } // namespace pp::mesh

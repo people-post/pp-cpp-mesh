@@ -79,14 +79,14 @@ CircuitClientCoordinator::Failure CircuitClientCoordinator::FromRefusal(const Ci
 }
 
 struct CircuitClientCoordinator::Impl {
-  pp::amp::MeshRuntime* runtime = nullptr;
+  pp::amp::AmpRuntime* runtime = nullptr;
   mutable std::mutex mu;
   /** The relays' levels as they say them (MeshHost's); null: not kept. */
   std::atomic<PeerLoadBook*> loads{nullptr};
   std::atomic<bool> started{false};
   std::atomic<bool> stopped{true};
   std::atomic<uint64_t> next_id{1};
-  pp::amp::MeshRuntime::IoTickId io_tick_id = 0;
+  pp::amp::AmpRuntime::IoTickId io_tick_id = 0;
   /** PostIo(raw Impl*) — Invalidate on AbortInflight (Stop calls Abort). */
   pp::Lifetime deferred;
   /** IoTick — Invalidate only on Stop (survives mid-life Abort). */
@@ -180,7 +180,7 @@ struct CircuitClientCoordinator::Impl {
 
   /**
    * Io tick: tunnels whose link went (a poll: link drops are activity, so the runtime runs it soon after one) or
-   * whose deadline passed. Returns how soon the next deadline is (MeshRuntime::kIoTickIdle: none).
+   * whose deadline passed. Returns how soon the next deadline is (AmpRuntime::kIoTickIdle: none).
    */
   std::chrono::milliseconds TickDeadlines() {
     const auto now = Clock::now();
@@ -224,7 +224,7 @@ struct CircuitClientCoordinator::Impl {
                                                               : "circuit-relay bridge timed out"));
       }
     }
-    return next == Clock::time_point::max() ? pp::amp::MeshRuntime::kIoTickIdle
+    return next == Clock::time_point::max() ? pp::amp::AmpRuntime::kIoTickIdle
                                             : std::chrono::ceil<std::chrono::milliseconds>(next - now);
   }
 
@@ -508,7 +508,7 @@ struct CircuitClientCoordinator::Impl {
   }
 };
 
-CircuitClientCoordinator::CircuitClientCoordinator(pp::amp::MeshRuntime& runtime)
+CircuitClientCoordinator::CircuitClientCoordinator(pp::amp::AmpRuntime& runtime)
     : impl_(std::make_unique<Impl>()), runtime_(runtime) {
   impl_->runtime = &runtime_;
 }
@@ -525,7 +525,7 @@ void CircuitClientCoordinator::Start() {
   auto tick =
       impl_->lifetime.Bind([impl = impl_.get()](std::chrono::milliseconds* due) { *due = impl->TickDeadlines(); });
   impl_->io_tick_id = runtime_.AddIoDueTick([tick = std::move(tick)] {
-    auto due = pp::amp::MeshRuntime::kIoTickIdle; // stopped: nothing due
+    auto due = pp::amp::AmpRuntime::kIoTickIdle; // stopped: nothing due
     tick(&due);
     return due;
   });

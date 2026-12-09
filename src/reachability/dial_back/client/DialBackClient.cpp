@@ -30,7 +30,7 @@ std::chrono::milliseconds RemainingTimeout(const Clock::time_point deadline) {
 
 } // namespace
 
-DialBackClient::DialBackClient(pp::amp::MeshRuntime& runtime, IoPump io_pump)
+DialBackClient::DialBackClient(pp::amp::AmpRuntime& runtime, IoPump io_pump)
     : runtime_(runtime), io_pump_(std::move(io_pump)) {}
 
 void DialBackClient::ProbeAsync(const std::string& seed_peer_key, const std::vector<std::string>& target_multiaddrs,

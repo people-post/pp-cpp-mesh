@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "mesh/reachability/punch/PunchLinkOps.h"
 #include "mesh/reachability/punch/PunchTypes.h"
 #include "common/CodedFailure.h"
@@ -28,7 +28,7 @@ public:
   /** Only for AmpParkUntil in sync Try* (harness sole driver). Empty when MeshPump owns Drive. */
   using IoPump = std::function<void()>;
 
-  explicit PunchClientCoordinator(pp::amp::MeshRuntime& runtime, IoPump io_pump = {});
+  explicit PunchClientCoordinator(pp::amp::AmpRuntime& runtime, IoPump io_pump = {});
 
   PunchClientCoordinator(const PunchClientCoordinator&) = delete;
   PunchClientCoordinator& operator=(const PunchClientCoordinator&) = delete;
@@ -67,10 +67,10 @@ private:
                     const std::vector<std::string>& my_addrs, int window_ms, const std::string& reason);
   /** Non-teardown SM work on the IO strand. */
   void PostStrand(std::function<void()> fn) { runtime_.PostToIo(std::move(fn)); }
-  /** Teardown lane — Close / on_done (MeshRuntime::PostDeferred). */
+  /** Teardown lane — Close / on_done (AmpRuntime::PostDeferred). */
   void PostDeferred(std::function<void()> fn) { runtime_.PostDeferred(std::move(fn)); }
 
-  pp::amp::MeshRuntime& runtime_;
+  pp::amp::AmpRuntime& runtime_;
   IoPump io_pump_;
   std::atomic<bool> stopped_{true};
 };

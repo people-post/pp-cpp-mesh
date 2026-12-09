@@ -3,7 +3,7 @@
 #include "common/ValueJson.h"
 namespace pp::mesh {
 
-AmpDhtProtocol::AmpDhtProtocol(pp::amp::MeshRuntime& runtime, WorkerPost post_worker)
+AmpDhtProtocol::AmpDhtProtocol(pp::amp::AmpRuntime& runtime, WorkerPost post_worker)
     : server_(
           runtime, store_, table_,
           [this](const std::string& peer_id, const std::string& dial_addr) { client_.NoteHeard(peer_id, dial_addr); },

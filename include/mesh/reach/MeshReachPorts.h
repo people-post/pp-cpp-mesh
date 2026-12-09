@@ -185,7 +185,7 @@ public:
 
   void SetAmpLinks(IChatPeerLinks* amp_links) { amp_links_ = amp_links; }
   void SetAmpCircuitHops(AmpCircuitHopRegistry* hops) { amp_hops_ = hops; }
-  /** MeshRuntime::PostToIo — mutations must run on the Amp IO strand (MeshPump). */
+  /** AmpRuntime::PostToIo — mutations must run on the Amp IO strand (MeshPump). */
   void SetPostIo(std::function<void(std::function<void()>)> post_io) { post_io_ = std::move(post_io); }
 
   Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) override {

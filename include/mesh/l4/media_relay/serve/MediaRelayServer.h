@@ -2,7 +2,7 @@
 
 #include "mesh/l4/media_relay/MediaRelayErr.h"
 
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "common/metrics/MetricsRegistry.h"
 #include "mesh/l4/media_relay/MediaRelayTypes.h"
 #include "mesh/l4/media_relay/MediaRelayVideoLevels.h"
@@ -18,7 +18,7 @@
 namespace pp::mesh {
 
 /**
- * Serving side of `/pp-mesh/datagram-relay/1.0.0` on MeshRuntime ([A022]): answers inbound
+ * Serving side of `/pp-mesh/datagram-relay/1.0.0` on AmpRuntime ([A022]): answers inbound
  * quote / accept / attach under the admission policy, keeps the quote book, and fans frames out
  * between the participants of each hosted session. MeshHost owns one when Amp is up; the protocol
  * handler is always registered and `SetServeInbound(false)` refuses new work.
@@ -31,7 +31,7 @@ public:
   using FrameHandler = std::function<void(MediaDataFrame)>;
 
   /** `metrics`: where it records (its MeshHost's registry). */
-  explicit MediaRelayServer(pp::amp::MeshRuntime& runtime, MetricsRegistry& metrics = MetricsRegistry::Global());
+  explicit MediaRelayServer(pp::amp::AmpRuntime& runtime, MetricsRegistry& metrics = MetricsRegistry::Global());
   ~MediaRelayServer();
 
   MediaRelayServer(const MediaRelayServer&) = delete;
@@ -84,7 +84,7 @@ public:
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
-  pp::amp::MeshRuntime& runtime_;
+  pp::amp::AmpRuntime& runtime_;
 };
 
 } // namespace pp::mesh

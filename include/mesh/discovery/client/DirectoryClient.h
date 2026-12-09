@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "mesh/discovery/DirectoryTypes.h"
 #include "common/CodedFailure.h"
 #include "common/Error.h"
@@ -42,7 +42,7 @@ public:
 
   static Failure WrapLinkFailure(const pp::amp::LinkFailure& child);
 
-  explicit DirectoryClient(pp::amp::MeshRuntime& runtime, IoPump io_pump = {});
+  explicit DirectoryClient(pp::amp::AmpRuntime& runtime, IoPump io_pump = {});
 
   DirectoryClient(const DirectoryClient&) = delete;
   DirectoryClient& operator=(const DirectoryClient&) = delete;
@@ -61,7 +61,7 @@ public:
 private:
   void Rpc(const std::string& peer_key, common::Object request, std::function<void(RpcRoe)> on_response);
 
-  pp::amp::MeshRuntime& runtime_;
+  pp::amp::AmpRuntime& runtime_;
   IoPump io_pump_;
   AmpDirectoryProtocolConfig config_;
   std::atomic<bool> stopped_{true};

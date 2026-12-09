@@ -481,7 +481,7 @@ TEST(AmpPunchCoordinatorTest, Stage6_BurstDialBlackholeAlone) {
   ASSERT_TRUE(PunchExpiryStageFixture::Create(&fx));
   ASSERT_TRUE(fx.AssocAAndBToIntroducer());
 
-  // Critical isolation: MeshRuntime::BurstDial with no ChannelMux frame on the stack.
+  // Critical isolation: AmpRuntime::BurstDial with no ChannelMux frame on the stack.
   std::optional<pp::amp::BurstDialResult> done;
   fx.harness->runtime_a->BurstDial({fx.blackhole_b}, std::chrono::milliseconds(200),
                                    [&](pp::amp::BurstDialResult r) { done = std::move(r); });

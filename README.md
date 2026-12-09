@@ -58,8 +58,13 @@ methods (pp-dude capability-repos CR031, step 4b), not through the pointers it a
 - **Operators:** `OperatorSnapshot` (`MeshOperatorSnapshot`: links, open channels by protocol, datagrams, budgets,
   relay and DHT stats, reachability, the pump's busy share), `DhtOpsStatusJson`, `ReachabilityOpsStatusJson`.
 - **The chat port** (`IChatPeerLinks`) gains `ClearWarm`, beside `MarkWarm`.
+- **The protocol port, a protocol to a peer** (`MeshConnectivity::Port(protocol_id, policy)` → `MeshPort`, step 4c-4;
+  Amp's `ProtocolPort` is the other half, a protocol on a link): `Serve`, `StopServing`, `Open(peer_id, within,
+  handlers, done)`, `Warm` / `ClearWarm`. An open reaches the peer first (dial, punch or relay, with the bootstrap-seed
+  park), then opens through Amp's port by PeerId, within `within`, with one `PortOpenErr`. Null while not wired; a
+  rewire or stop detaches it (its opens answer `LinkGone`): make a new port after one.
 
-Each answers safely while Amp is down. The protocol port (a protocol to a peer) follows in step 4c.
+Each answers safely while Amp is down.
 
 ## Design history
 

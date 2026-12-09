@@ -99,7 +99,7 @@ public:
   void Tick();
   /**
    * One pump round: a drive, what it read and did, whether datagrams are still waiting (the drain used its whole
-   * budget), and how soon the next round is due (MeshRuntime::Drive).
+   * budget), and how soon the next round is due (AmpRuntime::Drive).
    */
   MeshPumpThread::Turn PumpTick();
   bool IsRunning() const;
@@ -284,7 +284,7 @@ private:
   /** Empty under MeshPump; AttachAmpStack harnesses return Tick for sync AmpParkUntil. */
   std::function<void()> MakeL4IoPump() const;
   std::function<void(std::function<void()>)> MakeL4IoPost() const;
-  /** MeshRuntime::PostAfter — Amp-clock delayed work (deadlines). */
+  /** AmpRuntime::PostAfter — Amp-clock delayed work (deadlines). */
   std::function<void(std::chrono::milliseconds, std::function<void()>)> MakeL4IoAfter() const;
   /**
    * Where L4 work leaves the IO strand: `executor` (one of `executors_`) once this host drives its
@@ -326,11 +326,11 @@ private:
   void ApplyAddressDisclosureToAmp();
   std::unique_ptr<AmpDhtProtocol> amp_dht_;
   /** The DHT's self-publish io tick (0: none). */
-  pp::amp::MeshRuntime::IoTickId dht_tick_ = 0;
+  pp::amp::AmpRuntime::IoTickId dht_tick_ = 0;
   ServiceLoadMonitor own_load_;
   PeerLoadBook peer_loads_;
   /** Samples the link table's pressure into own_load_ (once a second). */
-  pp::amp::MeshRuntime::IoTickId load_tick_ = 0;
+  pp::amp::AmpRuntime::IoTickId load_tick_ = 0;
   size_t max_links_ = 0;
   /** This host serves others (seed, relay, DHT, directory): its link table and the admission gate are a server's. */
   bool serves_others_ = false;
