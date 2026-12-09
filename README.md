@@ -45,6 +45,22 @@ Each folder under `src/` has its own `CMakeLists.txt` defining its library, and 
 `DEPS` are its allowed include edges; a test sits with the highest library it includes and may use
 the harnesses (`pp_mesh_testing`) on top. `pp_mesh` links them all but `testing`.
 
+## The host methods
+
+A host (pp-node, pp-cpp-core's node services, pp-cpp-comms, pp-dude) reads and sets a mesh through `MeshHost`'s host
+methods (pp-dude capability-repos CR031, step 4b), not through the pointers it also hands out (`Amp()`, `AmpDht()`,
+`AmpDirectory()`, the relay servers, `Reachability()`), which leave at v12:
+
+- **Identity and peers:** `LocalPeerId`, `RegisterEndpoint`, `SetAdvertisedNodeInfo`, `RemoteCapability`,
+  `AddLinkEventListener` / `RemoveLinkEventListener`, `WireVersions`.
+- **Services:** `Serving` (circuit relay, media relay, DHT, directory), `SetCircuitRelayServeInbound` /
+  `SetMediaRelayServeInbound`, `SetCircuitRelayAdmission` / `SetMediaRelayAdmission`, `SetDirectoryNodes`.
+- **Operators:** `OperatorSnapshot` (`MeshOperatorSnapshot`: links, open channels by protocol, datagrams, budgets,
+  relay and DHT stats, reachability, the pump's busy share), `DhtOpsStatusJson`, `ReachabilityOpsStatusJson`.
+- **The chat port** (`IChatPeerLinks`) gains `ClearWarm`, beside `MarkWarm`.
+
+Each answers safely while Amp is down. The protocol port (a protocol to a peer) follows in step 4c.
+
 ## Design history
 
 Project notes that moved here from pp-browser keep their decision ids and live under `docs/projects/`:

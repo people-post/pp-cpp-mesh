@@ -353,6 +353,10 @@ public:
     return runtime_.WithIoLock([&] { return links_.IsReachable(peer_id); });
   }
 
+  void ClearWarm(const std::string& peer_key) override {
+    OnLane("clear a link's warmth", [&links = links_, peer_key] { links.ClearWarm(peer_key); });
+  }
+
   void MarkWarm(const std::string& peer_key) override {
     OnLane("mark a link warm", [&links = links_, peer_key] { links.MarkWarm(peer_key); });
   }
