@@ -146,10 +146,11 @@ public:
     return call;
   }
 
+  /** The call kept under `tag`; none yet: no set, and a log that saw nothing (never null). */
   Call Get(const std::string& tag) {
     std::lock_guard lock(mu_);
     const auto it = calls_.find(tag);
-    return it == calls_.end() ? Call{} : it->second;
+    return it == calls_.end() ? Call{nullptr, std::make_shared<LiveCallLog>()} : it->second;
   }
 
   std::shared_ptr<LivePaths> paths;

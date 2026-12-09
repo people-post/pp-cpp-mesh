@@ -181,7 +181,9 @@ protected:
     direct_link_ = direct->Handle();
   }
 
-  LiveCallEnd::Call B() { return b_ ? b_->Get(tag_) : LiveCallEnd::Call{}; }
+  LiveCallEnd::Call B() {
+    return b_ ? b_->Get(tag_) : LiveCallEnd::Call{nullptr, std::make_shared<test::LiveCallLog>()};
+  }
   LivePathState AState() { return call_.set->State(); }
   LivePathState BState() { return B() ? B().set->State() : LivePathState{}; }
   PeerLinkKind AKind() { return AState().active_kind; }
