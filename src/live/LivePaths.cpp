@@ -2061,7 +2061,10 @@ std::shared_ptr<LivePaths> LivePaths::Create(MeshConnectivity& connectivity, Opt
   if (!mesh || !mesh->Amp()) {
     return nullptr;
   }
-  auto port = MeshLivePathPort(connectivity.Port(kLivePathsProtocolId, LivePathPolicies()));
+  if (!IsLivePathProtocol(options.protocol)) {
+    return nullptr;
+  }
+  auto port = MeshLivePathPort(connectivity.Port(options.protocol.protocol_id, options.protocol.policies));
   if (!port) {
     return nullptr;
   }

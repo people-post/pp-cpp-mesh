@@ -77,7 +77,7 @@ public:
   };
 
   explicit LiveCallEnd(pp::amp::AmpRuntime& runtime, LivePaths::Options options = {})
-      : paths(LivePaths::Create(runtime, AmpLivePathPort(runtime), options)) {}
+      : paths(LivePaths::Create(runtime, AmpLivePathPort(runtime, options.protocol), options)) {}
 
   ~LiveCallEnd() { Stop(); }
 

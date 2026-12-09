@@ -148,7 +148,9 @@ kind (direct, punched, relayed), a generation and liveness stamps.
 - **Relay-only holds everywhere:** a relay-only set's open, moves and standbys reach with `exclude_direct` and refuse a
   link that is not relayed; quiet rebind takes relayed links only (LLC could land a relay-only call on a direct link);
   auto-upgrade is off; a peer's move onto a direct link is refused (`migrate_ack` no, `relay only`).
-- **The wire is LLC's:** the protocol id (the call's, pp-cpp-core's `kRealtimeProtocolId`, not a `/pp-mesh/` one), the
+- **The protocol is the product's** (v11.5, `LivePaths::Options::protocol`, a `LivePathProtocol`: its id and a policy for
+  the control and the media class): the call's by default; another session product names its own. **The wire is
+  LLC's:** the protocol id (the call's, pp-cpp-core's `kRealtimeProtocolId`, not a `/pp-mesh/` one), the
   classes and policies, and the path messages (`hb`, `migrate`, `path_add`, `migrate_ack`, `path_release`,
   `path_release_ack`; `mesh/live/LivePathMessages.h`) byte for byte — pinned by `live_path_logic_test.cpp`, so a call
   between a comms on LLC and one on the live paths moves its paths. Every other message on the control channel passes

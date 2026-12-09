@@ -279,6 +279,13 @@ public:
      * clock passes a monotonic one, so a wall-clock step neither stretches nor cuts a reconnect window.
      */
     const pp::adp::Clock* timer_clock = nullptr;
+    /**
+     * The product's protocol and its policies by class (v11.5): the mesh serves and opens it. The call's by default;
+     * another session product names its own. Read by Create(connectivity, …) — a caller passing its own port chose
+     * the protocol there (AmpLivePathPort(runtime, protocol)). Create answers null for one that cannot carry the paths
+     * (IsLivePathProtocol).
+     */
+    LivePathProtocol protocol{};
   };
   /**
    * An inbound set: its first control message was no path message (the peer's session hello). On the lane; Accept it
