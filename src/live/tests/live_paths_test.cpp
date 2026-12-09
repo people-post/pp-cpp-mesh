@@ -1,0 +1,530 @@
+// The live paths between two peers on one link (pp-dude capability-repos CR031 step 8): opening a call's set, serving
+// inbound ones by class, many sets at once, and what comms' LiveLinkCoordinator tests checked of the mechanics — a
+// placeholder that ends, an alias move, a lost datagram, sends racing a link drop, a redial past a stale link, the
+// ready deadline, a timer clock apart from Amp's. On the mesh's VirtualClock harness (AmpMeshHarness).
+#include "mesh/live/LivePaths.h"
+
+#include "amp/link/AmpRuntime.h"
+#include "amp/link/PeerLink.h"
+#include "amp/link/PeerLinkManager.h"
+#include "mesh/l4/shared/MediaFrame.h"
+#include "mesh/l4/shared/ProductChannelPolicies.h"
+#include "mesh/testing/live_paths_harness.h"
+#include "mesh/testing/mesh_test_harness.h"
+
+#include <gtest/gtest.h>
+#include <sodium.h>
+
+#include <atomic>
+#include <chrono>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace pp::mesh {
+namespace {
+
+using namespace std::chrono_literals;
+using test::LiveCallEnd;
+using test::LiveTestFrame;
+
+class LivePathsTest : public ::testing::Test {
+protected:
+  void SetUp() override {
+    ASSERT_GE(sodium_init(), 0);
+    auto created = test::AmpMeshHarness::Create();
+    ASSERT_TRUE(static_cast<bool>(created));
+    harness_ = std::move(*created);
+    ASSERT_TRUE(static_cast<bool>(harness_->mgr_a().RegisterEndpoint("b", harness_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(harness_->mgr_b().RegisterEndpoint("a", harness_->ma_a)));
+    Make();
+  }
+
+  void Make(LivePaths::Options options = {}) {
+    if (a_) {
+      a_->Stop();
+    }
+    if (b_) {
+      b_->Stop();
+    }
+    a_ = std::make_unique<LiveCallEnd>(*harness_->runtime_a, options);
+    b_ = std::make_unique<LiveCallEnd>(*harness_->runtime_b, options);
+    ASSERT_TRUE(a_->Serve());
+    ASSERT_TRUE(b_->Serve());
+  }
+
+  void TearDown() override {
+    a_.reset();
+    b_.reset();
+    harness_.reset();
+  }
+
+  /** Pumps until `done` while `budget` of virtual time passes, 5 ms a round (every path timer is on that clock). */
+  bool PumpVirtualUntil(const std::function<bool()>& done, const std::chrono::milliseconds budget) {
+    constexpr int64_t kRoundMs = 5;
+    for (int64_t passed = 0; !done() && passed < budget.count(); passed += kRoundMs) {
+      harness_->PumpBoth(); // advances the clock 1 ms
+      harness_->clock->Advance(kRoundMs - 1);
+    }
+    return done();
+  }
+
+  /** A call A → B ("b"), both ends ready. */
+  LiveCallEnd::Call ReadyCall(const std::string& tag) {
+    auto call = a_->Place("b", tag, /*offerer=*/true);
+    harness_->PumpUntil([&] { return call.log->ready.load() && b_->Get(tag) && b_->Get(tag).log->ready.load(); });
+    EXPECT_TRUE(call.log->ready.load()) << tag;
+    EXPECT_TRUE(b_->Get(tag) && b_->Get(tag).log->ready.load()) << tag;
+    return call;
+  }
+
+  /** Closes A's link to B under the runtime's io lock (as a NAT rebind or an eviction would). */
+  bool CloseLinkOnA() {
+    return harness_->runtime_a->WithIoLock([&] {
+      auto* link = harness_->mgr_a().FindLink("b");
+      if (!link || !link->ConnectionOrNull()) {
+        return false;
+      }
+      link->ConnectionOrNull()->Close();
+      return true;
+    });
+  }
+
+  std::unique_ptr<test::AmpMeshHarness> harness_;
+  std::unique_ptr<LiveCallEnd> a_;
+  std::unique_ptr<LiveCallEnd> b_;
+};
+
+// LLC ControlChannelThatEndsBeforeHelloIsDropped: an inbound control channel is held until its first message; one that
+// ends first carries nothing and is dropped (placeholders once stayed for the process's lifetime).
+TEST_F(LivePathsTest, AControlChannelThatEndsBeforeItsFirstMessageIsDropped) {
+  for (int round = 0; round < 3; ++round) {
+    std::optional<uint32_t> channel;
+    harness_->mgr_a().OpenChannel("b", kLivePathsProtocolId, pp::amp::CallMediaControlChannelPolicy(),
+                                  [&](const pp::amp::PeerLinkManager::ChannelRoe& ch) {
+                                    if (ch.isOk()) {
+                                      channel = ch.value();
+                                    }
+                                  });
+    harness_->PumpUntil([&] { return b_->paths->PlaceholderCountForTest() == 1; });
+    ASSERT_TRUE(channel.has_value());
+    ASSERT_EQ(b_->paths->PlaceholderCountForTest(), 1u) << "round " << round;
+    auto* link = harness_->mgr_a().FindLink("b");
+    ASSERT_TRUE(link && link->Mux());
+    ASSERT_TRUE(static_cast<bool>(link->Mux()->CloseChannel(*channel)));
+    harness_->PumpUntil([&] { return b_->paths->PlaceholderCountForTest() == 0; });
+    EXPECT_EQ(b_->paths->PlaceholderCountForTest(), 0u) << "round " << round;
+    EXPECT_EQ(b_->paths->SetCount(), 0u);
+  }
+}
+
+// LLC HelloAndEncryptedAudioRoundTrip, the paths' half: control opens, the call's own messages pass up unread, media
+// opens after the answer, and sealed frames go both ways unchanged (the caller seals and opens them).
+TEST_F(LivePathsTest, ACallOpensControlThenMediaAndSealedFramesFlowBothWays) {
+  auto call = ReadyCall("call-open");
+  EXPECT_TRUE(call.log->control_open.load());
+  auto answer = b_->Get("call-open");
+  {
+    std::lock_guard lock(answer.log->mu);
+    EXPECT_TRUE(answer.log->control.empty()) << "the hello was the first message: handed over, not replayed";
+  }
+  {
+    std::lock_guard lock(call.log->mu);
+    ASSERT_EQ(call.log->control.size(), 1u);
+    EXPECT_EQ(call.log->control[0], test::kLiveHelloAck) << "the peer's answer came up as it was sent";
+  }
+  const LivePathState a_state = call.set->State();
+  EXPECT_EQ(a_state.phase, LivePathState::Phase::Ready);
+  EXPECT_EQ(a_state.active_kind, PeerLinkKind::Direct);
+  EXPECT_EQ(a_state.peer_id, harness_->peer_id_b) << "the dial key gave way to the link's PeerId";
+  const LivePathState b_state = answer.set->State();
+  EXPECT_TRUE(b_state.inbound);
+  EXPECT_TRUE(b_state.accepted);
+  EXPECT_EQ(b_state.tag, "call-open");
+
+  const ByteVector key(32, 0x42);
+  MediaDataFrame frame;
+  frame.channel_id = 0;
+  frame.channel_type = MediaChannelTypeFor(0);
+  frame.seq = 7;
+  frame.instance = 99;
+  const std::vector<uint8_t> opus = {0x0d, 0x1e, 0xc7};
+  ASSERT_TRUE(SealMediaFrame(key, "frames|pair", 1, frame, opus));
+  ASSERT_TRUE(call.set->Send(EncodeMediaDataFrame(frame)));
+  harness_->PumpUntil([&] { return answer.log->Frames() == 1; });
+  ASSERT_EQ(answer.log->Frames(), 1u);
+  {
+    std::lock_guard lock(answer.log->mu);
+    MediaDataFrame in;
+    in.channel_id = 0;
+    in.seq = 7;
+    in.instance = 99;
+    in.channel_type = MediaChannelTypeFor(0);
+    in.payload = answer.log->last_payload;
+    auto opened = OpenMediaFrame(key, "frames|pair", 1, in);
+    ASSERT_TRUE(opened) << opened.error().message;
+    EXPECT_EQ(*opened, opus);
+  }
+  ASSERT_TRUE(answer.set->Send(LiveTestFrame(0, 1)));
+  harness_->PumpUntil([&] { return call.log->Frames() == 1; });
+  EXPECT_EQ(call.log->Seqs(), std::vector<uint32_t>{1});
+  EXPECT_TRUE(call.set->Counters().available);
+}
+
+// A port per class (Amp v7.7): the answering end binds the call's control as RealtimeControl and its media as Realtime
+// (one policy would make the media reliable, or the control lose its keepalive), and turns a class it has no policy
+// for away.
+TEST_F(LivePathsTest, InboundChannelsAreBoundWithTheirClassesPolicyAndAnUnservedClassIsRefused) {
+  ReadyCall("call-classes");
+  size_t control = 0;
+  size_t media = 0;
+  harness_->runtime_b->WithIoLock([&] {
+    auto* link = harness_->mgr_b().FindLinkByPeerId(harness_->peer_id_a);
+    ASSERT_TRUE(link && link->Mux());
+    for (uint32_t id = 1; id < 64; ++id) {
+      if (link->Mux()->State(id) != pp::amp::ChannelState::Open) {
+        continue;
+      }
+      const auto cls = link->Mux()->Class(id);
+      control += cls == pp::amp::ChannelClass::RealtimeControl ? 1 : 0;
+      media += cls == pp::amp::ChannelClass::Realtime ? 1 : 0;
+    }
+  });
+  EXPECT_EQ(control, 1u);
+  EXPECT_EQ(media, 1u);
+
+  std::optional<pp::amp::ChannelOpenRoe> answered;
+  harness_->runtime_a->PostToIo([&] {
+    harness_->mgr_a().OpenChannel(
+        "b", kLivePathsProtocolId, pp::amp::BulkChannelPolicy(false),
+        [&](const pp::amp::PeerLinkManager::ChannelRoe& ch) {
+          if (!ch) {
+            answered = pp::CodedFailure<pp::amp::ChannelOpenErr>::Of(pp::amp::ChannelOpenErr::Refused, "");
+            return;
+          }
+          harness_->runtime_a->AwaitChannelOpen("b", ch.value(), 2s, [&](pp::amp::ChannelOpenRoe r) { answered = r; });
+        });
+  });
+  harness_->PumpUntil([&] { return answered.has_value(); });
+  ASSERT_TRUE(answered.has_value());
+  EXPECT_FALSE(*answered) << "a Bulk channel on the call's protocol is refused";
+  EXPECT_EQ(b_->paths->PlaceholderCountForTest(), 0u);
+}
+
+// Many calls at once (comms' one-call-at-a-time rule is its own policy): each set its own control, media, de-dupe and
+// end; closing one leaves the others.
+TEST_F(LivePathsTest, ManySetsRunAtOnceEachOnItsOwnChannels) {
+  std::vector<LiveCallEnd::Call> calls;
+  for (int i = 0; i < 4; ++i) {
+    calls.push_back(ReadyCall("call-many-" + std::to_string(i)));
+  }
+  EXPECT_EQ(a_->paths->SetCount(), 4u);
+  EXPECT_EQ(b_->paths->SetCount(), 4u);
+  for (uint32_t seq = 1; seq <= 5; ++seq) {
+    for (size_t i = 0; i < calls.size(); ++i) {
+      ASSERT_TRUE(calls[i].set->Send(LiveTestFrame(0, seq * 10 + static_cast<uint32_t>(i))));
+    }
+    harness_->PumpBoth();
+  }
+  harness_->PumpUntil([&] {
+    for (size_t i = 0; i < calls.size(); ++i) {
+      if (b_->Get("call-many-" + std::to_string(i)).log->Frames() < 5) {
+        return false;
+      }
+    }
+    return true;
+  });
+  for (size_t i = 0; i < calls.size(); ++i) {
+    const auto seqs = b_->Get("call-many-" + std::to_string(i)).log->Seqs();
+    ASSERT_EQ(seqs.size(), 5u) << i;
+    for (uint32_t k = 0; k < 5; ++k) {
+      EXPECT_EQ(seqs[k], (k + 1) * 10 + i) << "call " << i << " got only its own frames";
+    }
+  }
+
+  calls[1].set->Close(/*say_bye=*/true);
+  auto ended = b_->Get("call-many-1");
+  harness_->PumpUntil([&] { return ended.log->byes.load() == 1 && b_->paths->SetCount() == 3; });
+  EXPECT_EQ(ended.log->byes.load(), 1) << "the bye came up to the peer's call";
+  EXPECT_EQ(a_->paths->SetCount(), 3u);
+  EXPECT_EQ(b_->paths->SetCount(), 3u);
+  ASSERT_TRUE(calls[2].set->Send(LiveTestFrame(0, 999)));
+  harness_->PumpUntil([&] { return b_->Get("call-many-2").log->Frames() == 6; });
+  EXPECT_EQ(b_->Get("call-many-2").log->Frames(), 6u) << "the others carry on";
+  EXPECT_EQ(b_->Get("call-many-2").log->lost.load(), 0);
+}
+
+// Two sets for one call (both ends dialed at once): the paths keep them apart; which one the call keeps is its glare
+// (comms'). Closing one with a bye ends only its counterpart.
+TEST_F(LivePathsTest, TwoSetsForOneCallCoexistUntilTheCallKeepsOne) {
+  ReadyCall("call-warm").set->Close(true); // the link is up (two dials at once are the link's election, not this)
+  harness_->PumpUntil([&] { return a_->paths->SetCount() == 0 && b_->paths->SetCount() == 0; });
+  auto from_a = a_->Place("b", "call-dual", /*offerer=*/true);
+  auto from_b = b_->Place("a", "call-dual", /*offerer=*/false);
+  harness_->PumpUntil([&] { return from_a.log->ready.load() && from_b.log->ready.load(); });
+  ASSERT_TRUE(from_a.log->ready.load()) << LivePathErrName(from_a.log->open_err.load());
+  ASSERT_TRUE(from_b.log->ready.load()) << LivePathErrName(from_b.log->open_err.load());
+  harness_->PumpUntil([&] { return a_->paths->SetCount() == 2 && b_->paths->SetCount() == 2; });
+  EXPECT_EQ(a_->paths->SetCount(), 2u);
+  EXPECT_EQ(b_->paths->SetCount(), 2u);
+  from_b.set->Close(/*say_bye=*/true); // B yields its own dial
+  harness_->PumpUntil([&] { return a_->paths->SetCount() == 1 && b_->paths->SetCount() == 1; });
+  EXPECT_EQ(a_->paths->SetCount(), 1u);
+  EXPECT_EQ(b_->paths->SetCount(), 1u);
+  ASSERT_TRUE(from_a.set->Send(LiveTestFrame(0, 1)));
+  auto kept = b_->Get("call-dual"); // B's answer to A's dial (the later Serve registration)
+  harness_->PumpUntil([&] { return kept.log->Frames() == 1; });
+  EXPECT_EQ(kept.log->Frames(), 1u);
+}
+
+// LLC AliasRebindKeepsLinkAlive (B18): a Connected link's dial alias moves (one alias per link); the set is bound to
+// the link by handle, so the move costs it nothing.
+TEST_F(LivePathsTest, AnAliasMoveKeepsTheSetAlive) {
+  auto call = ReadyCall("call-alias");
+  ASSERT_TRUE(static_cast<bool>(harness_->mgr_b().RegisterEndpoint("moved-alias", harness_->ma_a)));
+  std::atomic<bool> assoc_done{false};
+  harness_->runtime_b->PostToIo([&] {
+    harness_->mgr_b().EnsureAssociation("moved-alias",
+                                        [&](pp::amp::PeerLinkManager::LinkRoe) { assoc_done.store(true); });
+  });
+  harness_->PumpUntil([&] { return assoc_done.load(); });
+  ASSERT_NE(harness_->mgr_b().FindLink("moved-alias"), nullptr);
+  (void)PumpVirtualUntil([] { return false; }, 2500ms);
+  auto answer = b_->Get("call-alias");
+  EXPECT_EQ(answer.log->gone.load(), 0);
+  EXPECT_EQ(answer.set->State().phase, LivePathState::Phase::Ready);
+  ASSERT_TRUE(call.set->Send(LiveTestFrame(0, 1)));
+  harness_->PumpUntil([&] { return answer.log->Frames() > 0; });
+  EXPECT_GT(answer.log->Frames(), 0u);
+}
+
+// LLC AudioSurvivesSingleDatagramLoss (B19): media rides best effort; one lost datagram costs one frame, not the rest.
+TEST_F(LivePathsTest, OneLostDatagramCostsOneFrame) {
+  auto call = ReadyCall("call-loss");
+  constexpr uint32_t kFrames = 300; // past the replay window after the hole
+  for (uint32_t i = 1; i <= kFrames; ++i) {
+    if (i == 10) {
+      harness_->io_a->DropNext(1);
+    }
+    ASSERT_TRUE(call.set->Send(LiveTestFrame(0, i)));
+    harness_->PumpBoth();
+  }
+  auto answer = b_->Get("call-loss");
+  harness_->PumpUntil([&] { return answer.log->Frames() >= kFrames - 1; }, 200);
+  EXPECT_GE(answer.log->Frames(), kFrames - 1);
+}
+
+// LLC SendsFromAnotherThreadSurviveTheLinkDropping: a capture thread keeps sending while the pump drops the link
+// under the set (orphaning its sessions) and the set starts reconnecting. Surviving it is the assertion (TSan, ASan).
+TEST_F(LivePathsTest, SendsFromAnotherThreadSurviveTheLinkDropping) {
+  auto call = ReadyCall("call-send-vs-drop");
+  std::atomic<bool> stop{false};
+  std::atomic<int> sent{0};
+  std::thread capture([&] {
+    uint32_t seq = 0;
+    while (!stop.load(std::memory_order_acquire)) {
+      if (call.set->Send(LiveTestFrame(0, ++seq, std::vector<uint8_t>(160, 0x11)))) {
+        sent.fetch_add(1, std::memory_order_relaxed);
+      }
+      std::this_thread::yield();
+    }
+  });
+  struct StopCapture {
+    std::atomic<bool>& stop;
+    std::thread& thread;
+    ~StopCapture() {
+      stop.store(true, std::memory_order_release);
+      if (thread.joinable()) {
+        thread.join();
+      }
+    }
+  } stop_capture{stop, capture};
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (sent.load() < 20 && std::chrono::steady_clock::now() < deadline) {
+    harness_->PumpBoth();
+    std::this_thread::sleep_for(1ms);
+  }
+  ASSERT_GE(sent.load(), 20);
+  ASSERT_TRUE(CloseLinkOnA()) << "no live link to b";
+  for (int i = 0; i < 50; ++i) {
+    harness_->PumpBoth();
+    std::this_thread::sleep_for(1ms);
+  }
+  call.set->Close(false);
+  harness_->PumpBoth();
+}
+
+// LLC RedialAfterPeerSilentlyDroppedLink (B21): A evicted the link while B still holds it; A's next call redials and B
+// takes it (not as a duplicate of its stale link).
+TEST_F(LivePathsTest, ANewCallAfterThePeerSilentlyDroppedTheLinkConnects) {
+  auto first = ReadyCall("call-zombie-1");
+  first.set->Close(/*say_bye=*/true);
+  for (int i = 0; i < 5; ++i) {
+    harness_->PumpBoth();
+  }
+  {
+    auto* link = harness_->mgr_a().FindLink("b");
+    ASSERT_NE(link, nullptr);
+    ASSERT_NE(link->ConnectionOrNull(), nullptr);
+    harness_->io_a->DropNext(1);
+    link->ConnectionOrNull()->Close();
+  }
+  for (int i = 0; i < 5; ++i) {
+    harness_->PumpBoth();
+  }
+  ASSERT_EQ(harness_->mgr_a().FindLink("b"), nullptr);
+  ASSERT_NE(harness_->mgr_b().FindLinkByPeerId(harness_->peer_id_a), nullptr) << "B still holds its stale link";
+  auto second = ReadyCall("call-zombie-2");
+  EXPECT_TRUE(second.log->ready.load());
+}
+
+// LLC ConnectTimeoutReturnsIdle: a set that is not ready within its open's deadline goes (Timeout); the peer's inbound
+// set that was never accepted goes after its own 15 s, telling nobody.
+TEST_F(LivePathsTest, NotReadyInTimeTheSetIsGone) {
+  b_->paths->StopServing();
+  ASSERT_TRUE(b_->paths->Serve([](std::shared_ptr<LivePathSet>, const std::string&, const std::vector<uint8_t>&) {
+    // Never answers (the key never lands).
+  }));
+  auto call = a_->Place("b", "call-timeout", true, {}, 2000ms);
+  ASSERT_TRUE(PumpVirtualUntil([&] { return call.log->gone.load() > 0; }, 3s));
+  EXPECT_TRUE(call.log->control_open.load());
+  EXPECT_EQ(call.log->gone_why.load(), LivePathsGone::Timeout);
+  EXPECT_EQ(a_->paths->SetCount(), 0u);
+  EXPECT_EQ(call.set->State().phase, LivePathState::Phase::Closed);
+  ASSERT_TRUE(PumpVirtualUntil([&] { return b_->paths->SetCount() == 0; }, 16s)) << "the unanswered inbound set went";
+}
+
+// LLC DetachUnblocksConnectWait / FailAfterDetachDoesNotCallOnFailed: a set closed while it opens answers its open
+// Closed and tells its events nothing; the peer's half goes with its channel.
+TEST_F(LivePathsTest, AClosedSetAnswersItsOpenAndReportsNothing) {
+  b_->paths->StopServing();
+  ASSERT_TRUE(b_->paths->Serve([](std::shared_ptr<LivePathSet>, const std::string&, const std::vector<uint8_t>&) {}));
+  auto call = a_->Place("b", "call-close-early", true);
+  harness_->PumpUntil([&] { return call.log->control_open.load(); });
+  ASSERT_TRUE(call.log->control_open.load());
+  std::atomic<bool> media_answered{false};
+  std::atomic<LivePathErr> media_err{LivePathErr::Ok};
+  call.set->Close(false);
+  call.set->OpenMedia([&](LivePathRoe r) {
+    media_err = r ? LivePathErr::Ok : r.error().GetCode();
+    media_answered = true;
+  });
+  harness_->PumpUntil([&] { return media_answered.load(); });
+  EXPECT_EQ(media_err.load(), LivePathErr::Closed);
+  (void)PumpVirtualUntil([] { return false; }, 1000ms);
+  EXPECT_EQ(call.log->gone.load(), 0) << "the caller's own close is no event";
+  EXPECT_EQ(call.log->lost.load(), 0);
+  harness_->PumpUntil([&] { return b_->paths->SetCount() == 0; });
+  EXPECT_EQ(b_->paths->SetCount(), 0u) << "the peer's half went with its control channel";
+}
+
+// LLC CallbacksMayReenterCoordinator (B16): events run outside the service's lock, so they may call back in.
+TEST_F(LivePathsTest, EventsMayCallTheServiceBack) {
+  std::atomic<bool> state_in_event{false};
+  std::atomic<bool> sent_in_event{false};
+  std::shared_ptr<LivePathSet> held;
+  std::mutex held_mu;
+  LivePathEvents events;
+  events.on_control = [&](const std::vector<uint8_t>&) {
+    std::lock_guard lock(held_mu);
+    held->OpenMedia({});
+  };
+  events.on_ready = [&]() {
+    std::lock_guard lock(held_mu);
+    state_in_event = held->State().phase == LivePathState::Phase::Ready;
+    sent_in_event = static_cast<bool>(held->Send(LiveTestFrame(0, 1)));
+  };
+  LivePathSetOptions options;
+  options.tag = "call-reenter";
+  options.offerer = true;
+  options.media_epoch = 1;
+  {
+    std::lock_guard lock(held_mu);
+    held = a_->paths->Open("b", {}, options, 5s, events, [&](LivePathRoe opened) {
+      ASSERT_TRUE(opened);
+      std::lock_guard inner(held_mu);
+      const std::string hello = test::LiveHello("call-reenter", true);
+      held->SendControl(std::vector<uint8_t>(hello.begin(), hello.end()));
+    });
+  }
+  harness_->PumpUntil([&] { return sent_in_event.load(); });
+  EXPECT_TRUE(state_in_event.load());
+  EXPECT_TRUE(sent_in_event.load());
+  harness_->PumpUntil([&] { return b_->Get("call-reenter") && b_->Get("call-reenter").log->Frames() == 1; });
+  held->Close(false);
+  harness_->PumpBoth();
+}
+
+// LLC AWallClockStepLeavesTheReconnectWindowToTheTimerClock: given a timer clock apart from Amp's (a product whose Amp
+// clock is the wall clock), a step of Amp's clock neither ends nor stretches a reconnect window.
+TEST_F(LivePathsTest, AWallClockStepLeavesTheReconnectWindowToTheTimerClock) {
+  pp::adp::VirtualClock timer_clock{5'000'000};
+  LivePaths::Options options;
+  options.timer_clock = &timer_clock;
+  Make(options);
+  a_->reconnect_window = 300ms;
+  b_->reconnect_window = 300ms;
+  auto call = ReadyCall("call-wall-step");
+  ASSERT_TRUE(CloseLinkOnA());
+  ASSERT_TRUE(PumpVirtualUntil([&] { return call.set->State().reconnecting; }, 1s));
+  harness_->clock->Advance(60'000); // Amp's clock jumps a minute
+  (void)PumpVirtualUntil([&] { return call.log->gone.load() > 0; }, 500ms);
+  EXPECT_EQ(call.log->gone.load(), 0) << "a wall-clock step ended the reconnect window";
+  EXPECT_TRUE(call.set->State().reconnecting);
+  timer_clock.Advance(301);
+  ASSERT_TRUE(PumpVirtualUntil([&] { return call.log->gone.load() > 0; }, 200ms));
+  EXPECT_EQ(call.log->gone_why.load(), LivePathsGone::ReconnectWindow);
+}
+
+// LLC ConnectDetachKCycleNoHang: call, frame, close — five times over; nothing is left behind.
+TEST_F(LivePathsTest, OpenSendCloseCyclesLeaveNothingBehind) {
+  for (int cycle = 0; cycle < 5; ++cycle) {
+    const std::string tag = "call-cycle-" + std::to_string(cycle);
+    auto call = ReadyCall(tag);
+    ASSERT_TRUE(call.set->Send(LiveTestFrame(0, 1))) << cycle;
+    harness_->PumpUntil([&] { return b_->Get(tag).log->Frames() == 1; });
+    call.set->Close(false);
+    b_->Get(tag).set->Close(false);
+    harness_->PumpBoth();
+    EXPECT_EQ(a_->paths->SetCount(), 0u) << cycle;
+    EXPECT_EQ(b_->paths->SetCount(), 0u) << cycle;
+  }
+}
+
+// Relay-only holds at the open: with only a direct link to the peer, a relay-only set does not open.
+TEST_F(LivePathsTest, ARelayOnlySetNeverOpensOnADirectLink) {
+  ReadyCall("call-direct-first"); // a direct link is up
+  LivePathSpec spec;
+  spec.relay_only = true;
+  auto call = a_->Place("b", "call-relay-only", true, spec);
+  harness_->PumpUntil([&] { return call.log->open_err.load() != LivePathErr::Ok; });
+  EXPECT_EQ(call.log->open_err.load(), LivePathErr::Unreachable);
+  EXPECT_FALSE(call.log->control_open.load());
+  EXPECT_EQ(call.set->State().phase, LivePathState::Phase::Closed) << "the set is gone";
+}
+
+// A set refuses what it cannot do yet, and says why.
+TEST_F(LivePathsTest, ASetSaysWhyItCannotMoveYet) {
+  auto call = ReadyCall("call-refusals");
+  std::atomic<int> answered{0};
+  std::atomic<LivePathErr> same{LivePathErr::Ok};
+  call.set->MigrateTo(call.set->State().active_link, [&](LivePathRoe r) {
+    same = r ? LivePathErr::Ok : r.error().GetCode();
+    ++answered;
+  });
+  std::atomic<LivePathErr> nowhere{LivePathErr::Ok};
+  call.set->MigrateTo(pp::amp::LinkHandle{}, [&](LivePathRoe r) {
+    nowhere = r ? LivePathErr::Ok : r.error().GetCode();
+    ++answered;
+  });
+  harness_->PumpUntil([&] { return answered.load() == 2; });
+  EXPECT_EQ(same.load(), LivePathErr::AlreadyOnLink);
+  EXPECT_EQ(nowhere.load(), LivePathErr::Unreachable);
+  const auto junk = call.set->Send({0x00});
+  ASSERT_FALSE(junk) << "not a media frame";
+  EXPECT_EQ(junk.error().GetCode(), LivePathErr::BadRequest);
+}
+
+} // namespace
+} // namespace pp::mesh
