@@ -9,6 +9,11 @@
 // In:  {"cmd":"register","peer":"<PeerId>","multiaddr":"..."}
 //      {"cmd":"reach","peer":"<PeerId>","timeout_ms":30000}
 //      {"cmd":"echo","peer":"<PeerId>","count":20,"timeout_ms":10000}
+//      {"cmd":"port_echo","peer":"<PeerId>","count":20,"timeout_ms":45000}   (the mesh's port: reach + open in one)
+//      {"cmd":"port_open","peer":"<PeerId>","timeout_ms":45000}   (the same, the channel held for port_send)
+//      {"cmd":"port_send","count":20,"timeout_ms":10000}   {"cmd":"port_close"}
+//      {"cmd":"upgrade","peer":"<PeerId>","timeout_ms":20000}   (punch a relayed peer direct, the circuit's relay
+//                                                                introducing, as a relayed call does)
 //      {"cmd":"park","timeout_ms":15000}   (park on a bootstrap seed, as a callee does)
 //      {"cmd":"warm","peer":"<PeerId>"}     (keep the link up while idle, as a product holds one)
 //      {"cmd":"snapshot"}   {"cmd":"quit"}
@@ -22,6 +27,7 @@
 #include "common/metrics/MetricsRegistry.h"
 #include "crypto/MlDsa.h"
 #include "mesh/connectivity/MeshConnectivity.h"
+#include "mesh/connectivity/MeshPort.h"
 #include "mesh/host/MeshHost.h"
 #include "mesh/reach/PeerReachCoordinator.h"
 
@@ -36,6 +42,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -177,6 +184,12 @@ public:
         [rendezvous = &connectivity_.Rendezvous()](std::function<void(bool)> done, const int timeout_ms) {
           rendezvous->EnsureBootstrapSeedParkedAsync(std::move(done), timeout_ms);
         });
+    // The mesh's port: the reach above and the open in one, wired by the mesh (what a product takes).
+    mesh_port_ = connectivity_.Port(kEchoProtocol, pp::amp::BulkChannelPolicy());
+    if (!mesh_port_) {
+      Fail("ready", "no mesh port");
+      return false;
+    }
 
     Object ready = Event("ready");
     ready.set("ok", true);
@@ -192,9 +205,11 @@ public:
 
   /** The product's order (pp-dude ProductStackHarness, THREADING.md § Shutdown order). */
   void Stop() {
+    ClosePortChannel();
     host_.RunOnLane([this]() { reach_.reset(); }); // its state and steps live on the lane
     port_.reset();
-    connectivity_.InvalidateAsyncOps();
+    connectivity_.InvalidateAsyncOps(); // detaches the mesh port
+    mesh_port_.reset();
     host_.AbortInflightCircuitRequests();
     host_.Stop();
     connectivity_.ResetAfterMeshStop();
@@ -221,6 +236,19 @@ public:
       Reach(cmd);
     } else if (name == "echo") {
       Echo(cmd);
+    } else if (name == "port_echo") {
+      PortEcho(cmd);
+    } else if (name == "port_open") {
+      PortOpen(cmd);
+    } else if (name == "port_send") {
+      PortSend(cmd);
+    } else if (name == "port_close") {
+      ClosePortChannel();
+      Object o = Event("port_close");
+      o.set("ok", true);
+      Emit(o);
+    } else if (name == "upgrade") {
+      Upgrade(cmd);
     } else if (name == "warm") {
       port_->Warm(cmd.getString("peer").value_or(""));
       Object o = Event("warm");
@@ -358,6 +386,206 @@ private:
     });
   }
 
+  /** Frames a channel's handler counted (the handler runs on the io lane). */
+  struct Tally {
+    std::mutex mu;
+    std::condition_variable cv;
+    int received = 0;
+
+    /** Wait until `target` frames came; how many did. Holds only its own lock (never while taking the lane). */
+    int WaitFor(const int target, const std::chrono::milliseconds within) {
+      std::unique_lock lock(mu);
+      cv.wait_for(lock, within, [&] { return received >= target; });
+      return received;
+    }
+  };
+
+  static pp::amp::PortHandlers CountingHandlers(const std::shared_ptr<Tally>& tally) {
+    return {[tally](pp::Roe<std::vector<uint8_t>> body) {
+              if (body) {
+                std::lock_guard lock(tally->mu);
+                ++tally->received;
+                tally->cv.notify_all();
+              }
+              return true;
+            },
+            {}};
+  }
+
+  /** The link a channel is on, now: "direct", "punched", "relayed", or "gone" (it went). */
+  std::string LinkKindOf(const std::string& peer, const pp::amp::LinkHandle link) {
+    std::string kind = "gone";
+    host_.RunOnLane([&]() {
+      for (const auto& snap : host_.Amp()->Runtime().LinksOfPeer(peer)) {
+        if (snap.handle == link) {
+          kind = snap.transport == pp::amp::TransportClass::Carrier ? "relayed"
+                 : snap.path_kind == pp::amp::LinkPathKind::Punched ? "punched"
+                                                                    : "direct";
+        }
+      }
+    });
+    return kind;
+  }
+
+  /** The mesh port's open (reach, then Amp's open by PeerId), waited for. */
+  pp::amp::PortOpenRoe OpenThroughMeshPort(const std::string& peer, const std::chrono::milliseconds timeout,
+                                           pp::amp::PortHandlers handlers, int64_t& ms) {
+    auto opened = std::make_shared<std::promise<pp::amp::PortOpenRoe>>();
+    auto future = opened->get_future();
+    const auto began = std::chrono::steady_clock::now();
+    mesh_port_->Open(peer, timeout, std::move(handlers),
+                     [opened](pp::amp::PortOpenRoe r) { opened->set_value(std::move(r)); });
+    if (future.wait_for(timeout + 2s) != std::future_status::ready) {
+      ms = -1;
+      return pp::amp::PortOpenFailure::Of(pp::amp::PortOpenErr::Timeout, "lab: the mesh port did not answer");
+    }
+    ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
+    return future.get();
+  }
+
+  static void SetOpenFailure(Object& o, const pp::amp::PortOpenRoe& opened) {
+    o.set("ok", false);
+    o.set("error", opened.error().message);
+    o.set("code", static_cast<int64_t>(opened.error().GetCode()));
+  }
+
+  /** Send `count` frames on `session`, on the io lane (the channel is the driver thread's). */
+  void SendFrames(const std::shared_ptr<pp::amp::ChannelSession>& session, const int count) {
+    host_.RunOnLane([&session, count]() {
+      for (int i = 0; i < count; ++i) {
+        std::string text = "lab " + std::to_string(i);
+        (void)session->Send(std::vector<uint8_t>(text.begin(), text.end()));
+      }
+    });
+  }
+
+  /** The whole thing through the mesh's port: reach + open in one, then `count` frames echoed. */
+  void PortEcho(const Object& cmd) {
+    const auto peer = cmd.getString("peer").value_or("");
+    const auto count = static_cast<int>(cmd.getNonNegInt("count").value_or(20));
+    const auto timeout = std::chrono::milliseconds(cmd.getNonNegInt("timeout_ms").value_or(45000));
+    auto tally = std::make_shared<Tally>();
+    int64_t ms = 0;
+    auto opened = OpenThroughMeshPort(peer, timeout, CountingHandlers(tally), ms);
+    Object o = Event("port_echo");
+    o.set("ms", ms);
+    if (!opened) {
+      SetOpenFailure(o, opened);
+      Emit(o);
+      return;
+    }
+    auto session = std::move(opened.value().session);
+    const std::string kind = LinkKindOf(peer, opened.value().link);
+    SendFrames(session, count);
+    const int received = tally->WaitFor(count, 10s);
+    o.set("ok", received >= count);
+    o.set("sent", static_cast<int64_t>(count));
+    o.set("received", static_cast<int64_t>(received));
+    o.set("kind", kind);
+    o.set("relayed", kind == "relayed");
+    Emit(o);
+    host_.RunOnLane([&session]() {
+      session->Close();
+      session.reset(); // its last reference goes on the lane too
+    });
+  }
+
+  /** As port_echo's open, the channel kept (port_send, port_close): one held at a time. */
+  void PortOpen(const Object& cmd) {
+    ClosePortChannel();
+    const auto peer = cmd.getString("peer").value_or("");
+    const auto timeout = std::chrono::milliseconds(cmd.getNonNegInt("timeout_ms").value_or(45000));
+    auto tally = std::make_shared<Tally>();
+    int64_t ms = 0;
+    auto opened = OpenThroughMeshPort(peer, timeout, CountingHandlers(tally), ms);
+    Object o = Event("port_open");
+    o.set("ms", ms);
+    if (!opened) {
+      SetOpenFailure(o, opened);
+      Emit(o);
+      return;
+    }
+    held_channel_ = HeldChannel{peer, opened.value().link, std::move(opened.value().session), tally};
+    const std::string kind = LinkKindOf(peer, held_channel_->link);
+    o.set("ok", true);
+    o.set("kind", kind);
+    o.set("relayed", kind == "relayed");
+    Emit(o);
+  }
+
+  /** `count` frames on the held channel; it says whether they came back and which link it is on now. */
+  void PortSend(const Object& cmd) {
+    const auto count = static_cast<int>(cmd.getNonNegInt("count").value_or(20));
+    const auto timeout = std::chrono::milliseconds(cmd.getNonNegInt("timeout_ms").value_or(10000));
+    if (!held_channel_) {
+      Fail("port_send", "no channel held (port_open first)");
+      return;
+    }
+    int before = 0;
+    {
+      std::lock_guard lock(held_channel_->tally->mu);
+      before = held_channel_->tally->received;
+    }
+    SendFrames(held_channel_->session, count);
+    const int received = held_channel_->tally->WaitFor(before + count, timeout) - before;
+    const std::string kind = LinkKindOf(held_channel_->peer, held_channel_->link);
+    Object o = Event("port_send");
+    o.set("ok", received >= count);
+    o.set("sent", static_cast<int64_t>(count));
+    o.set("received", static_cast<int64_t>(received));
+    o.set("kind", kind); // the link it opened on, as it is now ("gone" when that link went)
+    o.set("relayed", kind == "relayed");
+    Emit(o);
+  }
+
+  void ClosePortChannel() {
+    if (!held_channel_) {
+      return;
+    }
+    auto session = std::move(held_channel_->session);
+    held_channel_.reset();
+    host_.RunOnLane([&session]() {
+      session->Close();
+      session.reset();
+    });
+  }
+
+  /** Punch toward a relayed peer with the circuit's relay introducing (a relayed call's k3 upgrade). */
+  void Upgrade(const Object& cmd) {
+    const auto peer = cmd.getString("peer").value_or("");
+    const auto timeout = std::chrono::milliseconds(cmd.getNonNegInt("timeout_ms").value_or(20000));
+    auto answer = std::make_shared<std::promise<pp::mesh::PeerReachCoordinator::UpgradeRoe>>();
+    auto future = answer->get_future();
+    const auto began = std::chrono::steady_clock::now();
+    reach_->UpgradeToDirect(
+        peer, [answer](pp::mesh::PeerReachCoordinator::UpgradeRoe r) { answer->set_value(std::move(r)); });
+    Object o = Event("upgrade");
+    if (future.wait_for(timeout) != std::future_status::ready) {
+      o.set("ok", false);
+      o.set("error", "no answer in time");
+      Emit(o);
+      return;
+    }
+    const auto result = future.get();
+    o.set("ms",
+          static_cast<int64_t>(
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count()));
+    o.set("ok", static_cast<bool>(result));
+    if (!result) {
+      o.set("error", result.error().message);
+    }
+    int64_t direct = 0;
+    int64_t relayed = 0;
+    host_.RunOnLane([&]() {
+      for (const auto& snap : host_.Amp()->Runtime().LinksOfPeer(peer)) {
+        ++(snap.transport == pp::amp::TransportClass::Carrier ? relayed : direct);
+      }
+    });
+    o.set("direct_links", direct);
+    o.set("relayed_links", relayed);
+    Emit(o);
+  }
+
   /** Park on a bootstrap seed (a reservation on its relay): what makes this node reachable through a circuit. */
   void Park(const Object& cmd) {
     const int timeout_ms = static_cast<int>(cmd.getNonNegInt("timeout_ms").value_or(15000));
@@ -405,6 +633,15 @@ private:
   pp::mesh::MeshConnectivity connectivity_;
   std::unique_ptr<pp::mesh::PeerReachCoordinator> reach_;
   std::shared_ptr<pp::amp::ProtocolPort> port_;
+  std::shared_ptr<pp::mesh::MeshPort> mesh_port_;
+  struct HeldChannel {
+    std::string peer;
+    pp::amp::LinkHandle link;
+    std::shared_ptr<pp::amp::ChannelSession> session;
+    std::shared_ptr<Tally> tally;
+  };
+  /** port_open's channel (stdin thread; its session is used on the lane). */
+  std::optional<HeldChannel> held_channel_;
   std::shared_ptr<Held> held_ = std::make_shared<Held>();
 };
 
