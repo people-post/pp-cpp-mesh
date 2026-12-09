@@ -107,6 +107,20 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   const MeshRole role = config.host_circuit_relay || config.host_media_relay || config.host_dht || config.host_directory
                             ? MeshRole::ServingNode
                             : config.role;
+  if (role != config.role) {
+    // The role asked for is not the one it runs as: say so once, with why (a ServingNode's table and budgets).
+    std::string hosts;
+    for (const auto& [on, name] :
+         {std::pair{config.host_circuit_relay, "circuit_relay"}, std::pair{config.host_media_relay, "media_relay"},
+          std::pair{config.host_dht, "dht"}, std::pair{config.host_directory, "directory"}}) {
+      if (on) {
+        hosts += (hosts.empty() ? "" : ", ") + std::string(name);
+      }
+    }
+    MeshHostLog().warning << "role " << MeshRoleName(config.role) << " overridden: runs as " << MeshRoleName(role)
+                          << " because it hosts " << hosts
+                          << " (a host serving others gets a serving node's link table and budgets)";
+  }
   const bool serves_others = role == MeshRole::ServingNode;
   serves_others_ = serves_others;
   role_ = role;

@@ -90,8 +90,8 @@ methods (pp-dude capability-repos CR031, step 4b; more at v11.3, step 8), not th
   dial registration, counts — for a library hosted on the mesh (pp-ledger in pp-node), instead of `Amp()`. None while
   Amp is down; good until `Stop`.
 - **The role** (`MeshHostConfig::role`, step 4d): Desktop, Phone or ServingNode — a host serving others is a
-  ServingNode whatever it says. It picks the link table and turns on Amp's budgets (`MakeMeshLinkConfig`,
-  `BudgetsFor`; Amp leaves them off in v7.x):
+  ServingNode whatever it says (`Start` logs a warning when that overrides Desktop or Phone, v11.4.1). It picks the
+  link table and turns on Amp's budgets (`MakeMeshLinkConfig`, `BudgetsFor`; Amp leaves them off in v7.x):
 
   | | Phone | Desktop | Serving node |
   |---|---|---|---|

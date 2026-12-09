@@ -61,7 +61,8 @@ struct MeshHostConfig {
   MediaRelayBudgetConfig media_relay_budget{};
   /**
    * What the host is for: its link table and Amp's budgets (MakeMeshLinkConfig). A host that serves others (any
-   * host_* above) is a ServingNode whatever this says; a product sets Phone on a phone.
+   * host_* above) is a ServingNode whatever this says (Start logs a warning when that overrides Desktop or Phone: set
+   * ServingNode on such a host); a product sets Phone on a phone.
    */
   MeshRole role = MeshRole::Desktop;
   /** Overrides of the role's preset (each set field replaces the role's value; the operator's and product's config). */
