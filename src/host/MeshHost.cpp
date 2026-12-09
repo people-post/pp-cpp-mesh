@@ -117,9 +117,11 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
         hosts += (hosts.empty() ? "" : ", ") + std::string(name);
       }
     }
-    MeshHostLog().warning << "role " << MeshRoleName(config.role) << " overridden: runs as " << MeshRoleName(role)
-                          << " because it hosts " << hosts
-                          << " (a host serving others gets a serving node's link table and budgets)";
+    // A desktop that helps others (pp-dude's node role) is expected to: told, not warned. A phone serving others is
+    // the surprise worth a warning.
+    auto& line = config.role == MeshRole::Phone ? MeshHostLog().warning : MeshHostLog().info;
+    line << "role " << MeshRoleName(config.role) << " overridden: runs as " << MeshRoleName(role)
+         << " because it hosts " << hosts << " (a host serving others gets a serving node's link table and budgets)";
   }
   const bool serves_others = role == MeshRole::ServingNode;
   serves_others_ = serves_others;

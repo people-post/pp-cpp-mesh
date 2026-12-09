@@ -440,8 +440,8 @@ class CapturedWarnings : public logging::Handler {
 public:
   void emit(logging::Level level, const std::string& /*logger*/, const std::string& message) override {
     std::lock_guard lock(mu_);
-    if (capturing_ && level == logging::Level::WARNING) {
-      warnings_.push_back(message);
+    if (capturing_ && (level == logging::Level::WARNING || level == logging::Level::INFO)) {
+      warnings_.push_back((level == logging::Level::WARNING ? "W " : "I ") + message);
     }
   }
   void Capture(bool on) {
@@ -460,7 +460,8 @@ private:
 };
 
 // A role asked for and overridden (v11.4.1): a Phone or Desktop host that serves others runs as a serving node, and
-// Start says so once, with why. One that asks for ServingNode, or serves nobody, hears nothing.
+// Start says so once, with why — a warning for a phone, info for a desktop (pp-dude's node role, expected). One that
+// asks for ServingNode, or serves nobody, hears nothing.
 TEST(MeshHostMethodsTest, ARoleOverriddenByServingIsLoggedOnce) {
   static const auto captured = std::make_shared<CapturedWarnings>(); // a logger keeps its handlers: added once
   static const bool added = (logging::getLogger("MeshHost").addHandler(captured), true);
@@ -489,10 +490,14 @@ TEST(MeshHostMethodsTest, ARoleOverriddenByServingIsLoggedOnce) {
   };
   const auto desktop = start(MeshRole::Desktop, true);
   ASSERT_EQ(desktop.size(), 1u);
+  EXPECT_EQ(desktop.front().rfind("I ", 0), 0u) << "info for a desktop: " << desktop.front();
   EXPECT_NE(desktop.front().find("role desktop overridden: runs as serving_node because it hosts directory"),
             std::string::npos)
       << desktop.front();
-  EXPECT_EQ(start(MeshRole::Phone, true).size(), 1u);
+  const auto phone = start(MeshRole::Phone, true);
+  ASSERT_EQ(phone.size(), 1u);
+  EXPECT_EQ(phone.front().rfind("W ", 0), 0u) << "a warning for a phone: " << phone.front();
+  EXPECT_NE(phone.front().find("role phone overridden"), std::string::npos) << phone.front();
   EXPECT_TRUE(start(MeshRole::ServingNode, true).empty()) << "asked for what it runs as";
   EXPECT_TRUE(start(MeshRole::Phone, false).empty()) << "serves nobody: runs as asked";
 }
