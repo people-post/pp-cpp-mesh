@@ -26,9 +26,7 @@ public:
   using IoPump = DirectoryClient::IoPump;
   using WorkerPost = DirectoryServer::WorkerPost;
 
-  static Failure WrapLinkFailure(const pp::amp::PeerLinkManager::Failure& child) {
-    return DirectoryClient::WrapLinkFailure(child);
-  }
+  static Failure WrapLinkFailure(const pp::amp::LinkFailure& child) { return DirectoryClient::WrapLinkFailure(child); }
 
   AmpDirectoryProtocol(pp::amp::MeshRuntime& runtime, IoPump io_pump = {}, WorkerPost post_worker = {});
 

@@ -34,18 +34,18 @@ std::string MakeEpochId(const std::string& local_peer_id) {
   return "ep-" + local_peer_id.substr(0, std::min<size_t>(local_peer_id.size(), 8)) + "-" + std::to_string(ticks);
 }
 
-std::string ResolvePeerKey(pp::amp::PeerLinkManager& links, const std::string& peer_id) {
+std::string ResolvePeerKey(pp::amp::MeshRuntime& runtime, const std::string& peer_id) {
   if (peer_id.empty()) {
     return {};
   }
-  if (auto* link = links.FindLinkByPeerId(peer_id)) {
-    return link->PeerKey();
+  if (auto link_key = ConnectedLinkKeyOfPeer(runtime, peer_id)) {
+    return *link_key;
   }
-  if (links.GetLinkSnapshot(peer_id).has_endpoint) {
+  if (runtime.GetLinkSnapshot(peer_id).has_endpoint) {
     return peer_id;
   }
-  if (auto ma = links.PreferredMultiaddr(peer_id)) {
-    (void)links.RegisterEndpoint(peer_id, *ma);
+  if (auto ma = runtime.PreferredMultiaddr(peer_id)) {
+    (void)runtime.RegisterEndpoint(peer_id, *ma);
     return peer_id;
   }
   return {};
@@ -65,8 +65,6 @@ struct PunchServer::Impl {
   pp::Lifetime deferred;
   std::vector<std::string>* local_addrs = nullptr;
   std::atomic<const AddressDisclosureGate*> disclosure{nullptr};
-
-  pp::amp::PeerLinkManager& Links() { return runtime->Links(); }
 
   std::function<void(std::function<void()>)> MakePostIo() {
     return [this](std::function<void()> fn) { PostStrand(std::move(fn)); };
@@ -118,12 +116,17 @@ struct PunchServer::Impl {
     if (peer_id.empty()) {
       return std::nullopt;
     }
-    auto* link = Links().FindConnectedLinkByPeerId(peer_id, pp::amp::TransportClass::Adp);
-    const auto* conn = link ? link->ConnectionOrNull() : nullptr;
-    if (!conn) {
+    std::optional<pp::adp::IpEndpoint> remote;
+    for (const pp::amp::LinkSnapshotEx& link : runtime->LinksOfPeer(peer_id)) {
+      if (link.transport == pp::amp::TransportClass::Adp) {
+        remote = link.remote;
+        break;
+      }
+    }
+    if (!remote) {
       return std::nullopt;
     }
-    auto ma = pp::amp::FormatAdpMultiaddr(conn->PeerEndpoint(), peer_id);
+    auto ma = pp::amp::FormatAdpMultiaddr(*remote, peer_id);
     return ma ? std::optional<std::string>(*ma) : std::nullopt;
   }
 
@@ -171,10 +174,10 @@ struct PunchServer::Impl {
       return;
     }
     const int window_ms = req.window_ms > 0 ? req.window_ms : 2000;
-    const std::string epoch_id = MakeEpochId(Links().LocalPeerId());
+    const std::string epoch_id = MakeEpochId(runtime->LocalPeerId());
     const auto deadline = Clock::now() + std::chrono::milliseconds(window_ms + 3000);
 
-    const std::string target_key = ResolvePeerKey(Links(), req.target_peer_id);
+    const std::string target_key = ResolvePeerKey(*runtime, req.target_peer_id);
     if (target_key.empty()) {
       FailSession(initiator_session, epoch_id, PunchRefusal::TargetUnknown,
                   "punch: target endpoint unknown to introducer");
@@ -218,17 +221,17 @@ struct PunchServer::Impl {
     };
 
     const auto read_timeout = PunchRemainingTimeout(deadline);
-    Links().EnsureAssociation(target_key, [this, target_key, initiator_peer_id, req, epoch_id, window_ms,
-                                           finish_candidates, target_session, deadline,
-                                           read_timeout](pp::amp::PeerLinkManager::LinkRoe assoc) mutable {
+    runtime->EnsureAssociation(target_key, [this, target_key, initiator_peer_id, req, epoch_id, window_ms,
+                                            finish_candidates, target_session, deadline,
+                                            read_timeout](pp::amp::LinkRoe assoc) mutable {
       if (!assoc) {
         finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(WrapPunchLinkFailure(assoc.error())));
         return;
       }
-      Links().OpenChannel(
+      runtime->OpenChannel(
           target_key, kAmpPunchProtocolId, PunchJsonChannelPolicy(read_timeout),
           [this, target_key, initiator_peer_id, req, epoch_id, window_ms, finish_candidates, target_session, deadline,
-           read_timeout](pp::amp::PeerLinkManager::ChannelRoe channel) mutable {
+           read_timeout](pp::amp::ChannelRoe channel) mutable {
             if (!channel) {
               finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(WrapPunchLinkFailure(channel.error())));
               return;
@@ -236,8 +239,9 @@ struct PunchServer::Impl {
             AmpScheduleWhenChannelOpen(
                 MakePostIo(), io_pump,
                 [this, target_key, channel_id = *channel]() {
-                  auto* link = Links().FindLink(target_key);
-                  return link && link->Mux() && link->Mux()->State(channel_id) == pp::amp::ChannelState::Open;
+                  const auto state =
+                      runtime->GetChannelState(runtime->SnapshotByDialKey(target_key).handle, channel_id);
+                  return state && *state == pp::amp::ChannelState::Open;
                 },
                 deadline,
                 [this, target_key, channel_id = *channel, initiator_peer_id, req, epoch_id, window_ms,
@@ -247,7 +251,7 @@ struct PunchServer::Impl {
                         PunchFailure::Of(PunchErr::ChannelFailed, "punch: target channel open failed")));
                     return;
                   }
-                  auto* link = Links().FindLink(target_key);
+                  auto* link = runtime->Links().FindLink(target_key);
                   if (!link || !link->Mux() || link->Mux()->State(channel_id) != pp::amp::ChannelState::Open) {
                     finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
                         PunchFailure::Of(PunchErr::ChannelFailed, "punch: target channel open failed")));
@@ -307,7 +311,7 @@ struct PunchServer::Impl {
     for (const std::string& ma : SanitizePunchAddrs(sync.peer_addrs)) {
       if (auto parsed = pp::amp::ParseAdpMultiaddr(ma)) {
         if (!parsed->peer_id.empty()) {
-          (void)Links().RegisterEndpoint(parsed->peer_id, ma);
+          (void)runtime->RegisterEndpoint(parsed->peer_id, ma);
         }
       }
     }
@@ -325,7 +329,7 @@ struct PunchServer::Impl {
           }
         }
       }
-      PublishIfPunchConnected(Links(), remote_id, burst);
+      PublishIfPunchConnected(*runtime, remote_id, burst);
       PunchResult result;
       result.epoch_id = sync.epoch_id;
       result.ok = burst.ok;
@@ -407,7 +411,7 @@ struct PunchServer::Impl {
       CountServed("target");
       *punch_remote_peer_id = offer->initiator_peer_id;
       PunchCandidates reply;
-      reply.peer_id = Links().LocalPeerId();
+      reply.peer_id = runtime->LocalPeerId();
       reply.addrs = local_addrs ? SanitizePunchAddrs(*local_addrs) : std::vector<std::string>{};
       reply.nonce = offer->epoch_id;
       if (!session->EnqueueOutbound(JsonToBody(EncodePunchCandidates(reply)))) {
@@ -439,7 +443,7 @@ struct PunchServer::Impl {
     auto session_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
     auto phase = std::make_shared<std::string>("await_first");
     auto punch_remote_peer_id = std::make_shared<std::string>();
-    *session_holder = Links().BindChannelOnLink(
+    *session_holder = runtime->BindChannel(
         handle, channel_id, PunchJsonChannelPolicy(std::chrono::milliseconds{8000}),
         [this, session_holder, remote_peer_id, phase, punch_remote_peer_id](Roe<std::vector<uint8_t>> frame) {
           auto session = *session_holder;
@@ -481,7 +485,7 @@ void PunchServer::Start() {
   }
   started_ = true;
   impl_->stopped.store(false, std::memory_order_release);
-  runtime_.Links().SetProtocolHandler(
+  runtime_.SetProtocolHandler(
       kAmpPunchProtocolId,
       impl_->deferred.Bind(
           [impl = impl_.get()](pp::amp::LinkHandle handle, const std::string& remote_peer_id, uint32_t channel_id) {
@@ -496,7 +500,7 @@ void PunchServer::Stop() {
   }
   started_ = false;
   impl_->stopped.store(true, std::memory_order_release);
-  runtime_.Links().RemoveProtocolHandler(kAmpPunchProtocolId);
+  runtime_.RemoveProtocolHandler(kAmpPunchProtocolId);
   impl_->deferred.Invalidate();
 }
 

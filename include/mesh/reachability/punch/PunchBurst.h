@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/PeerLinkManager.h"
+#include "amp/link/MeshRuntime.h"
 
 #include <string>
 
@@ -14,6 +14,6 @@ struct PunchBurstResult {
 };
 
 /** True when Connected ADP exists for peer_id (not carrier). */
-bool PeerAlreadyConnectedDirect(pp::amp::PeerLinkManager& links, const std::string& peer_id);
+bool PeerAlreadyConnectedDirect(const pp::amp::MeshRuntime& runtime, const std::string& peer_id);
 
 } // namespace pp::mesh

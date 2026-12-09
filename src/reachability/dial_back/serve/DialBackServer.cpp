@@ -93,7 +93,7 @@ void ClearProbeInflight(InflightProbes& state, const std::string& remote_peer_id
  */
 void DialNextTarget(std::shared_ptr<DialTargetsWalk> walk) {
   DialBackProbeResult& out = walk->result;
-  pp::amp::PeerLinkManager& links = walk->runtime->Links();
+  pp::amp::MeshRuntime& runtime = *walk->runtime;
   while (walk->next < walk->targets.size()) {
     const size_t i = walk->next++;
     const std::string ma = walk->targets[i];
@@ -114,7 +114,7 @@ void DialNextTarget(std::shared_ptr<DialTargetsWalk> walk) {
       continue;
     }
     const std::string key = DialBackProbeKey(walk->remote_peer_id, i);
-    if (auto registered = links.RegisterEndpoint(key, ma); !registered) {
+    if (auto registered = runtime.RegisterEndpoint(key, ma); !registered) {
       out.error = registered.error().message;
       out.dialed = ma;
       continue;
@@ -134,7 +134,7 @@ void DialNextTarget(std::shared_ptr<DialTargetsWalk> walk) {
       walk->result.error = dialed.error().message;
       DialNextTarget(walk);
     };
-    links.EnsureAssociation(key, [finish](pp::amp::PeerLinkManager::LinkRoe linked) {
+    runtime.EnsureAssociation(key, [finish](pp::amp::LinkRoe linked) {
       finish(linked ? Roe<void>() : Roe<void>(Error(WrapDialBackLinkFailure(linked.error()).message)));
     });
     walk->runtime->PostAfter(walk->timeout, [finish]() { finish(Error("dial-back timed out")); });
@@ -160,7 +160,7 @@ void DialAmpTargetsAsync(pp::amp::MeshRuntime& runtime, std::vector<std::string>
   walk->done = [rt = &runtime, peer = walk->remote_peer_id, count = walk->targets.size(),
                 done = std::move(done)](DialBackProbeResult result) {
     for (size_t i = 0; i < count; ++i) {
-      rt->Links().UnregisterEndpoint(DialBackProbeKey(peer, i));
+      rt->UnregisterEndpoint(DialBackProbeKey(peer, i));
     }
     done(std::move(result));
   };
@@ -180,7 +180,6 @@ struct DialBackServer::Impl {
   /** Guards protocol-handler raw Impl* past Stop — OWNERSHIP.md § Lifetime. */
   pp::Lifetime deferred;
 
-  pp::amp::PeerLinkManager& Links() { return runtime->Links(); }
   /** IO lane for InboundReply. */
   InboundReply::IoPost IoPost() {
     return [rt = runtime](std::function<void()> task) { rt->PostToIo(std::move(task)); };
@@ -193,12 +192,9 @@ struct DialBackServer::Impl {
    * state is IO-affine).
    */
   std::optional<pp::adp::IpEndpoint> ObservedEndpointOnIo(const std::string& remote_peer_id) {
-    if (auto* link = Links().FindLink(remote_peer_id)) {
-      if (auto* conn = link->ConnectionOrNull()) {
-        const auto ep = conn->PeerEndpoint();
-        if (ep.port != 0) {
-          return ep;
-        }
+    if (const auto ep = runtime->SnapshotByDialKey(remote_peer_id).remote) {
+      if (ep->port != 0) {
+        return ep;
       }
     }
     return std::nullopt;
@@ -315,7 +311,7 @@ struct DialBackServer::Impl {
       return;
     }
     auto session_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
-    *session_holder = Links().BindChannelOnLink(
+    *session_holder = runtime->BindChannel(
         handle, channel_id, InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy(kDialBackServeReadTimeout)),
         [this, session_holder, remote_peer_id](Roe<std::vector<uint8_t>> frame) {
           auto session = *session_holder;
@@ -343,7 +339,7 @@ void DialBackServer::Start() {
   }
   started_ = true;
   impl_->stopped.store(false, std::memory_order_release);
-  runtime_.Links().SetProtocolHandler(
+  runtime_.SetProtocolHandler(
       kDialBackProtocolId,
       impl_->deferred.Bind([impl = impl_.get()](pp::amp::LinkHandle handle, const std::string& remote_peer_id,
                                                 const uint32_t channel_id) {
@@ -358,7 +354,7 @@ void DialBackServer::Stop() {
   }
   started_ = false;
   impl_->stopped.store(true, std::memory_order_release);
-  runtime_.Links().RemoveProtocolHandler(kDialBackProtocolId);
+  runtime_.RemoveProtocolHandler(kDialBackProtocolId);
   impl_->deferred.Invalidate();
 }
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/PeerLinkManager.h"
+#include "amp/link/Types.h"
 #include "mesh/host/MeshPorts.h"
 
 namespace pp::mesh {
@@ -10,9 +10,9 @@ namespace pp::mesh {
  * code this does not name fails mesh's build — and the values are asserted equal, so the two cannot drift. A
  * value that is no Amp enumerator reads as `Generic`.
  */
-IChatPeerLinks::Err ToMeshLinkErr(pp::amp::PeerLinkManager::Err code);
+IChatPeerLinks::Err ToMeshLinkErr(pp::amp::LinkErr code);
 
 /** An Amp link failure as the mesh port's: its code by ToMeshLinkErr, its message as it is (an adapter). */
-IChatPeerLinks::Failure ToMeshLinkFailure(const pp::amp::PeerLinkManager::Failure& failure);
+IChatPeerLinks::Failure ToMeshLinkFailure(const pp::amp::LinkFailure& failure);
 
 } // namespace pp::mesh

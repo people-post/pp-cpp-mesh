@@ -59,7 +59,7 @@ struct MeshIoContext {
 
 /**
  * Narrow peer-link port for feature chat/history/blob/circuit reach.
- * Implemented in mesh/host by wrapping Amp PeerLinkManager (sole amp/link consumer).
+ * Implemented in mesh/host by wrapping Amp MeshRuntime (sole amp/link consumer).
  *
  * Affinity: PeerLinkManager mutations run under MeshRuntime::io_mu_ (Drive/PostToIo).
  * AmpChatPeerLinks takes the same lock via WithIoLock for every call — Coordinator/UI
@@ -71,7 +71,7 @@ struct MeshIoContext {
 class IChatPeerLinks {
 public:
   /**
-   * Amp's `PeerLinkManager::Err`, code for code: the same names in the same order, so the same values.
+   * Amp's `LinkErr`, code for code: the same names in the same order, so the same values.
    * MeshPorts.cpp asserts each value against Amp's and maps them by name (mesh/host/AmpLinkErr.h), so an
    * Amp code without a counterpart here fails the build (docs/ERRORS.md).
    */
@@ -105,7 +105,7 @@ public:
   using ProtocolHandler =
       std::function<void(pp::amp::LinkHandle handle, const std::string& remote_peer_id, uint32_t channel_id)>;
 
-  /** Stable codes: Amp's `PeerLinkManager::Err` (above) — see pp-browser docs/contracts/AMP-LINK-ERRORS.md. */
+  /** Stable codes: Amp's `LinkErr` (above) — see pp-browser docs/contracts/AMP-LINK-ERRORS.md. */
   static bool IsAssociationNotReady(const Failure& failure) { return failure.GetCode() == Err::AssociationNotReady; }
 
   static bool IsDialInBackoff(const Failure& failure) { return failure.GetCode() == Err::DialInBackoff; }
@@ -219,7 +219,7 @@ public:
   /** Abort in-flight EnsureAssociation without arming a new backoff (default no-op). */
   virtual void AbortInflightDial(const std::string& /*peer_key*/) {}
   /**
-   * Whether the Connected link to `peer_key` is alive (Amp `PeerLinkManager::VerifyLink`): true at
+   * Whether the Connected link to `peer_key` is alive (Amp `MeshRuntime::VerifyLink`): true at
    * once when heard from within `heard_within`, else after a probe's answer; false when it is
    * evicted as unresponsive (within ~2 s) or there is none. `done` runs on the IO strand, off this
    * call's stack. Default (fakes): true.
@@ -240,7 +240,7 @@ public:
 
   /**
    * Poll until mux channel is open or `deadline_ms` (steady_clock epoch ms).
-   * AmpChatPeerLinks converts to Amp clock before PeerLinkManager::WhenChannelOpen.
+   * AmpChatPeerLinks converts to Amp clock before MeshRuntime::WhenChannelOpen.
    */
   virtual void WhenChannelOpen(const std::string& peer_key, uint32_t channel_id, int64_t deadline_ms,
                                std::function<void(bool ok)> done) = 0;
@@ -280,7 +280,7 @@ std::optional<std::string> PeerIdFromAdpMultiaddr(const std::string& multiaddr);
 /** UDP port from ADP multiaddr when parseable. */
 std::optional<uint16_t> UdpPortFromAdpMultiaddr(const std::string& multiaddr);
 
-/** Wrap Amp MeshRuntime Links() under WithIoLock for feature-layer chat/circuit ports. */
+/** Wrap Amp MeshRuntime under WithIoLock for feature-layer chat/circuit ports. */
 std::unique_ptr<IChatPeerLinks> NewAmpChatPeerLinks(pp::amp::MeshRuntime& runtime);
 
 } // namespace pp::mesh

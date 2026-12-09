@@ -81,7 +81,6 @@ struct DhtServer::Impl {
   mutable std::mutex stats_mutex;
   Stats stats;
 
-  pp::amp::PeerLinkManager& Links() { return runtime->Links(); }
   /** IO lane for InboundReply. */
   InboundReply::IoPost IoPost() {
     return [rt = runtime](std::function<void()> task) { rt->PostToIo(std::move(task)); };
@@ -91,10 +90,9 @@ struct DhtServer::Impl {
     if (stopped.load(std::memory_order_acquire) || !runtime || remote_peer_id.empty()) {
       return;
     }
-    pp::amp::ByteVector remote_pk;
-    Links().WithLiveLink(handle, [&](pp::amp::PeerLink& link) { remote_pk = link.RemoteIdentityPublicKey(); });
+    pp::amp::ByteVector remote_pk = runtime->RemoteIdentity(handle);
     auto session_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
-    *session_holder = Links().BindChannelOnLink(
+    *session_holder = runtime->BindChannel(
         handle, channel_id, InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy()),
         [this, session_holder, remote_pk = std::move(remote_pk),
          remote_peer = remote_peer_id](Roe<std::vector<uint8_t>> frame) mutable {
@@ -275,7 +273,7 @@ void DhtServer::Start() {
   }
   started_ = true;
   impl_->stopped.store(false, std::memory_order_release);
-  runtime_.Links().SetProtocolHandler(
+  runtime_.SetProtocolHandler(
       kDhtProtocolId,
       impl_->deferred.Bind([impl = impl_.get()](pp::amp::LinkHandle handle, const std::string& remote_peer_id,
                                                 const uint32_t channel_id) {
@@ -289,7 +287,7 @@ void DhtServer::Stop() {
   }
   started_ = false;
   impl_->stopped.store(true, std::memory_order_release);
-  runtime_.Links().RemoveProtocolHandler(kDhtProtocolId);
+  runtime_.RemoveProtocolHandler(kDhtProtocolId);
   impl_->deferred.Invalidate();
 }
 

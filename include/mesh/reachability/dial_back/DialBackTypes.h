@@ -1,7 +1,7 @@
 #pragma once
 
 #include "amp/L1/Types.h"
-#include "amp/link/PeerLinkManager.h"
+#include "amp/link/Types.h"
 #include "common/CodedFailure.h"
 
 #include <cstdint>
@@ -92,7 +92,7 @@ enum class DialBackErr : int32_t {
 using DialBackFailure = CodedFailure<DialBackErr>;
 
 /** Map immediate link-manager failure → dial-back Err (never inspect ADP/PeerLink codes). */
-DialBackFailure WrapDialBackLinkFailure(const pp::amp::PeerLinkManager::Failure& child);
+DialBackFailure WrapDialBackLinkFailure(const pp::amp::LinkFailure& child);
 
 /**
  * Whether a seed may dial `target` for a requester it observes at `observed` (port / scope

@@ -259,8 +259,7 @@ void ReachabilityEngine::ProbeSeed(AmpReachabilityProbeDeps deps, ReachabilitySn
   auto seed_settled = std::make_shared<std::atomic<bool>>(false);
   const auto seed_deadline = Clock::now() + std::chrono::milliseconds(10000);
   deps.links->EnsureAssociation(seed_key, [deps, result, seed_key, seed_settled, finish_once,
-                                           upnp_ip = upnp_external_ip_](
-                                              pp::amp::PeerLinkManager::LinkRoe dial_result) mutable {
+                                           upnp_ip = upnp_external_ip_](pp::amp::LinkRoe dial_result) mutable {
     if (seed_settled->exchange(true, std::memory_order_acq_rel)) {
       return; // seed dial already timed out
     }
