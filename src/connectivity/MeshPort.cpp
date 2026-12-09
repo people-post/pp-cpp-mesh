@@ -17,15 +17,15 @@ using pp::amp::PortOpenErr;
 using pp::amp::PortOpenFailure;
 using pp::amp::PortOpenRoe;
 
-PortOpenRoe Fail(const PortOpenErr err, std::string message) {
+PortOpenFailure Fail(const PortOpenErr err, std::string message) {
   return PortOpenFailure::Of(err, std::move(message));
 }
 
-PortOpenRoe Rewired() {
+PortOpenFailure Rewired() {
   return Fail(PortOpenErr::LinkGone, "mesh port: the mesh was rewired (make a new port)");
 }
 
-PortOpenRoe Gone() {
+PortOpenFailure Gone() {
   return Fail(PortOpenErr::LinkGone, "mesh port: the port is gone");
 }
 
@@ -96,19 +96,29 @@ const char* PeerReachErrName(const PeerReachCoordinator::Err err) {
 
 /** One Open: answered once — by the open's end, the deadline, or a detach. Any thread may answer it. */
 struct MeshPort::Attempt {
-  Attempt(pp::amp::PortOpenCb cb, std::shared_ptr<pp::SerialExecutor> on) : done(std::move(cb)), lane(std::move(on)) {}
-  pp::amp::PortOpenCb done;
+  Attempt(MeshPortOpenCb cb, std::shared_ptr<pp::SerialExecutor> on) : done(std::move(cb)), lane(std::move(on)) {}
+  MeshPortOpenCb done;
   const std::shared_ptr<pp::SerialExecutor> lane;
   std::atomic<bool> answered{false};
   std::atomic<pp::SerialExecutor::TimerId> deadline_timer{0};
   /** Amp clock. Set before the attempt is posted. */
   int64_t deadline_ms = 0;
-  /** The lane's: the reach in flight (0: none), and whether it reached the peer. */
+
+  // What to open, set before the attempt is posted: by link (no reach), or to a peer as `request` says.
+  std::optional<pp::amp::LinkHandle> link;
+  std::string peer_id;
+  PeerReachRequest request;
+  /** None: the port's first policy (Amp's Open without a class). */
+  std::optional<pp::amp::ChannelClass> cls;
+  pp::amp::PortHandlers handlers;
+
+  /** The lane's: the reach in flight (0: none), whether it reached the peer, whether the DHT was asked. */
   PeerReachId reach_id = 0;
   bool reached = false;
+  bool looked_up = false;
 
   /** False when it was answered already. */
-  bool Answer(PortOpenRoe result) {
+  bool Answer(MeshPortOpenRoe result) {
     if (answered.exchange(true, std::memory_order_acq_rel)) {
       return false;
     }
@@ -125,13 +135,15 @@ struct MeshPort::Attempt {
 };
 
 MeshPort::MeshPort(MeshConnectivity& connectivity, MeshHost& mesh, std::shared_ptr<pp::amp::ProtocolPort> amp,
-                   std::shared_ptr<pp::SerialExecutor> lane, std::string protocol_id, pp::amp::ChannelPolicy policy)
+                   std::shared_ptr<pp::SerialExecutor> lane, std::string protocol_id, pp::amp::PortPolicies policies)
     : protocol_id_(std::move(protocol_id)),
-      policy_(std::move(policy)),
+      policies_(std::move(policies)),
       lane_(std::move(lane)),
       connectivity_(&connectivity),
       mesh_(&mesh),
-      amp_(std::move(amp)) {}
+      amp_(std::move(amp)) {
+  assert(!policies_.empty());
+}
 
 MeshPort::~MeshPort() {
   // Not detached: the reach's state lives on the lane, so it goes there (inline when this runs there, or the lane is
@@ -188,7 +200,54 @@ void MeshPort::Forget(const AttemptPtr& attempt) {
 
 void MeshPort::Open(const std::string& peer_id, const std::chrono::milliseconds within, pp::amp::PortHandlers handlers,
                     pp::amp::PortOpenCb done) {
+  // The channel alone: this open's callers never asked for the link's kind.
+  auto attempt = std::make_shared<Attempt>(
+      [done = std::move(done)](MeshPortOpenRoe opened) {
+        if (!done) {
+          return;
+        }
+        if (!opened) {
+          done(std::move(opened.error()));
+          return;
+        }
+        done(std::move(opened.value().channel));
+      },
+      lane_);
+  attempt->peer_id = peer_id;
+  attempt->request.keys = {peer_id};
+  attempt->handlers = std::move(handlers);
+  Begin(attempt, within);
+}
+
+void MeshPort::Open(const pp::amp::LinkHandle link, const pp::amp::ChannelClass cls,
+                    const std::chrono::milliseconds within, pp::amp::PortHandlers handlers, MeshPortOpenCb done) {
   auto attempt = std::make_shared<Attempt>(std::move(done), lane_);
+  attempt->link = link;
+  attempt->cls = cls;
+  attempt->handlers = std::move(handlers);
+  attempt->reached = true; // the link is the reach
+  Begin(attempt, within);
+}
+
+void MeshPort::Open(const std::string& peer_id, const PeerReachRequest& request, const pp::amp::ChannelClass cls,
+                    const std::chrono::milliseconds within, pp::amp::PortHandlers handlers, MeshPortOpenCb done) {
+  auto attempt = std::make_shared<Attempt>(std::move(done), lane_);
+  attempt->peer_id = peer_id;
+  attempt->request = request;
+  // `peer_id` is the primary key; the request's keys stay as aliases.
+  std::vector<std::string> keys{peer_id};
+  for (const std::string& key : request.keys) {
+    if (!key.empty() && key != peer_id) {
+      keys.push_back(key);
+    }
+  }
+  attempt->request.keys = std::move(keys);
+  attempt->cls = cls;
+  attempt->handlers = std::move(handlers);
+  Begin(attempt, within);
+}
+
+void MeshPort::Begin(const AttemptPtr& attempt, const std::chrono::milliseconds within) {
   bool wired = false;
   {
     std::lock_guard lock(mu_);
@@ -202,7 +261,7 @@ void MeshPort::Open(const std::string& peer_id, const std::chrono::milliseconds 
     (void)attempt->Answer(Rewired());
     return;
   }
-  // The deadline: whatever is under way (the reach, or Amp's open) is undone when it passes.
+  // The deadline: whatever is under way (the lookup, the reach, or Amp's open) is undone when it passes.
   const auto timer =
       lane_->PostAfter(std::max(within, std::chrono::milliseconds(0)), [weak = weak_from_this(), attempt]() {
         attempt->deadline_timer.store(0);
@@ -224,13 +283,13 @@ void MeshPort::Open(const std::string& peer_id, const std::chrono::milliseconds 
     return;
   }
   attempt->deadline_timer.store(timer);
-  lane_->Post([weak = weak_from_this(), attempt, peer_id, handlers = std::move(handlers)]() mutable {
+  lane_->Post([weak = weak_from_this(), attempt]() mutable {
     auto self = weak.lock();
     if (!self) {
       (void)attempt->Answer(Gone());
       return;
     }
-    self->OpenOnLane(attempt, peer_id, std::move(handlers));
+    self->OpenOnLane(attempt);
   });
 }
 
@@ -285,8 +344,25 @@ bool MeshPort::NothingToTry(const std::string& peer_id) const {
   return introducers.contact_peer_ids.empty() && introducers.seed_peer_ids.empty();
 }
 
-void MeshPort::OpenOnLane(const AttemptPtr& attempt, const std::string& peer_id, pp::amp::PortHandlers handlers) {
+bool MeshPort::ShouldLookUp(const std::string& peer_id) const {
+  MeshConnectivity* connectivity = nullptr;
+  {
+    std::lock_guard lock(mu_);
+    connectivity = connectivity_;
+  }
+  if (!connectivity || !connectivity->HopPolicy()->dht_peer_lookup) {
+    return false;
+  }
+  IDialRegistry* dial = connectivity->Dial();
+  return dial && !dial->IsDialable(peer_id) && !dial->IsConnected(peer_id);
+}
+
+void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
   if (attempt->answered.load(std::memory_order_acquire)) {
+    return;
+  }
+  if (attempt->link) {
+    OpenThroughAmp(attempt); // on a link that is up: nothing to reach
     return;
   }
   PeerReachCoordinator* reach = Reach();
@@ -295,7 +371,23 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt, const std::string& peer_id,
     (void)attempt->Answer(Rewired());
     return;
   }
-  if (NothingToTry(peer_id)) {
+  const std::string& peer_id = attempt->peer_id;
+  if (!attempt->looked_up && ShouldLookUp(peer_id)) {
+    // No address for the peer: ask the DHT first (what a product did before an invite), then go on either way.
+    attempt->looked_up = true;
+    MeshConnectivity* connectivity = nullptr;
+    {
+      std::lock_guard lock(mu_);
+      connectivity = connectivity_;
+    }
+    connectivity->LookUpPeer(peer_id, [weak = weak_from_this(), attempt](bool /*known*/) {
+      if (auto self = weak.lock()) {
+        self->OpenOnLane(attempt);
+      }
+    });
+    return;
+  }
+  if (attempt->request.mode == PeerReachMode::Reach && NothingToTry(peer_id)) {
     // The reach would try its circuit and punch, miss both at once, then wait out its budget for the peer to call.
     Forget(attempt);
     (void)attempt->Answer(Fail(PortOpenErr::NoAddress,
@@ -303,11 +395,8 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt, const std::string& peer_id,
                                "[NoEndpoint]"));
     return;
   }
-  PeerReachRequest request;
-  request.keys = {peer_id};
   const PeerReachId id =
-      reach->Ensure(std::move(request), [weak = weak_from_this(), attempt, peer_id, handlers = std::move(handlers)](
-                                            PeerReachCoordinator::ReachRoe reached) mutable {
+      reach->Ensure(attempt->request, [weak = weak_from_this(), attempt](PeerReachCoordinator::ReachRoe reached) {
         if (attempt->answered.load(std::memory_order_acquire)) {
           return;
         }
@@ -324,14 +413,44 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt, const std::string& peer_id,
           return;
         }
         attempt->reached = true;
-        self->OpenThroughAmp(attempt, peer_id, std::move(handlers));
+        self->OpenThroughAmp(attempt);
       });
   if (!attempt->reached && !attempt->answered.load(std::memory_order_acquire)) {
     attempt->reach_id = id;
   }
 }
 
-void MeshPort::OpenThroughAmp(const AttemptPtr& attempt, const std::string& peer_id, pp::amp::PortHandlers handlers) {
+PeerLinkKind MeshPort::KindOf(const std::string& peer_id, const pp::amp::LinkHandle link) const {
+  // Under the lock, as NowMs: the mesh is alive until a detach clears it (a read of the published link state).
+  std::lock_guard lock(mu_);
+  if (!mesh_ || !mesh_->Amp()) {
+    return PeerLinkKind::Unknown;
+  }
+  for (const auto& snap : mesh_->Amp()->Runtime().LinksOfPeer(peer_id)) {
+    if (snap.handle == link) {
+      if (snap.transport == pp::amp::TransportClass::Carrier) {
+        return PeerLinkKind::Relayed;
+      }
+      return snap.path_kind == pp::amp::LinkPathKind::Punched ? PeerLinkKind::Punched : PeerLinkKind::Direct;
+    }
+  }
+  return PeerLinkKind::Unknown;
+}
+
+std::optional<pp::amp::LinkHandle> MeshPort::RelayedLinkOf(const std::string& peer_id) const {
+  std::lock_guard lock(mu_);
+  if (!mesh_ || !mesh_->Amp()) {
+    return std::nullopt;
+  }
+  for (const auto& snap : mesh_->Amp()->Runtime().LinksOfPeer(peer_id)) {
+    if (snap.transport == pp::amp::TransportClass::Carrier) {
+      return snap.handle;
+    }
+  }
+  return std::nullopt;
+}
+
+void MeshPort::OpenThroughAmp(const AttemptPtr& attempt) {
   std::shared_ptr<pp::amp::ProtocolPort> amp;
   {
     std::lock_guard lock(mu_);
@@ -342,22 +461,56 @@ void MeshPort::OpenThroughAmp(const AttemptPtr& attempt, const std::string& peer
     (void)attempt->Answer(Rewired());
     return;
   }
+  auto opened_cb = [weak = weak_from_this(), attempt](PortOpenRoe opened) {
+    if (!opened) {
+      if (attempt->Answer(std::move(opened.error()))) {
+        if (auto self = weak.lock()) {
+          self->Forget(attempt);
+        }
+      }
+      return;
+    }
+    auto self = weak.lock();
+    MeshPortChannel channel{std::move(opened.value()), PeerLinkKind::Unknown};
+    if (self) {
+      channel.kind = self->KindOf(channel.channel.peer_id, channel.channel.link);
+    }
+    std::shared_ptr<pp::amp::ChannelSession> session = channel.channel.session;
+    if (!attempt->Answer(std::move(channel))) {
+      if (session) {
+        session->Reset(); // answered already (the deadline, a detach): nobody holds this channel
+      }
+      return;
+    }
+    if (self) {
+      self->Forget(attempt);
+    }
+  };
+  const auto remaining = std::chrono::milliseconds(std::max<int64_t>(attempt->deadline_ms - NowMs(), 0));
+  if (attempt->link) {
+    amp->Open(*attempt->link, attempt->cls.value_or(policies_.front().cls), remaining, std::move(attempt->handlers),
+              std::move(opened_cb));
+    return;
+  }
+  if (attempt->request.exclude_direct) {
+    // Relay-only: on the relayed link the reach settled on, never the direct one Amp's open by PeerId would prefer.
+    const auto relayed = RelayedLinkOf(attempt->peer_id);
+    if (!relayed) {
+      Forget(attempt);
+      (void)attempt->Answer(Fail(PortOpenErr::Unreachable, "mesh port: no relayed link to the peer (exclude_direct)"));
+      return;
+    }
+    amp->Open(*relayed, attempt->cls.value_or(policies_.front().cls), remaining, std::move(attempt->handlers),
+              std::move(opened_cb));
+    return;
+  }
   // By the peer's key, never by the link the reach found: Amp opens on the peer's Connected link (OpenChannel's rule),
   // so a channel opened while relayed stays on its link when a direct one lands, and the next open goes direct.
-  const int64_t remaining = std::max<int64_t>(attempt->deadline_ms - NowMs(), 0);
-  amp->Open(peer_id, std::chrono::milliseconds(remaining), std::move(handlers),
-            [weak = weak_from_this(), attempt](PortOpenRoe opened) {
-              std::shared_ptr<pp::amp::ChannelSession> session = opened ? opened.value().session : nullptr;
-              if (!attempt->Answer(std::move(opened))) {
-                if (session) {
-                  session->Reset(); // answered already (the deadline, a detach): nobody holds this channel
-                }
-                return;
-              }
-              if (auto self = weak.lock()) {
-                self->Forget(attempt);
-              }
-            });
+  if (attempt->cls) {
+    amp->Open(attempt->peer_id, *attempt->cls, remaining, std::move(attempt->handlers), std::move(opened_cb));
+  } else {
+    amp->Open(attempt->peer_id, remaining, std::move(attempt->handlers), std::move(opened_cb));
+  }
 }
 
 void MeshPort::Warm(const std::string& peer_id) {
@@ -366,14 +519,31 @@ void MeshPort::Warm(const std::string& peer_id) {
   }
   lane_->Post([weak = weak_from_this(), peer_id]() {
     auto self = weak.lock();
-    std::shared_ptr<pp::amp::ProtocolPort> amp;
-    if (self) {
+    if (!self) {
+      return;
+    }
+    const auto warm = [weak, peer_id]() {
+      auto port = weak.lock();
+      std::shared_ptr<pp::amp::ProtocolPort> amp;
+      if (port) {
+        std::lock_guard lock(port->mu_);
+        amp = port->amp_;
+      }
+      if (amp) {
+        amp->Warm(peer_id);
+      }
+    };
+    MeshConnectivity* connectivity = nullptr;
+    {
       std::lock_guard lock(self->mu_);
-      amp = self->amp_;
+      connectivity = self->connectivity_;
     }
-    if (amp) {
-      amp->Warm(peer_id);
+    if (connectivity && self->ShouldLookUp(peer_id)) {
+      // No address yet: the DHT's first, so the warm link has somewhere to go (a product's prefetch before an invite).
+      connectivity->LookUpPeer(peer_id, [warm](bool /*known*/) { warm(); });
+      return;
     }
+    warm();
   });
 }
 

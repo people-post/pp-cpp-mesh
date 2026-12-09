@@ -391,7 +391,14 @@ void MeshConnectivity::BindTestPath(IDialRegistry* dial, ICircuitHopReach* circu
 }
 
 std::shared_ptr<MeshPort> MeshConnectivity::Port(const std::string& protocol_id, pp::amp::ChannelPolicy policy) {
+  return Port(protocol_id, pp::amp::PortPolicies{std::move(policy)});
+}
+
+std::shared_ptr<MeshPort> MeshConnectivity::Port(const std::string& protocol_id, pp::amp::PortPolicies policies) {
   std::shared_ptr<MeshPort> port;
+  if (policies.empty()) {
+    return port;
+  }
   RunEdge([&]() {
     MeshHost* m = wired_ ? mesh() : nullptr;
     pp::amp::AmpStack* amp = m ? m->Amp() : nullptr;
@@ -399,8 +406,11 @@ std::shared_ptr<MeshPort> MeshConnectivity::Port(const std::string& protocol_id,
     if (!amp || !lane || !Dial()) {
       return; // not wired: no port
     }
-    port = std::shared_ptr<MeshPort>(
-        new MeshPort(*this, *m, amp->Runtime().Port(protocol_id, policy), lane, protocol_id, std::move(policy)));
+    // Amp's port with one policy is the one-policy port it always was (Port(id, ChannelPolicy)).
+    auto amp_port = policies.size() == 1 ? amp->Runtime().Port(protocol_id, policies.front())
+                                         : amp->Runtime().Port(protocol_id, policies);
+    port =
+        std::shared_ptr<MeshPort>(new MeshPort(*this, *m, std::move(amp_port), lane, protocol_id, std::move(policies)));
     std::erase_if(ports_, [](const std::weak_ptr<MeshPort>& p) { return p.expired(); });
     ports_.push_back(port);
   });
@@ -555,6 +565,45 @@ std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::stri
     log().info << "Peer listen addr registered dial_key=" << key << " ma=" << ma;
   }
   return peer_id;
+}
+
+void MeshConnectivity::LookUpPeer(const std::string& peer_id, std::function<void(bool known)> done) {
+  Post([this, peer_id, done = std::move(done)]() {
+    const auto tell = [](const std::function<void(bool)>& cb, const bool known) {
+      if (cb) {
+        cb(known);
+      }
+    };
+    IDialRegistry* dial = Dial();
+    MeshHost* m = wired_ ? mesh() : nullptr;
+    if (peer_id.empty() || !dial || !m) {
+      tell(done, false);
+      return;
+    }
+    if (dial->IsConnected(peer_id) || dial->IsDialable(peer_id)) {
+      tell(done, true);
+      return;
+    }
+    AmpDhtProtocol* dht = m->AmpDht();
+    if (!dht || !dht->IsStarted()) {
+      tell(done, false);
+      return;
+    }
+    // On the lane: the lookup starts at once, and answers where it finishes (the lane, or here when it cannot start).
+    dht->FindPeer(peer_id, deferred_.Bind([this, peer_id, done, tell](const AmpDhtProtocol::FindPeerRoe& found) {
+      if (!found || found.value().record.multiaddrs.empty()) {
+        log().info << "DHT lookup found no address peer=" << peer_id
+                   << (found ? std::string() : " error=" + found.error().message);
+        Post([done, tell]() { tell(done, false); });
+        return;
+      }
+      RegisterPeerListenMultiaddrs(peer_id, found.value().record.multiaddrs,
+                                   [this, done, tell](const std::string& registered) {
+                                     // The dial registry posts its write to the lane: told after it, so the peer reads dialable by then.
+                                     Post([done, tell, known = !registered.empty()]() { tell(done, known); });
+                                   });
+    }));
+  });
 }
 
 bool MeshConnectivity::PeerLanConfirmed(const std::string& peer_id) const {

@@ -11,8 +11,11 @@
 #include <gtest/gtest.h>
 #include <sodium.h>
 
+#include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <optional>
 #include <string>
 #include <vector>
@@ -24,7 +27,8 @@ namespace pp::mesh {
 namespace {
 
 std::unique_ptr<pp::amp::AmpStack> MakeStack(const std::shared_ptr<pp::adp::Clock>& clock,
-                                             const std::shared_ptr<pp::adp::DatagramIo>& io, std::string* peer_id_out) {
+                                             const std::shared_ptr<pp::adp::DatagramIo>& io, std::string* peer_id_out,
+                                             pp::amp::MshIdentity* identity_out = nullptr) {
   auto keys = crypto::MlDsa::GenerateKeyPair();
   if (!keys) {
     return nullptr;
@@ -37,6 +41,9 @@ std::unique_ptr<pp::amp::AmpStack> MakeStack(const std::shared_ptr<pp::adp::Cloc
     return nullptr;
   }
   *peer_id_out = *peer_id;
+  if (identity_out) {
+    *identity_out = identity;
+  }
   pp::amp::AmpStack::Config cfg;
   cfg.identity = std::move(identity);
   cfg.local_peer_id = *peer_id;
@@ -53,24 +60,29 @@ struct TwoHosts {
   MeshHost b{MeshExecutors{}, MetricsRegistry::Global()};
   std::string peer_a;
   std::string peer_b;
+  std::string ma_a;
   std::string ma_b;
+  pp::amp::MshIdentity id_a;
+  pp::amp::MshIdentity id_b;
 
   bool Attach() {
     const auto addr_a = pp::adp::IpEndpoint::V4(10, 0, 0, 1, 1000);
     const auto addr_b = pp::adp::IpEndpoint::V4(10, 0, 0, 2, 1000);
-    auto stack_a = MakeStack(clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_a), &peer_a);
-    auto stack_b = MakeStack(clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_b), &peer_b);
+    auto stack_a = MakeStack(clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_a), &peer_a, &id_a);
+    auto stack_b = MakeStack(clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_b), &peer_b, &id_b);
     if (!stack_a || !stack_b) {
       return false;
     }
-    auto ma_a = pp::amp::FormatAdpMultiaddr(addr_a, peer_a);
+    auto ma = pp::amp::FormatAdpMultiaddr(addr_a, peer_a);
     auto mb = pp::amp::FormatAdpMultiaddr(addr_b, peer_b);
-    if (!ma_a || !mb) {
+    if (!ma || !mb) {
       return false;
     }
+    ma_a = *ma;
     ma_b = *mb;
+    stack_a->Runtime().SetAcceptInbound(true);
     stack_b->Runtime().SetAcceptInbound(true); // b takes a's dial (Start does this; a bare attach does not)
-    return a.AttachAmpStack(std::move(stack_a), *ma_a) && b.AttachAmpStack(std::move(stack_b), ma_b);
+    return a.AttachAmpStack(std::move(stack_a), ma_a) && b.AttachAmpStack(std::move(stack_b), ma_b);
   }
 
   void RunUntil(const std::function<bool()>& done, const int rounds = 2000) {
@@ -98,6 +110,18 @@ TEST(MeshHostMethodsTest, WhileAmpIsDownEachAnswersSafely) {
   EXPECT_EQ(host.DhtOpsStatusJson(), "{}");
   EXPECT_FALSE(host.OperatorSnapshot().running);
   EXPECT_FALSE(host.AmpGuest().has_value());
+  // v11.3 (CR031 step 8).
+  EXPECT_TRUE(host.DhtNodes().empty());
+  EXPECT_FALSE(host.SetDirectoryNodesProvider([]() { return std::vector<MeshNodeHit>{}; }));
+  std::optional<MeshHost::DirectoryNodesRoe> listed;
+  host.ListDirectoryNodes([&listed](MeshHost::DirectoryNodesRoe r) { listed = std::move(r); });
+  ASSERT_TRUE(listed.has_value()) << "answered at once";
+  ASSERT_FALSE(*listed);
+  EXPECT_EQ(listed->error().GetCode(), AmpDirectoryProtocol::Err::NotStarted);
+  const auto observer = host.AddSlowTurnObserver(std::chrono::milliseconds(50), [](const MeshHost::SlowTurn&) {});
+  EXPECT_NE(observer, 0u) << "kept for when Amp starts";
+  host.RemoveSlowTurnObserver(observer);
+  host.RemoveSlowTurnObserver(12345); // unknown: nothing
 }
 
 TEST(MeshHostMethodsTest, TheWireVersionsAreThisBuildsConstants) {
@@ -179,6 +203,208 @@ TEST(MeshHostMethodsTest, AHostedLibraryServesAndOpensThroughTheGuest) {
   served.reset();
   h.a.Stop();
   h.b.Stop();
+}
+
+// The directory by pull and by request (v11.3): B's node role serves its list from a provider, asked at each request;
+// A lists the nodes through the host, the Amp twin of the relay's phone book.
+TEST(MeshHostMethodsTest, TheDirectoryServesFromAProviderAndListsThroughTheHost) {
+  TwoHosts h;
+  ASSERT_TRUE(h.Attach());
+  AmpDirectoryProtocolConfig served;
+  served.local_peer_id = h.peer_b;
+  h.b.ConfigureAmpDirectory(served);
+  auto asked = std::make_shared<std::atomic<int>>(0);
+  ASSERT_TRUE(h.b.SetDirectoryNodesProvider([asked]() {
+    ++*asked;
+    MeshNodeHit node;
+    node.account_id = "account:node-b";
+    node.entity_kind = "mesh_node";
+    return std::vector<MeshNodeHit>{node};
+  }));
+  ASSERT_TRUE(h.a.RegisterEndpoint("b", h.ma_b).isOk());
+  AmpDirectoryProtocolConfig client;
+  client.local_peer_id = h.peer_a;
+  client.query_peer_keys = {"b"};
+  h.a.ConfigureAmpDirectory(client);
+
+  auto listed = std::make_shared<std::optional<MeshHost::DirectoryNodesRoe>>();
+  h.a.ListDirectoryNodes([listed](MeshHost::DirectoryNodesRoe r) { *listed = std::move(r); });
+  h.RunUntil([&] { return listed->has_value(); });
+  ASSERT_TRUE(listed->has_value());
+  ASSERT_TRUE(**listed) << (*listed)->error().message;
+  ASSERT_EQ((*listed)->value().size(), 1u);
+  EXPECT_EQ((*listed)->value().front().account_id, "account:node-b");
+  EXPECT_EQ(asked->load(), 1) << "the provider, asked at the request";
+  h.a.Stop();
+  h.b.Stop();
+}
+
+// The DHT's records through the host (v11.3; what a product read through AmpDht()->SnapshotRecords): B publishes
+// itself at A, a participant, and A's DhtNodes holds B's record.
+TEST(MeshHostMethodsTest, DhtNodesHoldsTheRecordsThisNodeStores) {
+  TwoHosts h;
+  ASSERT_TRUE(h.Attach());
+  const auto configure = [](MeshHost& host, const std::string& peer_id, const std::string& ma,
+                            const pp::amp::MshIdentity& identity, std::vector<std::string> query) {
+    AmpDhtProtocolConfig config;
+    config.local_peer_id = peer_id;
+    config.listen_multiaddrs = {ma};
+    config.current_listen_multiaddrs = [ma]() { return std::vector<std::string>{ma}; };
+    config.device_signing_secret = identity.ml_dsa_secret_key;
+    config.device_signing_public = identity.ml_dsa_public_key;
+    config.query_peer_keys = std::move(query);
+    config.participate = true;
+    host.ConfigureAmpDht(std::move(config));
+  };
+  configure(h.a, h.peer_a, h.ma_a, h.id_a, {});
+  ASSERT_TRUE(h.b.RegisterEndpoint("a", h.ma_a).isOk());
+  configure(h.b, h.peer_b, h.ma_b, h.id_b, {"a"});
+  const auto holds_b = [&]() {
+    for (const PeerRoutingRecord& record : h.a.DhtNodes()) {
+      if (record.peer_id == h.peer_b) {
+        return !record.multiaddrs.empty();
+      }
+    }
+    return false;
+  };
+  h.RunUntil(holds_b);
+  EXPECT_TRUE(holds_b()) << "A stored B's record";
+  h.a.Stop();
+  h.b.Stop();
+  EXPECT_TRUE(h.a.DhtNodes().empty()) << "Amp down: none";
+}
+
+// The slow-turn observers (v11.3): the host owns Amp's one reporter and tells each observer the turns that reached its
+// threshold. One added while Amp is down applies when it starts, and keeps applying after a stop and a new start.
+TEST(MeshHostMethodsTest, SlowTurnObserversFanOutAndSurviveARestart) {
+  struct Seen {
+    std::mutex mu;
+    int low = 0;
+    int high = 0;
+    std::string what;
+  };
+  auto seen = std::make_shared<Seen>();
+  MeshHost host{MeshExecutors{}, MetricsRegistry::Global()};
+  const auto low = host.AddSlowTurnObserver(std::chrono::milliseconds(20), [seen](const MeshHost::SlowTurn& turn) {
+    std::lock_guard lock(seen->mu);
+    ++seen->low;
+    seen->what = turn.slowest_part;
+  });
+  const auto high = host.AddSlowTurnObserver(std::chrono::milliseconds(10'000), [seen](const MeshHost::SlowTurn&) {
+    std::lock_guard lock(seen->mu);
+    ++seen->high;
+  });
+
+  auto clock = std::make_shared<pp::adp::VirtualClock>(1'000'000);
+  auto hub = pp::adp::MemoryDatagramIo::MakeHub();
+  const auto attach = [&]() {
+    std::string peer_id;
+    auto stack = MakeStack(
+        clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, pp::adp::IpEndpoint::V4(10, 0, 0, 1, 1000)), &peer_id);
+    ASSERT_NE(stack, nullptr);
+    ASSERT_TRUE(host.AttachAmpStack(std::move(stack)).isOk());
+  };
+  const auto slow_turn = [&]() {
+    host.IoLane()->Post([]() { std::this_thread::sleep_for(std::chrono::milliseconds(30)); });
+    host.Tick();
+  };
+  const auto low_count = [&]() {
+    std::lock_guard lock(seen->mu);
+    return seen->low;
+  };
+
+  attach();
+  slow_turn();
+  EXPECT_EQ(low_count(), 1) << "added before Amp started: applied when it did";
+  {
+    std::lock_guard lock(seen->mu);
+    EXPECT_EQ(seen->what, std::string("posted task"));
+    EXPECT_EQ(seen->high, 0) << "below its threshold";
+  }
+  host.Tick();
+  EXPECT_EQ(low_count(), 1) << "a quick turn is nobody's";
+
+  host.Stop();
+  attach(); // a new Amp stack: the observers carry over
+  slow_turn();
+  EXPECT_EQ(low_count(), 2) << "survived the restart";
+
+  host.RemoveSlowTurnObserver(low);
+  slow_turn();
+  EXPECT_EQ(low_count(), 2) << "removed: told no more";
+  host.RemoveSlowTurnObserver(high);
+  host.Stop();
+}
+
+// The lane's turn budget by role (v11.3; pp-dude set 10 ms itself before): a phone's and a desktop's lane yields after
+// 10 ms of posted tasks, a serving node's runs them through. Seen in Amp's count of turns that stopped at the budget.
+TEST(MeshHostMethodsTest, TheLanesTurnBudgetFollowsTheRoleAndItsTuning) {
+  EXPECT_EQ(BudgetsFor(MeshRole::Phone).turn_budget, std::chrono::milliseconds(10));
+  EXPECT_EQ(BudgetsFor(MeshRole::Desktop).turn_budget, std::chrono::milliseconds(10));
+  EXPECT_EQ(BudgetsFor(MeshRole::ServingNode).turn_budget, std::chrono::milliseconds(10));
+
+  const auto over_budget = [](MeshRole role, MeshTuning tuning = {}) -> uint64_t {
+    auto keys = crypto::MlDsa::GenerateKeyPair();
+    EXPECT_TRUE(keys);
+    MeshHost host{MeshExecutors{}, MetricsRegistry::Global()};
+    MeshHostConfig config;
+    config.mesh_enabled = true;
+    config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
+    config.host.device_ml_dsa_public_key = std::move(keys->public_key);
+    config.role = role;
+    config.tuning = tuning;
+    EXPECT_TRUE(host.Start(config).isOk());
+    // A burst on the lane: six tasks of 15 ms, posted together.
+    auto ran = std::make_shared<std::atomic<int>>(0);
+    for (int i = 0; i < 6; ++i) {
+      host.IoLane()->Post([ran]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        ++*ran;
+      });
+    }
+    for (int i = 0; i < 200 && ran->load() < 6; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_EQ(ran->load(), 6);
+    const uint64_t over = host.Amp()->Runtime().TurnsOverBudget();
+    host.Stop();
+    return over;
+  };
+  EXPECT_GT(over_budget(MeshRole::Phone), 0u) << "a phone's lane yields to the socket mid-burst";
+  EXPECT_GT(over_budget(MeshRole::Desktop), 0u);
+  EXPECT_GT(over_budget(MeshRole::ServingNode), 0u);
+  EXPECT_EQ(over_budget(MeshRole::ServingNode, MeshTuning{.turn_budget = std::chrono::microseconds(0)}), 0u)
+      << "the configuration turns it off";
+}
+
+// The configuration overrides the role's preset field by field (MeshTuning); the operator snapshot says what the host
+// runs with; a configuration Amp refuses fails the start before the socket is bound.
+TEST(MeshHostMethodsTest, TheConfigurationOverridesThePresetAndTheSnapshotSaysTheLimits) {
+  const auto start = [](MeshHost& host, MeshTuning tuning) {
+    auto keys = crypto::MlDsa::GenerateKeyPair();
+    EXPECT_TRUE(keys);
+    MeshHostConfig config;
+    config.mesh_enabled = true;
+    config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
+    config.host.device_ml_dsa_public_key = std::move(keys->public_key);
+    config.role = MeshRole::Desktop;
+    config.tuning = tuning;
+    return host.Start(config);
+  };
+
+  MeshHost tuned{MeshExecutors{}, MetricsRegistry::Global()};
+  ASSERT_TRUE(start(tuned, MeshTuning{.opens = 7, .min_rekey_interval = std::chrono::seconds(30)}).isOk());
+  const MeshRoleBudgets limits = tuned.OperatorSnapshot().limits;
+  EXPECT_EQ(limits.opens, 7u);
+  EXPECT_EQ(limits.min_rekey_interval, std::chrono::seconds(30));
+  EXPECT_EQ(limits.per_source, BudgetsFor(MeshRole::Desktop).per_source) << "an unset field keeps the role's";
+  EXPECT_EQ(limits.turn_budget, BudgetsFor(MeshRole::Desktop).turn_budget);
+  tuned.Stop();
+
+  MeshHost refused{MeshExecutors{}, MetricsRegistry::Global()};
+  const auto started = start(refused, MeshTuning{.max_sources = 0}); // a per-source budget with no source counted
+  EXPECT_FALSE(started.isOk());
+  EXPECT_FALSE(refused.OperatorSnapshot().running);
 }
 
 // The role (step 4d): a host runs as what its product says, unless it serves others — then it is a serving node (its

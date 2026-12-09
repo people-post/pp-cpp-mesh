@@ -44,6 +44,8 @@ struct MeshOperatorSnapshot {
   std::string local_peer_id;
   /** The role it runs as (MeshRoleName for its name): its link table and Amp's budgets. */
   MeshRole role = MeshRole::Desktop;
+  /** The limits it runs with: the role's preset with the configuration's overrides (MeshTuning) applied. */
+  MeshRoleBudgets limits{};
   MeshServing serving;
   ReachabilitySnapshot reachability;
   /** Links in the link table. */
