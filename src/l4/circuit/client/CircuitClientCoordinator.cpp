@@ -4,7 +4,6 @@
 
 #include "mesh/l4/shared/ChannelSessionSlot.h"
 #include "mesh/l4/shared/ProductChannelPolicies.h"
-#include "amp/link/PeerLink.h"
 #include "common/ValueJson.h"
 #include "mesh/shared/AmpChannelOpen.h"
 #include "common/Lifetime.h"
@@ -39,9 +38,8 @@ Failure Aborted() {
 
 } // namespace
 
-CircuitClientCoordinator::Failure CircuitClientCoordinator::WrapLinkFailure(
-    const pp::amp::PeerLinkManager::Failure& link) {
-  using LinkErr = pp::amp::PeerLinkManager::Err;
+CircuitClientCoordinator::Failure CircuitClientCoordinator::WrapLinkFailure(const pp::amp::LinkFailure& link) {
+  using LinkErr = pp::amp::LinkErr;
   // A relay of another link version needs an update, like one that does not read our circuit version: circuit
   // reach holds it back as a refusal, not as a relay it could not reach.
   const Err code = link.GetCode() == LinkErr::EndpointNotRegistered ? Err::RelayNoEndpoint
@@ -155,19 +153,15 @@ struct CircuitClientCoordinator::Impl {
       done(false);
       return;
     }
-    AmpWhenChannelOpen(runtime->Links(), peer_key, channel_id, deadline, std::move(done));
+    AmpWhenChannelOpen(*runtime, peer_key, channel_id, deadline, std::move(done));
   }
 
-  pp::amp::PeerLink* ResolveLink(const std::string& peer_key) const {
-    if (!runtime || peer_key.empty()) {
-      return nullptr;
-    }
-    return runtime->Links().FindLink(peer_key);
-  }
+  /** A link under `key` (its dial key, else its PeerId), in any phase. */
+  bool HasLink(const std::string& key) const { return runtime->SnapshotByDialKey(key).handle.valid(); }
 
   /**
-   * PeerLink drop leaves ChannelSession mux_ dangling — tear down before CloseQuiet.
-   * Do not treat FindLink(key)==null alone as lost: ADP links are often under inbound:…
+   * The relay's link went: tear the tunnel down.
+   * Do not treat HasLink(key)==false alone as lost: ADP links are often under inbound:…
    * or dial aliases while the tunnel key is PeerId ([A024] / dogfood dual-NAT). Match
    * CallMediaLeg grace while a dialable endpoint remains during Open/WaitAck.
    */
@@ -176,12 +170,12 @@ struct CircuitClientCoordinator::Impl {
       return false;
     }
     const std::string& relay = tunnel.relay_peer_key;
-    if (runtime->Links().CountConnectedLinksForPeerId(relay) > 0 || runtime->Links().FindLink(relay) != nullptr) {
+    if (!runtime->LinksOfPeer(relay).empty() || HasLink(relay)) {
       return false;
     }
     const bool dialing =
         tunnel.phase == CircuitTunnelPhase::OutboundOpen || tunnel.phase == CircuitTunnelPhase::WaitAck;
-    return !(dialing && runtime->Links().GetLinkSnapshot(relay).has_endpoint);
+    return !(dialing && runtime->GetLinkSnapshot(relay).has_endpoint);
   }
 
   /**
@@ -251,7 +245,7 @@ struct CircuitClientCoordinator::Impl {
 
   void NoteReserveHeld(const std::string& relay_key) {
     if (++reserved_relays[relay_key] == 1) {
-      runtime->Links().MarkHot(relay_key);
+      runtime->MarkHot(relay_key);
       PostFinishCb(on_parked_changed);
     }
   }
@@ -274,7 +268,7 @@ struct CircuitClientCoordinator::Impl {
           book->Forget(tunnel.relay_peer_key, MeshService::Park);
         }
       }
-      runtime->Links().ClearWarm(tunnel.relay_peer_key);
+      runtime->ClearWarm(tunnel.relay_peer_key);
       PostFinishCb(on_parked_changed);
     }
   }
@@ -292,7 +286,7 @@ struct CircuitClientCoordinator::Impl {
     tunnel.local_cancel = local_cancel || tunnel.local_cancel;
     tunnel.phase = CircuitTunnelPhase::Closing;
     if (tunnel.near_session) {
-      CloseQuietSlot(tunnel.near_session, ResolveLink(tunnel.relay_peer_key));
+      CloseQuietSlot(tunnel.near_session);
     }
     const bool aborted = (suppress_notify || local_cancel) && failure.message.empty();
     Finish(tunnel, aborted ? Aborted() : std::move(failure));
@@ -342,11 +336,11 @@ struct CircuitClientCoordinator::Impl {
     return true;
   }
 
-  void BindNear(Tunnel& tunnel, pp::amp::PeerLink& link, const uint32_t channel_id) {
-    tunnel.near_session = std::make_shared<pp::amp::ChannelSession>();
+  /** Binds the near channel on `link` into tunnel.near_session (empty when that link is gone or not connected). */
+  void BindNear(Tunnel& tunnel, const pp::amp::LinkHandle link, const uint32_t channel_id) {
     const CircuitTunnelId id = tunnel.id;
-    tunnel.near_session->Bind(
-        *link.Mux(), channel_id, CircuitTargetChannelPolicy(tunnel.target.target_protocol),
+    tunnel.near_session = runtime->BindChannel(
+        link, channel_id, CircuitTargetChannelPolicy(tunnel.target.target_protocol),
         [this, id](Roe<std::vector<uint8_t>> frame) {
           std::lock_guard lock(mu);
           auto* tunnel = Find(id);
@@ -424,11 +418,11 @@ struct CircuitClientCoordinator::Impl {
     const std::string request_json = RequestJson(tunnel);
 
     // Must not hold mu across OpenChannel — callback may run synchronously.
-    runtime->Links().OpenChannel(
+    runtime->OpenChannel(
         relay_key, kCircuitRelayProtocolId,
         tunnel.is_reserve ? pp::amp::CircuitTunnelChannelPolicy()
                           : CircuitTargetChannelPolicy(tunnel.target.target_protocol),
-        [this, id, relay_key, deadline, request_json](pp::amp::PeerLinkManager::ChannelRoe channel) {
+        [this, id, relay_key, deadline, request_json](pp::amp::ChannelRoe channel) {
           uint32_t channel_id = 0;
           {
             std::lock_guard lock(mu);
@@ -440,7 +434,7 @@ struct CircuitClientCoordinator::Impl {
               TearDown(*tunnel, false, false, WrapLinkFailure(channel.error()));
               return;
             }
-            if (!runtime->Links().FindLink(relay_key)) {
+            if (!HasLink(relay_key)) {
               TearDown(*tunnel, false, false,
                        Failure::Of(Err::ChannelFailed, "amp circuit-relay: channel open failed"));
               return;
@@ -456,13 +450,14 @@ struct CircuitClientCoordinator::Impl {
                   if (!tunnel) {
                     return;
                   }
-                  auto* link = open ? runtime->Links().FindLink(relay_key) : nullptr;
-                  if (!link || !link->Mux()) {
+                  if (open) {
+                    BindNear(*tunnel, runtime->SnapshotByDialKey(relay_key).handle, channel_id);
+                  }
+                  if (!tunnel->near_session) {
                     TearDown(*tunnel, false, false,
                              Failure::Of(Err::ChannelFailed, "amp circuit-relay: channel open failed"));
                     return;
                   }
-                  BindNear(*tunnel, *link, channel_id);
                   tunnel->phase = CircuitTunnelPhase::WaitAck;
                   near = tunnel->near_session;
                 }
@@ -484,7 +479,7 @@ struct CircuitClientCoordinator::Impl {
     std::optional<Failure> why;
     if (!started.load(std::memory_order_acquire)) {
       why = Failure::Of(Err::NotStarted, "amp circuit-relay service not started");
-    } else if (!runtime->Links().GetLinkSnapshot(relay_peer_key).has_endpoint) {
+    } else if (!runtime->GetLinkSnapshot(relay_peer_key).has_endpoint) {
       why = Failure::Of(Err::RelayNoEndpoint, "relay peer endpoint not registered");
     }
     if (!why) {

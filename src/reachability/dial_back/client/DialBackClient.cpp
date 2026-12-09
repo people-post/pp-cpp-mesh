@@ -73,25 +73,28 @@ void DialBackClient::ProbeAsync(const std::string& seed_peer_key, const std::vec
 
   const int wait_ms = (timeout_ms > 0 ? timeout_ms : 8000) + 2000;
   const auto deadline = Clock::now() + std::chrono::milliseconds(wait_ms);
-  auto session = std::make_shared<pp::amp::ChannelSession>();
+  // The probe channel's session, once bound (BindChannel, when it opened); empty before.
+  auto session_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
 
   // Shared so ChannelSession / PostToIo callbacks can invoke from const contexts.
   auto finish = std::make_shared<std::function<void(ProbeRoe)>>();
-  *finish = [finish_once, session](ProbeRoe value) {
-    session->Close();
+  *finish = [finish_once, session_holder](ProbeRoe value) {
+    if (const auto session = *session_holder) {
+      session->Close();
+    }
     (*finish_once)(std::move(value));
   };
 
   const auto read_timeout = RemainingTimeout(deadline);
-  runtime_.EnsureAssociation(seed_peer_key, [this, seed_peer_key, request_json, finish, session, deadline, read_timeout,
-                                             settled](pp::amp::LinkRoe assoc) mutable {
+  runtime_.EnsureAssociation(seed_peer_key, [this, seed_peer_key, request_json, finish, session_holder, deadline,
+                                             read_timeout, settled](pp::amp::LinkRoe assoc) mutable {
     if (!assoc) {
       (*finish)(ProbeRoe::error(WrapLinkFailure(assoc.error())));
       return;
     }
     runtime_.OpenChannel(
         seed_peer_key, kDialBackProtocolId, pp::amp::ControlJsonChannelPolicy(read_timeout),
-        [this, seed_peer_key, request_json, finish, session, deadline, read_timeout,
+        [this, seed_peer_key, request_json, finish, session_holder, deadline, read_timeout,
          settled](pp::amp::ChannelRoe channel) mutable {
           if (!channel) {
             (*finish)(ProbeRoe::error(WrapLinkFailure(channel.error())));
@@ -99,19 +102,20 @@ void DialBackClient::ProbeAsync(const std::string& seed_peer_key, const std::vec
           }
           AmpWhenChannelOpen(
               runtime_, seed_peer_key, *channel, deadline,
-              [this, seed_peer_key, channel_id = *channel, request_json, finish, session, deadline, read_timeout,
+              [this, seed_peer_key, channel_id = *channel, request_json, finish, session_holder, deadline, read_timeout,
                settled](bool open) mutable {
                 if (!open) {
                   (*finish)(ProbeRoe::error(Failure::Of(Err::ChannelFailed, "amp dial-back: channel open failed")));
                   return;
                 }
-                auto* link = runtime_.Links().FindLink(seed_peer_key);
-                if (!link || !link->Mux() || link->Mux()->State(channel_id) != pp::amp::ChannelState::Open) {
+                const pp::amp::LinkHandle link = runtime_.SnapshotByDialKey(seed_peer_key).handle;
+                const auto state = runtime_.GetChannelState(link, channel_id);
+                if (!state || *state != pp::amp::ChannelState::Open) {
                   (*finish)(ProbeRoe::error(Failure::Of(Err::ChannelFailed, "amp dial-back: channel open failed")));
                   return;
                 }
-                session->Bind(
-                    *link->Mux(), channel_id, pp::amp::ControlJsonChannelPolicy(read_timeout),
+                *session_holder = runtime_.BindChannel(
+                    link, channel_id, pp::amp::ControlJsonChannelPolicy(read_timeout),
                     [finish](Roe<std::vector<uint8_t>> frame) {
                       if (!frame) {
                         (*finish)(
@@ -142,7 +146,7 @@ void DialBackClient::ProbeAsync(const std::string& seed_peer_key, const std::vec
                       (*finish)(parsed);
                       return false;
                     });
-                if (!session->EnqueueOutbound(JsonToBody(request_json))) {
+                if (!*session_holder || !(*session_holder)->EnqueueOutbound(JsonToBody(request_json))) {
                   (*finish)(ProbeRoe::error(Failure::Of(Err::ProtocolError, "Failed to send dial-back probe")));
                   return;
                 }

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/PeerLinkManager.h"
+#include "amp/link/Types.h"
 #include "common/Lifetime.h"
 #include "common/Module.h"
 #include "mesh/host/MeshHost.h"
@@ -154,7 +154,7 @@ private:
   CircuitRendezvousDeps deps_;
   /** H011 L3.1b/c: last chosen / announced R1 PeerId for park sticky + late-reserve (IO strand). */
   std::string chosen_circuit_r1_;
-  pp::amp::PeerLinkManager::PeerConnectedListenerId repark_listener_id_ = 0;
+  pp::amp::PeerConnectedListenerId repark_listener_id_ = 0;
   /** Parks still waiting (Invalidate answers them). */
   std::mutex parks_mu_;
   std::vector<std::weak_ptr<SeedPark>> parks_;

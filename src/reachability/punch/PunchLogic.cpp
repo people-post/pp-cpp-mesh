@@ -225,11 +225,8 @@ bool PunchWindowOpen(int64_t start_ms, int window_ms, int64_t now_ms) {
   return now_ms >= start_ms && (now_ms - start_ms) <= static_cast<int64_t>(window_ms);
 }
 
-namespace {
-
-/** PublishPunchWinnerAddrs on whichever holds the dial book (`links`: MeshRuntime or PeerLinkManager). */
-template <typename Links>
-void PublishWinnerAddrs(Links& links, const std::string& known_peer_id, const std::string& winner_multiaddr) {
+void PublishPunchWinnerAddrs(pp::amp::MeshRuntime& runtime, const std::string& known_peer_id,
+                             const std::string& winner_multiaddr) {
   if (winner_multiaddr.empty()) {
     return;
   }
@@ -239,29 +236,17 @@ void PublishWinnerAddrs(Links& links, const std::string& known_peer_id, const st
   }
   // Always upsert under known PeerId first — SoftMigrate IsDialable reads endpoints_ by PeerId key.
   if (!known_peer_id.empty()) {
-    (void)links.RegisterEndpoint(known_peer_id, winner_multiaddr);
+    (void)runtime.RegisterEndpoint(known_peer_id, winner_multiaddr);
   }
   if (!ma_peer_id.empty() && ma_peer_id != known_peer_id) {
-    (void)links.RegisterEndpoint(ma_peer_id, winner_multiaddr);
+    (void)runtime.RegisterEndpoint(ma_peer_id, winner_multiaddr);
   }
   // If the authenticated link already sits under PeerId (A026), mirror its preferred addr too.
   if (!known_peer_id.empty()) {
-    if (auto preferred = links.PreferredMultiaddr(known_peer_id)) {
-      (void)links.RegisterEndpoint(known_peer_id, *preferred);
+    if (auto preferred = runtime.PreferredMultiaddr(known_peer_id)) {
+      (void)runtime.RegisterEndpoint(known_peer_id, *preferred);
     }
   }
-}
-
-} // namespace
-
-void PublishPunchWinnerAddrs(pp::amp::MeshRuntime& runtime, const std::string& known_peer_id,
-                             const std::string& winner_multiaddr) {
-  PublishWinnerAddrs(runtime, known_peer_id, winner_multiaddr);
-}
-
-void PublishPunchWinnerAddrs(pp::amp::PeerLinkManager& links, const std::string& known_peer_id,
-                             const std::string& winner_multiaddr) {
-  PublishWinnerAddrs(links, known_peer_id, winner_multiaddr);
 }
 
 std::optional<std::string> PickPunchIntroducer(const std::vector<std::string>& contact_peer_ids,

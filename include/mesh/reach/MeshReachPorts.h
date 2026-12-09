@@ -178,7 +178,7 @@ public:
   virtual std::string LastGoodRelayPeerKey() const { return {}; }
 };
 
-/** Amp-only dial registry (PeerLinkManager + AmpCircuitHopRegistry). */
+/** Amp-only dial registry (IChatPeerLinks + AmpCircuitHopRegistry). */
 class PeerSessionDialRegistry final : public IDialRegistry {
 public:
   PeerSessionDialRegistry() = default;

@@ -3,7 +3,6 @@
 #include "mesh/reachability/punch/PunchBurst.h"
 #include "amp/L3/ChannelSession.h"
 #include "amp/link/AdpMultiaddr.h"
-#include "amp/link/PeerLink.h"
 #include "mesh/reachability/punch/PunchLogic.h"
 #include "common/SettledWait.h"
 #include "common/ValueJson.h"
@@ -152,11 +151,12 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
   req.reason = reason.empty() ? "cold" : reason;
   const std::string request_json = EncodePunchConnect(req);
 
-  auto session = std::make_shared<pp::amp::ChannelSession>();
+  // The introducer channel's session, once bound (BindChannel, when it opened); empty before.
+  auto session_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
   auto finish = std::make_shared<std::function<void(PunchRoe)>>();
-  *finish = [this, finish_once, session](PunchRoe value) {
-    auto deliver = [finish_once, session, value = std::move(value)]() mutable {
-      if (session) {
+  *finish = [this, finish_once, session_holder](PunchRoe value) {
+    auto deliver = [finish_once, session_holder, value = std::move(value)]() mutable {
+      if (const auto session = *session_holder) {
         session->Close();
       }
       (*finish_once)(std::move(value));
@@ -166,7 +166,7 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
 
   const auto read_timeout = PunchRemainingTimeout(deadline);
   runtime_.EnsureAssociation(introducer_peer_key, [this, introducer_peer_key, target_peer_id, request_json, finish,
-                                                   session, deadline, read_timeout,
+                                                   session_holder, deadline, read_timeout,
                                                    settled](pp::amp::LinkRoe assoc) mutable {
     if (!assoc) {
       (*finish)(PunchRoe::error(WrapPunchLinkFailure(assoc.error())));
@@ -174,7 +174,7 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
     }
     runtime_.OpenChannel(
         introducer_peer_key, kAmpPunchProtocolId, PunchJsonChannelPolicy(read_timeout),
-        [this, introducer_peer_key, target_peer_id, request_json, finish, session, deadline, read_timeout,
+        [this, introducer_peer_key, target_peer_id, request_json, finish, session_holder, deadline, read_timeout,
          settled](pp::amp::ChannelRoe channel) mutable {
           if (!channel) {
             (*finish)(PunchRoe::error(WrapPunchLinkFailure(channel.error())));
@@ -188,19 +188,20 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
                 return state && *state == pp::amp::ChannelState::Open;
               },
               deadline,
-              [this, introducer_peer_key, channel_id = *channel, target_peer_id, request_json, finish, session,
+              [this, introducer_peer_key, channel_id = *channel, target_peer_id, request_json, finish, session_holder,
                deadline, read_timeout, settled](bool open) mutable {
                 if (!open) {
                   (*finish)(PunchRoe::error(Failure::Of(Err::ChannelFailed, "punch: introducer channel open failed")));
                   return;
                 }
-                auto* link = runtime_.Links().FindLink(introducer_peer_key);
-                if (!link || !link->Mux() || link->Mux()->State(channel_id) != pp::amp::ChannelState::Open) {
+                const pp::amp::LinkHandle link = runtime_.SnapshotByDialKey(introducer_peer_key).handle;
+                const auto state = runtime_.GetChannelState(link, channel_id);
+                if (!state || *state != pp::amp::ChannelState::Open) {
                   (*finish)(PunchRoe::error(Failure::Of(Err::ChannelFailed, "punch: introducer channel open failed")));
                   return;
                 }
-                session->Bind(
-                    *link->Mux(), channel_id, PunchJsonChannelPolicy(read_timeout),
+                *session_holder = runtime_.BindChannel(
+                    link, channel_id, PunchJsonChannelPolicy(read_timeout),
                     [this, finish, target_peer_id](Roe<std::vector<uint8_t>> frame) {
                       if (!frame) {
                         (*finish)(
@@ -277,7 +278,7 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
                       }
                       return true;
                     });
-                if (!session->EnqueueOutbound(JsonToBody(request_json))) {
+                if (!*session_holder || !(*session_holder)->EnqueueOutbound(JsonToBody(request_json))) {
                   (*finish)(PunchRoe::error(Failure::Of(Err::ProtocolError, "punch: failed to send connect")));
                   return;
                 }

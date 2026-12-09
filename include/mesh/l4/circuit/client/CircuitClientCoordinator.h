@@ -8,7 +8,7 @@
 #include "mesh/l4/circuit/CircuitTunnelErr.h"
 #include "mesh/types/ServiceLoad.h"
 
-#include "amp/link/PeerLinkManager.h"
+#include "amp/link/Types.h"
 #include "common/CodedFailure.h"
 #include "common/Error.h"
 
@@ -45,7 +45,7 @@ public:
   using BridgeFinished = std::function<void(BridgeRoe)>;
 
   /** Reaching the relay failed (its OpenChannel): our code, the link's chain in `message`. */
-  static Failure WrapLinkFailure(const pp::amp::PeerLinkManager::Failure& link);
+  static Failure WrapLinkFailure(const pp::amp::LinkFailure& link);
   /** A relay's refusal (its ack's code). */
   static Failure FromRefusal(CircuitRefusal refusal, const std::string& relay_text);
 

@@ -1,10 +1,8 @@
 #include "mesh/dht/client/DhtClient.h"
 
-#include "amp/L3/ChannelMux.h"
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/L3/ChannelSession.h"
 #include "amp/link/PeerId.h"
-#include "amp/link/PeerLink.h"
 #include "mesh/dht/DhtKey.h"
 #include "mesh/dht/DhtRecordCodec.h"
 #include "common/Utilities.h"
@@ -13,7 +11,6 @@
 #include "mesh/shared/AmpChannelOpen.h"
 
 #include <algorithm>
-#include <cstring>
 #include <ctime>
 #include <optional>
 namespace pp::mesh {
@@ -246,25 +243,20 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
             return;
           }
           const uint32_t channel_id = *channel;
-          // The peer's answer to the open, told to the channel before the waiter below sees it closed: a peer that
-          // serves no DHT says so (OpenAck "no handler"), which is a refusal, not silence (T11).
-          auto not_served = std::make_shared<bool>(false);
-          if (pp::amp::PeerLink* link = runtime_.Links().FindLink(peer_key); link && link->Mux()) {
-            link->Mux()->SetTerminalHandler(channel_id, [not_served](uint32_t, const char* reason) {
-              *not_served = reason && std::strcmp(reason, pp::amp::ChannelMux::kOpenRejectedNoHandler) == 0;
-            });
-          }
-          AmpWhenChannelOpen(
+          // The peer's answer to the open: a peer that serves no DHT says so (OpenAck "no handler"), which is a
+          // refusal, not silence (T11).
+          AmpAwaitChannelOpen(
               runtime_, peer_key, channel_id, deadline,
-              [this, peer_key, channel_id, request_json, finish, session_holder, timeout,
-               not_served](bool open) mutable {
+              [this, peer_key, channel_id, request_json, finish, session_holder,
+               timeout](const pp::amp::ChannelOpenRoe opened) mutable {
                 if (!IsStarted()) {
                   finish(RpcRoe::error(Failure::Of(Err::NotStarted, "dht service stopped")));
                   return;
                 }
-                if (!open) {
-                  finish(RpcRoe::error(*not_served ? Failure::Of(Err::NotServed, "dht: peer does not serve the dht")
-                                                   : Failure::Of(Err::ChannelFailed, "dht channel open failed")));
+                if (!opened) {
+                  const bool not_served = opened.error().GetCode() == pp::amp::ChannelOpenErr::RefusedNoHandler;
+                  finish(RpcRoe::error(not_served ? Failure::Of(Err::NotServed, "dht: peer does not serve the dht")
+                                                  : Failure::Of(Err::ChannelFailed, "dht channel open failed")));
                   return;
                 }
                 *session_holder = runtime_.BindChannel(

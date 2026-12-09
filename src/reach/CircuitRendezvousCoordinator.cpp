@@ -53,8 +53,8 @@ constexpr std::chrono::milliseconds kColdParkStagger{750};
 /** One EnsureBootstrapSeedParkedAsync wait: settles once (listener, deadline or immediate check). */
 struct CircuitRendezvousCoordinator::SeedPark {
   std::atomic<bool> settled{false};
-  pp::amp::PeerLinkManager* links = nullptr;
-  std::atomic<pp::amp::PeerLinkManager::PeerConnectedListenerId> listener_id{0};
+  pp::amp::MeshRuntime* runtime = nullptr;
+  std::atomic<pp::amp::PeerConnectedListenerId> listener_id{0};
   /** The mesh's io lane: its timers (Amp's clock) and where the park's checks run. */
   std::shared_ptr<pp::SerialExecutor> lane;
   std::atomic<uint64_t> deadline_timer{0};
@@ -638,7 +638,7 @@ void CircuitRendezvousCoordinator::EnsureBootstrapSeedParkedAsync(std::function<
     return;
   }
   auto park = std::make_shared<SeedPark>();
-  park->links = &m->Amp()->Runtime().Links();
+  park->runtime = &m->Amp()->Runtime();
   park->lane = lane;
   park->on_done = std::move(on_done);
   park->deadline_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 12000);
@@ -663,7 +663,7 @@ void CircuitRendezvousCoordinator::EnsureBootstrapSeedParkedAsync(std::function<
       return;
     }
     park->listener_id.store(
-        park->links->AddPeerConnectedListener(deferred_.Bind([this, park, seed_ids](const std::string& peer_id) {
+        park->runtime->AddPeerConnectedListener(deferred_.Bind([this, park, seed_ids](const std::string& peer_id) {
           if (seed_ids.count(peer_id) > 0) {
             PostIoOrRun(deferred_.Bind([this, park]() { CheckSeedPark(park, /*at_deadline=*/false); }));
           }
@@ -769,7 +769,7 @@ void CircuitRendezvousCoordinator::FinishSeedPark(const std::shared_ptr<SeedPark
     return;
   }
   if (const auto id = park->listener_id.exchange(0); id != 0) {
-    park->links->RemovePeerConnectedListener(id);
+    park->runtime->RemovePeerConnectedListener(id);
   }
   if (const auto timer = park->deadline_timer.exchange(0); timer != 0) {
     park->lane->CancelTimer(timer);
@@ -786,7 +786,7 @@ void CircuitRendezvousCoordinator::InstallReparkListener() {
   if (!m || !m->Amp() || !m->AmpCircuitClient() || !m->AmpCircuitClient()->IsStarted()) {
     return;
   }
-  repark_listener_id_ = m->Amp()->Runtime().Links().AddPeerConnectedListener(
+  repark_listener_id_ = m->Amp()->Runtime().AddPeerConnectedListener(
       deferred_.Bind([this](const std::string& peer_id) { OnRendezvousPeerReconnected(peer_id); }));
   log().info << "circuit rendezvous re-park listener armed";
 }
@@ -796,7 +796,7 @@ void CircuitRendezvousCoordinator::RemoveReparkListener() {
     return;
   }
   if (MeshHost* m = mesh(); m && m->Amp()) {
-    m->Amp()->Runtime().Links().RemovePeerConnectedListener(repark_listener_id_);
+    m->Amp()->Runtime().RemovePeerConnectedListener(repark_listener_id_);
   }
   repark_listener_id_ = 0;
 }
