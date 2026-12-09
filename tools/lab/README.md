@@ -20,9 +20,11 @@ run by hand).
 
   Flags: `--port N`, `--relay` (serve circuit relay), `--seed <multiaddr>` (repeatable: a bootstrap seed, rendezvous
   relay and punch introducer), `--introducer <multiaddr>` (repeatable: one that only introduces punches). It prints `{"event":"ready","peer_id":…,"listen":[…]}` first.
-- **`labnode.py`**: drives nodes (optionally inside a network namespace, through a command prefix) and waits on their
-  answers. **`smoke.py <node> <LAN IPv4>`**: two nodes on this machine, a direct reach and an echo.
-- **The container** (`Dockerfile`, `run.sh`, `lab.py`): one privileged container builds each scenario's network from
+- **The labs' machinery is pp-cpp-amp's** (`tools/lab` there; this build fetches it): `netlab.py` (namespaces, NAT
+  and core routers, netem, conntrack, the runner), `labnode.py` (drives a node), the container, `nightly_issues.py`.
+  Here: `lab.py` (`MeshNode`, the scenarios), `run.sh` (it mounts Amp's; `LAB_LIB` to use another copy), and
+  `smoke.py <node> <LAN IPv4>` (two nodes on this machine, a direct reach and an echo).
+- **The container** (Amp's): one privileged container builds each scenario's network from
   namespaces — a namespace per host, routers doing NAT with nftables (cone: Linux's port-keeping masquerade;
   symmetric: `fully-random`), core routers between two edges (a routed "internet" on 11.0.0.0/16, which the mesh
   counts as public and which never leaves the container), `tc netem` for latency. The node is built on the host and

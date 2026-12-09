@@ -151,7 +151,7 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   // at once instead of waiting out its request timeout.
   (*stack)->Runtime().SetRefuseUnhandledOpens(true);
   amp_ = std::move(*stack);
-  WatchReceiveErrors();
+  WatchSocketChecks();
   ApplyAddressDisclosureToAmp();
   InstallMeshLinkEventLog(amp_->Runtime());
   InstallMeshLinkMetrics(amp_->Runtime(), metrics_);
@@ -194,22 +194,59 @@ void MeshHost::StopOwnedThreads() {
   l4_on_workers_.store(false, std::memory_order_release);
 }
 
-void MeshHost::WatchReceiveErrors() {
+void MeshHost::WatchSocketChecks() {
   if (amp_) {
-    amp_->GetEndpoint().SetReceiveErrorObserver([this](const Error& error) { OnReceiveError(error); });
+    amp_->Runtime().SetSocketCheckObserver([this](const pp::amp::SocketCheck& check) { OnSocketCheck(check); });
   }
 }
 
-void MeshHost::OnReceiveError(const Error& error) {
-  // On the io lane (inside the drive). A dead socket fails every round: one check (and log line) now and then.
-  const int64_t now = amp_ ? amp_->Runtime().NowMs() : 0;
-  if (last_receive_error_check_ms_ != std::numeric_limits<int64_t>::min() &&
-      now - last_receive_error_check_ms_ < kReceiveErrorCheckGap.count()) {
-    return;
+namespace {
+
+pp::amp::SocketCheckReason ToAmp(const UdpSocketCheckReason reason) {
+  switch (reason) {
+    case UdpSocketCheckReason::NetworkChange:
+      return pp::amp::SocketCheckReason::NetworkChange;
+    case UdpSocketCheckReason::ReceiveError:
+      return pp::amp::SocketCheckReason::ReceiveError;
+    case UdpSocketCheckReason::Requested:
+      break;
   }
-  last_receive_error_check_ms_ = now;
-  MeshHostLog().warning << "udp receive failed (" << error.message << "); checking the socket";
-  EnsureUdpSocketAlive(UdpSocketCheckReason::ReceiveError);
+  return pp::amp::SocketCheckReason::Requested;
+}
+
+UdpSocketCheckReason FromAmp(const pp::amp::SocketCheckReason reason) {
+  switch (reason) {
+    case pp::amp::SocketCheckReason::NetworkChange:
+      return UdpSocketCheckReason::NetworkChange;
+    case pp::amp::SocketCheckReason::ReceiveError:
+      return UdpSocketCheckReason::ReceiveError;
+    case pp::amp::SocketCheckReason::Requested:
+      break;
+  }
+  return UdpSocketCheckReason::Requested;
+}
+
+} // namespace
+
+void MeshHost::OnSocketCheck(const pp::amp::SocketCheck& amp_check) {
+  UdpSocketCheck check;
+  check.reason = FromAmp(amp_check.reason);
+  check.was_alive = amp_check.was_alive;
+  check.reopened = amp_check.reopened;
+  check.alive = amp_check.alive;
+  check.error = amp_check.error;
+  if (check.reopened && amp_) {
+    MeshHostLog().warning << "udp socket was dead (" << check.error << "); reopened on port "
+                          << amp_->LocalEndpoint().port;
+    // Amp probed the links, as after a network change; this host learns its addresses again.
+    const uint64_t gen = network_change_gen_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    MakeL4IoAfter()(kReachabilityReprobeAfterNetworkChange, [this, gen]() { ReprobeAfterNetworkChange(gen, 5); });
+  } else if (!check.alive) {
+    MeshHostLog().warning << "udp socket dead and not reopened: " << check.error;
+  }
+  if (on_udp_socket_check_) {
+    on_udp_socket_check_(check);
+  }
 }
 
 std::function<void(std::function<void()>)> MeshHost::MakeL4WorkerPost(std::shared_ptr<pp::Executor> executor) const {
@@ -497,7 +534,6 @@ void MeshHost::StopAmp() {
   amp_clock_.reset();
   amp_listen_multiaddr_.clear();
   amp_last_error_.clear();
-  last_receive_error_check_ms_ = std::numeric_limits<int64_t>::min();
 }
 
 Roe<void> MeshHost::AttachAmpStack(std::unique_ptr<pp::amp::AmpStack> stack, std::string listen_multiaddr,
@@ -509,7 +545,7 @@ Roe<void> MeshHost::AttachAmpStack(std::unique_ptr<pp::amp::AmpStack> stack, std
   // Set before EnsureAmpL4Coordinators: L4 captures MakeL4IoPump (empty under MeshPump).
   prefer_mesh_pump_ = drive == AttachDrive::MeshPump;
   amp_ = std::move(stack);
-  WatchReceiveErrors();
+  WatchSocketChecks();
   ApplyAddressDisclosureToAmp();
   amp_->Start();
   amp_listen_multiaddr_ = std::move(listen_multiaddr);
@@ -816,106 +852,14 @@ void MeshHost::ReprobeAfterNetworkChange(const uint64_t gen, const int attempts_
   StartReachabilityProbe(false);
 }
 
-void MeshHost::ProbeUdpSocket(std::function<void(const UdpSocketProbeResult&)> done) {
-  if (!done) {
-    return;
-  }
-  if (!amp_) {
-    done(UdpSocketProbeResult{false, "no amp stack"});
-    return;
-  }
-  MakeL4IoPost()([this, done = std::move(done)]() mutable { SendUdpSocketProbe(false, std::move(done)); });
-}
-
-void MeshHost::SendUdpSocketProbe(const bool second, std::function<void(const UdpSocketProbeResult&)> done) {
-  if (!amp_) {
-    done(UdpSocketProbeResult{false, "no amp stack"});
-    return;
-  }
-  pp::adp::Endpoint& endpoint = amp_->GetEndpoint();
-  const uint64_t rx_before = endpoint.Stats().rx_datagrams;
-  const pp::adp::IpEndpoint target = UdpSocketProbeTarget(amp_->LocalEndpoint());
-  static constexpr uint8_t kProbe[1] = {0};
-  if (auto sent = endpoint.SendRaw(target, std::span<const uint8_t>(kProbe)); !sent) {
-    MeshHostLog().warning << "udp socket probe: send failed: " << sent.error().message;
-    done(UdpSocketProbeResult{false, sent.error().message});
-    return;
-  }
-  const auto wait = second ? kUdpSocketProbeSecondWait : kUdpSocketProbeFirstWait;
-  MakeL4IoAfter()(wait, [this, second, rx_before, done = std::move(done)]() mutable {
-    if (!amp_) {
-      done(UdpSocketProbeResult{false, "no amp stack"});
-      return;
-    }
-    if (amp_->GetEndpoint().Stats().rx_datagrams > rx_before) {
-      done(UdpSocketProbeResult{true, {}});
-      return;
-    }
-    if (!second) {
-      SendUdpSocketProbe(true, std::move(done));
-      return;
-    }
-    MeshHostLog().warning << "udp socket probe: nothing received in "
-                          << (kUdpSocketProbeFirstWait + kUdpSocketProbeSecondWait).count() << " ms";
-    done(UdpSocketProbeResult{false, "nothing received"});
-  });
-}
-
 void MeshHost::SetOnUdpSocketCheck(std::function<void(const UdpSocketCheck&)> on_check) {
   on_udp_socket_check_ = std::move(on_check);
 }
 
-void MeshHost::ReportUdpSocketCheck(const UdpSocketCheck& check) {
-  udp_socket_check_running_.store(false, std::memory_order_release);
-  if (on_udp_socket_check_) {
-    on_udp_socket_check_(check);
-  }
-}
-
 void MeshHost::EnsureUdpSocketAlive(const UdpSocketCheckReason reason) {
-  if (!amp_ || udp_socket_check_running_.exchange(true, std::memory_order_acq_rel)) {
-    return; // no socket, or a check is running: its outcome covers this request
+  if (amp_) {
+    amp_->Runtime().CheckSocket(ToAmp(reason)); // one at a time: a request while one runs joins it
   }
-  ProbeUdpSocket([this, reason](const UdpSocketProbeResult& probe) {
-    UdpSocketCheck check;
-    check.reason = reason;
-    if (probe.ok) {
-      check.was_alive = check.alive = true;
-      ReportUdpSocketCheck(check);
-      return;
-    }
-    check.error = probe.error;
-    if (!amp_) {
-      ReportUdpSocketCheck(check);
-      return;
-    }
-    ReopenDeadUdpSocket(std::move(check));
-  });
-}
-
-void MeshHost::ReopenDeadUdpSocket(UdpSocketCheck check) {
-  // On the IO lane (the probe's answer): no send or receive runs beside the reopen.
-  auto reopened = amp_->GetEndpoint().Io().Reopen();
-  if (!reopened) {
-    check.error += "; reopen failed: " + reopened.error().message;
-    MeshHostLog().warning << "udp socket dead and not reopened: " << check.error;
-    ReportUdpSocketCheck(check);
-    return;
-  }
-  check.reopened = true;
-  MeshHostLog().warning << "udp socket was dead (" << check.error << "); reopened on port "
-                        << amp_->LocalEndpoint().port;
-  // What a network change does: probe every link (silent ones go fast), learn our addresses again.
-  amp_->Runtime().NotifyNetworkChanged();
-  const uint64_t gen = network_change_gen_.fetch_add(1, std::memory_order_acq_rel) + 1;
-  MakeL4IoAfter()(kReachabilityReprobeAfterNetworkChange, [this, gen]() { ReprobeAfterNetworkChange(gen, 5); });
-  ProbeUdpSocket([this, check = std::move(check)](const UdpSocketProbeResult& after) mutable {
-    check.alive = after.ok;
-    if (!after.ok) {
-      check.error += "; after reopen: " + after.error;
-    }
-    ReportUdpSocketCheck(check);
-  });
 }
 
 void MeshHost::RunReachabilityProbeBlocking(bool try_upnp_first) {

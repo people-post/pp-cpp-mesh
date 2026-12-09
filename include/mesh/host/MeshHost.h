@@ -215,18 +215,11 @@ public:
   void OnLocalNetworkChanged(const LocalNetworkChange& change);
   void RunReachabilityProbeBlocking(bool try_upnp_first = false);
   /**
-   * #416: is Amp's UDP socket alive (`UdpSocketProbe.h`)? Any thread. A send that fails answers at
-   * once; otherwise the answer comes when a datagram arrived, or after a second send also got none.
-   * `done` runs on the IO lane and must not block or wait on the mesh; with no Amp stack it runs
-   * inline with an error.
-   */
-  void ProbeUdpSocket(std::function<void(const UdpSocketProbeResult&)> done);
-  /**
-   * Probe, and reopen a dead socket on its port, then probe again; after a reopen links are probed
-   * and reachability re-learned as after a network change. Run on every online network change; the
-   * product adds what the mesh cannot see (the app coming back to the foreground). Any thread; the
-   * outcome goes to SetOnUdpSocketCheck's observer. A request while a check runs joins it (one
-   * outcome): two at once would reopen twice, the second closing the socket the first just opened.
+   * #416: is Amp's UDP socket alive? Amp checks it (AmpRuntime::CheckSocket, v7.4: a probe to its own port, a reopen
+   * on that port when nothing arrives, the links probed); after a reopen this host re-learns its reachability. Run on
+   * every online network change; the product adds what the mesh cannot see (the app coming back to the foreground).
+   * Amp also checks by itself when receives fail. Any thread; the outcome goes to SetOnUdpSocketCheck's observer. A
+   * request while a check runs joins it (one outcome).
    */
   void EnsureUdpSocketAlive(UdpSocketCheckReason reason);
   /** Told every EnsureUdpSocketAlive outcome, on the IO lane (must not block). Set before Start. */
@@ -309,16 +302,11 @@ private:
   /** k5: the latest network change; a delayed re-probe for an older one stands down. */
   std::atomic<uint64_t> network_change_gen_{0};
   void ReprobeAfterNetworkChange(uint64_t gen, int attempts_left);
-  void SendUdpSocketProbe(bool second, std::function<void(const UdpSocketProbeResult&)> done);
-  void ReopenDeadUdpSocket(UdpSocketCheck check);
-  void ReportUdpSocketCheck(const UdpSocketCheck& check);
-  /** The endpoint tells this host each receive error: it checks the socket (EnsureUdpSocketAlive), now and then. */
-  void WatchReceiveErrors();
-  void OnReceiveError(const Error& error);
+  /** Amp's socket check outcomes, on the io lane: after a reopen, re-learn reachability; then the host's observer. */
+  void WatchSocketChecks();
+  void OnSocketCheck(const pp::amp::SocketCheck& amp_check);
   /** Amp clock of the last check a receive error asked for (io lane); INT64_MIN: none. */
-  int64_t last_receive_error_check_ms_ = std::numeric_limits<int64_t>::min();
   std::function<void(const UdpSocketCheck&)> on_udp_socket_check_;
-  std::atomic<bool> udp_socket_check_running_{false};
   std::unique_ptr<pp::amp::AmpStack> amp_;
   /** The runtime's one driver (Amp's AmpDriver, CR031 3e; was this host's MeshPumpThread). After amp_: goes first. */
   std::unique_ptr<pp::amp::AmpDriver> driver_;
