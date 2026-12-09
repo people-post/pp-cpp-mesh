@@ -7,8 +7,10 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_set>
 
@@ -23,6 +25,18 @@ pp::amp::PortOpenErr PortOpenErrOf(PeerReachCoordinator::Err err);
 const char* PeerReachErrName(PeerReachCoordinator::Err err);
 
 /**
+ * A channel a mesh port opened (v11.3), and the kind of link it is on — direct, punched or relayed — as it was when the
+ * channel opened (Unknown: the link went before the answer). What the opens by link and class answer: a call's
+ * control and media need to say which path they took (pp-dude CR031 step 8).
+ */
+struct MeshPortChannel {
+  pp::amp::PortChannel channel;
+  PeerLinkKind kind = PeerLinkKind::Unknown;
+};
+using MeshPortOpenRoe = pp::CodedRoe<MeshPortChannel, pp::amp::PortOpenErr>;
+using MeshPortOpenCb = std::function<void(MeshPortOpenRoe)>;
+
+/**
  * A protocol to a peer: the mesh's half of the protocol port (pp-dude CR031 step 4c-4; Amp's `ProtocolPort` is the
  * other half, a protocol on a link). The same shape as Amp's: serve a protocol id, open it to a peer, warm a peer.
  * An open REACHES the peer first — direct dial, punch or relay circuit, with the bootstrap-seed park every product
@@ -30,6 +44,15 @@ const char* PeerReachErrName(PeerReachCoordinator::Err err);
  * peer's PeerId, never by the link the reach found: Amp's port picks the peer's Connected link, a direct one over a
  * relayed one (Amp v7.5), so a channel opened while relayed stays on its link when a direct one lands later, and the
  * next open goes direct (the lab's L4).
+ *
+ * A port may carry a policy per channel class (v11.3, Amp v7.7's `PortPolicies`): a call's control and media share
+ * one protocol id, told apart by the class each open carries. Serve binds each inbound channel with its class's policy
+ * (`PortChannel::cls` says which) and refuses a class the port has none for; an open with a class uses its policy, one
+ * without the first.
+ *
+ * Before reaching a peer it has no address for, an open (and Warm) looks the peer up in the DHT and registers what
+ * its record holds (`MeshConnectivity::LookUpPeer`), while the app's policy allows it (`MeshHopPolicy::
+ * dht_peer_lookup`): what a product did itself before an invite.
  *
  * Made by `MeshConnectivity::Port` (null when the mesh is not wired). A port belongs to one wiring: a rewire or a
  * stop (`Wire`, `ResetDialRegistry`, `InvalidateAsyncOps`, `ResetAfterMeshStop`, `Clear`) detaches it — its opens
@@ -47,7 +70,10 @@ public:
   MeshPort& operator=(const MeshPort&) = delete;
 
   const std::string& ProtocolId() const { return protocol_id_; }
-  const pp::amp::ChannelPolicy& Policy() const { return policy_; }
+  /** The default policy: the first (the only one of a port made with one). */
+  const pp::amp::ChannelPolicy& Policy() const { return policies_.front(); }
+  /** The policies, one per channel class (v11.3). */
+  const pp::amp::PortPolicies& Policies() const { return policies_; }
 
   /**
    * Serve the protocol (Amp's port: each channel a peer opens arrives bound). False when another port of the runtime
@@ -59,15 +85,38 @@ public:
   bool IsServing() const;
 
   /**
-   * Open the protocol to `peer_id`: reach the peer, then open through Amp's port by its PeerId. The session is bound
-   * with `handlers` at once; `done` is told once, on the io lane, within `within`: the channel, or one PortOpenErr
-   * for the whole open (the reach's failures sorted as PortOpenErrOf says, the reach's name in the message). A peer
-   * with no address, no link and no relay or introducer to find it through answers NoAddress at once.
+   * Open the protocol to `peer_id` with the port's first policy: reach the peer, then open through Amp's port by its
+   * PeerId. The session is bound with `handlers` at once; `done` is told once, on the io lane, within `within`: the
+   * channel, or one PortOpenErr for the whole open (the reach's failures sorted as PortOpenErrOf says, the reach's
+   * name in the message). A peer with no address (none in the DHT either), no link and no relay or introducer to find
+   * it through answers NoAddress at once.
    */
   void Open(const std::string& peer_id, std::chrono::milliseconds within, pp::amp::PortHandlers handlers,
             pp::amp::PortOpenCb done);
 
-  /** Keep the peer's link up while idle (Amp's MarkWarm), and stop. Nothing once detached. */
+  /**
+   * Open the protocol on the one link `link` names, with class `cls`'s policy (v11.3): no reach — the link is up
+   * already (a reach found it, or a peer's channel arrived on it). `done` is told once, on the io lane, within
+   * `within`: the channel and the link's kind, or one PortOpenErr (a class this port has no policy for: Refused).
+   */
+  void Open(pp::amp::LinkHandle link, pp::amp::ChannelClass cls, std::chrono::milliseconds within,
+            pp::amp::PortHandlers handlers, MeshPortOpenCb done);
+  /**
+   * Open the protocol to `peer_id` with class `cls`'s policy, reaching it as `request` says (v11.3): the caller's
+   * knobs — mode (Reach or Await), exclude_direct, fresh_link, allow_punch, the standby priority, the advertised
+   * relays, the await hold, race_circuit — go to the reach as they are; `peer_id` is its primary key, `request.keys`
+   * add aliases. Then the open goes through Amp's port by PeerId (a direct link over a relayed one), except when
+   * `request.exclude_direct`: then on the peer's relayed link, never a direct one (a relay-only path stays relayed;
+   * none: Unreachable). `done` as the other opens', with the link's kind. An Await open does not answer NoAddress at
+   * once for a peer with no address: the peer is the one reaching.
+   */
+  void Open(const std::string& peer_id, const PeerReachRequest& request, pp::amp::ChannelClass cls,
+            std::chrono::milliseconds within, pp::amp::PortHandlers handlers, MeshPortOpenCb done);
+
+  /**
+   * Keep the peer's link up while idle (Amp's MarkWarm), and stop. Nothing once detached. Warm looks the peer up in
+   * the DHT first when no address is known for it (as an open does), so a later open finds it dialable.
+   */
   void Warm(const std::string& peer_id);
   void ClearWarm(const std::string& peer_id);
 
@@ -80,7 +129,7 @@ private:
   using AttemptPtr = std::shared_ptr<Attempt>;
 
   MeshPort(MeshConnectivity& connectivity, MeshHost& mesh, std::shared_ptr<pp::amp::ProtocolPort> amp,
-           std::shared_ptr<pp::SerialExecutor> lane, std::string protocol_id, pp::amp::ChannelPolicy policy);
+           std::shared_ptr<pp::SerialExecutor> lane, std::string protocol_id, pp::amp::PortPolicies policies);
 
   /**
    * The wiring it was made for is going (MeshConnectivity's edges, on the lane while there is one): drop the reach
@@ -88,10 +137,18 @@ private:
    */
   void Detach();
 
-  /** On the lane: reach the peer, then open through Amp's port. */
-  void OpenOnLane(const AttemptPtr& attempt, const std::string& peer_id, pp::amp::PortHandlers handlers);
-  /** On the lane: the reach is done (`attempt` not answered yet); open by PeerId within what is left. */
-  void OpenThroughAmp(const AttemptPtr& attempt, const std::string& peer_id, pp::amp::PortHandlers handlers);
+  /** Every open: arm its deadline and post it to the lane (or answer it at once: detached, stopped). */
+  void Begin(const AttemptPtr& attempt, std::chrono::milliseconds within);
+  /** On the lane: look the peer up when that is due, reach it, then open through Amp's port (by link: open at once). */
+  void OpenOnLane(const AttemptPtr& attempt);
+  /** On the lane: the reach is done (`attempt` not answered yet); open by PeerId (or link) within what is left. */
+  void OpenThroughAmp(const AttemptPtr& attempt);
+  /** On the lane: the peer has no address and the app's policy allows a DHT lookup (MeshHopPolicy). */
+  bool ShouldLookUp(const std::string& peer_id) const;
+  /** On the lane: the kind of `link` to `peer_id` now (Unknown: it went). */
+  PeerLinkKind KindOf(const std::string& peer_id, pp::amp::LinkHandle link) const;
+  /** On the lane: the peer's relayed (carrier) link, if one is up. */
+  std::optional<pp::amp::LinkHandle> RelayedLinkOf(const std::string& peer_id) const;
   /**
    * On the lane: no address for the peer, no link to it, and no relay or introducer to find it through — the open
    * answers NoAddress at once instead of the reach waiting out its budget.
@@ -103,7 +160,7 @@ private:
   void Forget(const AttemptPtr& attempt);
 
   const std::string protocol_id_;
-  const pp::amp::ChannelPolicy policy_;
+  const pp::amp::PortPolicies policies_;
   const std::shared_ptr<pp::SerialExecutor> lane_;
 
   mutable std::mutex mu_;                      // a leaf: never held while calling out

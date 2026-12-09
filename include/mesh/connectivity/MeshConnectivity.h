@@ -52,6 +52,11 @@ struct MeshHopPolicy {
    * first. Empty (the default): the policy's order.
    */
   std::vector<std::string> last_good_relays;
+  /**
+   * A mesh port's open and Warm look a peer with no known address up in the DHT first (v11.3; `LookUpPeer`). The app
+   * turns it off where it wants no lookups (asking the DHT tells its nodes whom this node looks for). On by default.
+   */
+  bool dht_peer_lookup = true;
 
   /** Those allowed `role`, in the policy's order. */
   std::vector<MeshHopCandidate> WithRole(uint32_t role) const;
@@ -177,6 +182,11 @@ public:
    * thread, never the lane (an edge).
    */
   std::shared_ptr<MeshPort> Port(const std::string& protocol_id, pp::amp::ChannelPolicy policy);
+  /**
+   * The same with a policy per channel class (v11.3, Amp v7.7): a call's control and media on one protocol id. Each
+   * class at most once; the first is the default. Null as above, and for no policy at all.
+   */
+  std::shared_ptr<MeshPort> Port(const std::string& protocol_id, pp::amp::PortPolicies policies);
 
   /**
    * Liveness of the objects handed out to consumers' async work (dial registry, circuit reach, and
@@ -198,6 +208,15 @@ public:
   using ListenBook = std::unordered_map<std::string, std::vector<std::string>>;
   /** Any thread: the book as of the owner's last registration. */
   std::shared_ptr<const ListenBook> PeerListenBook() const;
+  /**
+   * Find `peer_id` in the DHT when no address is known for it, and register what its record holds as
+   * RegisterPeerListenMultiaddrs does (v11.3): a product's prefetch before an invite, now the mesh's. A mesh port's
+   * open and Warm do it themselves (`MeshHopPolicy::dht_peer_lookup`); this is the same step for a caller with no port
+   * (it does not read that policy). `done(known)` on the io lane (on the caller when unwired): true when the peer is
+   * connected or dialable already, or has an address now; false when the DHT is not running or found nothing, or the
+   * mesh is not wired. Any thread. Dropped, never told, once InvalidateAsyncOps has run.
+   */
+  void LookUpPeer(const std::string& peer_id, std::function<void(bool known)> done = {});
   /** LAN-confirmed: a connected Amp link (mDNS / LAN dial). */
   bool PeerLanConfirmed(const std::string& peer_id) const;
 

@@ -427,14 +427,17 @@ private:
     return kind;
   }
 
-  /** The mesh port's open (reach, then Amp's open by PeerId), waited for. */
-  pp::amp::PortOpenRoe OpenThroughMeshPort(const std::string& peer, const std::chrono::milliseconds timeout,
-                                           pp::amp::PortHandlers handlers, int64_t& ms) {
-    auto opened = std::make_shared<std::promise<pp::amp::PortOpenRoe>>();
+  /**
+   * The mesh port's open (reach, then Amp's open by PeerId), waited for: the open by class (v11.3), with the port's
+   * class and a plain reach request, so the answer says the link's kind.
+   */
+  pp::mesh::MeshPortOpenRoe OpenThroughMeshPort(const std::string& peer, const std::chrono::milliseconds timeout,
+                                                pp::amp::PortHandlers handlers, int64_t& ms) {
+    auto opened = std::make_shared<std::promise<pp::mesh::MeshPortOpenRoe>>();
     auto future = opened->get_future();
     const auto began = std::chrono::steady_clock::now();
-    mesh_port_->Open(peer, timeout, std::move(handlers),
-                     [opened](pp::amp::PortOpenRoe r) { opened->set_value(std::move(r)); });
+    mesh_port_->Open(peer, pp::mesh::PeerReachRequest{}, mesh_port_->Policy().cls, timeout, std::move(handlers),
+                     [opened](pp::mesh::MeshPortOpenRoe r) { opened->set_value(std::move(r)); });
     if (future.wait_for(timeout + 2s) != std::future_status::ready) {
       ms = -1;
       return pp::amp::PortOpenFailure::Of(pp::amp::PortOpenErr::Timeout, "lab: the mesh port did not answer");
@@ -443,7 +446,7 @@ private:
     return future.get();
   }
 
-  static void SetOpenFailure(Object& o, const pp::amp::PortOpenRoe& opened) {
+  static void SetOpenFailure(Object& o, const pp::mesh::MeshPortOpenRoe& opened) {
     o.set("ok", false);
     o.set("error", opened.error().message);
     o.set("code", static_cast<int64_t>(opened.error().GetCode()));
@@ -474,8 +477,8 @@ private:
       Emit(o);
       return;
     }
-    auto session = std::move(opened.value().session);
-    const std::string kind = LinkKindOf(peer, opened.value().link);
+    auto session = std::move(opened.value().channel.session);
+    const std::string kind = pp::mesh::PeerLinkKindName(opened.value().kind); // the open's own answer
     SendFrames(session, count);
     const int received = tally->WaitFor(count, 10s);
     o.set("ok", received >= count);
@@ -505,8 +508,8 @@ private:
       Emit(o);
       return;
     }
-    held_channel_ = HeldChannel{peer, opened.value().link, std::move(opened.value().session), tally};
-    const std::string kind = LinkKindOf(peer, held_channel_->link);
+    held_channel_ = HeldChannel{peer, opened.value().channel.link, std::move(opened.value().channel.session), tally};
+    const std::string kind = pp::mesh::PeerLinkKindName(opened.value().kind); // the open's own answer
     o.set("ok", true);
     o.set("kind", kind);
     o.set("relayed", kind == "relayed");

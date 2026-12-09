@@ -26,6 +26,7 @@ namespace {
 using namespace std::chrono_literals;
 using pp::amp::PortOpenErr;
 using pp::amp::PortOpenRoe;
+using pp::mesh::MeshPortOpenRoe;
 
 constexpr const char* kEcho = "/pp-mesh-test/port-echo/1";
 
@@ -34,12 +35,17 @@ struct Node {
   MetricsRegistry metrics;
   MeshHost host{MeshExecutors{}, metrics};
   MeshConnectivity connectivity;
+  /** Its ML-DSA keys (what signs its DHT record). */
+  std::vector<uint8_t> secret_key;
+  std::vector<uint8_t> public_key;
 
   bool Start() {
     auto keys = crypto::MlDsa::GenerateKeyPair();
     if (!keys) {
       return false;
     }
+    secret_key.assign(keys->secret_key.begin(), keys->secret_key.end());
+    public_key.assign(keys->public_key.begin(), keys->public_key.end());
     MeshHostConfig config;
     config.mesh_enabled = true;
     config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
@@ -225,6 +231,287 @@ TEST_F(MeshPortTest, NoPortBeforeWiringAndADetachedPortAnswersLinkGone) {
   EXPECT_TRUE(fresh->Detached());
   EXPECT_FALSE(fresh->IsServing()) << "the detach stopped serving";
   EXPECT_EQ(a.connectivity.Port(kEcho, pp::amp::BulkChannelPolicy()), nullptr) << "unwired until the next Wire";
+}
+
+/** Open on `port` by class (the v11.3 opens: by peer with a reach request, or on a link) and wait for the answer. */
+std::optional<MeshPortOpenRoe> OpenByClassAndWait(MeshPort& port, const std::string& peer,
+                                                  const PeerReachRequest& request, pp::amp::ChannelClass cls,
+                                                  std::chrono::milliseconds within) {
+  auto answer = std::make_shared<std::promise<MeshPortOpenRoe>>();
+  auto future = answer->get_future();
+  port.Open(peer, request, cls, within, {}, [answer](MeshPortOpenRoe r) { answer->set_value(std::move(r)); });
+  if (future.wait_for(within + 5s) != std::future_status::ready) {
+    return std::nullopt;
+  }
+  return future.get();
+}
+
+std::optional<MeshPortOpenRoe> OpenOnLinkAndWait(MeshPort& port, pp::amp::LinkHandle link, pp::amp::ChannelClass cls,
+                                                 std::chrono::milliseconds within) {
+  auto answer = std::make_shared<std::promise<MeshPortOpenRoe>>();
+  auto future = answer->get_future();
+  port.Open(link, cls, within, {}, [answer](MeshPortOpenRoe r) { answer->set_value(std::move(r)); });
+  if (future.wait_for(within + 5s) != std::future_status::ready) {
+    return std::nullopt;
+  }
+  return future.get();
+}
+
+/** The channels a server took (their class and peer), and their sessions, kept until the test ends. */
+struct Served {
+  std::mutex mu;
+  std::condition_variable cv;
+  std::vector<pp::amp::ChannelClass> classes;
+  std::vector<std::shared_ptr<pp::amp::ChannelSession>> sessions;
+
+  pp::amp::ProtocolPort::Inbound Inbound(const std::shared_ptr<Served>& self) {
+    return [self](pp::amp::PortChannel channel) {
+      channel.session->SetFrameHandler([](pp::Roe<std::vector<uint8_t>>) { return true; });
+      std::lock_guard lock(self->mu);
+      self->classes.push_back(channel.cls);
+      self->sessions.push_back(std::move(channel.session));
+      self->cv.notify_all();
+    };
+  }
+  size_t WaitFor(size_t n, std::chrono::milliseconds within) {
+    std::unique_lock lock(mu);
+    cv.wait_for(lock, within, [&] { return classes.size() >= n; });
+    return classes.size();
+  }
+};
+
+const pp::amp::PortPolicies kCall{pp::amp::ControlJsonChannelPolicy(), pp::amp::CallMediaChannelPolicy()};
+
+// A call's control and media on one protocol id (v11.3, Amp v7.7): the control opens by PeerId with a reach request
+// and a class, the media on the control's link with its own class; the server binds each with its class's policy, and
+// each answer says the link is direct.
+TEST_F(MeshPortTest, ControlAndMediaShareOneProtocolIdByClassAndSayTheLinksKind) {
+  auto served = std::make_shared<Served>();
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  EXPECT_EQ(server->Policies().size(), 2u);
+  EXPECT_EQ(server->Policy().cls, pp::amp::ChannelClass::Control) << "the first is the default";
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+
+  ASSERT_TRUE(a.connectivity.Dial()->RegisterEndpoint(b.host.LocalPeerId(), b.LoopbackMultiaddr()));
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  const auto control =
+      OpenByClassAndWait(*port, b.host.LocalPeerId(), PeerReachRequest{}, pp::amp::ChannelClass::Control, 20s);
+  ASSERT_TRUE(control.has_value());
+  ASSERT_TRUE(*control) << control->error().message;
+  EXPECT_EQ(control->value().channel.cls, pp::amp::ChannelClass::Control);
+  EXPECT_EQ(control->value().kind, PeerLinkKind::Direct);
+
+  const auto media = OpenOnLinkAndWait(*port, control->value().channel.link, pp::amp::ChannelClass::Realtime, 10s);
+  ASSERT_TRUE(media.has_value());
+  ASSERT_TRUE(*media) << media->error().message;
+  EXPECT_EQ(media->value().channel.cls, pp::amp::ChannelClass::Realtime);
+  EXPECT_EQ(media->value().channel.link, control->value().channel.link) << "on the link it named";
+  EXPECT_EQ(media->value().channel.peer_id, b.host.LocalPeerId());
+  EXPECT_EQ(media->value().kind, PeerLinkKind::Direct);
+
+  ASSERT_EQ(served->WaitFor(2, 5s), 2u);
+  {
+    std::lock_guard lock(served->mu);
+    EXPECT_EQ(served->classes[0], pp::amp::ChannelClass::Control);
+    EXPECT_EQ(served->classes[1], pp::amp::ChannelClass::Realtime) << "the inbound took its own class's policy";
+    for (size_t i = 0; i < served->sessions.size(); ++i) {
+      const auto& session = served->sessions[i];
+      ASSERT_NE(session->Mux(), nullptr);
+      EXPECT_EQ(session->Mux()->Class(session->ChannelId()), served->classes[i]) << "bound with its class's policy";
+    }
+  }
+
+  // A class this port has no policy for: Refused at once.
+  const auto bulk = OpenOnLinkAndWait(*port, control->value().channel.link, pp::amp::ChannelClass::Bulk, 5s);
+  ASSERT_TRUE(bulk.has_value());
+  ASSERT_FALSE(*bulk);
+  EXPECT_EQ(bulk->error().GetCode(), PortOpenErr::Refused) << bulk->error().message;
+
+  auto sessions = std::vector<std::shared_ptr<pp::amp::ChannelSession>>{control->value().channel.session,
+                                                                        media->value().channel.session};
+  a.host.RunOnLane([&sessions]() { sessions.clear(); }); // the channels are the io lane's
+}
+
+// The caller's reach knobs reach the reach: exclude_direct (relay only) to a peer this node can dial directly, with no
+// relay to go through, fails — the open never takes the direct link — and the same open without it goes direct.
+TEST_F(MeshPortTest, TheReachRequestsKnobsPassThroughAndRelayOnlyNeverGoesDirect) {
+  auto served = std::make_shared<Served>();
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  ASSERT_TRUE(a.connectivity.Dial()->RegisterEndpoint(b.host.LocalPeerId(), b.LoopbackMultiaddr()));
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+
+  PeerReachRequest relay_only;
+  relay_only.exclude_direct = true;
+  const auto refused = OpenByClassAndWait(*port, b.host.LocalPeerId(), relay_only, pp::amp::ChannelClass::Control, 5s);
+  ASSERT_TRUE(refused.has_value());
+  ASSERT_FALSE(*refused) << "relay only, and no relay: no channel";
+  EXPECT_EQ(served->WaitFor(1, 200ms), 0u) << "nothing opened on a direct link";
+  EXPECT_FALSE(a.connectivity.Dial()->IsConnected(b.host.LocalPeerId())) << "the reach never dialed direct";
+
+  const auto direct =
+      OpenByClassAndWait(*port, b.host.LocalPeerId(), PeerReachRequest{}, pp::amp::ChannelClass::Control, 20s);
+  ASSERT_TRUE(direct.has_value());
+  ASSERT_TRUE(*direct) << direct->error().message;
+  EXPECT_EQ(direct->value().kind, PeerLinkKind::Direct);
+  EXPECT_EQ(served->WaitFor(1, 5s), 1u);
+
+  // Relay only with the direct link up: still no channel on it.
+  const auto still = OpenByClassAndWait(*port, b.host.LocalPeerId(), relay_only, pp::amp::ChannelClass::Control, 5s);
+  ASSERT_TRUE(still.has_value());
+  EXPECT_FALSE(*still) << "a relay-only open never lands on the direct link";
+  EXPECT_EQ(served->WaitFor(2, 200ms), 1u);
+
+  auto session = direct->value().channel.session;
+  a.host.RunOnLane([&session]() { session.reset(); });
+}
+
+// No address for a peer: the open looks it up in the DHT first (what pp-dude's SessionMesh did before an invite). B
+// publishes its record at S; A, which knows only S, opens to B by PeerId, finds B's address there and goes direct.
+// With the app's policy off, the same open answers NoAddress.
+TEST_F(MeshPortTest, AnOpenLooksAPeerWithNoAddressUpInTheDht) {
+  auto served = std::make_shared<Served>();
+  Node s;
+  Node a;
+  Node b;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  const auto dht_config = [](Node& node, std::vector<std::string> query, bool participate) {
+    AmpDhtProtocolConfig config;
+    config.local_peer_id = node.host.LocalPeerId();
+    config.listen_multiaddrs = {node.LoopbackMultiaddr()};
+    config.current_listen_multiaddrs = [ma = node.LoopbackMultiaddr()]() { return std::vector<std::string>{ma}; };
+    config.device_signing_secret = node.secret_key;
+    config.device_signing_public = node.public_key;
+    config.query_peer_keys = std::move(query);
+    config.participate = participate;
+    node.host.ConfigureAmpDht(std::move(config));
+  };
+  dht_config(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  dht_config(b, {s.host.LocalPeerId()}, true);
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  dht_config(a, {s.host.LocalPeerId()}, false);
+
+  // B publishes itself at S (its DHT's tick, within its first gate check).
+  const auto s_holds_b = [&]() {
+    for (const PeerRoutingRecord& record : s.host.DhtNodes()) {
+      if (record.peer_id == b.host.LocalPeerId()) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (int i = 0; i < 100 && !s_holds_b(); ++i) {
+    std::this_thread::sleep_for(100ms);
+  }
+  ASSERT_TRUE(s_holds_b()) << "S holds B's record (DhtNodes)";
+
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  ASSERT_FALSE(a.connectivity.Dial()->IsDialable(b.host.LocalPeerId())) << "A knows no address for B";
+
+  MeshHopPolicy no_lookups;
+  no_lookups.dht_peer_lookup = false;
+  a.connectivity.SetHopPolicy(no_lookups);
+  const auto unlooked = OpenAndWait(*port, b.host.LocalPeerId(), 10s);
+  ASSERT_TRUE(unlooked.has_value());
+  ASSERT_FALSE(*unlooked);
+  EXPECT_EQ(unlooked->error().GetCode(), PortOpenErr::NoAddress) << unlooked->error().message;
+
+  a.connectivity.SetHopPolicy(MeshHopPolicy{}); // lookups on (the default)
+  const auto opened =
+      OpenByClassAndWait(*port, b.host.LocalPeerId(), PeerReachRequest{}, pp::amp::ChannelClass::Control, 20s);
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(*opened) << opened->error().message;
+  EXPECT_EQ(opened->value().kind, PeerLinkKind::Direct);
+  EXPECT_TRUE(a.connectivity.Dial()->IsDialable(b.host.LocalPeerId())) << "B's address, registered from its record";
+  EXPECT_EQ(served->WaitFor(1, 5s), 1u);
+
+  auto session = opened->value().channel.session;
+  a.host.RunOnLane([&session]() { session.reset(); });
+}
+
+// Warm and LookUpPeer do the same lookup without an open: the address lands in the dial registry (the prefetch a
+// product did itself before an invite).
+TEST_F(MeshPortTest, WarmAndLookUpPeerRegisterAnAddressFromTheDht) {
+  Node s;
+  Node a;
+  Node b;
+  Node c;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  ASSERT_TRUE(c.Start());
+  const auto dht_config = [](Node& node, std::vector<std::string> query, bool participate) {
+    AmpDhtProtocolConfig config;
+    config.local_peer_id = node.host.LocalPeerId();
+    config.listen_multiaddrs = {node.LoopbackMultiaddr()};
+    config.current_listen_multiaddrs = [ma = node.LoopbackMultiaddr()]() { return std::vector<std::string>{ma}; };
+    config.device_signing_secret = node.secret_key;
+    config.device_signing_public = node.public_key;
+    config.query_peer_keys = std::move(query);
+    config.participate = participate;
+    node.host.ConfigureAmpDht(std::move(config));
+  };
+  dht_config(s, {}, true);
+  for (Node* node : {&b, &c}) {
+    ASSERT_TRUE(node->host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+    dht_config(*node, {s.host.LocalPeerId()}, true);
+  }
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  dht_config(a, {s.host.LocalPeerId()}, false);
+  const auto s_holds = [&](const std::string& peer) {
+    for (const PeerRoutingRecord& record : s.host.DhtNodes()) {
+      if (record.peer_id == peer) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (int i = 0; i < 100 && !(s_holds(b.host.LocalPeerId()) && s_holds(c.host.LocalPeerId())); ++i) {
+    std::this_thread::sleep_for(100ms);
+  }
+  ASSERT_TRUE(s_holds(b.host.LocalPeerId()) && s_holds(c.host.LocalPeerId()));
+
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  port->Warm(b.host.LocalPeerId());
+  for (int i = 0; i < 100 && !a.connectivity.Dial()->IsDialable(b.host.LocalPeerId()); ++i) {
+    std::this_thread::sleep_for(100ms);
+  }
+  EXPECT_TRUE(a.connectivity.Dial()->IsDialable(b.host.LocalPeerId())) << "Warm looked B up";
+
+  auto found = std::make_shared<std::promise<bool>>();
+  a.connectivity.LookUpPeer(c.host.LocalPeerId(), [found](bool known) { found->set_value(known); });
+  auto known = found->get_future();
+  ASSERT_EQ(known.wait_for(10s), std::future_status::ready);
+  EXPECT_TRUE(known.get());
+  EXPECT_TRUE(a.connectivity.Dial()->IsDialable(c.host.LocalPeerId()));
+
+  auto missing = std::make_shared<std::promise<bool>>();
+  a.connectivity.LookUpPeer("12D3KooWNobodyInTheDhtForTheMeshPortTest",
+                            [missing](bool known) { missing->set_value(known); });
+  auto none = missing->get_future();
+  ASSERT_EQ(none.wait_for(20s), std::future_status::ready);
+  EXPECT_FALSE(none.get());
+  port->ClearWarm(b.host.LocalPeerId());
 }
 
 // One PortOpenErr for the whole open: the reach's failures sorted as a port's caller acts on them.

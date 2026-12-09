@@ -63,6 +63,16 @@ methods (pp-dude capability-repos CR031, step 4b), not through the pointers it a
   handlers, done)`, `Warm` / `ClearWarm`. An open reaches the peer first (dial, punch or relay, with the bootstrap-seed
   park), then opens through Amp's port by PeerId, within `within`, with one `PortOpenErr`. Null while not wired; a
   rewire or stop detaches it (its opens answer `LinkGone`): make a new port after one.
+  - **By class and link** (v11.3, Amp v7.7): `Port(protocol_id, PortPolicies)` takes a policy per channel class — a
+    call's control and media on one protocol id; `Serve` binds each inbound with its class's (`PortChannel::cls`).
+    `Open(link, cls, within, handlers, done)` opens on a link that is up (no reach); `Open(peer_id, PeerReachRequest,
+    cls, within, handlers, done)` reaches with the caller's knobs (Await, `exclude_direct`, `race_circuit`, the
+    standby priority, advertised relays, …), then opens with that class — `exclude_direct` on the peer's relayed link,
+    never a direct one. Both answer a `MeshPortChannel`: the channel and the link's kind (`PeerLinkKind`: direct,
+    punched, relayed).
+  - **A peer with no address** (v11.3): an open and `Warm` look it up in the DHT first and register what its record
+    holds — the prefetch a product did before an invite — while `MeshHopPolicy::dht_peer_lookup` allows (on by
+    default). `MeshConnectivity::LookUpPeer(peer_id, done)` is the same step for a caller with no port.
 - **The guest view** (`AmpGuest()`, step 6): pp-cpp-amp's `AmpGuest` of this node's Amp — ports, the lane, the clock,
   dial registration, counts — for a library hosted on the mesh (pp-ledger in pp-node), instead of `Amp()`. None while
   Amp is down; good until `Stop`.
