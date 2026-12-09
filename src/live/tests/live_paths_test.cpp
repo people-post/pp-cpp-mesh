@@ -29,6 +29,18 @@ using namespace std::chrono_literals;
 using test::LiveCallEnd;
 using test::LiveTestFrame;
 
+/** A done's result, read from the test thread. */
+struct Result {
+  std::atomic<bool> done{false};
+  std::atomic<LivePathErr> err{LivePathErr::Ok};
+  LivePathDone Fn() {
+    return [this](LivePathRoe r) {
+      err = r ? LivePathErr::Ok : r.error().GetCode();
+      done = true;
+    };
+  }
+};
+
 class LivePathsTest : public ::testing::Test {
 protected:
   void SetUp() override {
@@ -475,6 +487,66 @@ TEST_F(LivePathsTest, AWallClockStepLeavesTheReconnectWindowToTheTimerClock) {
   timer_clock.Advance(301);
   ASSERT_TRUE(PumpVirtualUntil([&] { return call.log->gone.load() > 0; }, 200ms));
   EXPECT_EQ(call.log->gone_why.load(), LivePathsGone::ReconnectWindow);
+}
+
+// Threads (docs/THREADING.md): the lane runs on its own thread while the app's threads place calls, send, read state,
+// ask for moves and close — and a capture thread sends at the same time. The service's lock is taken inside the lane's,
+// never around a call out (TSan watches this one).
+TEST_F(LivePathsTest, CallersOnOtherThreadsWhileTheLaneRunsOnItsOwn) {
+  std::atomic<bool> stop{false};
+  std::thread lane([&] {
+    while (!stop.load(std::memory_order_acquire)) {
+      harness_->PumpBoth();
+      std::this_thread::sleep_for(100us);
+    }
+  });
+  struct StopLane {
+    std::atomic<bool>& stop;
+    std::thread& thread;
+    ~StopLane() {
+      stop.store(true, std::memory_order_release);
+      if (thread.joinable()) {
+        thread.join();
+      }
+    }
+  } stop_lane{stop, lane};
+  const auto wait_for = [](const std::function<bool()>& done) {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (!done() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(1ms);
+    }
+    return done();
+  };
+  for (int round = 0; round < 3; ++round) {
+    const std::string tag = "call-threads-" + std::to_string(round);
+    auto call = a_->Place("b", tag, /*offerer=*/true);
+    ASSERT_TRUE(wait_for([&] { return call.log->ready.load() && b_->Get(tag) && b_->Get(tag).log->ready.load(); }))
+        << round;
+    std::atomic<bool> capturing{true};
+    std::thread capture([&] {
+      uint32_t seq = 1000;
+      while (capturing.load(std::memory_order_acquire)) {
+        (void)call.set->Send(LiveTestFrame(1, ++seq));
+        std::this_thread::sleep_for(200us);
+      }
+    });
+    for (uint32_t seq = 1; seq <= 50; ++seq) {
+      (void)call.set->Send(LiveTestFrame(0, seq));
+      (void)call.set->State();
+      (void)call.set->Counters();
+      (void)b_->Get(tag).set->State();
+    }
+    Result moved;
+    call.set->MigrateTo(call.set->State().active_link, moved.Fn());
+    call.set->SetAutoUpgrade(true);
+    EXPECT_TRUE(wait_for([&] { return moved.done.load(); }));
+    EXPECT_EQ(moved.err.load(), LivePathErr::AlreadyOnLink);
+    EXPECT_TRUE(wait_for([&] { return b_->Get(tag).log->Frames() >= 40; })) << "frames sent while the lane ran";
+    capturing.store(false, std::memory_order_release);
+    capture.join();
+    call.set->Close(/*say_bye=*/true);
+    EXPECT_TRUE(wait_for([&] { return a_->paths->SetCount() == 0 && b_->paths->SetCount() == 0; })) << round;
+  }
 }
 
 // LLC ConnectDetachKCycleNoHang: call, frame, close — five times over; nothing is left behind.
