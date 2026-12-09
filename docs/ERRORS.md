@@ -226,3 +226,21 @@ A DHT publish whose every ask failed `VersionMismatch` or `NotServed` backs off 
 
 The code is the most telling failure of the attempt: a dial's when the direct dial failed last, the
 circuit's when that ran last.
+
+### LivePathErr — a call's paths (`LivePaths`, v11.4)
+
+| Code | Meaning |
+|------|---------|
+| `NotStarted` | the live paths are stopped |
+| `BadRequest` | no peer or tag; a call on the wrong kind of set (media on an inbound set); bytes that are no media frame |
+| `NoAddress` … `Timeout` | the port's open, as `PortOpenErr` (the reach's or Amp's; the chain in `message`) |
+| `AlreadyOnLink` | a move to the link the set already rides |
+| `InProgress` | a migration or standby add is under way |
+| `NotReady` | no live path to move or send on (not ready, or reconnecting) |
+| `StandbyPresent` | the set has its one standby already |
+| `PeerRefused` | the peer answered `migrate_ack` no (busy, its glare win, `relay only`, …; its reason in `message`) |
+| `RelayOnly` | the link is direct or punched and the set is relay-only |
+| `Closed` | the set was closed, or a channel ended before the step finished |
+
+A set's end comes as `on_paths_gone(LivePathsGone)`: `Timeout` (not ready in time), `LinkLost` / `ClosedByPeer` /
+`Closed` (before ready), `ReconnectWindow` (a ready set that found no path in time: a dropped call, K014).

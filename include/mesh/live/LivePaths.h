@@ -243,7 +243,7 @@ private:
 };
 
 /**
- * The mesh's live paths (pp-dude capability-repos CR031 step 8; docs/LIVE_PATHS.md): a call's path MECHANICS, moved out
+ * The mesh's live paths (pp-dude capability-repos CR031 step 8; README § A call's paths): a call's path MECHANICS, moved out
  * of comms' LiveLinkCoordinator. One path set per call (its tag), many sets at once. A set's paths — active, candidate
  * (a migration in flight), retiring (draining after a switch), standby (warm) — are each a link with the call's control
  * and media channels on it, its kind (direct, punched, relayed), a generation and liveness stamps. The service opens

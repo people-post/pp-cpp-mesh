@@ -38,6 +38,7 @@ its history; pp-browser and its headless node `pp-node` are its first consumers.
 | `reach/` | `pp_mesh_reach` | Peer reach, circuit hop reach, rendezvous, punch walk |
 | `connectivity/` | `pp_mesh_connectivity` | `MeshConnectivity`: dial registry, listen book |
 | `media_plane/` | `pp_mesh_media_plane` | `MeshMediaRelay`, `MediaRelayAttach` |
+| `live/` | `pp_mesh_live` | `LivePaths`: a call's paths — migration, standby, liveness — on the mesh's port ([§ A call's paths](#a-calls-paths-the-live-paths)) |
 | `testing/` | `pp_mesh_testing` | In-memory Amp harnesses, for these tests and consumers' (not in `pp_mesh`) |
 
 Each folder under `src/` has its own `CMakeLists.txt` defining its library, and its unit tests in a
@@ -81,6 +82,8 @@ methods (pp-dude capability-repos CR031, step 4b; more at v11.3, step 8), not th
   - **A peer with no address** (v11.3): an open and `Warm` look it up in the DHT first and register what its record
     holds — the prefetch a product did before an invite — while `MeshHopPolicy::dht_peer_lookup` allows (on by
     default). `MeshConnectivity::LookUpPeer(peer_id, done)` is the same step for a caller with no port.
+- **A call's paths** (`LivePaths`, v11.4, step 8): the path mechanics a call needs, on one port of
+  `/pp/realtime/1.0.0` — [§ A call's paths](#a-calls-paths-the-live-paths).
 - **The guest view** (`AmpGuest()`, step 6): pp-cpp-amp's `AmpGuest` of this node's Amp — ports, the lane, the clock,
   dial registration, counts — for a library hosted on the mesh (pp-ledger in pp-node), instead of `Amp()`. None while
   Amp is down; good until `Stop`.
@@ -104,6 +107,55 @@ methods (pp-dude capability-repos CR031, step 4b; more at v11.3, step 8), not th
   what the host runs with (`limits`) beside what the budgets turned away (`budgets`) and the role.
 
 Each answers safely while Amp is down.
+
+## A call's paths: the live paths
+
+`LivePaths` (`mesh/live/`, v11.4; pp-dude capability-repos CR031 step 8, NETWORK_LAYERS § *Decided at step 8*) owns a
+call's path **mechanics**, which comms' `LiveLinkCoordinator` held: the call — hello, bye, glare, busy, keys and
+sealing, when to add a standby, re-anchor or upgrade — stays the caller's. One **path set** per call (its tag), many
+at once. A set's paths are **active** (media is sent on it), **candidate** (a migration in flight), **retiring**
+(draining after a switch) and **standby** (warm); each is a link with the call's control and media channels on it, its
+kind (direct, punched, relayed), a generation and liveness stamps.
+
+- **Made** by `LivePaths::Create(connectivity)` on a wired mesh (through `MeshPort`, a policy per class:
+  `CallMediaControlChannelPolicy` for control, `CallMediaChannelPolicy` for media — `LivePathPolicies()`), or on an
+  Amp runtime with Amp's port (`AmpLivePathPort`: no reach; harnesses, tools). It belongs to one wiring, as a port.
+  `Stop` before the mesh stops.
+- **Open** `Open(peer_id, LivePathSpec, LivePathSetOptions, within, events, done)`: reach the peer as the spec says
+  (`PeerReachRequest`, plus `relay_only`) and open control on the reached link; `done` when control is up. The caller
+  says its hello (`SendControl`) and, on the answer, `OpenMedia` (media after the session's ack: LLC's wire order).
+  `within` bounds the whole open, up to ready.
+- **Serve** `Serve(on_inbound)`: an inbound control channel is held until its first message — `migrate` / `path_add`
+  joins the set it names (same tag, same peer, live), anything else starts an inbound set the caller `Accept`s (tag,
+  role, events) or `Close`s; a media channel attaches by link to its path.
+- **Move** `MigrateTo(spec | link)` make-before-break, `AddStandby(spec | link)` (`path_add`; one per set),
+  `SetAutoUpgrade(on, backoff)` (a direct link to a relayed set's peer — told by Amp's link events, `on_direct_available`
+  — and the glare winner moves the set; never back onto the direct link it left for the relay). The glare winner is the
+  call's offerer, then the PeerId order: the caller says which side offered (`LivePathSetOptions::offerer`).
+- **Send** `Send(frame)` a media frame (sealed by the caller) on the active path from any thread (LaneFramePoster);
+  `SendControl(message)` the caller's own control messages. `State()`, `Counters()`. `Close(say_bye)`.
+- **Keep it alive** as LLC did: heartbeats (500 ms active, 10 s standby), silence (1.5 s to fail over, 3 s lost),
+  failover to the standby, fall back to the retiring path, quiet rebind onto another link to the peer (the glare winner
+  drives; the loss is told only if it has not landed within 1 s), the reconnect window (a per-set parameter, 30 s by
+  default), the K014 wait for the call's word when the peer's media closes first, and media de-duped across paths by
+  channel and seq.
+- **Events** on the lane, after the service's lock is released: `on_ready`, `on_control` (the call's own messages),
+  `on_media` (with the path's generation and kind), `on_path_changed` (kind, generation), `on_path_lost`,
+  `on_paths_gone` (Timeout, LinkLost, ClosedByPeer, Closed, ReconnectWindow), `on_direct_available`.
+- **Relay-only holds everywhere:** a relay-only set's open, moves and standbys reach with `exclude_direct` and refuse a
+  link that is not relayed; quiet rebind takes relayed links only (LLC could land a relay-only call on a direct link);
+  auto-upgrade is off; a peer's move onto a direct link is refused (`migrate_ack` no, `relay only`).
+- **The wire is LLC's:** the protocol id (the call's, pp-cpp-core's `kRealtimeProtocolId`, not a `/pp-mesh/` one), the
+  classes and policies, and the path messages (`hb`, `migrate`, `path_add`, `migrate_ack`, `path_release`,
+  `path_release_ack`; `mesh/live/LivePathMessages.h`) byte for byte — pinned by `live_path_logic_test.cpp`, so a call
+  between a comms on LLC and one on the live paths moves its paths. Every other message on the control channel passes
+  up unread.
+- **Clock and threads:** the timers run on an io due tick on Amp's clock (or `Options::timer_clock`, a monotonic one
+  where Amp's is the wall clock), so the `VirtualClock` harnesses drive them; the lock order is the lane's, then the
+  service's ([docs/THREADING.md](docs/THREADING.md)). Only the supported surface: the port, `AmpRuntime`'s lane, clock,
+  `LinksOfPeer`, link events and published stats.
+- **Tests:** `mesh/testing/live_paths_harness.h` (`LiveCallEnd`) is a minimal call on the live paths for tests here and
+  consumers'. The lab's L5 is a relayed call that upgrades to direct while media flows ([tools/lab](tools/lab/README.md)).
 
 ## Design history
 
