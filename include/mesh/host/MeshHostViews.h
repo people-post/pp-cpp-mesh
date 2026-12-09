@@ -3,6 +3,7 @@
 #include "amp/L1/Types.h"
 #include "amp/link/Types.h"
 #include "mesh/dht/AmpDhtProtocol.h"
+#include "mesh/host/AmpLinkConfig.h"
 #include "mesh/l4/shared/RelayRuntimeStats.h"
 #include "mesh/reachability/ReachabilityEngine.h"
 
@@ -41,6 +42,8 @@ struct MeshWireVersions {
 struct MeshOperatorSnapshot {
   bool running = false;
   std::string local_peer_id;
+  /** The role it runs as (MeshRoleName for its name): its link table and Amp's budgets. */
+  MeshRole role = MeshRole::Desktop;
   MeshServing serving;
   ReachabilitySnapshot reachability;
   /** Links in the link table. */

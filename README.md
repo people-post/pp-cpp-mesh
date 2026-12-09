@@ -63,6 +63,20 @@ methods (pp-dude capability-repos CR031, step 4b), not through the pointers it a
   handlers, done)`, `Warm` / `ClearWarm`. An open reaches the peer first (dial, punch or relay, with the bootstrap-seed
   park), then opens through Amp's port by PeerId, within `within`, with one `PortOpenErr`. Null while not wired; a
   rewire or stop detaches it (its opens answer `LinkGone`): make a new port after one.
+- **The role** (`MeshHostConfig::role`, step 4d): Desktop, Phone or ServingNode — a host serving others is a
+  ServingNode whatever it says. It picks the link table and turns on Amp's budgets (`MakeMeshLinkConfig`,
+  `BudgetsFor`; Amp leaves them off in v7.x):
+
+  | | Phone | Desktop | Serving node |
+  |---|---|---|---|
+  | links / pending handshakes | 48 / 16 | 48 / 16 | 16384 (`capacity.links`) / 128 |
+  | datagrams naming no association, per source a second | 32 | 64 | 256 (a CGNAT address fronts many phones) |
+  | sources counted a window | 4096 | 4096 | 16384 |
+  | plain datagrams per association before keys | 256 | 256 | 256 (a handshake at 2 s RTT needs ~128) |
+  | channel opens per peer a second | 32 | 64 | 128 |
+  | a peer's rekeys answered at most every | 10 s | 10 s | 10 s |
+
+  What they turned away is in the operator snapshot (`budgets`), beside the role.
 
 Each answers safely while Amp is down.
 
