@@ -4,6 +4,7 @@ privileged container on pp-cpp-amp's lab machinery (netlab.py, labnode.py — ru
 scenario fails."""
 
 import sys
+import time
 
 from labnode import LabNode
 from netlab import run, sh
@@ -51,6 +52,32 @@ class MeshNode(LabNode):
 
     def snapshot(self):
         return self.command("snapshot", 10, cmd="snapshot")
+
+    # A call on the mesh's live paths (L5): one held at a time, placed or answered.
+    def call(self, peer, timeout_ms=45000):
+        """Place a call (control, hello, media on the answer); answers once it is ready, with its path's kind."""
+        return self.command("call", timeout_ms / 1000 + 10, cmd="call", peer=peer.peer_id, timeout_ms=timeout_ms)
+
+    def call_upgrade(self, on=True):
+        """Let the live paths move the call onto a direct link as soon as one is up (auto-upgrade)."""
+        return self.command("call_upgrade", 10, cmd="call_upgrade", on=on)
+
+    def call_stream(self, interval_ms=20):
+        """Send a media frame every `interval_ms` (a capture thread) until call_stream_stop."""
+        return self.command("call_stream", 10, cmd="call_stream", interval_ms=interval_ms)
+
+    def call_stream_stop(self):
+        return self.command("call_stream_stop", 10, cmd="call_stream_stop")
+
+    def call_state(self):
+        return self.command("call_state", 10, cmd="call_state")
+
+    def call_stats(self):
+        """Frames received, the longest gap between two, and the path each came on."""
+        return self.command("call_stats", 10, cmd="call_stats")
+
+    def call_close(self):
+        return self.command("call_close", 10, cmd="call_close")
 
 
 def same_lan(s):
@@ -190,7 +217,76 @@ def relayed_then_direct(s):
     a.port_close()
 
 
-SCENARIOS = {"L1": same_lan, "L2": punched, "L3": relayed, "L4": relayed_then_direct}
+# The longest a receiver may wait between two frames while the call moves (frames every 20 ms; make-before-break: the
+# old path carries media until the new one does, so a move should cost no gap beyond the network's own jitter).
+L5_MAX_GAP_MS = 250
+
+
+def live_call_upgrades(s):
+    """L5 — a relayed call carrying media upgrades to direct while media flows. L4's shape (each peer behind its own cone
+    NAT, two core routers between, 20 ms per access link, a relay seed in the middle, each peer dropping the other's
+    NAT's UDP): a call on the mesh's live paths opens relayed and media flows both ways (a frame every 20 ms); then the
+    drops go, the relay introduces a punch, and the call (auto-upgrade) migrates onto the direct link make-before-break.
+    Expect: the call on the direct link at both ends, frames arriving on it, no gap past L5_MAX_GAP_MS, no frame lost
+    to the move."""
+    n = s.net
+    n.routed_internet()
+    n.bridge("lana")
+    n.bridge("lanb")
+    n.host("relay", "mid", "11.0.0.10/24")
+    n.service_routes("relay")
+    n.router("ra", "edgea", "11.0.1.2/24", "lana", "10.1.0.1/24", "cone", wan_gateway="11.0.1.1")
+    n.router("rb", "edgeb", "11.0.2.2/24", "lanb", "10.2.0.1/24", "cone", wan_gateway="11.0.2.1")
+    n.host("a", "lana", "10.1.0.2/24", "10.1.0.1")
+    n.host("b", "lanb", "10.2.0.2/24", "10.2.0.1")
+    for router in ("ra", "rb"):
+        n.netem(router, "wan", "delay 20ms")
+    drop_udp_from("a", "11.0.2.2")
+    drop_udp_from("b", "11.0.1.2")
+    relay = s.node("relay", "relay", "--relay")
+    seed = s.addr(relay, "11.0.0.10")
+    a = s.node("a", "a", "--seed", seed)
+    b = s.node("b", "b", "--seed", seed)
+    s.expect("b parks on the relay", b.park(20000).get("ok"), "")
+    a.register(b, s.addr(b, "10.2.0.2"))
+    called = a.call(b, 45000)
+    s.expect("the call opens relayed", called.get("ok") and called.get("kind") == "relayed", called)
+    if not called.get("ok"):
+        return
+    a.call_upgrade(True)
+    a.call_stream(20)
+    b.call_stream(20)
+    time.sleep(2)
+    relayed_b = b.call_stats()
+    s.expect("media flows relayed", relayed_b.get("received", 0) >= 50 and relayed_b.get("on_direct") == 0, relayed_b)
+
+    allow_udp("a")
+    allow_udp("b")
+    upgraded = a.upgrade(b, 20000)
+    s.expect("a direct link lands", upgraded.get("ok") and upgraded.get("direct_links", 0) >= 1, upgraded)
+    moved = {}
+    end = time.monotonic() + 15
+    while time.monotonic() < end:
+        moved = a.call_state()
+        if moved.get("kind") in ("direct", "punched") and not moved.get("retiring"):
+            break
+        time.sleep(0.2)
+    s.expect("the call migrates to the direct link", moved.get("kind") in ("direct", "punched"), moved)
+    time.sleep(2)  # media on the new path a while
+    a.call_stream_stop()
+    b.call_stream_stop()
+    time.sleep(0.5)  # the last frames land
+    for name, node in (("b", b), ("a", a)):
+        stats = node.call_stats()
+        s.expect(f"{name}: on the direct link, frames arriving there",
+                 stats.get("kind") in ("direct", "punched") and stats.get("on_direct", 0) >= 50, stats)
+        s.expect(f"{name}: no media gap past {L5_MAX_GAP_MS} ms", 0 < stats.get("max_gap_ms", -1) <= L5_MAX_GAP_MS,
+                 stats)
+        s.expect(f"{name}: no frame lost to the move", stats.get("missing", -1) == 0 and stats.get("lost") == 0, stats)
+    a.call_close()
+
+
+SCENARIOS = {"L1": same_lan, "L2": punched, "L3": relayed, "L4": relayed_then_direct, "L5": live_call_upgrades}
 
 if __name__ == "__main__":
     sys.exit(run(SCENARIOS, MeshNode))

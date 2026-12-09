@@ -20,6 +20,12 @@ run by hand).
   | `{"cmd":"upgrade","peer":P,"timeout_ms":N}` | `{"event":"upgrade","ok":…,"direct_links":…,"relayed_links":…}` (punch a relayed peer direct, the circuit's relay introducing) |
   | `{"cmd":"park","timeout_ms":N}` | `{"event":"park","ok":…}` (park on a bootstrap seed, as a callee does) |
   | `{"cmd":"warm","peer":P}` | `{"event":"warm","ok":true}` (keep the link up while idle, as a product holds one) |
+  | `{"cmd":"call","peer":P,"timeout_ms":N}` | `{"event":"call","ok":…,"kind":…,"ms":…}` (a call on the mesh's live paths, `LivePaths`: control, hello, media on the answer — ready; one call held at a time, an answered one too) |
+  | `{"cmd":"call_upgrade","on":B}` | `{"event":"call_upgrade","ok":…}` (the held call's auto-upgrade: onto a direct link as soon as one is up) |
+  | `{"cmd":"call_stream","interval_ms":N}` / `{"cmd":"call_stream_stop"}` | a media frame every N ms from a thread of its own (a capture thread) / stop: `"sent"` |
+  | `{"cmd":"call_state"}` | `{"event":"call_state","kind":…,"gen":…,"standby":…,"retiring":…,"reconnecting":…}` |
+  | `{"cmd":"call_stats"}` | `{"event":"call_stats","received":…,"missing":…,"max_gap_ms":…,"on_relayed":…,"on_direct":…,"kind":…}` (the frames this end received, the longest wait between two, the path each came on) |
+  | `{"cmd":"call_close"}` | `{"event":"call_close","ok":true}` (with the call's bye) |
   | `{"cmd":"snapshot"}` | `{"event":"snapshot",…}` (the operator snapshot: links, datagrams, relay) |
   | `{"cmd":"quit"}` | exits 0 |
 
@@ -47,8 +53,11 @@ pull requests: run it by hand (`workflow_dispatch`, or `run.sh` locally) for a c
   | L2 | Each peer behind its own cone NAT, two core routers between, 20 ms per access link; an introducer | A punched link, usable (NAT primers and a hold before the burst; without them a NAT gave its side another port and 5 punches in 10 failed) |
   | L3 | Each peer behind its own symmetric NAT; a relay seed | A relayed link (the target parked on the relay) |
   | L4 | L2's shape with a relay seed in the middle; each peer drops the other's NAT's UDP, then stops | A port's channel opens relayed; once a direct link lands (the relay introduces a punch) the open channel stays on its relayed link and a new open goes direct |
+  | L5 | L4's shape; a call on the live paths carrying media both ways (a frame every 20 ms) | The call opens relayed; once the drops go and the relay introduces a punch, the call (auto-upgrade) migrates onto the direct link make-before-break: at both ends on it, frames arriving there, no gap past 250 ms, no frame missing |
 
   L1–L3 also open through the mesh's port (`port_echo`) and expect its channel on the same kind of link. L4 needs
   pp-cpp-amp v7.5 (its port takes a direct link over a relayed one under the key; v7.4 kept opening relayed).
 
-  Next: L5 (CGNAT), L6 (L3 under loss).
+  L5 is the live paths' (v11.4, pp-dude capability-repos CR031 step 8): the move comms' calls make, on real NATs.
+
+  Next: L6 (CGNAT), L7 (L3 under loss).

@@ -16,6 +16,10 @@
 //                                                                introducing, as a relayed call does)
 //      {"cmd":"park","timeout_ms":15000}   (park on a bootstrap seed, as a callee does)
 //      {"cmd":"warm","peer":"<PeerId>"}     (keep the link up while idle, as a product holds one)
+//      {"cmd":"call","peer":"<PeerId>","timeout_ms":45000}   (a call on the mesh's live paths: control, hello,
+//                                                              media; one held at a time, an inbound one too)
+//      {"cmd":"call_upgrade","on":true}   {"cmd":"call_stream","interval_ms":20}   {"cmd":"call_stream_stop"}
+//      {"cmd":"call_state"}   {"cmd":"call_stats"}   {"cmd":"call_close"}
 //      {"cmd":"snapshot"}   {"cmd":"quit"}
 // Out: {"event":"ready","peer_id":...,"listen":[...]}, then one answer per command (`"event"` names it; `"ok"`).
 
@@ -29,6 +33,8 @@
 #include "mesh/connectivity/MeshConnectivity.h"
 #include "mesh/connectivity/MeshPort.h"
 #include "mesh/host/MeshHost.h"
+#include "mesh/l4/shared/MediaFrame.h"
+#include "mesh/live/LivePaths.h"
 #include "mesh/reach/PeerReachCoordinator.h"
 
 #include <sodium.h>
@@ -44,6 +50,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -190,6 +197,13 @@ public:
       Fail("ready", "no mesh port");
       return false;
     }
+    // A call's paths (CR031 step 8): the live paths on the mesh's port of /pp/realtime/1.0.0, answering every call.
+    live_paths_ = pp::mesh::LivePaths::Create(connectivity_);
+    if (!live_paths_ || !live_paths_->Serve([this](std::shared_ptr<pp::mesh::LivePathSet> set, const std::string&,
+                                                   const std::vector<uint8_t>& first) { Answer(set, first); })) {
+      Fail("ready", "no live paths");
+      return false;
+    }
 
     Object ready = Event("ready");
     ready.set("ok", true);
@@ -205,6 +219,10 @@ public:
 
   /** The product's order (pp-dude ProductStackHarness, THREADING.md § Shutdown order). */
   void Stop() {
+    StopStream();
+    if (live_paths_) {
+      live_paths_->Stop(); // before the mesh: its sets are the lane's
+    }
     ClosePortChannel();
     host_.RunOnLane([this]() { reach_.reset(); }); // its state and steps live on the lane
     port_.reset();
@@ -256,6 +274,26 @@ public:
       Emit(o);
     } else if (name == "park") {
       Park(cmd);
+    } else if (name == "call") {
+      Call(cmd);
+    } else if (name == "call_upgrade") {
+      CallUpgrade(cmd);
+    } else if (name == "call_stream") {
+      CallStream(cmd);
+    } else if (name == "call_stream_stop") {
+      Object o = Event("call_stream_stop");
+      o.set("ok", true);
+      o.set("sent", StopStream());
+      Emit(o);
+    } else if (name == "call_state") {
+      CallState();
+    } else if (name == "call_stats") {
+      CallStats();
+    } else if (name == "call_close") {
+      CallClose();
+      Object o = Event("call_close");
+      o.set("ok", true);
+      Emit(o);
     } else if (name == "snapshot") {
       Snapshot();
     } else {
@@ -613,6 +651,262 @@ private:
     Emit(o);
   }
 
+  // ---- a call on the live paths (L5) -------------------------------------------------------------------------------
+
+  /** What a call's media looked like at this end (its events run on the lane; read on the stdin thread). */
+  struct MediaStats {
+    std::mutex mu;
+    int64_t received = 0;
+    int64_t first_ms = -1;
+    int64_t last_ms = -1;
+    /** The longest wait between two frames received. */
+    int64_t max_gap_ms = 0;
+    uint32_t highest_seq = 0;
+    int64_t on_relayed = 0;
+    int64_t on_direct = 0;
+    int64_t path_changes = 0;
+    int64_t lost = 0;
+  };
+
+  /** The call held: one at a time (placed, or the last one answered). */
+  struct HeldCall {
+    std::shared_ptr<pp::mesh::LivePathSet> set;
+    std::shared_ptr<MediaStats> stats;
+  };
+
+  static int64_t SteadyMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+  }
+
+  static const char* KindName(const pp::mesh::PeerLinkKind kind) {
+    return kind == pp::mesh::PeerLinkKind::Unknown ? "none" : pp::mesh::PeerLinkKindName(kind);
+  }
+
+  static std::vector<uint8_t> Text(const std::string& text) { return std::vector<uint8_t>(text.begin(), text.end()); }
+
+  /** The call's events: count its media (gaps, the path each frame came on); on the answer, open media. */
+  pp::mesh::LivePathEvents CallEvents(const std::shared_ptr<MediaStats>& stats,
+                                      const std::shared_ptr<std::promise<bool>>& ready,
+                                      const std::shared_ptr<std::weak_ptr<pp::mesh::LivePathSet>>& self) {
+    pp::mesh::LivePathEvents events;
+    auto said = std::make_shared<std::atomic<bool>>(false);
+    events.on_ready = [ready, said]() {
+      if (ready && !said->exchange(true)) {
+        ready->set_value(true);
+      }
+    };
+    events.on_paths_gone = [ready, said](pp::mesh::LivePathsGone) {
+      if (ready && !said->exchange(true)) {
+        ready->set_value(false);
+      }
+    };
+    events.on_control = [self](const std::vector<uint8_t>& message) {
+      const auto parsed = pp::common::TryParseObject(std::string(message.begin(), message.end()));
+      if (!parsed || parsed->getString("type").value_or("") != "hello_ack") {
+        return;
+      }
+      if (auto set = self->lock(); set && parsed->getIf<bool>("ok").value_or(false)) {
+        set->OpenMedia({}); // comms' order: media after the answer
+      }
+    };
+    events.on_media = [stats](const pp::mesh::LiveMediaFrame& frame) {
+      const int64_t now = SteadyMs();
+      std::lock_guard lock(stats->mu);
+      if (stats->last_ms >= 0) {
+        stats->max_gap_ms = std::max(stats->max_gap_ms, now - stats->last_ms);
+      } else {
+        stats->first_ms = now;
+      }
+      stats->last_ms = now;
+      ++stats->received;
+      stats->highest_seq = std::max(stats->highest_seq, frame.seq);
+      ++(frame.kind == pp::mesh::PeerLinkKind::Relayed ? stats->on_relayed : stats->on_direct);
+    };
+    events.on_path_changed = [stats](pp::mesh::PeerLinkKind, uint32_t) {
+      std::lock_guard lock(stats->mu);
+      ++stats->path_changes;
+    };
+    events.on_path_lost = [stats]() {
+      std::lock_guard lock(stats->mu);
+      ++stats->lost;
+    };
+    return events;
+  }
+
+  /** An inbound call's hello: take it (comms' answer: accept, then hello_ack); it becomes the call held. */
+  void Answer(const std::shared_ptr<pp::mesh::LivePathSet>& set, const std::vector<uint8_t>& first) {
+    const auto hello = pp::common::TryParseObject(std::string(first.begin(), first.end()));
+    if (!hello || hello->getString("type").value_or("") != "hello") {
+      set->Close(false);
+      return;
+    }
+    pp::mesh::LivePathSetOptions options;
+    options.tag = hello->getString("call_id").value_or("");
+    options.offerer = hello->getString("role").value_or("") != "offerer";
+    options.media_epoch = 1;
+    auto stats = std::make_shared<MediaStats>();
+    auto self = std::make_shared<std::weak_ptr<pp::mesh::LivePathSet>>(set);
+    set->Accept(options, CallEvents(stats, nullptr, self));
+    set->SendControl(Text(R"({"v":1,"type":"hello_ack","ok":true})"));
+    std::lock_guard lock(call_mu_);
+    call_ = HeldCall{set, stats};
+  }
+
+  std::optional<HeldCall> HeldNow() {
+    std::lock_guard lock(call_mu_);
+    if (!call_.set) {
+      return std::nullopt;
+    }
+    return call_;
+  }
+
+  /** Place a call to `peer` (control, hello, media on the answer) and wait until it is ready. */
+  void Call(const Object& cmd) {
+    const auto peer = cmd.getString("peer").value_or("");
+    const auto timeout = std::chrono::milliseconds(cmd.getNonNegInt("timeout_ms").value_or(45000));
+    CallClose();
+    auto stats = std::make_shared<MediaStats>();
+    auto ready = std::make_shared<std::promise<bool>>();
+    auto future = ready->get_future();
+    auto self = std::make_shared<std::weak_ptr<pp::mesh::LivePathSet>>();
+    pp::mesh::LivePathSetOptions options;
+    options.tag = "lab-call-" + std::to_string(++calls_placed_);
+    options.offerer = true;
+    options.media_epoch = 1;
+    const std::string hello =
+        R"({"v":1,"type":"hello","call_id":")" + options.tag + R"(","media_epoch":1,"role":"offerer"})";
+    const auto began = std::chrono::steady_clock::now();
+    auto set = live_paths_->Open(peer, pp::mesh::LivePathSpec{}, options, timeout, CallEvents(stats, ready, self),
+                                 [self, hello, ready](pp::mesh::LivePathRoe opened) {
+                                   if (!opened) {
+                                     ready->set_value(false);
+                                     return;
+                                   }
+                                   if (auto set = self->lock()) {
+                                     set->SendControl(Text(hello));
+                                   }
+                                 });
+    *self = set;
+    {
+      std::lock_guard lock(call_mu_);
+      call_ = HeldCall{set, stats};
+    }
+    Object o = Event("call");
+    const bool answered = future.wait_for(timeout + 2s) == std::future_status::ready;
+    const bool ok = answered && future.get();
+    o.set("ok", ok);
+    o.set("ms",
+          static_cast<int64_t>(
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count()));
+    const auto state = set->State();
+    o.set("kind", KindName(state.active_kind));
+    if (!ok) {
+      o.set("error", answered ? "the call did not come up" : "no answer in time");
+    }
+    Emit(o);
+  }
+
+  void CallUpgrade(const Object& cmd) {
+    const auto held = HeldNow();
+    Object o = Event("call_upgrade");
+    o.set("ok", held.has_value());
+    if (held) {
+      held->set->SetAutoUpgrade(cmd.getIf<bool>("on").value_or(true));
+    }
+    Emit(o);
+  }
+
+  /** Send a media frame every `interval_ms` from a thread of its own (a capture thread), until call_stream_stop. */
+  void CallStream(const Object& cmd) {
+    StopStream();
+    const auto held = HeldNow();
+    Object o = Event("call_stream");
+    o.set("ok", held.has_value());
+    Emit(o);
+    if (!held) {
+      return;
+    }
+    const auto interval = std::chrono::milliseconds(std::max<int64_t>(cmd.getNonNegInt("interval_ms").value_or(20), 1));
+    stream_stop_ = false;
+    stream_sent_ = 0;
+    stream_ = std::thread([this, set = held->set, interval]() {
+      uint32_t seq = 0;
+      auto next = std::chrono::steady_clock::now();
+      while (!stream_stop_.load()) {
+        pp::mesh::MediaDataFrame frame;
+        frame.channel_id = 0;
+        frame.channel_type = pp::mesh::MediaChannelTypeFor(0);
+        frame.seq = ++seq;
+        frame.instance = 1;
+        frame.payload.assign(120, 0x5a); // an Opus frame's size (the lab does not seal: the paths never open it)
+        if (set->Send(pp::mesh::EncodeMediaDataFrame(frame))) {
+          ++stream_sent_;
+        }
+        next += interval;
+        std::this_thread::sleep_until(next);
+      }
+    });
+  }
+
+  int64_t StopStream() {
+    stream_stop_ = true;
+    if (stream_.joinable()) {
+      stream_.join();
+    }
+    return stream_sent_.load();
+  }
+
+  void CallState() {
+    const auto held = HeldNow();
+    Object o = Event("call_state");
+    o.set("ok", held.has_value());
+    if (held) {
+      const auto state = held->set->State();
+      o.set("kind", KindName(state.active_kind));
+      o.set("gen", static_cast<int64_t>(state.active_gen));
+      o.set("ready", state.phase == pp::mesh::LivePathState::Phase::Ready);
+      o.set("standby", KindName(state.standby_kind));
+      o.set("retiring", state.retiring);
+      o.set("reconnecting", state.reconnecting);
+    }
+    Emit(o);
+  }
+
+  void CallStats() {
+    const auto held = HeldNow();
+    Object o = Event("call_stats");
+    o.set("ok", held.has_value());
+    if (held) {
+      std::lock_guard lock(held->stats->mu);
+      o.set("received", held->stats->received);
+      o.set("highest_seq", static_cast<int64_t>(held->stats->highest_seq));
+      o.set("missing", static_cast<int64_t>(held->stats->highest_seq) - held->stats->received);
+      o.set("max_gap_ms", held->stats->max_gap_ms);
+      o.set("on_relayed", held->stats->on_relayed);
+      o.set("on_direct", held->stats->on_direct);
+      o.set("path_changes", held->stats->path_changes);
+      o.set("lost", held->stats->lost);
+      o.set("kind", KindName(held->set->State().active_kind));
+    }
+    Emit(o);
+  }
+
+  void CallClose() {
+    StopStream();
+    std::optional<HeldCall> held;
+    {
+      std::lock_guard lock(call_mu_);
+      if (call_.set) {
+        held = call_;
+      }
+      call_ = HeldCall{};
+    }
+    if (held) {
+      held->set->Close(/*say_bye=*/true);
+    }
+  }
+
   void Snapshot() {
     const auto snap = host_.OperatorSnapshot();
     Object o = Event("snapshot");
@@ -646,6 +940,13 @@ private:
   /** port_open's channel (stdin thread; its session is used on the lane). */
   std::optional<HeldChannel> held_channel_;
   std::shared_ptr<Held> held_ = std::make_shared<Held>();
+  std::shared_ptr<pp::mesh::LivePaths> live_paths_;
+  std::mutex call_mu_;
+  HeldCall call_; // call_mu_
+  int calls_placed_ = 0;
+  std::thread stream_;
+  std::atomic<bool> stream_stop_{true};
+  std::atomic<int64_t> stream_sent_{0};
 };
 
 } // namespace
