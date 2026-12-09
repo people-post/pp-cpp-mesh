@@ -6,6 +6,9 @@
 #include "mesh/host/MeshLinkEventLog.h"
 #include "mesh/l4/circuit/CircuitRelayTypes.h"
 #include "mesh/l4/media_relay/MediaRelayTypes.h"
+#include "mesh/l4/media_relay/MediaRelayErr.h"
+#include "mesh/dht/DhtTypes.h"
+#include "mesh/discovery/DirectoryTypes.h"
 #include "mesh/reachability/dial_back/DialBackTypes.h"
 #include "mesh/reachability/punch/PunchTypes.h"
 #include <algorithm>
@@ -927,6 +930,155 @@ void MeshHost::RunReachabilityProbeBlocking(bool try_upnp_first) {
     return;
   }
   reachability_->RunProbeBlocking(MakeReachabilityDeps(try_upnp_first));
+}
+
+std::string MeshHost::LocalPeerId() const {
+  return amp_ ? amp_->LocalPeerId() : std::string{};
+}
+
+Roe<void> MeshHost::RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) {
+  if (!amp_) {
+    return Error("mesh host: Amp is down");
+  }
+  return amp_->Runtime().RegisterEndpoint(peer_key, multiaddr);
+}
+
+void MeshHost::SetAdvertisedNodeInfo(std::string node_version, std::vector<std::string> features) {
+  if (amp_) {
+    amp_->Runtime().SetAdvertisedNodeInfo(std::move(node_version), std::move(features));
+  }
+}
+
+std::optional<pp::amp::CapabilityPayload> MeshHost::RemoteCapability(const std::string& peer_id) const {
+  return amp_ ? amp_->Runtime().RemoteCapability(peer_id) : std::nullopt;
+}
+
+pp::amp::LinkEventListenerId MeshHost::AddLinkEventListener(pp::amp::LinkEventListener listener) {
+  return amp_ ? amp_->Runtime().AddLinkEventListener(std::move(listener)) : pp::amp::LinkEventListenerId{};
+}
+
+void MeshHost::RemoveLinkEventListener(const pp::amp::LinkEventListenerId id) {
+  if (amp_) {
+    amp_->Runtime().RemoveLinkEventListener(id);
+  }
+}
+
+MeshWireVersions MeshHost::WireVersions() {
+  MeshWireVersions v;
+  v.amp_wire = pp::adp::kWireVersion;
+  v.msh = pp::amp::kMshVersion;
+  v.dht = kDhtWireVersion;
+  v.directory = kDirectoryWireVersion;
+  v.circuit_relay = kCircuitWireVersion;
+  v.media_relay = kMediaRelayWireVersion;
+  v.dial_back = kDialBackWireVersion;
+  v.punch = kPunchWireVersion;
+  return v;
+}
+
+MeshServing MeshHost::Serving() const {
+  MeshServing serving;
+  if (!amp_) {
+    return serving;
+  }
+  serving.circuit_relay =
+      amp_circuit_server_ && amp_circuit_server_->IsStarted() && amp_circuit_server_->ServeInbound();
+  serving.media_relay =
+      amp_media_relay_server_ && amp_media_relay_server_->IsStarted() && amp_media_relay_server_->ServeInbound();
+  serving.dht = amp_dht_ && amp_dht_->IsStarted();
+  serving.directory = amp_directory_ && amp_directory_->IsStarted();
+  return serving;
+}
+
+bool MeshHost::SetCircuitRelayServeInbound(const bool serve) {
+  if (!amp_circuit_server_) {
+    return false;
+  }
+  amp_circuit_server_->SetServeInbound(serve);
+  return true;
+}
+
+bool MeshHost::SetMediaRelayServeInbound(const bool serve) {
+  if (!amp_media_relay_server_) {
+    return false;
+  }
+  amp_media_relay_server_->SetServeInbound(serve);
+  return true;
+}
+
+bool MeshHost::SetCircuitRelayAdmission(CircuitRelayAdmissionPolicy policy) {
+  if (!amp_circuit_server_) {
+    return false;
+  }
+  amp_circuit_server_->SetAdmissionPolicy(std::move(policy));
+  return true;
+}
+
+bool MeshHost::SetMediaRelayAdmission(MediaRelayAdmissionPolicy policy) {
+  if (!amp_media_relay_server_) {
+    return false;
+  }
+  amp_media_relay_server_->SetAdmissionPolicy(std::move(policy));
+  return true;
+}
+
+bool MeshHost::SetDirectoryNodes(std::vector<MeshNodeHit> nodes) {
+  if (!amp_directory_) {
+    return false;
+  }
+  amp_directory_->SetNodesSnapshot(std::move(nodes));
+  return true;
+}
+
+std::string MeshHost::DhtOpsStatusJson() const {
+  return amp_dht_ ? amp_dht_->FormatOpsStatusJson() : std::string("{}");
+}
+
+std::string MeshHost::ReachabilityOpsStatusJson() const {
+  return reachability_ ? reachability_->FormatOpsStatusJson() : std::string("{}");
+}
+
+MeshOperatorSnapshot MeshHost::OperatorSnapshot() {
+  MeshOperatorSnapshot snap;
+  if (!amp_) {
+    return snap;
+  }
+  auto& runtime = amp_->Runtime();
+  snap.running = true;
+  snap.local_peer_id = amp_->LocalPeerId();
+  snap.serving = Serving();
+  if (reachability_) {
+    snap.reachability = reachability_->Snapshot();
+  }
+  snap.links = runtime.CountLinks();
+  // Counted on the lane, which this does not wait for: the snapshot carries the last count, and asks for the next (a
+  // task the runtime runs only while it lives, as pp-node's metrics did). Step 4c moves this onto Amp v7.2's
+  // MeshRuntime::CountOpenChannelsByProtocol.
+  runtime.PostToIo([&links = runtime.Links(), counts = lane_counts_]() {
+    auto open = links.CountOpenChannelsByProtocol();
+    std::lock_guard lock(counts->mu);
+    counts->open_channels = std::move(open);
+  });
+  {
+    std::lock_guard lock(lane_counts_->mu);
+    snap.open_channels_by_protocol = lane_counts_->open_channels;
+  }
+  snap.datagrams = runtime.DatagramStats();
+  snap.budgets = runtime.BudgetStats();
+  if (amp_circuit_client_) {
+    snap.parked_relays = amp_circuit_client_->ParkedRelayCount();
+  }
+  if (amp_circuit_server_) {
+    snap.circuit_relay = amp_circuit_server_->RuntimeStats();
+  }
+  if (amp_media_relay_server_) {
+    snap.media_relay = amp_media_relay_server_->RuntimeStats();
+  }
+  if (amp_dht_) {
+    snap.dht = amp_dht_->Stats();
+  }
+  snap.pump_busy_fraction = pump_.IsRunning() ? pump_.BusyFraction() : 0.0;
+  return snap;
 }
 
 ReachabilityEngine& MeshHost::Reachability() {

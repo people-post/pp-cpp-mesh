@@ -7,6 +7,7 @@
 #include "mesh/dht/AmpDhtProtocol.h"
 #include "mesh/discovery/AmpDirectoryProtocol.h"
 #include "mesh/host/LocalNetworkChange.h"
+#include "mesh/host/MeshHostViews.h"
 #include "mesh/host/MeshIdentityConfig.h"
 #include "mesh/host/MeshPorts.h"
 #include "mesh/host/MeshPumpThread.h"
@@ -32,6 +33,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 namespace pp::mesh {
 
@@ -229,7 +231,47 @@ public:
   /** Told every EnsureUdpSocketAlive outcome, on the IO lane (must not block). Set before Start. */
   void SetOnUdpSocketCheck(std::function<void(const UdpSocketCheck&)> on_check);
 
+  // The host methods (pp-dude CR031 step 4b): what pp-node, pp-cpp-core and pp-cpp-comms read and set through the
+  // pointers above (Amp(), AmpDht(), the relay servers, Reachability()), which leave at v12. Each answers safely
+  // while Amp is down: empty, false, or nothing done. Any thread unless said.
+
+  /** This node's PeerId (empty while Amp is down). */
+  std::string LocalPeerId() const;
+  /** Where `peer_key` (a dial key or PeerId) is reached. An error while Amp is down. */
+  Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr);
+  /** What this node advertises about itself in the capability offer (its version, its features; N032). */
+  void SetAdvertisedNodeInfo(std::string node_version, std::vector<std::string> features = {});
+  /** What `peer_id` advertised in its capability offer, once its link exchanged one. */
+  std::optional<pp::amp::CapabilityPayload> RemoteCapability(const std::string& peer_id) const;
+  /** Told each link's up and down (Amp's LinkEvent). 0 while Amp is down (nothing to remove). */
+  pp::amp::LinkEventListenerId AddLinkEventListener(pp::amp::LinkEventListener listener);
+  void RemoveLinkEventListener(pp::amp::LinkEventListenerId id);
+  /** The wire versions this build speaks (constants). */
+  static MeshWireVersions WireVersions();
+  /** The services this node serves now. */
+  MeshServing Serving() const;
+  /** Whether the circuit relay / media relay take new work (they stay registered either way). False: not running. */
+  bool SetCircuitRelayServeInbound(bool serve);
+  bool SetMediaRelayServeInbound(bool serve);
+  /** Who the circuit relay / media relay admit. False when the service is not running (set it after Start). */
+  bool SetCircuitRelayAdmission(CircuitRelayAdmissionPolicy policy);
+  bool SetMediaRelayAdmission(MediaRelayAdmissionPolicy policy);
+  /** The node list this directory serves. False when it is not running. */
+  bool SetDirectoryNodes(std::vector<MeshNodeHit> nodes);
+  /** The DHT's and reachability's operator status, as JSON ("{}" while down). */
+  std::string DhtOpsStatusJson() const;
+  std::string ReachabilityOpsStatusJson() const;
+  /** One copy of what an operator reads (MeshOperatorSnapshot). Not from the io lane's own callbacks. */
+  MeshOperatorSnapshot OperatorSnapshot();
+
 private:
+  /** The io lane's last open-channel count (OperatorSnapshot posts the next). */
+  struct LaneCounts {
+    std::mutex mu;
+    std::unordered_map<std::string, size_t> open_channels;
+  };
+  std::shared_ptr<LaneCounts> lane_counts_ = std::make_shared<LaneCounts>();
+
   Roe<void> StartAmpFromConfig(const MeshHostConfig& config);
   void StopAmp();
   void ApplyAmpAdvertisement(const MeshHostConfig& config);

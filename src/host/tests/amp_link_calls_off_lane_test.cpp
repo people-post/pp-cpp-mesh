@@ -64,6 +64,7 @@ TEST(AmpLinkCallsOffLaneTest, CallsThatAnswerByCallbackNeverWaitForTheLane) {
     }));
     EXPECT_TRUE(ReturnsAtOnce([&] {
       links.MarkWarm(harness.peer_id_b);
+      links.ClearWarm(harness.peer_id_b);
       links.ClearDialBackoff(harness.peer_id_b);
       return true;
     }));
@@ -73,6 +74,30 @@ TEST(AmpLinkCallsOffLaneTest, CallsThatAnswerByCallbackNeverWaitForTheLane) {
   harness.PumpUntil([&] { return associated.has_value(); }, 2000);
   ASSERT_TRUE(associated.has_value()) << "the posted calls ran once the lane was free";
   EXPECT_TRUE(*associated) << "in order: the registration before the association";
+}
+
+// ClearWarm undoes MarkWarm through the port (pp-cpp-comms reached past it to Amp's link manager for this).
+TEST(AmpLinkCallsOffLaneTest, ClearWarmUndoesMarkWarm) {
+  auto created = test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto& harness = **created;
+  Links& links = harness.chat_a();
+  harness.ep_b->SetAcceptEnabled(true);
+  ASSERT_TRUE(links.RegisterEndpoint(harness.peer_id_b, harness.ma_b).isOk());
+  std::optional<bool> associated;
+  links.EnsureAssociation(harness.peer_id_b, [&](Links::LinkRoe result) { associated = result.isOk(); });
+  harness.PumpUntil([&] { return associated.has_value(); }, 2000);
+  ASSERT_EQ(associated, std::optional<bool>(true));
+  const auto tier = [&] {
+    const auto* link = harness.mgr_a().FindLink(harness.peer_id_b);
+    return link ? link->GetKeepaliveTier() : pp::amp::KeepaliveTier::None;
+  };
+  links.MarkWarm(harness.peer_id_b);
+  harness.PumpBoth();
+  EXPECT_EQ(tier(), pp::amp::KeepaliveTier::Warm);
+  links.ClearWarm(harness.peer_id_b);
+  harness.PumpBoth();
+  EXPECT_EQ(tier(), pp::amp::KeepaliveTier::None);
 }
 
 TEST(AmpLinkCallsOffLaneTest, ARegistrationIsRefusedAtOnceOrInTheBookAfterATurn) {

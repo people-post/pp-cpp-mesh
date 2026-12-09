@@ -211,6 +211,8 @@ public:
   }
 
   virtual void MarkWarm(const std::string& peer_key) = 0;
+  /** Let the link go idle again (MarkWarm's undo; CR031 step 4b). Default no-op for fakes. */
+  virtual void ClearWarm(const std::string& /*peer_key*/) {}
 
   /** Clear PeerLinkManager dial-failure cooldown (default no-op for fakes). */
   virtual void ClearDialBackoff(const std::string& /*peer_key*/) {}

@@ -134,6 +134,10 @@ void DisclosureGatedPeerLinks::MarkWarm(const std::string& peer_key) {
   inner_.MarkWarm(peer_key);
 }
 
+void DisclosureGatedPeerLinks::ClearWarm(const std::string& peer_key) {
+  inner_.ClearWarm(peer_key);
+}
+
 void DisclosureGatedPeerLinks::ClearDialBackoff(const std::string& peer_key) {
   inner_.ClearDialBackoff(peer_key);
 }
