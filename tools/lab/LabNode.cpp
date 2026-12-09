@@ -3,11 +3,13 @@
 // (direct, punched or relayed), echoes over it and reports its operator snapshot. One JSON object per line in and
 // out, so a scenario driver can run it in a network namespace and assert on what it says.
 //
-//   pp-mesh-lab-node [--port N] [--relay] [--seed <multiaddr with /p2p/PeerId>]...
+//   pp-mesh-lab-node [--port N] [--relay] [--seed <multiaddr>]... [--introducer <multiaddr>]...
+//   --seed: a bootstrap seed that relays (rendezvous, seed, introducer); --introducer: one that only introduces punches.
 //
 // In:  {"cmd":"register","peer":"<PeerId>","multiaddr":"..."}
 //      {"cmd":"reach","peer":"<PeerId>","timeout_ms":30000}
 //      {"cmd":"echo","peer":"<PeerId>","count":20,"timeout_ms":10000}
+//      {"cmd":"park","timeout_ms":15000}   (park on a bootstrap seed, as a callee does)
 //      {"cmd":"snapshot"}   {"cmd":"quit"}
 // Out: {"event":"ready","peer_id":...,"listen":[...]}, then one answer per command (`"event"` names it; `"ok"`).
 
@@ -67,6 +69,7 @@ struct Options {
   uint16_t port = 0;
   bool relay = false;
   std::vector<std::string> seeds;
+  std::vector<std::string> introducers;
 };
 
 bool ParseArgs(int argc, char** argv, Options& out) {
@@ -78,8 +81,11 @@ bool ParseArgs(int argc, char** argv, Options& out) {
       out.relay = true;
     } else if (arg == "--seed" && i + 1 < argc) {
       out.seeds.emplace_back(argv[++i]);
+    } else if (arg == "--introducer" && i + 1 < argc) {
+      out.introducers.emplace_back(argv[++i]);
     } else {
-      std::cerr << "usage: pp-mesh-lab-node [--port N] [--relay] [--seed <multiaddr>]...\n";
+      std::cerr
+          << "usage: pp-mesh-lab-node [--port N] [--relay] [--seed <multiaddr>]... [--introducer <multiaddr>]...\n";
       return false;
     }
   }
@@ -143,11 +149,22 @@ public:
       hop.roles = pp::mesh::kReachRoleRendezvous | pp::mesh::kReachRoleSeed | pp::mesh::kReachRoleIntroducer;
       policy.candidates.push_back(std::move(hop));
     }
+    for (const auto& introducer : options_.introducers) {
+      pp::mesh::MeshHopCandidate hop;
+      hop.peer_id = PeerIdOf(introducer);
+      hop.multiaddr = introducer;
+      hop.affinity = pp::mesh::MeshHopAffinity::OrgSeed;
+      hop.roles = pp::mesh::kReachRoleIntroducer;
+      policy.candidates.push_back(std::move(hop));
+    }
     connectivity_.SetHopPolicy(std::move(policy));
     connectivity_.Wire();
-    for (const auto& seed : options_.seeds) {
-      if (auto* dial = connectivity_.Dial()) {
-        (void)dial->RegisterEndpoint(PeerIdOf(seed), seed);
+    if (auto* dial = connectivity_.Dial()) {
+      for (const auto& hop : options_.seeds) {
+        (void)dial->RegisterEndpoint(PeerIdOf(hop), hop);
+      }
+      for (const auto& hop : options_.introducers) {
+        (void)dial->RegisterEndpoint(PeerIdOf(hop), hop);
       }
     }
     reach_ = std::make_unique<pp::mesh::PeerReachCoordinator>(pp::mesh::PeerReachPorts{
@@ -203,6 +220,8 @@ public:
       Reach(cmd);
     } else if (name == "echo") {
       Echo(cmd);
+    } else if (name == "park") {
+      Park(cmd);
     } else if (name == "snapshot") {
       Snapshot();
     } else {
@@ -319,6 +338,30 @@ private:
     o.set("relayed", host_.Amp()->Runtime().SnapshotByPeerId(peer).transport == pp::amp::TransportClass::Carrier);
     Emit(o);
     channel->session->Close();
+  }
+
+  /** Park on a bootstrap seed (a reservation on its relay): what makes this node reachable through a circuit. */
+  void Park(const Object& cmd) {
+    const int timeout_ms = static_cast<int>(cmd.getNonNegInt("timeout_ms").value_or(15000));
+    auto parked = std::make_shared<std::promise<bool>>();
+    auto future = parked->get_future();
+    auto lane = connectivity_.Lane();
+    if (!lane) {
+      Fail("park", "no mesh lane");
+      return;
+    }
+    lane->Post([this, parked, timeout_ms]() {
+      connectivity_.Rendezvous().EnsureBootstrapSeedParkedAsync([parked](bool ok) { parked->set_value(ok); },
+                                                                timeout_ms);
+    });
+    Object o = Event("park");
+    if (future.wait_for(std::chrono::milliseconds(timeout_ms) + 5s) != std::future_status::ready) {
+      o.set("ok", false);
+      o.set("error", "no answer in time");
+    } else {
+      o.set("ok", future.get());
+    }
+    Emit(o);
   }
 
   void Snapshot() {
