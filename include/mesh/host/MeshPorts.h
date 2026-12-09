@@ -61,7 +61,7 @@ struct MeshIoContext {
  * Narrow peer-link port for feature chat/history/blob/circuit reach.
  * Implemented in mesh/host by wrapping Amp MeshRuntime (sole amp/link consumer).
  *
- * Affinity: PeerLinkManager mutations run under MeshRuntime::io_mu_ (Drive/PostToIo).
+ * Affinity: Amp link-plane mutations run under MeshRuntime::io_mu_ (Drive/PostToIo).
  * AmpChatPeerLinks takes the same lock via WithIoLock for every call — Coordinator/UI
  * may read IsConnected safely. Prefer post_io for multi-step dial/circuit work; never
  * call Tick/Drive from L4 (exclusive Amp Drive — docs/THREADING.md).
@@ -121,7 +121,7 @@ public:
   virtual std::optional<std::string> PreferredMultiaddr(const std::string& peer_id) const = 0;
   virtual Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) = 0;
   /**
-   * Replace dial candidates for `peer_key` (best-first). Amp DialBook probes with
+   * Replace dial candidates for `peer_key` (best-first). Amp's dial book probes with
    * short per-attempt timeouts (B28). Default: reverse RegisterEndpoint so Preferred
    * lands on multiaddrs.front().
    */
@@ -214,7 +214,7 @@ public:
   /** Let the link go idle again (MarkWarm's undo; CR031 step 4b). Default no-op for fakes. */
   virtual void ClearWarm(const std::string& /*peer_key*/) {}
 
-  /** Clear PeerLinkManager dial-failure cooldown (default no-op for fakes). */
+  /** Clear Amp's dial-failure cooldown (default no-op for fakes). */
   virtual void ClearDialBackoff(const std::string& /*peer_key*/) {}
   /** Abort in-flight EnsureAssociation without arming a new backoff (default no-op). */
   virtual void AbortInflightDial(const std::string& /*peer_key*/) {}
@@ -233,7 +233,7 @@ public:
 
   /**
    * Close the live link for this dial key / PeerId so the manager evicts it on the next Tick
-   * and later dials use fresh DialBook candidates (B39: peer changed network but the old link
+   * and later dials use fresh dial-book candidates (B39: peer changed network but the old link
    * still reads Connected). Default no-op for fakes.
    */
   virtual void DropLink(const std::string& /*peer_key*/) {}

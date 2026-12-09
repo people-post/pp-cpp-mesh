@@ -8,7 +8,6 @@
 #include "mesh/l4/shared/ProductChannelPolicies.h"
 #include "mesh/l4/shared/WireVersion.h"
 #include "amp/L3/ChannelSession.h"
-#include "amp/link/PeerLink.h"
 #include "mesh/l4/media_relay/MediaRelayBundleLogic.h"
 #include "mesh/l4/media_relay/MediaRelayFrames.h"
 #include "mesh/l4/media_relay/MediaRelayLogic.h"
@@ -173,17 +172,6 @@ struct MediaRelayServer::Impl {
     deferred.Post([rt = runtime](std::function<void()> t) { rt->PostToIo(std::move(t)); }, std::move(task));
   }
 
-  /** The participant's link its channels ride: the Connected one (direct, or nested through a circuit). */
-  pp::amp::PeerLink* ResolveLink(const std::string& peer_key) const {
-    if (!runtime || peer_key.empty()) {
-      return nullptr;
-    }
-    if (pp::amp::PeerLink* live = runtime->Links().ResolveConnectedLink(peer_key)) {
-      return live;
-    }
-    return runtime->Links().FindLink(peer_key);
-  }
-
   /** Io tick. At the runtime's cadence while sessions or quotes are kept (their expiries); idle without. */
   std::chrono::milliseconds Tick() {
     std::lock_guard lock(mu);
@@ -232,9 +220,7 @@ struct MediaRelayServer::Impl {
     if (part && part->data_channel) {
       // Closed on the io lane, not under `mu`: its closed callback comes back
       // here.
-      PostIo([this, channel = part->data_channel, peer = part->peer_id]() mutable {
-        CloseQuietSlot(channel, ResolveLink(peer));
-      });
+      PostIo([channel = part->data_channel]() mutable { CloseQuietSlot(channel); });
     }
     EraseParticipant(*session, part);
     if (session->participants.empty() && session != local_session_ && !session->empty_since) {
@@ -381,7 +367,7 @@ struct MediaRelayServer::Impl {
     if (op == "detach") {
       if (part->channel) {
         SendAck(*part->channel, "detach");
-        CloseQuietSlot(part->channel, ResolveLink(part->peer_id));
+        CloseQuietSlot(part->channel);
       }
       EraseParticipantLocked(session, part.get());
       return false;
@@ -440,7 +426,7 @@ struct MediaRelayServer::Impl {
     part->channel->SetFrameHandler([this, session, part](Roe<std::vector<uint8_t>> frame) {
       if (!frame) {
         if (part->channel) {
-          CloseQuietSlot(part->channel, ResolveLink(part->peer_id));
+          CloseQuietSlot(part->channel);
         }
         std::lock_guard lock(mu);
         EraseParticipantLocked(session, part.get());
@@ -458,7 +444,7 @@ struct MediaRelayServer::Impl {
       }
       for (auto& part : host->participants) {
         if (part && part->channel) {
-          CloseQuietSlot(part->channel, ResolveLink(part->peer_id));
+          CloseQuietSlot(part->channel);
         }
       }
       host->participants.clear();
@@ -561,15 +547,13 @@ struct MediaRelayServer::Impl {
     }
     if (reset_lanes_for_test.load(std::memory_order_relaxed) > 0) {
       reset_lanes_for_test.fetch_sub(1, std::memory_order_relaxed);
-      (void)runtime->Links().WithLiveLink(handle, [channel_id](pp::amp::PeerLink& link) {
-        if (link.Mux()) {
-          (void)link.Mux()->ResetChannel(channel_id);
-        }
-      });
+      if (auto lane = runtime->BindChannel(handle, channel_id, pp::amp::MediaRelayDataChannelPolicy(), {})) {
+        lane->Reset();
+      }
       return;
     }
     auto channel_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
-    *channel_holder = runtime->Links().BindChannelOnLink(
+    *channel_holder = runtime->BindChannel(
         handle, channel_id, pp::amp::MediaRelayDataChannelPolicy(),
         [this, channel_holder, remote_peer_id](Roe<std::vector<uint8_t>> frame) {
           auto channel = *channel_holder;
@@ -879,7 +863,7 @@ struct MediaRelayServer::Impl {
     sm->remote = remote_peer_id;
     (void)sm->Apply(MediaRelayAttachEvent::StreamOpened);
 
-    *channel_holder = runtime->Links().BindChannelOnLink(
+    *channel_holder = runtime->BindChannel(
         handle, channel_id, pp::amp::MediaRelayClientChannelPolicy(),
         [this, channel_holder, sm](Roe<std::vector<uint8_t>> frame) {
           auto channel = *channel_holder;
@@ -939,13 +923,13 @@ void MediaRelayServer::Start() {
     tick(&due);
     return due;
   });
-  runtime_.Links().SetProtocolHandler(
+  runtime_.SetProtocolHandler(
       kMediaRelayProtocolId,
       impl_->lifetime.Bind(
           [impl = impl_.get()](pp::amp::LinkHandle handle, const std::string& remote_peer_id, const uint32_t ch) {
             impl->HandleInboundChannel(handle, remote_peer_id, ch);
           }));
-  runtime_.Links().SetProtocolHandler(
+  runtime_.SetProtocolHandler(
       kMediaRelayDataProtocolId,
       impl_->lifetime.Bind(
           [impl = impl_.get()](pp::amp::LinkHandle handle, const std::string& remote_peer_id, const uint32_t ch) {
@@ -961,8 +945,8 @@ void MediaRelayServer::Stop() {
   impl_->stopped.store(true, std::memory_order_release);
   runtime_.RemoveIoTick(impl_->io_tick_id);
   impl_->io_tick_id = 0;
-  runtime_.Links().RemoveProtocolHandler(kMediaRelayProtocolId);
-  runtime_.Links().RemoveProtocolHandler(kMediaRelayDataProtocolId);
+  runtime_.RemoveProtocolHandler(kMediaRelayProtocolId);
+  runtime_.RemoveProtocolHandler(kMediaRelayDataProtocolId);
   AbortInflight();
   impl_->lifetime.Invalidate();
 }

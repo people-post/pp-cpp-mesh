@@ -34,7 +34,7 @@ public:
   using AttachFinished = std::function<void(MediaRelayRoe<MediaRelayAttachResult>)>;
 
   /** Reaching the hop failed (its OpenChannel): our code, the link's chain in `message`. */
-  static Failure WrapLinkFailure(const pp::amp::PeerLinkManager::Failure& link);
+  static Failure WrapLinkFailure(const pp::amp::LinkFailure& link);
   using FrameHandler = std::function<void(MediaDataFrame)>;
 
   explicit MediaRelayClientCoordinator(pp::amp::MeshRuntime& runtime, MediaRelayServer* local_server = nullptr);

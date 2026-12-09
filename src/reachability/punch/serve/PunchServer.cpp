@@ -5,7 +5,6 @@
 
 #include "amp/L3/ChannelSession.h"
 #include "amp/link/AdpMultiaddr.h"
-#include "amp/link/PeerLink.h"
 #include "mesh/l4/shared/WireVersion.h"
 #include "mesh/reachability/punch/PunchLogic.h"
 #include "common/Logger.h"
@@ -185,22 +184,28 @@ struct PunchServer::Impl {
       return;
     }
 
-    auto target_session = std::make_shared<pp::amp::ChannelSession>();
+    // The target leg's session, once bound (BindChannel, when its channel opened); empty before.
+    auto target_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
     auto target_settled = std::make_shared<std::atomic<bool>>(false);
-    auto finish_candidates = [this, target_settled, target_session, initiator_session, initiator_peer_id, epoch_id,
+    auto finish_candidates = [this, target_settled, target_holder, initiator_session, initiator_peer_id, epoch_id,
                               window_ms, req](CodedRoe<PunchCandidates, PunchErr> value) {
       if (target_settled->exchange(true, std::memory_order_acq_rel)) {
         return;
       }
+      const std::shared_ptr<pp::amp::ChannelSession> target_session = *target_holder; // empty: never bound
       // Stay on strand: candidate frames may arrive under mux — continue via PostStrand.
       PostStrand([this, target_session, initiator_session, initiator_peer_id, epoch_id, window_ms, req,
                   value = std::move(value)]() mutable {
         if (stopped.load(std::memory_order_acquire) || !runtime) {
-          target_session->Close();
+          if (target_session) {
+            target_session->Close();
+          }
           return;
         }
         if (!value) {
-          target_session->Close();
+          if (target_session) {
+            target_session->Close();
+          }
           // The target leg's failure, as the initiator's refusal: it declined us, or this
           // introducer could not get to it (the initiator then asks another) — a target of another
           // link version (VersionMismatch) included: an introducer of its version may.
@@ -213,7 +218,9 @@ struct PunchServer::Impl {
           return;
         }
         if (SanitizePunchAddrs(value->addrs).empty()) {
-          target_session->Close();
+          if (target_session) {
+            target_session->Close();
+          }
           FailSession(initiator_session, epoch_id, PunchRefusal::NoCandidates, "punch: target returned no candidates");
           return;
         }
@@ -223,7 +230,7 @@ struct PunchServer::Impl {
 
     const auto read_timeout = PunchRemainingTimeout(deadline);
     runtime->EnsureAssociation(target_key, [this, target_key, initiator_peer_id, req, epoch_id, window_ms,
-                                            finish_candidates, target_session, deadline,
+                                            finish_candidates, target_holder, deadline,
                                             read_timeout](pp::amp::LinkRoe assoc) mutable {
       if (!assoc) {
         finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(WrapPunchLinkFailure(assoc.error())));
@@ -231,7 +238,7 @@ struct PunchServer::Impl {
       }
       runtime->OpenChannel(
           target_key, kAmpPunchProtocolId, PunchJsonChannelPolicy(read_timeout),
-          [this, target_key, initiator_peer_id, req, epoch_id, window_ms, finish_candidates, target_session, deadline,
+          [this, target_key, initiator_peer_id, req, epoch_id, window_ms, finish_candidates, target_holder, deadline,
            read_timeout](pp::amp::ChannelRoe channel) mutable {
             if (!channel) {
               finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(WrapPunchLinkFailure(channel.error())));
@@ -246,20 +253,21 @@ struct PunchServer::Impl {
                 },
                 deadline,
                 [this, target_key, channel_id = *channel, initiator_peer_id, req, epoch_id, window_ms,
-                 finish_candidates, target_session, read_timeout](bool open) mutable {
+                 finish_candidates, target_holder, read_timeout](bool open) mutable {
                   if (!open) {
                     finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
                         PunchFailure::Of(PunchErr::ChannelFailed, "punch: target channel open failed")));
                     return;
                   }
-                  auto* link = runtime->Links().FindLink(target_key);
-                  if (!link || !link->Mux() || link->Mux()->State(channel_id) != pp::amp::ChannelState::Open) {
+                  const pp::amp::LinkHandle link = runtime->SnapshotByDialKey(target_key).handle;
+                  const auto state = runtime->GetChannelState(link, channel_id);
+                  if (!state || *state != pp::amp::ChannelState::Open) {
                     finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
                         PunchFailure::Of(PunchErr::ChannelFailed, "punch: target channel open failed")));
                     return;
                   }
-                  target_session->Bind(
-                      *link->Mux(), channel_id, PunchJsonChannelPolicy(read_timeout),
+                  *target_holder = runtime->BindChannel(
+                      link, channel_id, PunchJsonChannelPolicy(read_timeout),
                       [finish_candidates](Roe<std::vector<uint8_t>> frame) {
                         if (!frame) {
                           finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
@@ -293,7 +301,7 @@ struct PunchServer::Impl {
                   offer.addrs = SanitizePunchAddrs(req.addrs);
                   offer.epoch_id = epoch_id;
                   offer.window_ms = window_ms;
-                  if (!target_session->EnqueueOutbound(JsonToBody(EncodePunchOffer(offer)))) {
+                  if (!*target_holder || !(*target_holder)->EnqueueOutbound(JsonToBody(EncodePunchOffer(offer)))) {
                     finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
                         PunchFailure::Of(PunchErr::ProtocolError, "punch: failed to send offer")));
                     return;

@@ -1,7 +1,6 @@
 #include "mesh/host/MeshPorts.h"
 
 #include "amp/link/AdpMultiaddr.h"
-#include "amp/link/DialBook.h"
 #include "amp/link/MeshRuntime.h"
 #include "amp/link/NamedTask.h"
 #include "amp/link/Types.h"
@@ -160,6 +159,24 @@ std::optional<std::string> PeerIdFromAdpMultiaddr(const std::string& multiaddr) 
   return std::nullopt;
 }
 
+/** A multiaddr the dial book takes (Amp's own check: it parses as an ADP multiaddr). */
+Roe<void> CheckEndpoint(const std::string& multiaddr) {
+  if (auto parsed = pp::amp::ParseAdpMultiaddr(multiaddr); !parsed) {
+    return parsed.error();
+  }
+  return {};
+}
+
+/** Multiaddrs the dial book takes: at least one parses (Amp's own check, with its message). */
+Roe<void> CheckEndpoints(const std::vector<std::string>& multiaddrs) {
+  for (const std::string& ma : multiaddrs) {
+    if (pp::amp::ParseAdpMultiaddr(ma)) {
+      return {};
+    }
+  }
+  return Error("amp dial book: no parseable multiaddrs");
+}
+
 std::optional<uint16_t> UdpPortFromAdpMultiaddr(const std::string& multiaddr) {
   if (auto parsed = pp::amp::ParseAdpMultiaddr(multiaddr)) {
     return parsed->endpoint.port;
@@ -168,7 +185,7 @@ std::optional<uint16_t> UdpPortFromAdpMultiaddr(const std::string& multiaddr) {
 }
 
 /**
- * PeerLinkManager is mutated under MeshRuntime::io_mu_ (Drive / PostToIo).
+ * Amp's link plane is mutated under MeshRuntime::io_mu_ (Drive / PostToIo).
  * Lock the same mutex for every façade call so Coordinator/UI reads cannot race
  * FinishDial / ScheduleDropLink (dogfood 091029 / 091740).
  */
@@ -178,7 +195,7 @@ public:
 
   // Calls that answer by callback, or not at all, never wait for a drive turn off the lane (pp-browser #816): they run
   // at once on the driver's thread and are posted from any other. A posted call captures only the runtime: a post the
-  // runtime drops (Stop) never runs. Registration is answered at once (DialBook's check) and
+  // runtime drops (Stop) never runs. Registration is answered at once (the dial book's check) and
   // posted. Reads, binding a channel and protocol handlers still take the io lock: a read answers now; a handler set or
   // removed is in force when the call returns.
 
@@ -187,7 +204,7 @@ public:
   }
 
   Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
-    if (auto checked = pp::amp::DialBook::CheckEndpoint(multiaddr); !checked) {
+    if (auto checked = CheckEndpoint(multiaddr); !checked) {
       return checked;
     }
     NotePending(peer_key, multiaddr);
@@ -198,11 +215,11 @@ public:
   }
 
   Roe<void> RegisterEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) override {
-    if (auto checked = pp::amp::DialBook::CheckEndpoints(multiaddrs); !checked) {
+    if (auto checked = CheckEndpoints(multiaddrs); !checked) {
       return checked;
     }
     for (const std::string& ma : multiaddrs) {
-      if (pp::amp::DialBook::CheckEndpoint(ma)) {
+      if (CheckEndpoint(ma)) {
         NotePending(peer_key, ma); // the first that parses: the book's preferred
         break;
       }

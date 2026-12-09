@@ -621,7 +621,7 @@ TEST(AmpPunchCoordinatorTest, PublishPunchWinnerAddrsUpsertsPeerIdEndpoint) {
   auto harness = std::move(*created);
 
   EXPECT_FALSE(harness->mgr_a().GetLinkSnapshot(harness->peer_id_b).has_endpoint);
-  PublishPunchWinnerAddrs(harness->mgr_a(), harness->peer_id_b, harness->ma_b);
+  PublishPunchWinnerAddrs(*harness->runtime_a, harness->peer_id_b, harness->ma_b);
   EXPECT_TRUE(harness->mgr_a().GetLinkSnapshot(harness->peer_id_b).has_endpoint);
   ASSERT_TRUE(harness->mgr_a().PreferredMultiaddr(harness->peer_id_b).has_value());
   EXPECT_EQ(*harness->mgr_a().PreferredMultiaddr(harness->peer_id_b), harness->ma_b);

@@ -14,7 +14,7 @@
 #include "mesh/l4/shared/ChannelSessionSlot.h"
 #include "mesh/l4/shared/ProductChannelPolicies.h"
 #include "amp/link/AdpMultiaddr.h"
-#include "amp/link/PeerLink.h"
+#include "amp/link/PeerLink.h" // HandleInboundChannel's fallback only (CR031 4c-3)
 #include "amp/link/Types.h"
 #include "common/ValueJson.h"
 #include "common/Logger.h"
@@ -25,6 +25,7 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 namespace pp::mesh {
@@ -73,7 +74,7 @@ std::vector<uint8_t> ErrorBody(const CircuitRefusal refusal, const std::string& 
 using RefusalFailure = CodedFailure<CircuitRefusal>;
 
 CodedRoe<std::pair<std::string, std::string>, CircuitRefusal> NormalizeAmpCircuitTarget(
-    pp::amp::PeerLinkManager& links, const CircuitBridgeTarget& target, std::string& registered_key) {
+    pp::amp::MeshRuntime& runtime, const CircuitBridgeTarget& target, std::string& registered_key) {
   if (target.target_multiaddr.empty() && target.target_peer_id.empty()) {
     return RefusalFailure::Of(CircuitRefusal::BadRequest, "missing circuit bridge target");
   }
@@ -86,8 +87,8 @@ CodedRoe<std::pair<std::string, std::string>, CircuitRefusal> NormalizeAmpCircui
     if (peer_id.empty()) {
       return RefusalFailure::Of(CircuitRefusal::BadRequest, "circuit target multiaddr missing peer id");
     }
-    const bool known = links.GetLinkSnapshot(peer_id).has_endpoint;
-    if (auto registered = links.RegisterEndpoint(peer_id, target.target_multiaddr); !registered) {
+    const bool known = runtime.GetLinkSnapshot(peer_id).has_endpoint;
+    if (auto registered = runtime.RegisterEndpoint(peer_id, target.target_multiaddr); !registered) {
       return RefusalFailure::Of(CircuitRefusal::BadRequest, registered.error().message);
     }
     if (!known) {
@@ -96,7 +97,7 @@ CodedRoe<std::pair<std::string, std::string>, CircuitRefusal> NormalizeAmpCircui
     return std::make_pair(peer_id, target.target_multiaddr);
   }
   // Peer-id-only (nested call-media): H010 — live Connected only (CircuitServeDialPolicy).
-  if (CircuitPeerIdOnlyHasLiveFarLeg(links.CountConnectedLinksForPeerId(target.target_peer_id))) {
+  if (CircuitPeerIdOnlyHasLiveFarLeg(runtime.LinksOfPeer(target.target_peer_id).size())) {
     return std::make_pair(target.target_peer_id, std::string{});
   }
   return RefusalFailure::Of(CircuitRefusal::TargetNotReserved, std::string(kCircuitTargetPeerNotRegistered));
@@ -180,7 +181,7 @@ struct CircuitRelayServer::Impl {
   std::atomic<bool> serve_inbound{true};
   std::atomic<uint64_t> next_id{1};
   pp::amp::MeshRuntime::IoTickId io_tick_id = 0;
-  pp::amp::PeerLinkManager::PeerConnectedListenerId peer_connected_listener_id_ = 0;
+  pp::amp::PeerConnectedListenerId peer_connected_listener_id_ = 0;
   /** PostIo(raw Impl*) — Invalidate on AbortInflight (Stop calls Abort). */
   pp::Lifetime deferred;
   /** IoTick / PeerConnected / protocol handler — Invalidate only on Stop (survives mid-life Abort). */
@@ -202,7 +203,7 @@ struct CircuitRelayServer::Impl {
     std::shared_ptr<pp::amp::ChannelBridge> bridge;
     bool finished = false;
     bool local_cancel = false;
-    /** Absolute steady ms; 0 = not waiting for far PeerLink (event-driven ServeDial). */
+    /** Absolute steady ms; 0 = not waiting for a far link (event-driven ServeDial). */
     int64_t serve_far_wait_deadline_ms = 0;
     /** The target's dial key once resolved (NormalizeAmpCircuitTarget). */
     std::string target_key;
@@ -388,19 +389,32 @@ struct CircuitRelayServer::Impl {
       done(false);
       return;
     }
-    AmpWhenChannelOpen(runtime->Links(), peer_key, channel_id, deadline, std::move(done));
+    AmpWhenChannelOpen(*runtime, peer_key, channel_id, deadline, std::move(done));
   }
 
-  pp::amp::PeerLink* ResolveLink(const std::string& peer_key) const {
-    if (!runtime || peer_key.empty()) {
-      return nullptr;
+  /** A link under `key` (its dial key, else its PeerId), in any phase. */
+  bool HasLink(const std::string& key) const { return runtime->SnapshotByDialKey(key).handle.valid(); }
+
+  /**
+   * The Connected link a lookup by PeerId picks: the peer's ADP link, else its carrier-backed one (at most one of
+   * each, A024). None when the peer has no Connected link.
+   */
+  std::optional<pp::amp::LinkSnapshotEx> ConnectedLinkOfPeer(const std::string& peer_id) const {
+    std::optional<pp::amp::LinkSnapshotEx> carrier;
+    for (auto& link : runtime->LinksOfPeer(peer_id)) {
+      if (link.transport == pp::amp::TransportClass::Adp) {
+        return std::move(link);
+      }
+      if (!carrier) {
+        carrier = std::move(link);
+      }
     }
-    return runtime->Links().FindLink(peer_key);
+    return carrier;
   }
 
   /**
-   * PeerLink drop leaves ChannelSession mux_ dangling — tear down before CloseQuiet.
-   * Do not treat FindLink(key)==null alone as lost: ADP links are often under inbound:…
+   * A tunnel whose peer's link went: tear it down.
+   * Do not treat HasLink(key)==false alone as lost: ADP links are often under inbound:…
    * or dial aliases while the tunnel key is PeerId ([A024] / dogfood dual-NAT). Grace while a
    * dialable endpoint remains during ServeDial.
    */
@@ -412,16 +426,16 @@ struct CircuitRelayServer::Impl {
       if (peer_id.empty()) {
         return false;
       }
-      if (runtime->Links().CountConnectedLinksForPeerId(peer_id) > 0) {
+      if (!runtime->LinksOfPeer(peer_id).empty()) {
         return false;
       }
-      return runtime->Links().FindLink(peer_id) == nullptr;
+      return !HasLink(peer_id);
     };
     auto dialing_grace = [this](const CircuitTunnelPhase phase, const std::string& peer_id) {
       if (peer_id.empty() || phase != CircuitTunnelPhase::ServeDial) {
         return false;
       }
-      return runtime->Links().GetLinkSnapshot(peer_id).has_endpoint;
+      return runtime->GetLinkSnapshot(peer_id).has_endpoint;
     };
     if (tunnel.near_session && adp_gone(tunnel.dialer_peer_id) && !dialing_grace(tunnel.phase, tunnel.dialer_peer_id)) {
       return true;
@@ -469,15 +483,15 @@ struct CircuitRelayServer::Impl {
       bridge->Stop();
     }
     if (tunnel.near_session) {
-      CloseQuietSlot(tunnel.near_session, ResolveLink(tunnel.dialer_peer_id));
+      CloseQuietSlot(tunnel.near_session);
     }
     if (tunnel.far_session) {
-      CloseQuietSlot(tunnel.far_session, ResolveLink(tunnel.target.target_peer_id));
+      CloseQuietSlot(tunnel.far_session);
     }
     const std::string registered_key = std::move(tunnel.registered_target_key);
     tunnels.erase(tunnel.id.value);
     if (!registered_key.empty() && runtime && !AnyTunnelTargets(registered_key)) {
-      runtime->Links().UnregisterEndpoint(registered_key);
+      runtime->UnregisterEndpoint(registered_key);
     }
   }
 
@@ -568,7 +582,7 @@ struct CircuitRelayServer::Impl {
       if (it == reservations.end()) {
         continue;
       }
-      CloseQuietSlot(it->second.session, ResolveLink(peer_id));
+      CloseQuietSlot(it->second.session);
       reservations.erase(it);
     }
     // Also between requests: other services' replies say these levels ("loads"), and a level only a request moved
@@ -609,10 +623,14 @@ struct CircuitRelayServer::Impl {
     });
   }
 
-  void ContinueServeAfterTargetOpen(Tunnel& tunnel, pp::amp::PeerLink& target_link, const uint32_t channel_id) {
-    tunnel.far_session = std::make_shared<pp::amp::ChannelSession>();
-    tunnel.far_session->Bind(*target_link.Mux(), channel_id, CircuitTargetChannelPolicy(tunnel.target.target_protocol),
+  void ContinueServeAfterTargetOpen(Tunnel& tunnel, const pp::amp::LinkHandle target_link, const uint32_t channel_id) {
+    tunnel.far_session =
+        runtime->BindChannel(target_link, channel_id, CircuitTargetChannelPolicy(tunnel.target.target_protocol),
                              [](Roe<std::vector<uint8_t>>) { return true; });
+    if (!tunnel.far_session) {
+      TearDown(tunnel, false, "relay target stream timed out"); // the target's link went (or is not connected)
+      return;
+    }
 
     common::Object response;
     response.set("v", int64_t{kCircuitWireVersion});
@@ -630,7 +648,7 @@ struct CircuitRelayServer::Impl {
 
   /** Far leg channel requested on `dial_key`: wait for it to open, then splice. */
   void OnFarChannel(const CircuitTunnelId id, const std::string& dial_key, const Clock::time_point deadline,
-                    pp::amp::PeerLinkManager::ChannelRoe channel) {
+                    pp::amp::ChannelRoe channel) {
     uint32_t channel_id = 0;
     {
       std::lock_guard lock(mu);
@@ -642,7 +660,7 @@ struct CircuitRelayServer::Impl {
         FailNear(*tunnel, CircuitRefusal::TargetUnreachable, channel.error().message);
         return;
       }
-      if (!runtime->Links().FindLink(dial_key)) {
+      if (!HasLink(dial_key)) {
         TearDown(*tunnel, false, "relay target stream timed out");
         return;
       }
@@ -658,12 +676,12 @@ struct CircuitRelayServer::Impl {
         FailNear(*tunnel, CircuitRefusal::TargetUnreachable, "relay target stream timed out");
         return;
       }
-      auto* link = runtime->Links().FindLink(dial_key);
-      if (!link || !link->Mux()) {
+      const pp::amp::LinkHandle link = runtime->SnapshotByDialKey(dial_key).handle;
+      if (!link.valid()) {
         TearDown(*tunnel, false, "relay target stream timed out");
         return;
       }
-      ContinueServeAfterTargetOpen(*tunnel, *link, channel_id);
+      ContinueServeAfterTargetOpen(*tunnel, link, channel_id);
     });
   }
 
@@ -686,7 +704,7 @@ struct CircuitRelayServer::Impl {
    * Tick poll. Returns true when BeginServe should stop here (waiting or failed).
    */
   bool WaitForFarLeg(Tunnel& tunnel) {
-    const size_t connected = runtime->Links().CountConnectedLinksForPeerId(tunnel.target.target_peer_id);
+    const size_t connected = runtime->LinksOfPeer(tunnel.target.target_peer_id).size();
     if (CircuitPeerIdOnlyHasLiveFarLeg(connected)) {
       ClearFarLegWait(tunnel);
       return false;
@@ -697,7 +715,7 @@ struct CircuitRelayServer::Impl {
     }
     ArmFarLegWait(tunnel);
     // Lost-wakeup: PeerConnected / reserve may land between CountConnected and arm.
-    if (!CircuitPeerIdOnlyHasLiveFarLeg(runtime->Links().CountConnectedLinksForPeerId(tunnel.target.target_peer_id))) {
+    if (!CircuitPeerIdOnlyHasLiveFarLeg(runtime->LinksOfPeer(tunnel.target.target_peer_id).size())) {
       return true;
     }
     ClearFarLegWait(tunnel);
@@ -736,8 +754,7 @@ struct CircuitRelayServer::Impl {
     }
 
     const bool peer_id_only = tunnel.target.target_multiaddr.empty() && !tunnel.target.target_peer_id.empty();
-    const size_t connected_for_target =
-        peer_id_only ? runtime->Links().CountConnectedLinksForPeerId(tunnel.target.target_peer_id) : 0;
+    const size_t connected_for_target = peer_id_only ? runtime->LinksOfPeer(tunnel.target.target_peer_id).size() : 0;
     CircuitTunnelLog().info << "circuit ServeDial dialer=" << tunnel.dialer_peer_id
                             << " serve_target=" << tunnel.target.target_peer_id
                             << " peer_id_only=" << (peer_id_only ? 1 : 0)
@@ -747,7 +764,7 @@ struct CircuitRelayServer::Impl {
       return;
     }
 
-    auto normalized = NormalizeAmpCircuitTarget(runtime->Links(), tunnel.target, tunnel.registered_target_key);
+    auto normalized = NormalizeAmpCircuitTarget(*runtime, tunnel.target, tunnel.registered_target_key);
     if (!normalized) {
       FailNear(tunnel, normalized.error().GetCode(), normalized.error().message);
       return;
@@ -759,39 +776,38 @@ struct CircuitRelayServer::Impl {
     const auto deadline = tunnel.deadline;
     const std::string target_protocol = tunnel.target.target_protocol;
 
-    // Peer-id-only → OpenChannelOnLink on live far leg (H010); never EnsureAssociation→Preferred.
+    // Peer-id-only → OpenChannel on the live far leg's link (H010); never EnsureAssociation→Preferred.
     if (CircuitServeDialOpenOnLiveLink(normalized->second.empty())) {
-      auto* live = runtime->Links().FindLinkByPeerId(target_key);
-      if (!live || live->Phase() != pp::amp::PeerLinkPhase::Connected || !live->Mux()) {
+      const auto live = ConnectedLinkOfPeer(target_key);
+      if (!live) {
         FailNear(tunnel, CircuitRefusal::TargetNotReserved, std::string(kCircuitTargetPeerNotRegistered));
         return;
       }
-      const std::string dial_key = live->PeerKey();
-      runtime->Links().OpenChannelOnLink(*live, target_protocol, CircuitTargetChannelPolicy(target_protocol),
-                                         [this, id, dial_key, deadline](pp::amp::PeerLinkManager::ChannelRoe channel) {
-                                           OnFarChannel(id, dial_key, deadline, std::move(channel));
-                                         });
+      const std::string dial_key = live->dial_key;
+      runtime->OpenChannel(live->handle, target_protocol, CircuitTargetChannelPolicy(target_protocol),
+                           [this, id, dial_key, deadline](pp::amp::ChannelRoe channel) {
+                             OnFarChannel(id, dial_key, deadline, std::move(channel));
+                           });
       return;
     }
 
-    runtime->Links().EnsureAssociation(
-        target_key, [this, id, target_key, deadline, target_protocol](pp::amp::PeerLinkManager::LinkRoe assoc) {
-          {
-            std::lock_guard lock(mu);
-            auto* tunnel = Find(id);
-            if (!tunnel) {
-              return;
-            }
-            if (!assoc) {
-              FailNear(*tunnel, CircuitRefusal::TargetUnreachable, assoc.error().message);
-              return;
-            }
-          }
-          runtime->Links().OpenChannel(target_key, target_protocol, CircuitTargetChannelPolicy(target_protocol),
-                                       [this, id, target_key, deadline](pp::amp::PeerLinkManager::ChannelRoe channel) {
-                                         OnFarChannel(id, target_key, deadline, std::move(channel));
-                                       });
-        });
+    runtime->EnsureAssociation(target_key, [this, id, target_key, deadline, target_protocol](pp::amp::LinkRoe assoc) {
+      {
+        std::lock_guard lock(mu);
+        auto* tunnel = Find(id);
+        if (!tunnel) {
+          return;
+        }
+        if (!assoc) {
+          FailNear(*tunnel, CircuitRefusal::TargetUnreachable, assoc.error().message);
+          return;
+        }
+      }
+      runtime->OpenChannel(target_key, target_protocol, CircuitTargetChannelPolicy(target_protocol),
+                           [this, id, target_key, deadline](pp::amp::ChannelRoe channel) {
+                             OnFarChannel(id, target_key, deadline, std::move(channel));
+                           });
+    });
   }
 
   /** Off-IO continuation of an inbound request (op=reserve or op=bridge). */
@@ -904,10 +920,7 @@ struct CircuitRelayServer::Impl {
       // reordered frame makes the mux reject every later one ("out of order seq") — dialer→target
       // dead for the rest of the call (hard lab CGNAT + 1 % loss; dogfood 2026-09-24 16:17). Match
       // the far leg's policy.
-      if (auto* mux = near_session->Mux()) {
-        (void)mux->ApplyChannelPolicy(near_session->ChannelId(),
-                                      CircuitTargetChannelPolicy(tunnel->target.target_protocol));
-      }
+      (void)near_session->SetPolicy(CircuitTargetChannelPolicy(tunnel->target.target_protocol));
       const int64_t timeout_ms = CircuitRequestTimeoutMs(root.getNonNegInt("timeout_ms"),
                                                          kCircuitDefaultBridgeTimeoutMs, kCircuitMaxBridgeTimeoutMs);
       tunnel->deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
@@ -964,22 +977,29 @@ struct CircuitRelayServer::Impl {
     NotifyFarLegReady(remote);
   }
 
-  void HandleInboundChannel(pp::amp::PeerLink& link, const uint32_t channel_id, const std::string& handler_peer_id) {
-    if (stopped.load(std::memory_order_acquire) || !runtime || !link.Mux()) {
+  void HandleInboundChannel(const pp::amp::LinkHandle link, const uint32_t channel_id,
+                            const std::string& handler_peer_id) {
+    if (stopped.load(std::memory_order_acquire) || !runtime) {
       return;
     }
-    auto near_session = std::make_shared<pp::amp::ChannelSession>();
     auto started_req = std::make_shared<std::atomic<bool>>(false);
     // Prefer protocol-handler PeerId (authenticated) over link.RemotePeerId() which can be
     // empty mid-handshake — empty reserve key breaks ServeDial lookup (B27).
-    std::string remote = !handler_peer_id.empty() ? handler_peer_id : link.RemotePeerId();
+    std::string remote = handler_peer_id;
     if (remote.empty()) {
-      remote = link.PeerKey();
+      // Left on the link (CR031 4c-3): no supported call reads a link's PeerId / dial key by handle. Reached only
+      // when the runtime derives no PeerId (peer_id_from_identity unset; MeshHost always sets it).
+      (void)runtime->WithLiveLink(link, [&](pp::amp::PeerLink& live) {
+        remote = !live.RemotePeerId().empty() ? live.RemotePeerId() : live.PeerKey();
+      });
     }
-    near_session->Bind(
-        *link.Mux(), channel_id, pp::amp::CircuitTunnelChannelPolicy(),
-        [this, near_session, started_req, remote](Roe<std::vector<uint8_t>> frame) {
-          if (!frame || stopped.load(std::memory_order_acquire)) {
+    // The session's own frame handler holds it (its only owner until a tunnel or a reservation takes it).
+    auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
+    *holder = runtime->BindChannel(
+        link, channel_id, pp::amp::CircuitTunnelChannelPolicy(),
+        [this, holder, started_req, remote](Roe<std::vector<uint8_t>> frame) {
+          const std::shared_ptr<pp::amp::ChannelSession> near_session = *holder;
+          if (!frame || !near_session || stopped.load(std::memory_order_acquire)) {
             return false;
           }
           if (started_req->exchange(true, std::memory_order_acq_rel)) {
@@ -1017,17 +1037,16 @@ void CircuitRelayServer::Start() {
     tick(&due);
     return due;
   });
-  impl_->peer_connected_listener_id_ = runtime_.Links().AddPeerConnectedListener(
+  impl_->peer_connected_listener_id_ = runtime_.AddPeerConnectedListener(
       impl_->lifetime.Bind([impl = impl_.get()](const std::string& peer_id) { impl->NotifyFarLegReady(peer_id); }));
-  runtime_.Links().SetProtocolHandler(
+  runtime_.SetProtocolHandler(
       kCircuitRelayProtocolId,
       impl_->lifetime.Bind(
           [impl = impl_.get()](pp::amp::LinkHandle handle, const std::string& remote_peer_id, const uint32_t ch) {
             if (!impl->runtime) {
               return;
             }
-            impl->runtime->Links().WithLiveLink(
-                handle, [&](pp::amp::PeerLink& link) { impl->HandleInboundChannel(link, ch, remote_peer_id); });
+            impl->HandleInboundChannel(handle, ch, remote_peer_id);
           }));
 }
 
@@ -1040,10 +1059,10 @@ void CircuitRelayServer::Stop() {
   runtime_.RemoveIoTick(impl_->io_tick_id);
   impl_->io_tick_id = 0;
   if (impl_->peer_connected_listener_id_ != 0) {
-    runtime_.Links().RemovePeerConnectedListener(impl_->peer_connected_listener_id_);
+    runtime_.RemovePeerConnectedListener(impl_->peer_connected_listener_id_);
     impl_->peer_connected_listener_id_ = 0;
   }
-  runtime_.Links().RemoveProtocolHandler(kCircuitRelayProtocolId);
+  runtime_.RemoveProtocolHandler(kCircuitRelayProtocolId);
   AbortInflight();
   impl_->lifetime.Invalidate();
 }
@@ -1125,7 +1144,7 @@ void CircuitRelayServer::AbortInflight() {
       }
     }
     for (auto& [peer_id, res] : impl_->reservations) {
-      CloseQuietSlot(res.session, impl_->ResolveLink(peer_id));
+      CloseQuietSlot(res.session);
     }
     impl_->reservations.clear();
   });

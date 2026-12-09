@@ -4,7 +4,6 @@
 #include "mesh/l4/shared/ChannelSessionSlot.h"
 #include "mesh/l4/shared/ProductChannelPolicies.h"
 #include "amp/L3/ChannelSession.h"
-#include "amp/link/PeerLink.h"
 #include "mesh/l4/media_relay/MediaRelayFrames.h"
 #include "common/ValueJson.h"
 #include "mesh/shared/AmpChannelOpen.h"
@@ -15,7 +14,6 @@
 #include <atomic>
 #include <algorithm>
 #include <chrono>
-#include <cstring>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -69,9 +67,8 @@ Failure Refusal(const common::Object& root, const char* fallback) {
 
 } // namespace
 
-MediaRelayClientCoordinator::Failure MediaRelayClientCoordinator::WrapLinkFailure(
-    const pp::amp::PeerLinkManager::Failure& link) {
-  using LinkErr = pp::amp::PeerLinkManager::Err;
+MediaRelayClientCoordinator::Failure MediaRelayClientCoordinator::WrapLinkFailure(const pp::amp::LinkFailure& link) {
+  using LinkErr = pp::amp::LinkErr;
   // A hop of another link version needs an update, as one that answers `bad_version` does.
   const Err code = link.GetCode() == LinkErr::EndpointNotRegistered ? Err::HopNoEndpoint
                    : link.GetCode() == LinkErr::ChannelOpenFailed   ? Err::ChannelFailed
@@ -221,26 +218,19 @@ struct MediaRelayClientCoordinator::Impl {
       done(false);
       return;
     }
-    AmpWhenChannelOpen(runtime->Links(), peer_key, channel_id, deadline, std::move(done));
+    AmpWhenChannelOpen(*runtime, peer_key, channel_id, deadline, std::move(done));
   }
 
-  /** The hop's link our channels ride: the Connected one OpenChannel took (direct, or nested through a circuit). */
-  pp::amp::PeerLink* ResolveLink(const std::string& peer_key) const {
-    if (!runtime || peer_key.empty()) {
-      return nullptr;
-    }
-    if (pp::amp::PeerLink* live = runtime->Links().ResolveConnectedLink(peer_key)) {
-      return live;
-    }
-    return runtime->Links().FindLink(peer_key);
-  }
-
-  /** PeerLink drop leaves ChannelSession mux_ dangling — tear down before L4 touches it. */
+  /**
+   * The hop has no link our channels could ride: neither a Connected one OpenChannel would take (direct, or nested
+   * through a circuit) nor any other under its key. Its session is torn down.
+   */
   bool PeerLinkMissing(const Session& session) const {
     if (!runtime || session.hop_peer_key.empty()) {
       return false;
     }
-    return ResolveLink(session.hop_peer_key) == nullptr;
+    const std::string& hop = session.hop_peer_key;
+    return !runtime->ConnectedLinkFor(hop) && !runtime->SnapshotByDialKey(hop).handle.valid();
   }
 
   /** Io tick. At the runtime's cadence while it has sessions, an attach or notices; idle without. */
@@ -318,7 +308,7 @@ struct MediaRelayClientCoordinator::Impl {
     session.local_cancel = local_cancel || session.local_cancel;
     session.phase = MediaRelayBundlePhase::Closing;
     if (session.channel) {
-      CloseQuietSlot(session.channel, ResolveLink(session.hop_peer_key));
+      CloseQuietSlot(session.channel);
     }
     if (!session.finished) {
       if (failure.message.empty()) {
@@ -337,7 +327,7 @@ struct MediaRelayClientCoordinator::Impl {
 
   /**
    * Requires `mu`. Drops the attached session (remote channel or local hop). Lock order: us → server. A channel
-   * still set here is closed here, which resolves the hop's link under the io lock: a caller off the io thread holds
+   * still set here is closed here, on the hop's link, under the io lock: a caller off the io thread holds
    * that lock first (io → mu), or takes the channels out and closes them after `mu` (Detach).
    */
   void DetachClientLocked() {
@@ -345,10 +335,10 @@ struct MediaRelayClientCoordinator::Impl {
       FinishPendingAttachLocked(Aborted());
     }
     if (client_.data_channel) {
-      CloseQuietSlot(client_.data_channel, ResolveLink(client_.hop_peer_key));
+      CloseQuietSlot(client_.data_channel);
     }
     if (client_.channel) {
-      CloseQuietSlot(client_.channel, ResolveLink(client_.hop_peer_key));
+      CloseQuietSlot(client_.channel);
     }
     client_ = {};
     if (local_server) {
@@ -411,10 +401,10 @@ struct MediaRelayClientCoordinator::Impl {
       return;
     }
     if (client_.data_channel) {
-      CloseQuietSlot(client_.data_channel, ResolveLink(client_.hop_peer_key));
+      CloseQuietSlot(client_.data_channel);
       client_.data_channel.reset();
     }
-    CloseQuietSlot(client_.channel, ResolveLink(client_.hop_peer_key));
+    CloseQuietSlot(client_.channel);
     client_.subscriptions.clear();
     client_.reader_started = false;
     NotifyClientObserversLocked(MediaRelayClientLoss::TransportLost);
@@ -469,7 +459,7 @@ struct MediaRelayClientCoordinator::Impl {
     // same node is often our circuit relay, whose reservation needs the hot tier too. Marked on the
     // io tick, without `mu` (the link strand calls into us holding its own lock).
     if (runtime) {
-      pending_client_notices_.push_back([rt = runtime, hop]() { rt->Links().MarkHot(hop); });
+      pending_client_notices_.push_back([rt = runtime, hop]() { rt->MarkHot(hop); });
     }
     client_.channel = std::move(channel);
     client_.hop_peer_key = hop;
@@ -506,28 +496,26 @@ struct MediaRelayClientCoordinator::Impl {
       client_.lane_opening = true;
       client_.lane_retry_at = {};
     }
-    runtime->Links().OpenChannel(
-        hop, kMediaRelayDataProtocolId, pp::amp::MediaRelayDataChannelPolicy(),
-        [this, hop, still_ours](pp::amp::PeerLinkManager::ChannelRoe opened) {
-          if (!opened) {
-            std::lock_guard lock(mu);
-            LaneFailedLocked(still_ours(), "open failed", opened.error().message, /*hop_serves_none=*/false);
-            return;
-          }
-          const uint32_t channel_id = *opened;
-          // The hop's answer, told to the channel before the waiter below sees it closed: a hop that does not serve
-          // the lane says so; anything else — busy, a reset, no answer in time — may pass.
-          auto serves_none = std::make_shared<bool>(false);
-          if (pp::amp::PeerLink* link = ResolveLink(hop); link && link->Mux()) {
-            link->Mux()->SetTerminalHandler(channel_id, [serves_none](uint32_t, const char* reason) {
-              *serves_none = reason && std::strcmp(reason, pp::amp::ChannelMux::kOpenRejectedNoHandler) == 0;
-            });
-          }
-          ScheduleWhenChannelOpen(hop, channel_id, Clock::now() + kDataLaneOpenTimeout,
-                                  [this, hop, channel_id, still_ours, serves_none](const bool open) {
-                                    OnLaneOpenSettled(hop, channel_id, open, !open && *serves_none, still_ours);
-                                  });
-        });
+    runtime->OpenChannel(hop, kMediaRelayDataProtocolId, pp::amp::MediaRelayDataChannelPolicy(),
+                         [this, hop, still_ours](pp::amp::ChannelRoe opened) {
+                           if (!opened) {
+                             std::lock_guard lock(mu);
+                             LaneFailedLocked(still_ours(), "open failed", opened.error().message,
+                                              /*hop_serves_none=*/false);
+                             return;
+                           }
+                           const uint32_t channel_id = *opened;
+                           // The hop's answer: a hop that does not serve the lane says so (RefusedNoHandler);
+                           // anything else — busy, a reset, no answer in time — may pass. One not open in time is
+                           // reset by Amp, so the hop drops its end.
+                           runtime->AwaitChannelOpen(
+                               hop, channel_id, kDataLaneOpenTimeout,
+                               [this, hop, channel_id, still_ours](const pp::amp::ChannelOpenRoe settled) {
+                                 const auto outcome = settled ? pp::amp::ChannelOpenErr::Ok : settled.error().GetCode();
+                                 OnLaneOpenSettled(hop, channel_id, outcome == pp::amp::ChannelOpenErr::Ok,
+                                                   outcome == pp::amp::ChannelOpenErr::RefusedNoHandler, still_ours);
+                               });
+                         });
   }
 
   /** On the io thread: the lane open ended — open, refused (`refused`: the hop serves no lane), or not open in time. */
@@ -547,15 +535,17 @@ struct MediaRelayClientCoordinator::Impl {
           FinishPendingAttachLocked(client_.attach_result);
         }
       } else {
-        unused = !refused; // a refused channel is gone already
+        // Open but no longer ours. One that did not open needs nothing here: refused or ended, it is gone already;
+        // not open in time, AwaitChannelOpen reset it.
+        unused = open;
         const char* what = open ? "attach moved on" : refused ? "refused (the hop serves no lane)" : "open timed out";
         LaneFailedLocked(ours, what, {}, refused);
       }
     }
     if (unused) {
-      // Outside `mu`: the hop may have bound it (or bind it when its OPEN arrives), and a lane nobody reads loses
-      // that member's media. A fresh one replaces it.
-      ResetHalfOpenLane(hop, channel_id);
+      // Outside `mu`: the hop may have bound it, and a lane nobody reads loses that member's media. A fresh one
+      // replaces it.
+      ResetUnusedLane(hop, channel_id);
     }
   }
 
@@ -571,7 +561,7 @@ struct MediaRelayClientCoordinator::Impl {
   /**
    * Requires `mu`. A lane open failed. A hop that serves none (`hop_serves_none`) is no media hop: an attach waiting
    * for its lane fails, an attached session is lost (its observers re-attach elsewhere). Otherwise the io tick tries
-   * again after a backoff, media dropped meanwhile. Closing the control channel here resolves the hop's link: the
+   * again after a backoff, media dropped meanwhile. Closing the control channel here reaches the hop's link: the
    * callers run on the io thread (io → mu).
    */
   void LaneFailedLocked(const bool still_ours, const char* what, const std::string& detail,
@@ -599,10 +589,10 @@ struct MediaRelayClientCoordinator::Impl {
                    << client_.lane_failures << ")";
   }
 
-  /** On the io thread: reset a lane channel that did not open in time, so the hop drops its end. */
-  void ResetHalfOpenLane(const std::string& hop, const uint32_t channel_id) {
-    if (pp::amp::PeerLink* link = ResolveLink(hop); link && link->Mux()) {
-      (void)link->Mux()->ResetChannel(channel_id);
+  /** On the io thread: reset a lane channel nobody will read, so the hop drops its end (bound only to be reset). */
+  void ResetUnusedLane(const std::string& hop, const uint32_t channel_id) {
+    if (auto lane = runtime->BindChannel(hop, channel_id, pp::amp::MediaRelayDataChannelPolicy(), {})) {
+      lane->Reset();
     }
   }
 
@@ -625,7 +615,7 @@ struct MediaRelayClientCoordinator::Impl {
 
   /** Requires `mu`. */
   void BindDataLaneLocked(const std::string& hop, const uint32_t channel_id) {
-    client_.data_channel = runtime->Links().BindChannel(
+    client_.data_channel = runtime->BindChannel(
         hop, channel_id, pp::amp::MediaRelayDataChannelPolicy(),
         [this](Roe<std::vector<uint8_t>> frame) {
           if (!frame) {
@@ -682,7 +672,7 @@ struct MediaRelayClientCoordinator::Impl {
       FinishQuote(*session, std::move(quote));
       // A quote channel is one-shot: the attach opens its own.
       if (session->channel) {
-        CloseQuietSlot(session->channel, ResolveLink(session->hop_peer_key));
+        CloseQuietSlot(session->channel);
       }
       sessions.erase(id.value);
       return false;
@@ -736,7 +726,7 @@ struct MediaRelayClientCoordinator::Impl {
 
   void BindClientChannel(Session& session, const std::string& peer_key, const uint32_t channel_id) {
     const MediaRelaySessionId id = session.id;
-    session.channel = runtime->Links().BindChannel(
+    session.channel = runtime->BindChannel(
         peer_key, channel_id, pp::amp::MediaRelayClientChannelPolicy(),
         [this, id](Roe<std::vector<uint8_t>> frame) {
           std::lock_guard lock(mu);
@@ -771,9 +761,9 @@ struct MediaRelayClientCoordinator::Impl {
     const MediaRelaySessionId id = session.id;
     const std::string hop = session.hop_peer_key;
     const auto deadline = session.deadline;
-    runtime->Links().OpenChannel(
+    runtime->OpenChannel(
         hop, kMediaRelayProtocolId, pp::amp::MediaRelayClientChannelPolicy(),
-        [this, id, hop, deadline, json, wait_phase, send_error](pp::amp::PeerLinkManager::ChannelRoe channel) {
+        [this, id, hop, deadline, json, wait_phase, send_error](pp::amp::ChannelRoe channel) {
           uint32_t channel_id = 0;
           {
             std::lock_guard lock(mu);
@@ -838,7 +828,7 @@ struct MediaRelayClientCoordinator::Impl {
     std::optional<Failure> why;
     if (!started.load(std::memory_order_acquire)) {
       why = Failure::Of(Err::NotStarted, "media-relay service not started");
-    } else if (const auto link = runtime->Links().GetLinkSnapshot(hop_peer_key);
+    } else if (const auto link = runtime->GetLinkSnapshot(hop_peer_key);
                !link.has_endpoint && link.phase != pp::amp::PeerLinkPhase::Connected) {
       // Neither an address nor a link (a hop behind a circuit is reached by a link nested through it).
       why = Failure::Of(Err::HopNoEndpoint, "hop peer endpoint not registered");
@@ -916,7 +906,7 @@ void MediaRelayClientCoordinator::AbortInflight() {
       session->local_cancel = true;
       session->phase = MediaRelayBundlePhase::Closing;
       if (session->channel) {
-        CloseQuietSlot(session->channel, impl_->ResolveLink(session->hop_peer_key));
+        CloseQuietSlot(session->channel);
       }
       if (!session->finished) {
         session->finished = true;
@@ -1055,11 +1045,11 @@ MediaRelayRoe<MediaRelayAttachResult> MediaRelayClientCoordinator::AttachAsLocal
   if (!IsStarted() || !impl_->local_server || !impl_->local_server->IsStarted()) {
     return Failure::Of(Err::NotStarted, "media_relay not started");
   }
-  const std::string local_peer = runtime_.Links().LocalCapability().local_peer_id;
+  const std::string local_peer = runtime_.LocalPeerId();
   if (local_peer.empty()) {
     return Failure::Of(Err::NotStarted, "amp media-relay: missing local peer id");
   }
-  // io → mu, as the io tick: replacing a remote attach closes its channels, which resolves the link under the io lock.
+  // io → mu, as the io tick: replacing a remote attach closes its channels, on the link, under the io lock.
   return runtime_.WithIoLock([&]() -> MediaRelayRoe<MediaRelayAttachResult> {
     std::lock_guard lock(impl_->mu);
     if (!impl_->local_server->LocalAttachedTo(call_id, local_peer)) {
@@ -1161,18 +1151,16 @@ MediaRelayRoe<void> MediaRelayClientCoordinator::SendFrame(const MediaDataFrame&
 
 void MediaRelayClientCoordinator::Detach() {
   // Client state is cleared synchronously under `mu` (no deferred raw-this PostIo), but the channels
-  // — the control channel and the data lane — close after `mu` is released: closing resolves the hop's
+  // — the control channel and the data lane — close after `mu` is released: closing reaches the hop's
   // link under the mesh runtime lock, and the io tick (TickDeadlines) holds that lock while it takes
   // `mu` — closing under `mu` was a lock-order inversion. The data lane once closed under `mu` and a
   // leaving member hung (lab, 2026-11-03; ADetachOnAnotherThreadClosesTheDataLaneUnderTheIoLock).
   std::shared_ptr<pp::amp::ChannelSession> closing;
   std::shared_ptr<pp::amp::ChannelSession> closing_lane;
-  std::string hop;
   {
     std::lock_guard lock(impl_->mu);
     closing = std::move(impl_->client_.channel);
     closing_lane = std::move(impl_->client_.data_channel);
-    hop = impl_->client_.hop_peer_key;
     impl_->DetachClientLocked();
     if (closing) {
       impl_->NotifyClientObserversLocked(MediaRelayClientLoss::Detached);
@@ -1180,9 +1168,8 @@ void MediaRelayClientCoordinator::Detach() {
   }
   if (closing || closing_lane) {
     runtime_.WithIoLock([&]() {
-      auto* link = impl_->ResolveLink(hop);
-      CloseQuietSlot(closing_lane, link);
-      CloseQuietSlot(closing, link);
+      CloseQuietSlot(closing_lane);
+      CloseQuietSlot(closing);
     });
   }
 }
