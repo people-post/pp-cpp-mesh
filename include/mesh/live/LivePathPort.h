@@ -12,7 +12,11 @@
 
 namespace pp::mesh {
 
-/** The protocol a call's control and media share (comms' kLivePairProtocolId, pp-cpp-core's kRealtimeProtocolId). */
+/**
+ * The default protocol a session's control and media share: the call's (comms' kLivePairProtocolId, pp-cpp-core's
+ * kRealtimeProtocolId). The mesh does not own it — a product names its own (LivePathProtocol); this is the default
+ * while the call is the one product on the live paths.
+ */
 inline constexpr const char* kLivePathsProtocolId = "/pp/realtime/1.0.0";
 
 /**
@@ -21,6 +25,18 @@ inline constexpr const char* kLivePathsProtocolId = "/pp/realtime/1.0.0";
  * effort). The class is on the wire; the answering port binds each inbound channel with its class's policy.
  */
 pp::amp::PortPolicies LivePathPolicies();
+
+/**
+ * The protocol a session's paths carry (v11.5; pp-dude capability-repos CR031): the product's id and its policies by
+ * class — one for `RealtimeControl` (the control channel; the path messages ride it) and one for `Realtime` (media),
+ * which the live paths open by. The defaults are the call's.
+ */
+struct LivePathProtocol {
+  std::string protocol_id = kLivePathsProtocolId;
+  pp::amp::PortPolicies policies = LivePathPolicies();
+};
+/** Whether `protocol` can carry a session's paths: an id, and a policy for RealtimeControl and for Realtime. */
+bool IsLivePathProtocol(const LivePathProtocol& protocol);
 
 /**
  * Where a call's paths come from: one port of `/pp/realtime/1.0.0` with LivePathPolicies() — serve it, open on a link
@@ -46,7 +62,7 @@ public:
                     std::chrono::milliseconds within, pp::amp::PortHandlers handlers, MeshPortOpenCb done) = 0;
 };
 
-/** The mesh's port (`MeshConnectivity::Port(kLivePathsProtocolId, LivePathPolicies())`) as the live paths' port. */
+/** The mesh's port (`MeshConnectivity::Port(protocol.protocol_id, protocol.policies)`) as the live paths' port. */
 std::shared_ptr<LivePathPort> MeshLivePathPort(std::shared_ptr<MeshPort> port);
 
 /**
@@ -55,6 +71,8 @@ std::shared_ptr<LivePathPort> MeshLivePathPort(std::shared_ptr<MeshPort> port);
  * reach (the in-memory harnesses, tools). `runtime` outlives the port.
  */
 std::shared_ptr<LivePathPort> AmpLivePathPort(pp::amp::AmpRuntime& runtime);
+/** The same for `protocol` (null when it cannot carry a session's paths: IsLivePathProtocol). */
+std::shared_ptr<LivePathPort> AmpLivePathPort(pp::amp::AmpRuntime& runtime, const LivePathProtocol& protocol);
 
 /** On the lane: the kind of `link` to `peer_id` now (Unknown: it is not up). */
 PeerLinkKind LivePathLinkKind(const pp::amp::AmpRuntime& runtime, const std::string& peer_id, pp::amp::LinkHandle link);

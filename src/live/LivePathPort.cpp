@@ -1,5 +1,7 @@
 #include "mesh/live/LivePathPort.h"
 
+#include <algorithm>
+
 #include "mesh/l4/shared/ProductChannelPolicies.h"
 
 #include <utility>
@@ -46,8 +48,8 @@ private:
 
 class AmpPortAdapter final : public LivePathPort, public std::enable_shared_from_this<AmpPortAdapter> {
 public:
-  explicit AmpPortAdapter(pp::amp::AmpRuntime& runtime)
-      : runtime_(runtime), port_(runtime.Port(kLivePathsProtocolId, LivePathPolicies())) {}
+  AmpPortAdapter(pp::amp::AmpRuntime& runtime, std::shared_ptr<pp::amp::ProtocolPort> port)
+      : runtime_(runtime), port_(std::move(port)) {}
 
   bool Serve(pp::amp::ProtocolPort::Inbound on_inbound) override { return port_->Serve(std::move(on_inbound)); }
   void StopServing() override { port_->StopServing(); }
@@ -106,8 +108,25 @@ std::shared_ptr<LivePathPort> MeshLivePathPort(std::shared_ptr<MeshPort> port) {
   return port ? std::make_shared<MeshPortAdapter>(std::move(port)) : nullptr;
 }
 
+bool IsLivePathProtocol(const LivePathProtocol& protocol) {
+  const auto has = [&](const pp::amp::ChannelClass cls) {
+    return std::any_of(protocol.policies.begin(), protocol.policies.end(),
+                       [cls](const pp::amp::ChannelPolicy& policy) { return policy.cls == cls; });
+  };
+  return !protocol.protocol_id.empty() && has(pp::amp::ChannelClass::RealtimeControl) &&
+         has(pp::amp::ChannelClass::Realtime);
+}
+
 std::shared_ptr<LivePathPort> AmpLivePathPort(pp::amp::AmpRuntime& runtime) {
-  return std::make_shared<AmpPortAdapter>(runtime);
+  return AmpLivePathPort(runtime, LivePathProtocol{});
+}
+
+std::shared_ptr<LivePathPort> AmpLivePathPort(pp::amp::AmpRuntime& runtime, const LivePathProtocol& protocol) {
+  if (!IsLivePathProtocol(protocol)) {
+    return nullptr;
+  }
+  auto port = runtime.Port(protocol.protocol_id, protocol.policies);
+  return port ? std::make_shared<AmpPortAdapter>(runtime, std::move(port)) : nullptr;
 }
 
 } // namespace pp::mesh

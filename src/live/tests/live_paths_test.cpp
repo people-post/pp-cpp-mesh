@@ -131,6 +131,45 @@ TEST_F(LivePathsTest, AControlChannelThatEndsBeforeItsFirstMessageIsDropped) {
   }
 }
 
+// A product names its own protocol (v11.5, LivePathProtocol): the mesh carries it as it carries the call's. Two ends
+// on "/test/live/1" talk; the call's ends, on the default, never see it; and the default end does not answer it.
+TEST_F(LivePathsTest, AProductCarriesItsOwnProtocolOnThePaths) {
+  LivePaths::Options own;
+  own.protocol.protocol_id = "/test/live/1";
+  LiveCallEnd a_own(*harness_->runtime_a, own);
+  LiveCallEnd b_own(*harness_->runtime_b, own);
+  ASSERT_TRUE(a_own.paths && b_own.paths);
+  ASSERT_TRUE(b_own.Serve());
+
+  auto call = a_own.Place("b", "own-1", /*offerer=*/true);
+  harness_->PumpUntil([&] { return call.log->ready.load() && b_own.Get("own-1").log->ready.load(); });
+  EXPECT_TRUE(call.log->ready.load());
+  EXPECT_TRUE(b_own.Get("own-1").log->ready.load());
+  EXPECT_EQ(b_own.inbound_hellos.load(), 1);
+  EXPECT_EQ(b_->inbound_hellos.load(), 0) << "the call's end serves the call's protocol, not this one";
+  call.set->Close(true);
+
+  b_own.Stop();                                       // no end serves "/test/live/1" on B now
+  harness_->runtime_b->SetRefuseUnhandledOpens(true); // as a product host does (the harness takes them by default)
+  auto refused = a_own.Place("b", "own-2", /*offerer=*/true, {}, std::chrono::milliseconds(3000));
+  harness_->PumpUntil([&] { return refused.log->open_err.load() != LivePathErr::Ok; });
+  EXPECT_NE(refused.log->open_err.load(), LivePathErr::Ok) << "B serves no such protocol";
+  EXPECT_EQ(b_->inbound_hellos.load(), 0);
+  a_own.Stop();
+}
+
+// A protocol the paths cannot carry — no id, or no policy for the control or the media class — makes no service.
+TEST_F(LivePathsTest, AProtocolWithoutAControlOrAMediaPolicyMakesNoService) {
+  LivePathProtocol no_media;
+  no_media.policies = {pp::amp::CallMediaControlChannelPolicy()};
+  EXPECT_FALSE(IsLivePathProtocol(no_media));
+  EXPECT_EQ(AmpLivePathPort(*harness_->runtime_a, no_media), nullptr);
+  LivePathProtocol no_id;
+  no_id.protocol_id.clear();
+  EXPECT_FALSE(IsLivePathProtocol(no_id));
+  EXPECT_TRUE(IsLivePathProtocol(LivePathProtocol{})) << "the call's, the default";
+}
+
 // LLC HelloAndEncryptedAudioRoundTrip, the paths' half: control opens, the call's own messages pass up unread, media
 // opens after the answer, and sealed frames go both ways unchanged (the caller seals and opens them).
 TEST_F(LivePathsTest, ACallOpensControlThenMediaAndSealedFramesFlowBothWays) {
