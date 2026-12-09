@@ -9,12 +9,14 @@
 #include "mesh/l4/shared/ChannelSessionSlot.h"
 #include "mesh/l4/shared/MediaFrame.h"
 #include "mesh/live/LivePathMessages.h"
+#include "mesh/shared/PendingDones.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 
@@ -53,6 +55,11 @@ bool IsDirect(const PeerLinkKind kind) {
 
 LivePathFailure Fail(const LivePathErr err, std::string why) {
   return LivePathFailure::Of(err, std::move(why));
+}
+
+/** A call's `done` the service answers because it stopped first. */
+void RefuseStopped(LivePathDone& done) {
+  done(Fail(LivePathErr::NotStarted, "live paths: stopped"));
 }
 
 LivePathErr ErrOf(const pp::amp::PortOpenErr err) {
@@ -246,7 +253,21 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
   };
 
   LivePathsImpl(pp::amp::AmpRuntime& rt, std::shared_ptr<LivePathPort> p, LivePaths::Options o)
-      : runtime(rt), port(std::move(p)), options(o), frame_poster(o.send_queue_cap) {}
+      : runtime(rt), port(std::move(p)), options(o), frame_poster(o.send_queue_cap) {
+    dones.Open();
+  }
+
+  /** Hold `done` until answered (null: none to hold); the done to hand on answers it. Null when stopped (answered). */
+  std::optional<LivePathDone> HoldDone(LivePathDone done) {
+    if (!done) {
+      return LivePathDone{};
+    }
+    auto pending = dones.Hold(std::move(done), RefuseStopped);
+    if (!pending) {
+      return std::nullopt;
+    }
+    return LivePathDone([pending](LivePathRoe result) { (void)pending->Answer(std::move(result)); });
+  }
 
   pp::amp::AmpRuntime& runtime;
   std::shared_ptr<LivePathPort> port;
@@ -283,6 +304,11 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
   };
 
   std::atomic<bool> stopped{false};
+  /**
+   * The callers' dones not answered yet (v11.4.1): StopAll answers those still pending NotStarted — a call queued on
+   * the lane when the runtime stops draining it is answered, never dropped. Open until StopAll.
+   */
+  PendingDones<LivePathDone> dones;
   std::atomic<bool> ignore_path_requests_for_test{false};
   std::atomic<PeerLinkKind> silenced_kind_for_test{PeerLinkKind::Unknown};
   std::atomic<uint64_t> next_id{1};
@@ -836,17 +862,17 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
                                     LivePathEvents events, LivePathDone done) {
     const uint64_t id = NextId();
     auto handle = Handle(id);
-    const auto answer = [&](const LivePathFailure& failure) {
-      if (done) {
-        runtime.PostToIo([done = std::move(done), failure]() { done(failure); });
-      }
-    };
-    if (stopped.load(std::memory_order_acquire)) {
-      answer(Fail(LivePathErr::NotStarted, "live paths: stopped"));
-      return handle;
+    std::optional<LivePathDone> held = HoldDone(std::move(done));
+    if (!held) {
+      return handle; // stopped: answered NotStarted at once
     }
+    done = std::move(*held);
     if (peer_id.empty() || set_options.tag.empty()) {
-      answer(Fail(LivePathErr::BadRequest, "live paths: a set needs a peer and a tag"));
+      if (done) {
+        runtime.PostToIo([done = std::move(done)]() {
+          done(Fail(LivePathErr::BadRequest, "live paths: a set needs a peer and a tag"));
+        });
+      }
       return handle;
     }
     auto set = std::make_unique<Set>();
@@ -858,6 +884,9 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     set->open_done = std::move(done);
     {
       Locked lock(*this);
+      if (stopped.load(std::memory_order_acquire)) {
+        return handle; // StopAll ran meanwhile: it answered the held done
+      }
       set->ready_deadline = NowMs() + std::max<int64_t>(within.count(), 0);
       sets.emplace(id, std::move(set));
     }
@@ -1888,6 +1917,9 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
       for (const uint64_t id : ids) {
         Erase(id, Fail(LivePathErr::NotStarted, "live paths: stopped"));
       }
+      lock.Release(); // the sets' dones answer first
+      // Any done still pending — its call queued on the lane, which may never run it now — answers NotStarted here.
+      dones.CloseAndAnswer(RefuseStopped);
     });
   }
 };
@@ -1910,18 +1942,23 @@ void OnLane(const std::weak_ptr<LivePathsImpl>& weak, Fn fn) {
 
 /**
  * The same for a call with a `done`: answered NotStarted when the service is stopped (or gone) before the call runs.
- * (A runtime that stops drops what waits on its lane: such a call goes unanswered, as every lane task.)
+ * The done is held until answered (v11.4.1): a call still queued on the lane when the service stops is answered
+ * NotStarted by the stop, even when the runtime stops draining its lane.
  */
 template <typename Fn>
 void OnLaneOrRefuse(const std::weak_ptr<LivePathsImpl>& weak, LivePathDone done, Fn fn) {
   auto impl = weak.lock();
   if (!impl || impl->stopped.load(std::memory_order_acquire)) {
     if (done) {
-      done(Fail(LivePathErr::NotStarted, "live paths: stopped"));
+      RefuseStopped(done);
     }
     return;
   }
-  impl->runtime.PostToIo([weak, done = std::move(done), fn = std::move(fn)]() mutable {
+  std::optional<LivePathDone> held = impl->HoldDone(std::move(done));
+  if (!held) {
+    return; // stopped meanwhile: answered at once
+  }
+  impl->runtime.PostToIo([weak, done = std::move(*held), fn = std::move(fn)]() mutable {
     auto self = weak.lock();
     if (!self || self->stopped.load(std::memory_order_acquire)) {
       if (done) {

@@ -61,7 +61,8 @@ struct MeshHostConfig {
   MediaRelayBudgetConfig media_relay_budget{};
   /**
    * What the host is for: its link table and Amp's budgets (MakeMeshLinkConfig). A host that serves others (any
-   * host_* above) is a ServingNode whatever this says; a product sets Phone on a phone.
+   * host_* above) is a ServingNode whatever this says (Start logs a warning when that overrides Desktop or Phone: set
+   * ServingNode on such a host); a product sets Phone on a phone.
    */
   MeshRole role = MeshRole::Desktop;
   /** Overrides of the role's preset (each set field replaces the role's value; the operator's and product's config). */
@@ -274,9 +275,9 @@ public:
   using DirectoryNodesRoe = AmpDirectoryProtocol::ListRoe;
   /**
    * Ask the directory's query peers (ConfigureAmpDirectory) for the mesh nodes they list — the Amp twin of the relay's
-   * HTTP phone book (v11.3). `done` once: on the io lane, or at once on the caller with NotStarted while Amp or the
-   * directory is down. A request still queued when the mesh stops is dropped unanswered (AmpDirectoryProtocol's
-   * rule): an owner that stops the mesh stops waiting.
+   * HTTP phone book (v11.3). `done` once, never dropped: on the io lane, or at once on the caller with NotStarted
+   * while Amp or the directory is down. A request still queued or in flight when the mesh (or the directory) stops
+   * answers NotStarted at the stop, on the thread that stops it (AmpDirectoryProtocol's rule, v11.4.1).
    */
   void ListDirectoryNodes(std::function<void(DirectoryNodesRoe)> done);
   /**

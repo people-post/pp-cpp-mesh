@@ -42,6 +42,7 @@ TEST(LanePostedLookupsTest, AFindPeerNeverWaitsForTheLaneAndStillAnswers) {
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   AmpDhtProtocol dht(*harness.runtime_a);
+  dht.Start();
   std::optional<bool> found;
   {
     LaneHeld held(*harness.runtime_a);
@@ -53,19 +54,31 @@ TEST(LanePostedLookupsTest, AFindPeerNeverWaitsForTheLaneAndStillAnswers) {
   }
   harness.PumpBoth();
   ASSERT_TRUE(found.has_value()) << "it answered once the lane was free";
-  EXPECT_FALSE(*found) << "the DHT was not started";
+  EXPECT_FALSE(*found) << "nobody to ask";
 }
 
-TEST(LanePostedLookupsTest, ALookupStillQueuedWhenTheDhtStopsIsDropped) {
+// Every callback the mesh takes is answered exactly once (v11.4.1): a lookup still queued on the lane when the DHT
+// stops answers NotStarted at the stop — it was dropped unanswered before.
+TEST(LanePostedLookupsTest, ALookupStillQueuedWhenTheDhtStopsAnswersNotStartedOnce) {
   auto created = test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   AmpDhtProtocol dht(*harness.runtime_a);
-  bool answered = false;
-  dht.FindPeer("someone", [&](AmpDhtProtocol::FindPeerRoe) { answered = true; });
+  dht.Start();
+  int answers = 0;
+  std::optional<AmpDhtProtocol::Err> code;
+  dht.FindPeer("someone", [&](AmpDhtProtocol::FindPeerRoe result) {
+    ++answers;
+    code = result ? AmpDhtProtocol::Err::Ok : result.error().GetCode();
+  });
+  EXPECT_EQ(answers, 0) << "posted: it waits for the lane";
   dht.Stop();
-  harness.PumpBoth();
-  EXPECT_FALSE(answered) << "dropped, not run against a stopped DHT";
+  EXPECT_EQ(answers, 1) << "the stop answered it";
+  EXPECT_EQ(code, AmpDhtProtocol::Err::NotStarted);
+  for (int i = 0; i < 20; ++i) {
+    harness.PumpBoth();
+  }
+  EXPECT_EQ(answers, 1) << "not run against a stopped DHT, nor answered again";
 }
 
 } // namespace

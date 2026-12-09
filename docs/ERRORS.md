@@ -193,7 +193,8 @@ price).
 
 ### DhtClient::Err, DirectoryClient::Err, DialBackErr
 
-`NotStarted`, `EndpointNotRegistered`, `InvalidRequest`, `LinkFailed`, `Timeout`, `ChannelFailed`,
+`NotStarted` (also the answer of a `FindPeer` or a directory list still queued or in flight when the service stops,
+v11.4.1), `EndpointNotRegistered`, `InvalidRequest`, `LinkFailed`, `Timeout`, `ChannelFailed`,
 `ProtocolError` (an answer that could not be read, or a refusal by any other code), and:
 
 | Code | Meaning |
@@ -231,7 +232,7 @@ circuit's when that ran last.
 
 | Code | Meaning |
 |------|---------|
-| `NotStarted` | the live paths are stopped |
+| `NotStarted` | the live paths are stopped (a call still queued on the lane when they stop answers it then, v11.4.1) |
 | `BadRequest` | no peer or tag; a call on the wrong kind of set (media on an inbound set); bytes that are no media frame |
 | `NoAddress` … `Timeout` | the port's open, as `PortOpenErr` (the reach's or Amp's; the chain in `message`) |
 | `AlreadyOnLink` | a move to the link the set already rides |

@@ -5,6 +5,7 @@
 #include "amp/link/AmpStack.h"
 #include "crypto/MlDsa.h"
 #include "crypto/PeerId.h"
+#include "common/Logger.h"
 #include "mesh/host/MeshHost.h"
 #include "mesh/testing/mesh_harness_support.h"
 
@@ -18,6 +19,7 @@
 #include <thread>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 // The host methods (pp-dude CR031 step 4b): what a host reads and sets on MeshHost instead of through the pointers
@@ -431,6 +433,73 @@ TEST(MeshHostMethodsTest, AHostRunsAsItsRoleAndServingMakesItAServingNode) {
   start(relay, MeshRole::Phone, true);
   EXPECT_EQ(relay.OperatorSnapshot().role, MeshRole::ServingNode) << "serving others makes it a serving node";
   relay.Stop();
+}
+
+/** The warnings the mesh host's logger told while it was capturing. */
+class CapturedWarnings : public logging::Handler {
+public:
+  void emit(logging::Level level, const std::string& /*logger*/, const std::string& message) override {
+    std::lock_guard lock(mu_);
+    if (capturing_ && (level == logging::Level::WARNING || level == logging::Level::INFO)) {
+      warnings_.push_back((level == logging::Level::WARNING ? "W " : "I ") + message);
+    }
+  }
+  void Capture(bool on) {
+    std::lock_guard lock(mu_);
+    capturing_ = on;
+  }
+  std::vector<std::string> Take() {
+    std::lock_guard lock(mu_);
+    return std::exchange(warnings_, {});
+  }
+
+private:
+  std::mutex mu_;
+  bool capturing_ = false;
+  std::vector<std::string> warnings_;
+};
+
+// A role asked for and overridden (v11.4.1): a Phone or Desktop host that serves others runs as a serving node, and
+// Start says so once, with why — a warning for a phone, info for a desktop (pp-dude's node role, expected). One that
+// asks for ServingNode, or serves nobody, hears nothing.
+TEST(MeshHostMethodsTest, ARoleOverriddenByServingIsLoggedOnce) {
+  static const auto captured = std::make_shared<CapturedWarnings>(); // a logger keeps its handlers: added once
+  static const bool added = (logging::getLogger("MeshHost").addHandler(captured), true);
+  (void)added;
+  const auto start = [](MeshRole role, bool directory) {
+    auto keys = crypto::MlDsa::GenerateKeyPair();
+    EXPECT_TRUE(keys);
+    MeshHostConfig config;
+    config.mesh_enabled = true;
+    config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
+    config.host.device_ml_dsa_public_key = std::move(keys->public_key);
+    config.role = role;
+    config.host_directory = directory;
+    MeshHost host{MeshExecutors{}, MetricsRegistry::Global()};
+    captured->Capture(true);
+    EXPECT_TRUE(host.Start(config).isOk());
+    captured->Capture(false);
+    host.Stop();
+    std::vector<std::string> overrides;
+    for (std::string& warning : captured->Take()) {
+      if (warning.find("overridden") != std::string::npos) {
+        overrides.push_back(std::move(warning));
+      }
+    }
+    return overrides;
+  };
+  const auto desktop = start(MeshRole::Desktop, true);
+  ASSERT_EQ(desktop.size(), 1u);
+  EXPECT_EQ(desktop.front().rfind("I ", 0), 0u) << "info for a desktop: " << desktop.front();
+  EXPECT_NE(desktop.front().find("role desktop overridden: runs as serving_node because it hosts directory"),
+            std::string::npos)
+      << desktop.front();
+  const auto phone = start(MeshRole::Phone, true);
+  ASSERT_EQ(phone.size(), 1u);
+  EXPECT_EQ(phone.front().rfind("W ", 0), 0u) << "a warning for a phone: " << phone.front();
+  EXPECT_NE(phone.front().find("role phone overridden"), std::string::npos) << phone.front();
+  EXPECT_TRUE(start(MeshRole::ServingNode, true).empty()) << "asked for what it runs as";
+  EXPECT_TRUE(start(MeshRole::Phone, false).empty()) << "serves nobody: runs as asked";
 }
 
 } // namespace

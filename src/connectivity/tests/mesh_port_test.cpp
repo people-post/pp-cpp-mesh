@@ -514,6 +514,55 @@ TEST_F(MeshPortTest, WarmAndLookUpPeerRegisterAnAddressFromTheDht) {
   port->ClearWarm(b.host.LocalPeerId());
 }
 
+// Every callback the mesh takes is answered exactly once (v11.4.1): a lookup still in flight when the wiring is
+// invalidated answers false inside that edge (it was dropped, never told, before); one asked after it answers false by
+// itself; neither is answered again when the lookup ends.
+TEST_F(MeshPortTest, ALookupPendingWhenTheWiringIsInvalidatedAnswersFalseOnce) {
+  Node quiet; // the DHT's one query peer: it takes no inbound association, so a lookup through it never ends by itself
+  Node a;
+  ASSERT_TRUE(quiet.Start());
+  ASSERT_TRUE(a.Start());
+  quiet.host.Amp()->Runtime().SetAcceptInbound(false);
+  ASSERT_TRUE(a.host.RegisterEndpoint(quiet.host.LocalPeerId(), quiet.LoopbackMultiaddr()));
+  AmpDhtProtocolConfig config;
+  config.local_peer_id = a.host.LocalPeerId();
+  config.device_signing_secret = a.secret_key;
+  config.device_signing_public = a.public_key;
+  config.query_peer_keys = {quiet.host.LocalPeerId()};
+  config.participate = false;
+  a.host.ConfigureAmpDht(std::move(config));
+
+  struct Answers {
+    std::mutex mu;
+    std::vector<bool> known;
+    void Add(bool k) {
+      std::lock_guard lock(mu);
+      known.push_back(k);
+    }
+    std::vector<bool> Get() {
+      std::lock_guard lock(mu);
+      return known;
+    }
+  };
+  auto pending = std::make_shared<Answers>();
+  a.connectivity.LookUpPeer("12D3KooWNobodyInTheDhtForTheLookUpTest", [pending](bool k) { pending->Add(k); });
+  std::this_thread::sleep_for(500ms);
+  ASSERT_TRUE(pending->Get().empty()) << "in flight: the query peer does not answer";
+  a.connectivity.InvalidateAsyncOps(); // the mesh is about to stop
+  EXPECT_EQ(pending->Get(), std::vector<bool>{false}) << "answered inside the edge";
+
+  auto after = std::make_shared<Answers>();
+  a.connectivity.LookUpPeer("12D3KooWNobodyInTheDhtForTheLookUpTest", [after](bool k) { after->Add(k); });
+  for (int i = 0; i < 100 && after->Get().empty(); ++i) {
+    std::this_thread::sleep_for(10ms);
+  }
+  EXPECT_EQ(after->Get(), std::vector<bool>{false}) << "unwired by then: no address learned";
+
+  a.Stop(); // the rest of the product's order: the DHT stops, its lookup ends
+  EXPECT_EQ(pending->Get(), std::vector<bool>{false}) << "never answered twice";
+  EXPECT_EQ(after->Get(), std::vector<bool>{false});
+}
+
 // One PortOpenErr for the whole open: the reach's failures sorted as a port's caller acts on them.
 TEST(MeshPortErrTest, ReachFailuresMapToPortOpenErrs) {
   using Err = PeerReachCoordinator::Err;
