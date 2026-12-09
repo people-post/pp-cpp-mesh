@@ -27,7 +27,7 @@ its history; pp-browser and its headless node `pp-node` are its first consumers.
 
 | Folder (`include/mesh/`, `src/`) | Library | What |
 |----------------------------------|---------|------|
-| `types/` | `pp_mesh_types` | Vocabulary shared with app code: directory rows, hops, relay scope, address disclosure, public address, media channel, config, the executors a host gives a mesh (`MeshExecutors`). pp-cpp-common only — an app's lower layers can use it without Amp |
+| `types/` (not here) | `pp_mesh_types` | Vocabulary shared with app code: directory rows, hops, relay scope, address disclosure, public address, media channel, config, the executors a host gives a mesh (`MeshExecutors`). Its own repo since v11.1, [pp-cpp-mesh-types](https://github.com/people-post/pp-cpp-mesh-types) (pinned in `cmake/PpMeshDeps.cmake`): pp-cpp-common only, so an app's lower layers use it without Amp or the mesh |
 | `shared/`, `l4/shared/` | `pp_mesh_shared` | Protocol IDs, channel policies, frame bodies |
 | `reachability/` | `pp_mesh_reachability` | Reachability engine, dial-back, punch, LAN mDNS, UPnP |
 | `dht/` | `pp_mesh_dht` | DHT records, store, server and client |

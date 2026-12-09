@@ -2,8 +2,8 @@
 # tests/ beside it. A library's DEPS are its allowed include edges (scripts/check_layers.sh keeps
 # the two in step). Bottom to top:
 #
-#   types          the vocabulary apps share: directory, hops, relay scope, disclosure, config —
-#                  pp-cpp-common only, so an app's lower layers can use it without Amp
+#   types          the vocabulary apps share (directory, hops, relay scope, disclosure, config):
+#                  pp_mesh_types from pp-cpp-mesh-types (cmake/PpMeshDeps.cmake), not a folder here
 #   shared         shared/ + l4/shared/
 #   reachability   dht <- discovery   circuit <- media_relay   (l4/)
 #   host           MeshHost: composes the services above
@@ -12,7 +12,6 @@
 #   media_plane    MeshMediaRelay, MediaRelayAttach
 #   testing        in-memory Amp harnesses for tests here and consumers' — not in pp_mesh
 
-add_subdirectory(types)
 add_subdirectory(l4)
 add_subdirectory(reachability)
 add_subdirectory(dht)
