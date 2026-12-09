@@ -37,3 +37,35 @@ TEST(AmpLinkConfigTest, TheEndpointTakesWhatTheTableHolds) {
   EXPECT_EQ(pp::mesh::AcceptedConnectionsFor(big), 20000u + big.max_pending_inbound);
   EXPECT_EQ(pp::mesh::AcceptedConnectionsFor(MakeProductAmpLinkConfig()), pp::mesh::kAmpDefaultAcceptedConnections);
 }
+
+// Each role turns Amp's budgets on (off by default in Amp v7.x); a serving node's are the most generous, for the many
+// clients behind one CGNAT address and the relays opening a circuit each.
+TEST(AmpLinkConfigTest, EachRoleTurnsTheBudgetsOn) {
+  using pp::mesh::MeshRole;
+  for (const MeshRole role : {MeshRole::Phone, MeshRole::Desktop, MeshRole::ServingNode}) {
+    const pp::amp::PeerLinkConfig config = pp::mesh::MakeMeshLinkConfig(role);
+    EXPECT_GT(config.budgets.pre_session.per_source, 0u) << pp::mesh::MeshRoleName(role);
+    EXPECT_GT(config.budgets.pre_session.per_association, 0u) << pp::mesh::MeshRoleName(role);
+    EXPECT_GT(config.budgets.opens.per_window, 0u) << pp::mesh::MeshRoleName(role);
+    EXPECT_GT(config.budgets.min_rekey_interval.count(), 0) << pp::mesh::MeshRoleName(role);
+    EXPECT_TRUE(pp::amp::ValidatePeerLinkConfig(config).isOk()) << pp::mesh::MeshRoleName(role);
+  }
+  const auto phone = pp::mesh::BudgetsFor(MeshRole::Phone);
+  const auto desktop = pp::mesh::BudgetsFor(MeshRole::Desktop);
+  const auto serving = pp::mesh::BudgetsFor(MeshRole::ServingNode);
+  EXPECT_LT(phone.per_source, desktop.per_source);
+  EXPECT_LT(desktop.per_source, serving.per_source);
+  EXPECT_LT(desktop.opens, serving.opens);
+  EXPECT_GT(serving.max_sources, desktop.max_sources);
+  EXPECT_EQ(pp::mesh::MakeMeshLinkConfig(MeshRole::ServingNode).budgets.pre_session.per_source, 256u);
+}
+
+// The role picks the table: a serving node's is a server's, sized by the operator; a phone's and a desktop's Amp's.
+TEST(AmpLinkConfigTest, TheRolePicksTheTable) {
+  using pp::mesh::MeshRole;
+  EXPECT_EQ(pp::mesh::MakeMeshLinkConfig(MeshRole::ServingNode, 20000).max_links, 20000u);
+  EXPECT_EQ(pp::mesh::MakeMeshLinkConfig(MeshRole::ServingNode).max_links, pp::mesh::kServerMaxLinks);
+  EXPECT_EQ(pp::mesh::MakeMeshLinkConfig(MeshRole::Phone, 20000).max_links, pp::amp::PeerLinkConfig{}.max_links);
+  EXPECT_EQ(pp::mesh::MakeMeshLinkConfig(MeshRole::Desktop).keepalive_warm_interval,
+            MakeProductAmpLinkConfig().keepalive_warm_interval);
+}

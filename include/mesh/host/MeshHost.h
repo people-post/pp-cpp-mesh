@@ -7,6 +7,7 @@
 #include "mesh/dht/AmpDhtProtocol.h"
 #include "mesh/discovery/AmpDirectoryProtocol.h"
 #include "mesh/host/LocalNetworkChange.h"
+#include "mesh/host/AmpLinkConfig.h"
 #include "mesh/host/MeshHostViews.h"
 #include "mesh/host/MeshIdentityConfig.h"
 #include "mesh/host/MeshPorts.h"
@@ -56,6 +57,11 @@ struct MeshHostConfig {
   /** Serve Amp directory twin (pp-node / org seed; N029 nd4). */
   bool host_directory = false;
   MediaRelayBudgetConfig media_relay_budget{};
+  /**
+   * What the host is for: its link table and Amp's budgets (MakeMeshLinkConfig). A host that serves others (any
+   * host_* above) is a ServingNode whatever this says; a product sets Phone on a phone.
+   */
+  MeshRole role = MeshRole::Desktop;
   /** What a node serving others takes on (links, parked, bridges, group calls); a device ignores it. */
   MeshCapacityConfig capacity{};
   RelayPricingConfig media_relay_pricing{};
@@ -334,6 +340,8 @@ private:
   size_t max_links_ = 0;
   /** This host serves others (seed, relay, DHT, directory): its link table and the admission gate are a server's. */
   bool serves_others_ = false;
+  /** The role it runs as (a ServingNode when it serves others): its link table and Amp's budgets. */
+  MeshRole role_ = MeshRole::Desktop;
   /** The pump's busy share reached full (load tick): new inbound links are refused before their handshake. */
   std::atomic<bool> pump_saturated_{false};
   /** The bound socket (shared with the stack), for its buffers and kernel drops. */

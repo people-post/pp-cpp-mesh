@@ -3,6 +3,8 @@
 #include "amp/link/Types.h"
 
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 
 namespace pp::mesh {
 
@@ -43,10 +45,54 @@ inline constexpr size_t kAmpDefaultAcceptedConnections = 4096;
 inline constexpr size_t kServerUdpBufferBytes = 8 * 1024 * 1024;
 
 /**
- * PeerLinkConfig for the product mesh (MeshHost) — tests use the same config. `server_links` sizes a Server table
- * (0: kServerMaxLinks); pending handshakes stay under half of it, so a flood still cannot fill the table.
+ * PeerLinkConfig for the product mesh with Amp's budgets off — the link table and the keepalives only. `server_links`
+ * sizes a Server table (0: kServerMaxLinks); pending handshakes stay under half of it, so a flood still cannot fill
+ * the table. Superseded by MakeMeshLinkConfig (a role's table and its budgets), which MeshHost uses.
  */
 pp::amp::PeerLinkConfig MakeProductAmpLinkConfig(AmpLinkTable table = AmpLinkTable::Device, size_t server_links = 0);
+
+/**
+ * What a host is for (pp-dude CR031 step 4d): it picks the link table and what Amp's budgets let a stranger or a peer
+ * make it do (pp-cpp-amp docs/HOST_API.md 3d, off by default in Amp v7.x). A host that serves others (relay, DHT,
+ * directory) is a ServingNode whatever its product says.
+ */
+enum class MeshRole { Desktop, Phone, ServingNode };
+const char* MeshRoleName(MeshRole role);
+
+/**
+ * A role's budgets (each per window of 1 s but the rekey interval). An honest peer stays far under them; past one, a
+ * datagram is dropped (its dialer resends) or an open refused — a delay, not a failure, for the honest.
+ */
+struct MeshRoleBudgets {
+  /**
+   * Datagrams naming no association from one source (an IPv4 address, an IPv6 /64) a second. A serving node's is
+   * generous: one carrier CGNAT address fronts hundreds of phones, which redial together after a carrier blip, each
+   * hello resent up to 6 times — 256 lets ~40 fresh handshakes a second through from one address.
+   */
+  uint32_t per_source = 0;
+  /** Sources counted in one window. */
+  size_t max_sources = 0;
+  /**
+   * Plain datagrams one association takes before it has keys. Amp seals only once the whole handshake is done, and
+   * its chunks are resent and acked plain until then, so the need grows with the RTT: measured (park_test's slow
+   * seeds) 64 passes at 100 ms, not at 200; 96 at 1.5 s; 128 at 2 s. 256 for every role leaves room.
+   */
+  uint32_t per_association = 0;
+  /**
+   * Channel opens one peer may send a second. A serving node's allows a relay in front of many clients opening a
+   * circuit's carrier channel each to it.
+   */
+  uint32_t opens = 0;
+  /** A peer's rekey requests answered at most this often (Amp rekeys only when asked; one held completes late). */
+  std::chrono::milliseconds min_rekey_interval{0};
+};
+MeshRoleBudgets BudgetsFor(MeshRole role);
+
+/**
+ * PeerLinkConfig for the product mesh (MeshHost) — tests use the same config: the role's link table (a ServingNode's
+ * sized by `server_links`, as MakeProductAmpLinkConfig's Server table) and its budgets on.
+ */
+pp::amp::PeerLinkConfig MakeMeshLinkConfig(MeshRole role, size_t server_links = 0);
 
 /**
  * How many connections the Amp endpoint accepts for a link table: every link a peer opens is one, plus the handshakes

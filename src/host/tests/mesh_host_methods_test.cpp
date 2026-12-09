@@ -143,5 +143,31 @@ TEST(MeshHostMethodsTest, AConnectedPeerShowsInTheMethodsAndTheSnapshot) {
   h.b.Stop();
 }
 
+// The role (step 4d): a host runs as what its product says, unless it serves others — then it is a serving node (its
+// table and budgets: MakeMeshLinkConfig, amp_link_config_test). Started on a real socket, as a product starts one.
+TEST(MeshHostMethodsTest, AHostRunsAsItsRoleAndServingMakesItAServingNode) {
+  const auto start = [](MeshHost& host, MeshRole role, bool relay) {
+    auto keys = crypto::MlDsa::GenerateKeyPair();
+    ASSERT_TRUE(keys);
+    MeshHostConfig config;
+    config.mesh_enabled = true;
+    config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
+    config.host.device_ml_dsa_public_key = std::move(keys->public_key);
+    config.role = role;
+    config.host_circuit_relay = relay;
+    ASSERT_TRUE(host.Start(config).isOk());
+  };
+
+  MeshHost phone{MeshExecutors{}, MetricsRegistry::Global()};
+  start(phone, MeshRole::Phone, false);
+  EXPECT_EQ(phone.OperatorSnapshot().role, MeshRole::Phone);
+  phone.Stop();
+
+  MeshHost relay{MeshExecutors{}, MetricsRegistry::Global()};
+  start(relay, MeshRole::Phone, true);
+  EXPECT_EQ(relay.OperatorSnapshot().role, MeshRole::ServingNode) << "serving others makes it a serving node";
+  relay.Stop();
+}
+
 } // namespace
 } // namespace pp::mesh

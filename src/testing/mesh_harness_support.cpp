@@ -10,8 +10,8 @@ pp::Roe<std::string> DeriveTestPeerId(const pp::amp::ByteVector& identity_public
 }
 
 pp::amp::PeerLinkConfig AmpMeshTestLinkConfig() {
-  // Same tuning as product (keepalive cadence vs liveness matters for link survival tests).
-  return MakeProductAmpLinkConfig();
+  // Same tuning as product (keepalive cadence vs liveness matters for link survival tests), budgets on as a desktop's.
+  return MakeMeshLinkConfig(MeshRole::Desktop);
 }
 
 } // namespace pp::mesh::test

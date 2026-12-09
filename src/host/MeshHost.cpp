@@ -104,9 +104,12 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   // pp-cpp-amp clears IPV6_V6ONLY and maps IPv4 peers both ways; advertise / probe targets come
   // from the interfaces, not the bind family. IPv4 only when the OS has no IPv6 socket support.
   // A host others connect to (seed / relay / DHT / directory) needs a link per client, and buffers for its bursts.
-  const bool serves_others =
-      config.host_circuit_relay || config.host_media_relay || config.host_dht || config.host_directory;
+  const MeshRole role = config.host_circuit_relay || config.host_media_relay || config.host_dht || config.host_directory
+                            ? MeshRole::ServingNode
+                            : config.role;
+  const bool serves_others = role == MeshRole::ServingNode;
   serves_others_ = serves_others;
+  role_ = role;
   pp::adp::UdpSocketOptions socket_options;
   if (serves_others) {
     socket_options.receive_buffer_bytes = kServerUdpBufferBytes;
@@ -126,8 +129,7 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   pp::amp::AmpStack::Config amp_cfg;
   amp_cfg.identity = std::move(identity);
   amp_cfg.local_peer_id = *peer_id;
-  amp_cfg.link_config =
-      MakeProductAmpLinkConfig(serves_others ? AmpLinkTable::Server : AmpLinkTable::Device, config.capacity.links);
+  amp_cfg.link_config = MakeMeshLinkConfig(role, config.capacity.links);
   max_links_ = amp_cfg.link_config.max_links;
 
   auto stack = pp::amp::AmpStack::Create(std::move(io), amp_clock_, std::move(amp_cfg));
@@ -983,6 +985,7 @@ MeshOperatorSnapshot MeshHost::OperatorSnapshot() {
   auto& runtime = amp_->Runtime();
   snap.running = true;
   snap.local_peer_id = amp_->LocalPeerId();
+  snap.role = role_;
   snap.serving = Serving();
   if (reachability_) {
     snap.reachability = reachability_->Snapshot();
