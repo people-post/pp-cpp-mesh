@@ -153,6 +153,9 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   // at once instead of waiting out its request timeout.
   (*stack)->Runtime().SetRefuseUnhandledOpens(true);
   amp_ = std::move(*stack);
+  // The role's lane turn budget (a device's 10 ms; a serving node none), and the host's slow-turn observers.
+  amp_->Runtime().SetTurnBudget(BudgetsFor(role).turn_budget);
+  ApplySlowTurnReporter();
   WatchSocketChecks();
   ApplyAddressDisclosureToAmp();
   InstallMeshLinkEventLog(amp_->Runtime());
@@ -547,6 +550,7 @@ Roe<void> MeshHost::AttachAmpStack(std::unique_ptr<pp::amp::AmpStack> stack, std
   // Set before EnsureAmpL4Coordinators: L4 captures MakeL4IoPump (empty under MeshPump).
   prefer_mesh_pump_ = drive == AttachDrive::MeshPump;
   amp_ = std::move(stack);
+  ApplySlowTurnReporter(); // a harness's stack keeps its own turn budget (no role here)
   WatchSocketChecks();
   ApplyAddressDisclosureToAmp();
   amp_->Start();
@@ -974,6 +978,84 @@ bool MeshHost::SetDirectoryNodes(std::vector<MeshNodeHit> nodes) {
   }
   amp_directory_->SetNodesSnapshot(std::move(nodes));
   return true;
+}
+
+bool MeshHost::SetDirectoryNodesProvider(AmpDirectoryNodesProvider provider) {
+  if (!amp_directory_ || !amp_directory_->IsStarted()) {
+    return false;
+  }
+  amp_directory_->SetNodesProvider(std::move(provider));
+  return true;
+}
+
+void MeshHost::ListDirectoryNodes(std::function<void(DirectoryNodesRoe)> done) {
+  if (!done) {
+    return;
+  }
+  if (!amp_ || !amp_directory_ || !amp_directory_->IsStarted()) {
+    done(DirectoryNodesRoe::error(
+        AmpDirectoryProtocol::Failure::Of(AmpDirectoryProtocol::Err::NotStarted, "mesh host: the directory is down")));
+    return;
+  }
+  amp_directory_->ListMeshNodesAsync(std::move(done));
+}
+
+std::vector<PeerRoutingRecord> MeshHost::DhtNodes() const {
+  return amp_dht_ ? amp_dht_->SnapshotRecords() : std::vector<PeerRoutingRecord>{};
+}
+
+MeshHost::SlowTurnObserverId MeshHost::AddSlowTurnObserver(const std::chrono::milliseconds threshold,
+                                                           std::function<void(const SlowTurn&)> observer) {
+  SlowTurnObserverId id = 0;
+  {
+    std::lock_guard lock(slow_turns_->mu);
+    id = slow_turns_->next_id++;
+    slow_turns_->observers.emplace(id, std::make_pair(threshold, std::move(observer)));
+  }
+  ApplySlowTurnReporter();
+  return id;
+}
+
+void MeshHost::RemoveSlowTurnObserver(const SlowTurnObserverId id) {
+  {
+    std::lock_guard lock(slow_turns_->mu);
+    if (slow_turns_->observers.erase(id) == 0) {
+      return;
+    }
+  }
+  ApplySlowTurnReporter();
+}
+
+void MeshHost::ApplySlowTurnReporter() {
+  if (!amp_) {
+    return; // Start applies them
+  }
+  std::optional<std::chrono::milliseconds> lowest;
+  {
+    std::lock_guard lock(slow_turns_->mu);
+    for (const auto& [id, observer] : slow_turns_->observers) {
+      lowest = lowest ? std::min(*lowest, observer.first) : observer.first;
+    }
+  }
+  if (!lowest) {
+    amp_->Runtime().SetSlowTurnReporter(std::chrono::milliseconds(0), {});
+    return;
+  }
+  // Amp's one reporter, at the lowest threshold: each observer is told the turns that reached its own.
+  amp_->Runtime().SetSlowTurnReporter(*lowest, [observers = slow_turns_](const SlowTurn& turn) {
+    std::vector<std::function<void(const SlowTurn&)>> tell;
+    {
+      std::lock_guard lock(observers->mu);
+      for (const auto& [id, observer] : observers->observers) {
+        if (turn.total >= observer.first && observer.second) {
+          tell.push_back(observer.second);
+        }
+      }
+    }
+    for (const auto& observer : tell) {
+      observer(turn);
+    }
+  });
 }
 
 std::string MeshHost::DhtOpsStatusJson() const {

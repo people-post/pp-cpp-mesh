@@ -31,6 +31,7 @@ const char* MeshRoleName(const MeshRole role) {
 }
 
 MeshRoleBudgets BudgetsFor(const MeshRole role) {
+  using std::chrono::milliseconds;
   using std::chrono::seconds;
   switch (role) {
     case MeshRole::Phone:
@@ -38,13 +39,15 @@ MeshRoleBudgets BudgetsFor(const MeshRole role) {
               .max_sources = 4096,
               .per_association = 256,
               .opens = 32,
-              .min_rekey_interval = seconds(10)};
+              .min_rekey_interval = seconds(10),
+              .turn_budget = milliseconds(10)};
     case MeshRole::Desktop:
       return {.per_source = 64,
               .max_sources = 4096,
               .per_association = 256,
               .opens = 64,
-              .min_rekey_interval = seconds(10)};
+              .min_rekey_interval = seconds(10),
+              .turn_budget = milliseconds(10)};
     case MeshRole::ServingNode:
       return {.per_source = 256,
               .max_sources = 16384,

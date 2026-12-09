@@ -32,6 +32,7 @@
 #include <atomic>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -232,9 +233,10 @@ public:
   /** Told every EnsureUdpSocketAlive outcome, on the IO lane (must not block). Set before Start. */
   void SetOnUdpSocketCheck(std::function<void(const UdpSocketCheck&)> on_check);
 
-  // The host methods (pp-dude CR031 step 4b): what pp-node, pp-cpp-core and pp-cpp-comms read and set through the
-  // pointers above (Amp(), AmpDht(), the relay servers, Reachability()), which leave at v12. Each answers safely
-  // while Amp is down: empty, false, or nothing done. Any thread unless said.
+  // The host methods (pp-dude CR031 step 4b; more at v11.3, step 8): what pp-node, pp-cpp-core, pp-cpp-comms and
+  // pp-dude read and set through the pointers above (Amp(), AmpDht(), AmpDirectory(), the relay servers,
+  // Reachability()), which leave at v12. Each answers safely while Amp is down: empty, false, or nothing done. Any
+  // thread unless said.
 
   /** This node's PeerId (empty while Amp is down). */
   std::string LocalPeerId() const;
@@ -259,6 +261,40 @@ public:
   bool SetMediaRelayAdmission(MediaRelayAdmissionPolicy policy);
   /** The node list this directory serves. False when it is not running. */
   bool SetDirectoryNodes(std::vector<MeshNodeHit> nodes);
+  /**
+   * The node list this directory serves, pulled at each request instead (v11.3; it wins over SetDirectoryNodes'): the
+   * node role lists itself, then the nodes its directory knows. Called for each request on the mesh's `work` executor
+   * (inline on the io lane for a manually driven host): quick, thread-safe, never waiting on the mesh. Empty: back to
+   * the pushed list. False when the directory is not running (set it after Start).
+   */
+  bool SetDirectoryNodesProvider(AmpDirectoryNodesProvider provider);
+  /** What a directory answer holds: the nodes, or why not (AmpDirectoryProtocol's ListRoe). */
+  using DirectoryNodesRoe = AmpDirectoryProtocol::ListRoe;
+  /**
+   * Ask the directory's query peers (ConfigureAmpDirectory) for the mesh nodes they list — the Amp twin of the relay's
+   * HTTP phone book (v11.3). `done` once: on the io lane, or at once on the caller with NotStarted while Amp or the
+   * directory is down. A request still queued when the mesh stops is dropped unanswered (AmpDirectoryProtocol's
+   * rule): an owner that stops the mesh stops waiting.
+   */
+  void ListDirectoryNodes(std::function<void(DirectoryNodesRoe)> done);
+  /**
+   * The DHT records this node holds now — its own and those it stored or found (v11.3): the candidate relays and hops
+   * a product reads (pp-cpp-comms' list_dht_nodes). Empty while Amp is down.
+   */
+  std::vector<PeerRoutingRecord> DhtNodes() const;
+  /** A Drive turn of the io lane that took longer than an observer's threshold (Amp's SlowTurn). */
+  using SlowTurn = pp::amp::AmpRuntime::SlowTurn;
+  using SlowTurnObserverId = uint64_t;
+  /**
+   * Be told every io lane turn of at least `threshold` (v11.3): the host owns Amp's one slow-turn reporter and tells
+   * each observer whose threshold the turn reached. Kept across Stop and Start: one added before Start (or while Amp
+   * is down) applies when Amp starts. Told on the driver thread after its turn, outside the io lock: quick, and
+   * never waiting on the mesh (rate-limit a log there). An id, never 0. Any thread but the io lane's own tasks.
+   */
+  SlowTurnObserverId AddSlowTurnObserver(std::chrono::milliseconds threshold,
+                                         std::function<void(const SlowTurn&)> observer);
+  /** Stop telling it (a report already under way may still reach it once). Unknown ids: nothing. As Add. */
+  void RemoveSlowTurnObserver(SlowTurnObserverId id);
   /** The DHT's and reachability's operator status, as JSON ("{}" while down). */
   std::string DhtOpsStatusJson() const;
   std::string ReachabilityOpsStatusJson() const;
@@ -272,6 +308,16 @@ public:
   std::optional<pp::amp::AmpGuest> AmpGuest();
 
 private:
+  /** AddSlowTurnObserver's observers, shared with the one reporter Amp holds (a report may run past a Remove). */
+  struct SlowTurnObservers {
+    std::mutex mu;
+    SlowTurnObserverId next_id = 1;
+    std::map<SlowTurnObserverId, std::pair<std::chrono::milliseconds, std::function<void(const SlowTurn&)>>> observers;
+  };
+  std::shared_ptr<SlowTurnObservers> slow_turns_ = std::make_shared<SlowTurnObservers>();
+  /** Set Amp's one slow-turn reporter from the observers (none: unset). Amp up; not from the lane's tasks. */
+  void ApplySlowTurnReporter();
+
   /** The io lane's last open-channel count (OperatorSnapshot posts the next). */
   struct LaneCounts {
     std::mutex mu;

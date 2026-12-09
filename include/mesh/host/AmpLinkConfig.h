@@ -86,6 +86,13 @@ struct MeshRoleBudgets {
   uint32_t opens = 0;
   /** A peer's rekey requests answered at most this often (Amp rekeys only when asked; one held completes late). */
   std::chrono::milliseconds min_rekey_interval{0};
+  /**
+   * How long one turn of the io lane runs its posted tasks and timers before it yields to the socket, the link walk
+   * and keepalives (Amp's SetTurnBudget; the rest run in the next turn, at once). A device's lane carries the app's
+   * bursts — a reconnect storm, a large sync — that must not starve its calls: 10 ms, as pp-dude set it itself until
+   * v11.3. A serving node runs none (0): its lane is the mesh's own work, measured without one.
+   */
+  std::chrono::microseconds turn_budget{0};
 };
 MeshRoleBudgets BudgetsFor(MeshRole role);
 

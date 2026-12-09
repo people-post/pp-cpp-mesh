@@ -48,13 +48,21 @@ the harnesses (`pp_mesh_testing`) on top. `pp_mesh` links them all but `testing`
 ## The host methods
 
 A host (pp-node, pp-cpp-core's node services, pp-cpp-comms, pp-dude) reads and sets a mesh through `MeshHost`'s host
-methods (pp-dude capability-repos CR031, step 4b), not through the pointers it also hands out (`Amp()`, `AmpDht()`,
-`AmpDirectory()`, the relay servers, `Reachability()`), which leave at v12:
+methods (pp-dude capability-repos CR031, step 4b; more at v11.3, step 8), not through the pointers it also hands out
+(`Amp()`, `AmpDht()`, `AmpDirectory()`, the relay servers, `Reachability()`), which leave at v12:
 
 - **Identity and peers:** `LocalPeerId`, `RegisterEndpoint`, `SetAdvertisedNodeInfo`, `RemoteCapability`,
   `AddLinkEventListener` / `RemoveLinkEventListener`, `WireVersions`.
 - **Services:** `Serving` (circuit relay, media relay, DHT, directory), `SetCircuitRelayServeInbound` /
-  `SetMediaRelayServeInbound`, `SetCircuitRelayAdmission` / `SetMediaRelayAdmission`, `SetDirectoryNodes`.
+  `SetMediaRelayServeInbound`, `SetCircuitRelayAdmission` / `SetMediaRelayAdmission`, `SetDirectoryNodes` (a list
+  pushed) or `SetDirectoryNodesProvider` (pulled at each request, on the `work` executor; false until the directory
+  runs).
+- **What the mesh knows of others** (v11.3): `DhtNodes()` — the DHT records this node holds (`PeerRoutingRecord`;
+  candidate relays and hops); `ListDirectoryNodes(done)` — the directory's query peers' node list (`done` on the io
+  lane; NotStarted at once while down; a request still queued when the mesh stops goes unanswered).
+- **The io lane's slow turns** (v11.3): `AddSlowTurnObserver(threshold, observer)` / `RemoveSlowTurnObserver(id)` —
+  the host owns Amp's one slow-turn reporter and tells each observer the turns that reached its threshold, on the
+  driver thread after the turn. Kept across `Stop` and `Start`: one added while Amp is down applies when it starts.
 - **Operators:** `OperatorSnapshot` (`MeshOperatorSnapshot`: links, open channels by protocol, datagrams, budgets,
   relay and DHT stats, reachability, the pump's busy share), `DhtOpsStatusJson`, `ReachabilityOpsStatusJson`.
 - **The chat port** (`IChatPeerLinks`) gains `ClearWarm`, beside `MarkWarm`.
@@ -88,6 +96,7 @@ methods (pp-dude capability-repos CR031, step 4b), not through the pointers it a
   | plain datagrams per association before keys | 256 | 256 | 256 (a handshake at 2 s RTT needs ~128) |
   | channel opens per peer a second | 32 | 64 | 2048 (a hosted ledger opens one per request) |
   | a peer's rekeys answered at most every | 10 s | 10 s | 10 s |
+  | io lane turn budget (v11.3: posted tasks and timers yield to the socket after it) | 10 ms | 10 ms | none |
 
   What they turned away is in the operator snapshot (`budgets`), beside the role.
 
