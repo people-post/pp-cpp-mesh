@@ -53,7 +53,7 @@ constexpr std::chrono::milliseconds kColdParkStagger{750};
 /** One EnsureBootstrapSeedParkedAsync wait: settles once (listener, deadline or immediate check). */
 struct CircuitRendezvousCoordinator::SeedPark {
   std::atomic<bool> settled{false};
-  pp::amp::MeshRuntime* runtime = nullptr;
+  pp::amp::AmpRuntime* runtime = nullptr;
   std::atomic<pp::amp::PeerConnectedListenerId> listener_id{0};
   /** The mesh's io lane: its timers (Amp's clock) and where the park's checks run. */
   std::shared_ptr<pp::SerialExecutor> lane;

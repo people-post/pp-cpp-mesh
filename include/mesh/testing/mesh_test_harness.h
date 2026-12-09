@@ -5,7 +5,7 @@
 #include "amp/L1/MemoryDatagramIo.h"
 #include "crypto/MlDsa.h"
 #include "amp/link/AdpMultiaddr.h"
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "mesh/host/MeshPorts.h"
 #include "mesh/testing/mesh_harness_support.h"
 
@@ -28,8 +28,8 @@ struct AmpMeshHarness {
   pp::adp::IpEndpoint addr_b;
   pp::amp::MshIdentity alice;
   pp::amp::MshIdentity bob;
-  std::unique_ptr<pp::amp::MeshRuntime> runtime_a;
-  std::unique_ptr<pp::amp::MeshRuntime> runtime_b;
+  std::unique_ptr<pp::amp::AmpRuntime> runtime_a;
+  std::unique_ptr<pp::amp::AmpRuntime> runtime_b;
   std::string peer_id_a;
   std::string peer_id_b;
   std::string ma_a;
@@ -42,7 +42,7 @@ struct AmpMeshHarness {
   pp::mesh::IChatPeerLinks& chat_a() { return *chat_links_a; }
   pp::mesh::IChatPeerLinks& chat_b() { return *chat_links_b; }
 
-  /** MeshRuntime::PostToIo / PostAfter binders for L4 transport harnesses. */
+  /** AmpRuntime::PostToIo / PostAfter binders for L4 transport harnesses. */
   std::function<void(std::function<void()>)> MakePostIoA() {
     return [this](std::function<void()> task) {
       if (runtime_a && task) {

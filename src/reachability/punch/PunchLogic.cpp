@@ -225,7 +225,7 @@ bool PunchWindowOpen(int64_t start_ms, int window_ms, int64_t now_ms) {
   return now_ms >= start_ms && (now_ms - start_ms) <= static_cast<int64_t>(window_ms);
 }
 
-void PublishPunchWinnerAddrs(pp::amp::MeshRuntime& runtime, const std::string& known_peer_id,
+void PublishPunchWinnerAddrs(pp::amp::AmpRuntime& runtime, const std::string& known_peer_id,
                              const std::string& winner_multiaddr) {
   if (winner_multiaddr.empty()) {
     return;

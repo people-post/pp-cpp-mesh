@@ -1,7 +1,7 @@
 #include "mesh/host/MeshPorts.h"
 
 #include "amp/link/AdpMultiaddr.h"
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "amp/link/NamedTask.h"
 #include "amp/link/Types.h"
 #include "common/Logger.h"
@@ -185,13 +185,13 @@ std::optional<uint16_t> UdpPortFromAdpMultiaddr(const std::string& multiaddr) {
 }
 
 /**
- * Amp's link plane is mutated under MeshRuntime::io_mu_ (Drive / PostToIo).
+ * Amp's link plane is mutated under AmpRuntime::io_mu_ (Drive / PostToIo).
  * Lock the same mutex for every façade call so Coordinator/UI reads cannot race
  * FinishDial / ScheduleDropLink (dogfood 091029 / 091740).
  */
 class AmpChatPeerLinks final : public IChatPeerLinks {
 public:
-  explicit AmpChatPeerLinks(pp::amp::MeshRuntime& runtime) : runtime_(runtime) {}
+  explicit AmpChatPeerLinks(pp::amp::AmpRuntime& runtime) : runtime_(runtime) {}
 
   // Calls that answer by callback, or not at all, never wait for a drive turn off the lane (pp-browser #816): they run
   // at once on the driver's thread and are posted from any other. A posted call captures only the runtime: a post the
@@ -503,12 +503,12 @@ private:
     }
   }
 
-  pp::amp::MeshRuntime& runtime_;
+  pp::amp::AmpRuntime& runtime_;
   mutable std::mutex pending_mu_;
   mutable std::unordered_map<std::string, PendingEndpoint> pending_;
 };
 
-std::unique_ptr<IChatPeerLinks> NewAmpChatPeerLinks(pp::amp::MeshRuntime& runtime) {
+std::unique_ptr<IChatPeerLinks> NewAmpChatPeerLinks(pp::amp::AmpRuntime& runtime) {
   return std::make_unique<AmpChatPeerLinks>(runtime);
 }
 

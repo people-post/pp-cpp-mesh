@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "mesh/dht/DhtRecordStore.h"
 #include "mesh/dht/DhtRoutingTable.h"
 #include "mesh/dht/client/DhtLookup.h"
@@ -112,7 +112,7 @@ public:
   /** A full bucket's oldest heard from within this long stays without a ping. */
   static constexpr int64_t kQuietBeforePingMs = 15 * 60 * 1000;
 
-  DhtClient(pp::amp::MeshRuntime& runtime, DhtRecordStore& store, DhtRoutingTable& table);
+  DhtClient(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, DhtRoutingTable& table);
 
   DhtClient(const DhtClient&) = delete;
   DhtClient& operator=(const DhtClient&) = delete;
@@ -171,7 +171,7 @@ private:
   void NoteAnswered(const std::string& peer_key, const common::Object& response,
                     const std::optional<PeerRoutingRecord>& its_record, const std::string& reached_at);
 
-  pp::amp::MeshRuntime& runtime_;
+  pp::amp::AmpRuntime& runtime_;
   DhtRecordStore& store_;
   DhtRoutingTable& table_;
   AmpDhtProtocolConfig config_;

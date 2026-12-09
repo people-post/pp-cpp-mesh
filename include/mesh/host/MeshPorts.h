@@ -16,7 +16,7 @@
 #include <vector>
 
 namespace pp::amp {
-class MeshRuntime;
+class MeshRuntime; // AmpRuntime (Amp v7.3); the class keeps this name until Amp v8, so it can be forward-declared
 struct PeerLinkSnapshot;
 } // namespace pp::amp
 
@@ -49,9 +49,9 @@ struct MeshIoContext {
   /** Always empty under exclusive Amp Drive (MeshPump / harness Tick). AmpParkUntil only. */
   std::function<void()> io_pump;
   MeshWorkerPost post_worker;
-  /** MeshRuntime::PostToIo — L4 SM / channel-open polls. */
+  /** AmpRuntime::PostToIo — L4 SM / channel-open polls. */
   MeshWorkerPost post_io;
-  /** MeshRuntime::PostAfter — Amp-clock deadlines (AmpScheduleUntilSettled preferred path). */
+  /** AmpRuntime::PostAfter — Amp-clock deadlines (AmpScheduleUntilSettled preferred path). */
   std::function<void(std::chrono::milliseconds, std::function<void()>)> post_after;
   std::string local_peer_id;
   std::string listen_multiaddr;
@@ -59,9 +59,9 @@ struct MeshIoContext {
 
 /**
  * Narrow peer-link port for feature chat/history/blob/circuit reach.
- * Implemented in mesh/host by wrapping Amp MeshRuntime (sole amp/link consumer).
+ * Implemented in mesh/host by wrapping Amp AmpRuntime (sole amp/link consumer).
  *
- * Affinity: Amp link-plane mutations run under MeshRuntime::io_mu_ (Drive/PostToIo).
+ * Affinity: Amp link-plane mutations run under AmpRuntime::io_mu_ (Drive/PostToIo).
  * AmpChatPeerLinks takes the same lock via WithIoLock for every call — Coordinator/UI
  * may read IsConnected safely. Prefer post_io for multi-step dial/circuit work; never
  * call Tick/Drive from L4 (exclusive Amp Drive — docs/THREADING.md).
@@ -182,7 +182,7 @@ public:
   virtual bool IsReachable(const std::string& peer_id) const = 0;
   /**
    * Any thread, with no io lock: GetLinkSnapshot, IsConnected and IsReachable as the io lane last published them (Amp's
-   * MeshRuntime::PublishLinkState, which the host turns on): a registration or a link event is in the view at the end
+   * AmpRuntime::PublishLinkState, which the host turns on): a registration or a link event is in the view at the end
    * of its turn, anything else within a housekeeping interval. On the lane's own thread they are the live reads. For a
    * thread that must not wait for the lane — a UI, inside a platform callback, the send path (pp-browser #816).
    * While nothing is published (a host that does not publish, or before the lane's first publish) they are the direct
@@ -219,7 +219,7 @@ public:
   /** Abort in-flight EnsureAssociation without arming a new backoff (default no-op). */
   virtual void AbortInflightDial(const std::string& /*peer_key*/) {}
   /**
-   * Whether the Connected link to `peer_key` is alive (Amp `MeshRuntime::VerifyLink`): true at
+   * Whether the Connected link to `peer_key` is alive (Amp `AmpRuntime::VerifyLink`): true at
    * once when heard from within `heard_within`, else after a probe's answer; false when it is
    * evicted as unresponsive (within ~2 s) or there is none. `done` runs on the IO strand, off this
    * call's stack. Default (fakes): true.
@@ -240,7 +240,7 @@ public:
 
   /**
    * Poll until mux channel is open or `deadline_ms` (steady_clock epoch ms).
-   * AmpChatPeerLinks converts to Amp clock before MeshRuntime::WhenChannelOpen.
+   * AmpChatPeerLinks converts to Amp clock before AmpRuntime::WhenChannelOpen.
    */
   virtual void WhenChannelOpen(const std::string& peer_key, uint32_t channel_id, int64_t deadline_ms,
                                std::function<void(bool ok)> done) = 0;
@@ -280,7 +280,7 @@ std::optional<std::string> PeerIdFromAdpMultiaddr(const std::string& multiaddr);
 /** UDP port from ADP multiaddr when parseable. */
 std::optional<uint16_t> UdpPortFromAdpMultiaddr(const std::string& multiaddr);
 
-/** Wrap Amp MeshRuntime under WithIoLock for feature-layer chat/circuit ports. */
+/** Wrap Amp AmpRuntime under WithIoLock for feature-layer chat/circuit ports. */
 std::unique_ptr<IChatPeerLinks> NewAmpChatPeerLinks(pp::amp::MeshRuntime& runtime);
 
 } // namespace pp::mesh

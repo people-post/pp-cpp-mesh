@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "mesh/reachability/dial_back/DialBackTypes.h"
 #include "common/CodedFailure.h"
 #include "common/Error.h"
@@ -15,7 +15,7 @@ namespace pp::mesh {
  * ADP listen multiaddrs, for reachability chrome.
  *
  * Prefer ProbeAsync (A022-style). Sync Probe parks until done; with MeshPump running leave IoPump
- * empty so waiters do not Tick. Channel-open / deadline polls use MeshRuntime::PostToIo / PostAfter.
+ * empty so waiters do not Tick. Channel-open / deadline polls use AmpRuntime::PostToIo / PostAfter.
  */
 class DialBackClient {
 public:
@@ -27,7 +27,7 @@ public:
   /** Map immediate link-manager failure → dial-back Err (never inspect ADP/PeerLink codes). */
   static Failure WrapLinkFailure(const pp::amp::LinkFailure& child) { return WrapDialBackLinkFailure(child); }
 
-  explicit DialBackClient(pp::amp::MeshRuntime& runtime, IoPump io_pump = {});
+  explicit DialBackClient(pp::amp::AmpRuntime& runtime, IoPump io_pump = {});
 
   DialBackClient(const DialBackClient&) = delete;
   DialBackClient& operator=(const DialBackClient&) = delete;
@@ -48,7 +48,7 @@ public:
                  int timeout_ms = 8000);
 
 private:
-  pp::amp::MeshRuntime& runtime_;
+  pp::amp::AmpRuntime& runtime_;
   IoPump io_pump_;
   bool started_ = false;
 };

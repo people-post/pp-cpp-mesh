@@ -110,7 +110,7 @@ struct MediaRelayMetrics {
 struct MediaRelayServer::Impl {
   explicit Impl(MetricsRegistry& registry) : metrics(MediaRelayMetrics::In(registry)) {}
 
-  pp::amp::MeshRuntime* runtime = nullptr;
+  pp::amp::AmpRuntime* runtime = nullptr;
   /** This mesh's operator metrics (its MeshHost's registry). */
   MediaRelayMetrics metrics;
   mutable std::mutex mu;
@@ -121,7 +121,7 @@ struct MediaRelayServer::Impl {
   std::atomic<bool> started{false};
   std::atomic<bool> stopped{true};
   std::atomic<bool> serve_inbound{true};
-  pp::amp::MeshRuntime::IoTickId io_tick_id = 0;
+  pp::amp::AmpRuntime::IoTickId io_tick_id = 0;
   /** PostIo(raw Impl*) — Invalidate on AbortInflight (Stop calls Abort). */
   pp::Lifetime deferred;
   /** IoTick / protocol handler — Invalidate only on Stop (survives mid-life Abort). */
@@ -181,7 +181,7 @@ struct MediaRelayServer::Impl {
     // Also between requests: other services' replies say this level ("loads"), and a level only a request moved
     // would stay full after the calls ended, with no one asking again.
     (void)PublishLoadLocked();
-    return hosts_by_call.empty() && quotes.size() == 0 ? pp::amp::MeshRuntime::kIoTickIdle
+    return hosts_by_call.empty() && quotes.size() == 0 ? pp::amp::AmpRuntime::kIoTickIdle
                                                        : std::chrono::milliseconds(0);
   }
 
@@ -894,7 +894,7 @@ struct MediaRelayServer::Impl {
   }
 };
 
-MediaRelayServer::MediaRelayServer(pp::amp::MeshRuntime& runtime, MetricsRegistry& metrics)
+MediaRelayServer::MediaRelayServer(pp::amp::AmpRuntime& runtime, MetricsRegistry& metrics)
     : impl_(std::make_unique<Impl>(metrics)), runtime_(runtime) {
   impl_->runtime = &runtime_;
 }
@@ -919,7 +919,7 @@ void MediaRelayServer::Start() {
   impl_->stopped.store(false, std::memory_order_release);
   auto tick = impl_->lifetime.Bind([impl = impl_.get()](std::chrono::milliseconds* due) { *due = impl->Tick(); });
   impl_->io_tick_id = runtime_.AddIoDueTick([tick = std::move(tick)] {
-    auto due = pp::amp::MeshRuntime::kIoTickIdle; // stopped: nothing due
+    auto due = pp::amp::AmpRuntime::kIoTickIdle; // stopped: nothing due
     tick(&due);
     return due;
   });

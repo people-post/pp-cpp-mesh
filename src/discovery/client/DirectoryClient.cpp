@@ -59,7 +59,7 @@ DirectoryClient::Failure DirectoryClient::WrapLinkFailure(const pp::amp::LinkFai
   return Failure::Of(Err::Generic, detail::AppendFrom("directory: link error", "link", child.message));
 }
 
-DirectoryClient::DirectoryClient(pp::amp::MeshRuntime& runtime, IoPump io_pump)
+DirectoryClient::DirectoryClient(pp::amp::AmpRuntime& runtime, IoPump io_pump)
     : runtime_(runtime), io_pump_(std::move(io_pump)) {}
 
 void DirectoryClient::Configure(const AmpDirectoryProtocolConfig& config) {

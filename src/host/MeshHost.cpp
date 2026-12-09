@@ -615,7 +615,7 @@ void MeshHost::Stop() {
 void MeshHost::Tick() {
   if (amp_) {
     // Sole Drive entry for this host. L4 must not call Tick to progress —
-    // exclusive Amp Drive (docs/THREADING.md). Nested Drive is refused by MeshRuntime; under MeshPump a
+    // exclusive Amp Drive (docs/THREADING.md). Nested Drive is refused by AmpRuntime; under MeshPump a
     // drive from another thread is too. The DHT's self-publish is an io tick, inside the drive.
     amp_->Runtime().Drive();
   }
@@ -990,7 +990,7 @@ MeshOperatorSnapshot MeshHost::OperatorSnapshot() {
   snap.links = runtime.CountLinks();
   // Counted on the lane, which this does not wait for: the snapshot carries the last count, and asks for the next (a
   // task the runtime runs only while it lives, as pp-node's metrics did). Step 4c moves this onto Amp v7.2's
-  // MeshRuntime::CountOpenChannelsByProtocol.
+  // AmpRuntime::CountOpenChannelsByProtocol.
   runtime.PostToIo([&runtime, counts = lane_counts_]() {
     auto open = runtime.CountOpenChannelsByProtocol(); // on the lane: no wait
     std::lock_guard lock(counts->mu);

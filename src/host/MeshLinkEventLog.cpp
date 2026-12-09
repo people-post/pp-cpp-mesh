@@ -98,7 +98,7 @@ std::string FormatLinkEventForLog(const pp::amp::LinkEvent& event) {
   return out.str();
 }
 
-void InstallMeshLinkEventLog(pp::amp::MeshRuntime& runtime) {
+void InstallMeshLinkEventLog(pp::amp::AmpRuntime& runtime) {
   (void)runtime.AddLinkEventListener([](const pp::amp::LinkEvent& event) {
     const std::string line = FormatLinkEventForLog(event);
     if (event.kind == pp::amp::LinkEvent::Kind::DialFailed) {
@@ -113,7 +113,7 @@ void InstallMeshLinkEventLog(pp::amp::MeshRuntime& runtime) {
   });
 }
 
-void InstallMeshLinkMetrics(pp::amp::MeshRuntime& runtime, MetricsRegistry& metrics) {
+void InstallMeshLinkMetrics(pp::amp::AmpRuntime& runtime, MetricsRegistry& metrics) {
   (void)runtime.AddLinkEventListener([&metrics](const pp::amp::LinkEvent& event) { CountLinkEvent(metrics, event); });
   // Round trips (acks of first sends) into one histogram; the observer runs on the io strand.
   MetricHistogram& rtt =

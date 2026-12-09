@@ -66,7 +66,7 @@ common::Value RecordsToJsonArray(const std::vector<PeerRoutingRecord>& records) 
 } // namespace
 
 struct DhtServer::Impl {
-  pp::amp::MeshRuntime* runtime = nullptr;
+  pp::amp::AmpRuntime* runtime = nullptr;
   DhtRecordStore* store = nullptr;
   const DhtRoutingTable* table = nullptr;
   NoteHeard note_heard;
@@ -246,7 +246,7 @@ struct DhtServer::Impl {
   }
 };
 
-DhtServer::DhtServer(pp::amp::MeshRuntime& runtime, DhtRecordStore& store, const DhtRoutingTable& table,
+DhtServer::DhtServer(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, const DhtRoutingTable& table,
                      NoteHeard note_heard, WorkerPost post_worker)
     : impl_(std::make_unique<Impl>()), runtime_(runtime) {
   impl_->runtime = &runtime_;

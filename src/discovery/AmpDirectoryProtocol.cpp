@@ -1,7 +1,7 @@
 #include "mesh/discovery/AmpDirectoryProtocol.h"
 namespace pp::mesh {
 
-AmpDirectoryProtocol::AmpDirectoryProtocol(pp::amp::MeshRuntime& runtime, IoPump io_pump, WorkerPost post_worker)
+AmpDirectoryProtocol::AmpDirectoryProtocol(pp::amp::AmpRuntime& runtime, IoPump io_pump, WorkerPost post_worker)
     : server_(runtime, std::move(post_worker)), client_(runtime, std::move(io_pump)), runtime_(runtime) {}
 
 void AmpDirectoryProtocol::Configure(AmpDirectoryProtocolConfig config) {

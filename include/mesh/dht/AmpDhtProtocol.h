@@ -6,7 +6,7 @@
 #include "mesh/dht/client/DhtClient.h"
 #include "mesh/dht/serve/DhtServer.h"
 
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "amp/link/NamedTask.h"
 #include "common/Lifetime.h"
 #include <chrono>
@@ -34,7 +34,7 @@ public:
   /** Map immediate link-manager failure → DHT Err (never inspect ADP/PeerLink codes). */
   static Failure WrapLinkFailure(const pp::amp::LinkFailure& child) { return DhtClient::WrapLinkFailure(child); }
 
-  AmpDhtProtocol(pp::amp::MeshRuntime& runtime, WorkerPost post_worker = {});
+  AmpDhtProtocol(pp::amp::AmpRuntime& runtime, WorkerPost post_worker = {});
 
   AmpDhtProtocol(const AmpDhtProtocol&) = delete;
   AmpDhtProtocol& operator=(const AmpDhtProtocol&) = delete;
@@ -53,11 +53,11 @@ public:
   }
   /**
    * How soon Tick has something to look at again: its gate check (every second) while it takes part or sweeps held-
-   * down contacts; never while stopped or doing neither (MeshRuntime::kIoTickIdle). Io lane.
+   * down contacts; never while stopped or doing neither (AmpRuntime::kIoTickIdle). Io lane.
    */
   std::chrono::milliseconds TickInterval() const {
     if (!client_.IsStarted() || (!config_.participate && !config_.reach_held_down)) {
-      return pp::amp::MeshRuntime::kIoTickIdle;
+      return pp::amp::AmpRuntime::kIoTickIdle;
     }
     return std::chrono::milliseconds(DhtClient::kGateCheckMs);
   }
@@ -93,7 +93,7 @@ private:
   AmpDhtProtocolConfig config_;
   DhtServer server_;
   DhtClient client_;
-  pp::amp::MeshRuntime& runtime_;
+  pp::amp::AmpRuntime& runtime_;
   /** FindPeer's posts: dropped once Stop has run. */
   pp::Lifetime lane_calls_;
 };

@@ -38,7 +38,7 @@ common::Object MakeErrorResponse(const std::string& req_id, const std::string& c
 } // namespace
 
 struct DirectoryServer::Impl {
-  pp::amp::MeshRuntime* runtime = nullptr;
+  pp::amp::AmpRuntime* runtime = nullptr;
   WorkerPost post_worker;
   std::atomic<bool> stopped{false};
   /** Guards protocol-handler raw Impl* past Stop — OWNERSHIP.md § Lifetime. */
@@ -134,7 +134,7 @@ struct DirectoryServer::Impl {
   }
 };
 
-DirectoryServer::DirectoryServer(pp::amp::MeshRuntime& runtime, WorkerPost post_worker)
+DirectoryServer::DirectoryServer(pp::amp::AmpRuntime& runtime, WorkerPost post_worker)
     : impl_(std::make_unique<Impl>()), runtime_(runtime) {
   impl_->runtime = &runtime_;
   impl_->post_worker = std::move(post_worker);

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "amp/link/NamedTask.h"
 
 #include <atomic>
@@ -27,7 +27,7 @@ public:
    * `enqueue` (it enqueues the frame on its session and says whether the session took it) on the lane. False when the
    * frame was refused: `cap` frames already wait, or, run at once on the lane, the session refused it.
    */
-  bool Post(pp::amp::MeshRuntime& runtime, std::function<bool()> enqueue) {
+  bool Post(pp::amp::AmpRuntime& runtime, std::function<bool()> enqueue) {
     if (runtime.OnDriverThread()) {
       return runtime.WithIoLock(enqueue);
     }

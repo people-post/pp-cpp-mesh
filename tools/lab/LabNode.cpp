@@ -15,7 +15,7 @@
 // Out: {"event":"ready","peer_id":...,"listen":[...]}, then one answer per command (`"event"` names it; `"ok"`).
 
 #include "amp/L3/ChannelPolicy.h"
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "amp/link/ProtocolPort.h"
 #include "common/Value.h"
 #include "common/ValueJson.h"

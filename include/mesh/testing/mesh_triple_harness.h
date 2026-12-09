@@ -5,7 +5,7 @@
 #include "amp/L1/MemoryDatagramIo.h"
 #include "crypto/MlDsa.h"
 #include "amp/link/AdpMultiaddr.h"
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "mesh/testing/mesh_harness_support.h"
 
 #include <functional>
@@ -30,9 +30,9 @@ struct AmpMeshTripleHarness {
   pp::amp::MshIdentity alice;
   pp::amp::MshIdentity relay;
   pp::amp::MshIdentity bob;
-  std::unique_ptr<pp::amp::MeshRuntime> runtime_a;
-  std::unique_ptr<pp::amp::MeshRuntime> runtime_r;
-  std::unique_ptr<pp::amp::MeshRuntime> runtime_b;
+  std::unique_ptr<pp::amp::AmpRuntime> runtime_a;
+  std::unique_ptr<pp::amp::AmpRuntime> runtime_r;
+  std::unique_ptr<pp::amp::AmpRuntime> runtime_b;
   std::string peer_id_a;
   std::string peer_id_r;
   std::string peer_id_b;

@@ -583,7 +583,7 @@ void AmpCircuitHopReach::ForgetBridge(BridgeWalk& walk, const WalkBridge& bridge
 
 void AmpCircuitHopReach::RefillSoon(const WalkPtr& walk) {
   // After a miss, FinishDial only ScheduleDropLink's. Nested Drive under an active PostToIo
-  // drain skips the queue (MeshRuntime::pumping_) but Tick still flushes drops. Then defer
+  // drain skips the queue (AmpRuntime::pumping_) but Tick still flushes drops. Then defer
   // the next StartBridge onto PostToIo so BeginOutbound is not stacked on the finish cb.
   if (post_io_) {
     post_io_([this, walk]() { FillBridges(walk); });

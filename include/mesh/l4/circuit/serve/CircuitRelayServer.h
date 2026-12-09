@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "common/metrics/MetricsRegistry.h"
 #include "mesh/l4/circuit/CircuitRelayTypes.h"
 #include "mesh/l4/shared/RelayRuntimeStats.h"
@@ -11,7 +11,7 @@
 namespace pp::mesh {
 
 /**
- * Serving side of `/pp-mesh/circuit/1.0.0` on MeshRuntime ([A022]): a relay that answers
+ * Serving side of `/pp-mesh/circuit/1.0.0` on AmpRuntime ([A022]): a relay that answers
  * `op=bridge` (dial the target, then splice the two legs) and `op=reserve` (park an answerer's
  * channel so a later bridge to its PeerId needs no dial into its NAT). Admission (scope, contacts,
  * K003 standby limits) is decided here. MeshHost owns one when Amp is up; the protocol handler is
@@ -20,7 +20,7 @@ namespace pp::mesh {
 class CircuitRelayServer {
 public:
   /** `metrics`: where it records (its MeshHost's registry). */
-  explicit CircuitRelayServer(pp::amp::MeshRuntime& runtime, MetricsRegistry& metrics = MetricsRegistry::Global());
+  explicit CircuitRelayServer(pp::amp::AmpRuntime& runtime, MetricsRegistry& metrics = MetricsRegistry::Global());
   ~CircuitRelayServer();
 
   CircuitRelayServer(const CircuitRelayServer&) = delete;
@@ -54,7 +54,7 @@ public:
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
-  pp::amp::MeshRuntime& runtime_;
+  pp::amp::AmpRuntime& runtime_;
 };
 
 } // namespace pp::mesh

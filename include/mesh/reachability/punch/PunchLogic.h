@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "mesh/reachability/punch/PunchTypes.h"
 #include "common/ValueJson.h"
 
@@ -53,7 +53,7 @@ std::vector<std::string> WithObservedPunchAddr(const std::optional<std::string>&
 bool PunchWindowOpen(int64_t start_ms, int window_ms, int64_t now_ms);
 
 /** Upsert punch winner under PeerId (and multiaddr PeerId if different) for SoftMigrate IsDialable. */
-void PublishPunchWinnerAddrs(pp::amp::MeshRuntime& runtime, const std::string& known_peer_id,
+void PublishPunchWinnerAddrs(pp::amp::AmpRuntime& runtime, const std::string& known_peer_id,
                              const std::string& winner_multiaddr);
 
 /**

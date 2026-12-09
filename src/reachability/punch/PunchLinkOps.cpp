@@ -26,7 +26,7 @@ PunchBurstResult ToPunchBurst(pp::amp::BurstDialResult r) {
   return out;
 }
 
-std::optional<std::string> ConnectedLinkKeyOfPeer(const pp::amp::MeshRuntime& runtime, const std::string& peer_id) {
+std::optional<std::string> ConnectedLinkKeyOfPeer(const pp::amp::AmpRuntime& runtime, const std::string& peer_id) {
   for (const auto prefer : {pp::amp::TransportClass::Adp, pp::amp::TransportClass::Carrier}) {
     const pp::amp::LinkSnapshotEx link = runtime.SnapshotByPeerId(peer_id, prefer);
     if (link.handle.valid() && link.base.phase == pp::amp::PeerLinkPhase::Connected) {
@@ -40,7 +40,7 @@ std::optional<std::string> ConnectedLinkKeyOfPeer(const pp::amp::MeshRuntime& ru
   return links.front().dial_key;
 }
 
-void PublishIfPunchConnected(pp::amp::MeshRuntime& runtime, const std::string& known_peer_id, PunchBurstResult& burst) {
+void PublishIfPunchConnected(pp::amp::AmpRuntime& runtime, const std::string& known_peer_id, PunchBurstResult& burst) {
   std::string peer_id = known_peer_id;
   if (peer_id.empty() && !burst.dialed.empty()) {
     if (auto parsed = pp::amp::ParseAdpMultiaddr(burst.dialed)) {

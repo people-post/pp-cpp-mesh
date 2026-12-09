@@ -44,7 +44,7 @@ std::string DialBackProbeKey(const std::string& remote_peer_id, const size_t ind
 
 /** One inbound probe's walk over its targets (IO strand only). */
 struct DialTargetsWalk {
-  pp::amp::MeshRuntime* runtime = nullptr;
+  pp::amp::AmpRuntime* runtime = nullptr;
   std::vector<std::string> targets;
   size_t next = 0;
   std::chrono::milliseconds timeout{8000};
@@ -93,7 +93,7 @@ void ClearProbeInflight(InflightProbes& state, const std::string& remote_peer_id
  */
 void DialNextTarget(std::shared_ptr<DialTargetsWalk> walk) {
   DialBackProbeResult& out = walk->result;
-  pp::amp::MeshRuntime& runtime = *walk->runtime;
+  pp::amp::AmpRuntime& runtime = *walk->runtime;
   while (walk->next < walk->targets.size()) {
     const size_t i = walk->next++;
     const std::string ma = walk->targets[i];
@@ -144,7 +144,7 @@ void DialNextTarget(std::shared_ptr<DialTargetsWalk> walk) {
 }
 
 /** IO strand: dial `targets` (already capped/host-filtered by the caller) in order; `done` runs once, on IO. */
-void DialAmpTargetsAsync(pp::amp::MeshRuntime& runtime, std::vector<std::string> targets, const int timeout_ms,
+void DialAmpTargetsAsync(pp::amp::AmpRuntime& runtime, std::vector<std::string> targets, const int timeout_ms,
                          std::string remote_peer_id, std::optional<pp::adp::IpEndpoint> observed_host,
                          std::function<void(DialBackProbeResult)> done) {
   auto walk = std::make_shared<DialTargetsWalk>();
@@ -175,7 +175,7 @@ void DialAmpTargetsAsync(pp::amp::MeshRuntime& runtime, std::vector<std::string>
 } // namespace
 
 struct DialBackServer::Impl {
-  pp::amp::MeshRuntime* runtime = nullptr;
+  pp::amp::AmpRuntime* runtime = nullptr;
   std::atomic<bool> stopped{false};
   /** Guards protocol-handler raw Impl* past Stop — OWNERSHIP.md § Lifetime. */
   pp::Lifetime deferred;
@@ -325,7 +325,7 @@ struct DialBackServer::Impl {
   }
 };
 
-DialBackServer::DialBackServer(pp::amp::MeshRuntime& runtime) : impl_(std::make_unique<Impl>()), runtime_(runtime) {
+DialBackServer::DialBackServer(pp::amp::AmpRuntime& runtime) : impl_(std::make_unique<Impl>()), runtime_(runtime) {
   impl_->runtime = &runtime_;
 }
 

@@ -88,7 +88,7 @@ auto LaneLog() {
 struct MediaRelayClientCoordinator::Impl {
   /** The hops' levels as they say them (MeshHost's); null: not kept. */
   std::atomic<PeerLoadBook*> loads{nullptr};
-  pp::amp::MeshRuntime* runtime = nullptr;
+  pp::amp::AmpRuntime* runtime = nullptr;
   MediaRelayServer* local_server = nullptr;
   mutable std::mutex mu;
   std::atomic<bool> started{false};
@@ -97,7 +97,7 @@ struct MediaRelayClientCoordinator::Impl {
   std::atomic<uint64_t> lane_wait_drops{0};
   /** SendFrame's frames onto the data lane: posted to the io lane, never waiting for its turn (pp-browser #816). */
   LaneFramePoster frame_poster;
-  pp::amp::MeshRuntime::IoTickId io_tick_id = 0;
+  pp::amp::AmpRuntime::IoTickId io_tick_id = 0;
   /** PostIo(raw Impl*) — Invalidate on AbortInflight (Stop calls Abort). */
   pp::Lifetime deferred;
   /** IoTick — Invalidate only on Stop (survives mid-life Abort). */
@@ -276,7 +276,7 @@ struct MediaRelayClientCoordinator::Impl {
       }
     }
     std::lock_guard lock(mu);
-    return sessions.empty() && pending_client_notices_.empty() && !client_.channel ? pp::amp::MeshRuntime::kIoTickIdle
+    return sessions.empty() && pending_client_notices_.empty() && !client_.channel ? pp::amp::AmpRuntime::kIoTickIdle
                                                                                    : std::chrono::milliseconds(0);
   }
 
@@ -843,7 +843,7 @@ struct MediaRelayClientCoordinator::Impl {
   }
 };
 
-MediaRelayClientCoordinator::MediaRelayClientCoordinator(pp::amp::MeshRuntime& runtime, MediaRelayServer* local_server)
+MediaRelayClientCoordinator::MediaRelayClientCoordinator(pp::amp::AmpRuntime& runtime, MediaRelayServer* local_server)
     : impl_(std::make_unique<Impl>()), runtime_(runtime) {
   impl_->runtime = &runtime_;
   impl_->local_server = local_server;
@@ -860,7 +860,7 @@ void MediaRelayClientCoordinator::Start() {
   auto tick =
       impl_->lifetime.Bind([impl = impl_.get()](std::chrono::milliseconds* due) { *due = impl->TickDeadlines(); });
   impl_->io_tick_id = runtime_.AddIoDueTick([tick = std::move(tick)] {
-    auto due = pp::amp::MeshRuntime::kIoTickIdle; // stopped: nothing due
+    auto due = pp::amp::AmpRuntime::kIoTickIdle; // stopped: nothing due
     tick(&due);
     return due;
   });

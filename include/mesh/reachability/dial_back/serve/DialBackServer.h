@@ -1,6 +1,6 @@
 #pragma once
 
-#include "amp/link/MeshRuntime.h"
+#include "amp/link/AmpRuntime.h"
 #include "mesh/reachability/dial_back/DialBackTypes.h"
 #include <memory>
 
@@ -13,7 +13,7 @@ namespace pp::mesh {
  */
 class DialBackServer {
 public:
-  explicit DialBackServer(pp::amp::MeshRuntime& runtime);
+  explicit DialBackServer(pp::amp::AmpRuntime& runtime);
   ~DialBackServer();
 
   DialBackServer(const DialBackServer&) = delete;
@@ -26,7 +26,7 @@ public:
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
-  pp::amp::MeshRuntime& runtime_;
+  pp::amp::AmpRuntime& runtime_;
   bool started_ = false;
 };
 
