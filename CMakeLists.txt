@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(PP_MESH_BUILD_TESTS "Build pp-cpp-mesh tests" OFF)
+option(PP_MESH_BUILD_LAB "Build the lab node (tools/lab: the mesh's own lab)" OFF)
 option(PP_MESH_WARNINGS_AS_ERRORS "Treat compiler warnings as errors for pp-cpp-mesh targets" ON)
 # UPnP port mapping (reachability) through the vendored miniupnpc. Off: pp-browser never built it in
 # (its CMake looked for a target name miniupnpc does not define), so on is a product decision, not a
@@ -33,6 +34,9 @@ if(PP_MESH_BUILD_TESTS)
 endif()
 
 add_subdirectory(src)
+if(PP_MESH_BUILD_LAB)
+  add_subdirectory(tools/lab)
+endif()
 
 include(GNUInstallDirs)
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
