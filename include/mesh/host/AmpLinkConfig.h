@@ -25,6 +25,8 @@ inline constexpr std::chrono::milliseconds kProductWarmKeepaliveInterval{25'000}
  * with the device size a seed's table filled from a handful of devices and labs (dead links stay
  * until their liveness window ends) and it refused everyone ("its link table is full"), so no
  * phone could park on it and every answer waited out the seed park.
+ *
+ * Superseded by MeshRole and MakeMeshLinkConfig (a role's table and its budgets); leaves at v12.
  */
 enum class AmpLinkTable { Device, Server };
 /**
@@ -36,7 +38,10 @@ enum class AmpLinkTable { Device, Server };
  */
 inline constexpr size_t kServerMaxLinks = 16384;
 inline constexpr size_t kServerMaxPendingInbound = 128;
-/** pp-cpp-amp's Endpoint accepts this many connections unless told otherwise (Endpoint::max_accepted_conns_). */
+/**
+ * pp-cpp-amp's Endpoint accepts this many connections unless told otherwise (Endpoint::max_accepted_conns_). Read only
+ * by AcceptedConnectionsFor: leaves with it at v12.
+ */
 inline constexpr size_t kAmpDefaultAcceptedConnections = 4096;
 /**
  * The UDP socket buffers a host others connect to asks for (receive and send): bursts wait in the kernel instead of
@@ -48,7 +53,8 @@ inline constexpr size_t kServerUdpBufferBytes = 8 * 1024 * 1024;
 /**
  * PeerLinkConfig for the product mesh with Amp's budgets off — the link table and the keepalives only. `server_links`
  * sizes a Server table (0: kServerMaxLinks); pending handshakes stay under half of it, so a flood still cannot fill
- * the table. Superseded by MakeMeshLinkConfig (a role's table and its budgets), which MeshHost uses.
+ * the table. Superseded by MakeMeshLinkConfig (a role's table and its budgets), which MeshHost uses; leaves at v12
+ * (MakeMeshLinkConfig keeps building on it inside).
  */
 pp::amp::PeerLinkConfig MakeProductAmpLinkConfig(AmpLinkTable table = AmpLinkTable::Device, size_t server_links = 0);
 
@@ -126,6 +132,9 @@ pp::amp::PeerLinkConfig MakeMeshLinkConfig(MeshRole role, size_t server_links = 
  * How many connections the Amp endpoint accepts for a link table: every link a peer opens is one, plus the handshakes
  * waiting for a slot — never fewer than Amp's own default, so a device's endpoint is as before. (Left at Amp's
  * default, 4096, the endpoint capped a node there whatever its table said.)
+ *
+ * Unused since Amp v7.2; leaves at v12 (with kAmpDefaultAcceptedConnections). Amp's PeerLinkManager derives the
+ * endpoint's cap from max_links and max_pending_inbound itself; nothing but this repo's tests calls it.
  */
 size_t AcceptedConnectionsFor(const pp::amp::PeerLinkConfig& config);
 
