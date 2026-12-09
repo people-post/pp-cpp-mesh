@@ -173,7 +173,8 @@ struct LivePathCounters {
 /**
  * One call's paths (a handle; `LivePaths` holds the set). Mutating calls may come from any thread: they post to the
  * Amp lane and run there in the order posted; their `done` runs on the lane. `Send`, `State` and `Counters` answer at
- * once. A handle outlives its set safely (calls then do nothing, or answer Closed).
+ * once. A handle outlives its set safely (calls then do nothing, or answer Closed; NotStarted once the service is
+ * stopped).
  */
 class LivePathSet {
 public:

@@ -549,6 +549,31 @@ TEST_F(LivePathsTest, CallersOnOtherThreadsWhileTheLaneRunsOnItsOwn) {
   }
 }
 
+// A stopped service answers every call with a done at once (NotStarted), sends nothing, and its sets read Closed.
+TEST_F(LivePathsTest, AfterStopEveryCallIsAnsweredAndNothingIsSent) {
+  auto call = ReadyCall("call-stopped");
+  const auto link = call.set->State().active_link;
+  a_->paths->Stop();
+  EXPECT_TRUE(a_->paths->Stopped());
+  EXPECT_EQ(a_->paths->SetCount(), 0u);
+  EXPECT_EQ(call.log->gone.load(), 0) << "a stop is the owner's: no event";
+  std::vector<LivePathErr> errs;
+  const auto record = [&](LivePathRoe r) { errs.push_back(r ? LivePathErr::Ok : r.error().GetCode()); };
+  call.set->MigrateTo(link, record);
+  call.set->MigrateTo(LivePathSpec{}, 1s, record);
+  call.set->AddStandby(link, record);
+  call.set->AddStandby(LivePathSpec{}, 1s, record);
+  call.set->OpenMedia(record);
+  EXPECT_EQ(errs, std::vector<LivePathErr>(5, LivePathErr::NotStarted)) << "answered at once, on the caller";
+  EXPECT_EQ(call.set->Send(LiveTestFrame(0, 1)).error().GetCode(), LivePathErr::NotStarted);
+  EXPECT_EQ(call.set->State().phase, LivePathState::Phase::Closed);
+  (void)a_->paths->Open("b", {}, LivePathSetOptions{.tag = "call-late"}, 1s, {}, record);
+  harness_->PumpBoth();
+  ASSERT_EQ(errs.size(), 6u);
+  EXPECT_EQ(errs.back(), LivePathErr::NotStarted);
+  EXPECT_FALSE(a_->paths->Serve([](std::shared_ptr<LivePathSet>, const std::string&, const std::vector<uint8_t>&) {}));
+}
+
 // LLC ConnectDetachKCycleNoHang: call, frame, close — five times over; nothing is left behind.
 TEST_F(LivePathsTest, OpenSendCloseCyclesLeaveNothingBehind) {
   for (int cycle = 0; cycle < 5; ++cycle) {

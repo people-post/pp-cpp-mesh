@@ -1908,6 +1908,31 @@ void OnLane(const std::weak_ptr<LivePathsImpl>& weak, Fn fn) {
   }
 }
 
+/**
+ * The same for a call with a `done`: answered NotStarted when the service is stopped (or gone) before the call runs.
+ * (A runtime that stops drops what waits on its lane: such a call goes unanswered, as every lane task.)
+ */
+template <typename Fn>
+void OnLaneOrRefuse(const std::weak_ptr<LivePathsImpl>& weak, LivePathDone done, Fn fn) {
+  auto impl = weak.lock();
+  if (!impl || impl->stopped.load(std::memory_order_acquire)) {
+    if (done) {
+      done(Fail(LivePathErr::NotStarted, "live paths: stopped"));
+    }
+    return;
+  }
+  impl->runtime.PostToIo([weak, done = std::move(done), fn = std::move(fn)]() mutable {
+    auto self = weak.lock();
+    if (!self || self->stopped.load(std::memory_order_acquire)) {
+      if (done) {
+        done(Fail(LivePathErr::NotStarted, "live paths: stopped"));
+      }
+      return;
+    }
+    fn(*self, std::move(done));
+  });
+}
+
 } // namespace
 
 void LivePathSet::Accept(LivePathSetOptions options, LivePathEvents events) {
@@ -1917,38 +1942,33 @@ void LivePathSet::Accept(LivePathSetOptions options, LivePathEvents events) {
 }
 
 void LivePathSet::OpenMedia(LivePathDone done) {
-  auto impl = service_.lock();
-  if (!impl || impl->stopped.load(std::memory_order_acquire)) {
-    if (done) {
-      done(Fail(LivePathErr::NotStarted, "live paths: stopped"));
-    }
-    return;
-  }
-  OnLane(service_,
-         [id = id_, done = std::move(done)](LivePathsImpl& self) mutable { self.OpenMedia(id, std::move(done)); });
+  OnLaneOrRefuse(service_, std::move(done),
+                 [id = id_](LivePathsImpl& impl, LivePathDone answer) { impl.OpenMedia(id, std::move(answer)); });
 }
 
 void LivePathSet::AddStandby(LivePathSpec spec, const std::chrono::milliseconds within, LivePathDone done) {
-  OnLane(service_, [id = id_, spec = std::move(spec), within, done = std::move(done)](LivePathsImpl& impl) mutable {
-    impl.ReachThenMigrate(id, spec, within, std::move(done), /*standby_only=*/true);
-  });
+  OnLaneOrRefuse(service_, std::move(done),
+                 [id = id_, spec = std::move(spec), within](LivePathsImpl& impl, LivePathDone answer) {
+                   impl.ReachThenMigrate(id, spec, within, std::move(answer), /*standby_only=*/true);
+                 });
 }
 
 void LivePathSet::MigrateTo(LivePathSpec spec, const std::chrono::milliseconds within, LivePathDone done) {
-  OnLane(service_, [id = id_, spec = std::move(spec), within, done = std::move(done)](LivePathsImpl& impl) mutable {
-    impl.ReachThenMigrate(id, spec, within, std::move(done), /*standby_only=*/false);
-  });
+  OnLaneOrRefuse(service_, std::move(done),
+                 [id = id_, spec = std::move(spec), within](LivePathsImpl& impl, LivePathDone answer) {
+                   impl.ReachThenMigrate(id, spec, within, std::move(answer), /*standby_only=*/false);
+                 });
 }
 
 void LivePathSet::MigrateTo(const pp::amp::LinkHandle link, LivePathDone done) {
-  OnLane(service_, [id = id_, link, done = std::move(done)](LivePathsImpl& impl) mutable {
-    impl.Migrate(id, link, std::move(done), /*standby_only=*/false);
+  OnLaneOrRefuse(service_, std::move(done), [id = id_, link](LivePathsImpl& impl, LivePathDone answer) {
+    impl.Migrate(id, link, std::move(answer), /*standby_only=*/false);
   });
 }
 
 void LivePathSet::AddStandby(const pp::amp::LinkHandle link, LivePathDone done) {
-  OnLane(service_, [id = id_, link, done = std::move(done)](LivePathsImpl& impl) mutable {
-    impl.Migrate(id, link, std::move(done), /*standby_only=*/true);
+  OnLaneOrRefuse(service_, std::move(done), [id = id_, link](LivePathsImpl& impl, LivePathDone answer) {
+    impl.Migrate(id, link, std::move(answer), /*standby_only=*/true);
   });
 }
 
