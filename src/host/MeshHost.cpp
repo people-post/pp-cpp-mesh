@@ -129,7 +129,6 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   amp_cfg.link_config =
       MakeProductAmpLinkConfig(serves_others ? AmpLinkTable::Server : AmpLinkTable::Device, config.capacity.links);
   max_links_ = amp_cfg.link_config.max_links;
-  const size_t accepted_connections = AcceptedConnectionsFor(amp_cfg.link_config);
 
   auto stack = pp::amp::AmpStack::Create(std::move(io), amp_clock_, std::move(amp_cfg));
   if (!stack) {
@@ -142,11 +141,11 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   }
 
   (*stack)->Start();
-  // Amp UDP accept is always on (Clients need inbound Amp for dial-back / LAN).
-  (*stack)->GetEndpoint().SetAcceptEnabled(true);
-  (*stack)->GetEndpoint().SetMaxAcceptedConnections(accepted_connections);
+  // Amp UDP accept is always on (Clients need inbound Amp for dial-back / LAN). Amp caps accepted associations from
+  // the link config itself (v7.2).
+  (*stack)->Runtime().SetAcceptInbound(true);
   amp_listen_multiaddr_ = *listen;
-  (*stack)->Links().SetLocalListenMultiaddrs({amp_listen_multiaddr_});
+  (*stack)->Runtime().SetLocalListenMultiaddrs({amp_listen_multiaddr_});
   // Every protocol this host serves registers a handler: refuse opens for anything else, so a peer
   // asking for a service we do not run (e.g. broadcast admission on a plain relay / pp-node) fails
   // at once instead of waiting out its request timeout.
@@ -179,23 +178,18 @@ void MeshHost::StartOwnedThreads() {
     return;
   }
   l4_on_workers_.store(true, std::memory_order_release);
-  if (!pump_.IsRunning()) {
-    // The pump is the runtime's only driver: a drive from any other thread is refused (and counted). Idle, it waits
-    // on the endpoint's socket, outside the runtime's lock, until the runtime's next deadline; work another thread
-    // puts on the lane that is due sooner wakes it (MeshRuntime::SetWakeHandler).
-    pump_.SetIdleWait(
-        [this](const std::chrono::milliseconds most) { return amp_->Runtime().GetEndpoint().WaitReadable(most); },
-        [this]() { amp_->Runtime().GetEndpoint().WakeIdleWait(); });
-    amp_->Runtime().SetWakeHandler([this]() { pump_.Wake(); });
-    pump_.Start([this]() { return PumpTick(); }, MeshPumpThread::kMaxIdleWait,
-                [this]() { amp_->Runtime().ClaimDriver(); }, [this]() { amp_->Runtime().ReleaseDriver(); });
+  if (!driver_ || !driver_->IsRunning()) {
+    // Amp's driver is the runtime's only driver: a drive from any other thread is refused (and counted). Idle, it
+    // waits on the socket until the runtime's next deadline; work another thread puts on the lane wakes it.
+    driver_ = std::make_unique<pp::amp::AmpDriver>(amp_->Runtime());
+    driver_->Start();
   }
 }
 
 void MeshHost::StopOwnedThreads() {
-  pump_.Stop();
-  if (amp_) {
-    amp_->Runtime().SetWakeHandler(nullptr);
+  if (driver_) {
+    driver_->Stop(); // releases the runtime and clears its wake handler
+    driver_.reset();
   }
   l4_on_workers_.store(false, std::memory_order_release);
 }
@@ -208,7 +202,7 @@ void MeshHost::WatchReceiveErrors() {
 
 void MeshHost::OnReceiveError(const Error& error) {
   // On the io lane (inside the drive). A dead socket fails every round: one check (and log line) now and then.
-  const int64_t now = amp_ ? amp_->GetEndpoint().GetClock().NowMs() : 0;
+  const int64_t now = amp_ ? amp_->Runtime().NowMs() : 0;
   if (last_receive_error_check_ms_ != std::numeric_limits<int64_t>::min() &&
       now - last_receive_error_check_ms_ < kReceiveErrorCheckGap.count()) {
     return;
@@ -320,44 +314,43 @@ void MeshHost::EnsureAmpL4Coordinators() {
       // starts, and the CPU stays with the links the node has — parked phones' keepalives and renewals. Clients
       // that ignore "full" re-knocking every round saturated a node at the edge of losing them (pp-browser STRESS_LAB,
       // 2026-11-09). The same lines as a level, with their gap: closed from 0.95 busy, open again below 0.90.
-      amp_->Runtime().Links().SetInboundAdmission(
-          [this]() { return !pump_saturated_.load(std::memory_order_relaxed); });
+      amp_->Runtime().SetInboundAdmission([this]() { return !pump_saturated_.load(std::memory_order_relaxed); });
     }
     // Once a second (it samples a second's busy share and drops), whether or not anything else is due.
-    load_tick_ = amp_->Runtime().AddIoDueTick([this, sample, gauges, io_busy, udp_drops, udp_rcvbuf,
-                                               refused_busy]() -> std::chrono::milliseconds {
-      const int64_t now = PeerLoadBook::NowMs();
-      if (now - sample->at_ms < 1000 || !amp_) {
-        return std::chrono::milliseconds(std::clamp<int64_t>(1000 - (now - sample->at_ms), 1, 1000));
-      }
-      const double seconds = sample->at_ms == 0 ? 1.0 : static_cast<double>(now - sample->at_ms) / 1000.0;
-      sample->at_ms = now;
-      const double links = static_cast<double>(amp_->Runtime().Links().CountLinks()) / static_cast<double>(max_links_);
-      const double busy = pump_.IsRunning() ? pump_.BusyFraction() : 0.0;
-      io_busy->Set(busy);
-      sample->pump_level = NextServiceLoad(sample->pump_level, busy, false);
-      pump_saturated_.store(serves_others_ && sample->pump_level == ServiceLoad::Full, std::memory_order_relaxed);
-      refused_busy->Set(static_cast<double>(amp_->Runtime().Links().InboundRefusedByAdmission()));
-      if (const auto stats = io_ ? io_->Stats() : std::nullopt) {
-        udp_rcvbuf->Set(static_cast<double>(stats->receive_buffer_bytes));
-        if (stats->receive_drops) {
-          const uint64_t drops = *stats->receive_drops;
-          const double rate = drops >= sample->drops ? static_cast<double>(drops - sample->drops) / seconds : 0.0;
-          sample->drops = drops;
-          sample->drop_pressure = 0.5 * sample->drop_pressure + 0.5 * DropRatePressure(rate);
-          udp_drops->Set(static_cast<double>(drops));
-        }
-      }
-      for (const MeshService service : {MeshService::Park, MeshService::Relay, MeshService::MediaRelay}) {
-        own_load_.SetPressure(service, "links", links);
-        own_load_.SetPressure(service, "io", busy);
-        own_load_.SetPressure(service, "udp_drops", sample->drop_pressure);
-        const Gauges& g = (*gauges)[static_cast<size_t>(service)];
-        g.level->Set(static_cast<double>(own_load_.Level(service)));
-        g.pressure->Set(own_load_.Pressure(service));
-      }
-      return std::chrono::seconds(1);
-    });
+    load_tick_ = amp_->Runtime().AddIoDueTick(
+        [this, sample, gauges, io_busy, udp_drops, udp_rcvbuf, refused_busy]() -> std::chrono::milliseconds {
+          const int64_t now = PeerLoadBook::NowMs();
+          if (now - sample->at_ms < 1000 || !amp_) {
+            return std::chrono::milliseconds(std::clamp<int64_t>(1000 - (now - sample->at_ms), 1, 1000));
+          }
+          const double seconds = sample->at_ms == 0 ? 1.0 : static_cast<double>(now - sample->at_ms) / 1000.0;
+          sample->at_ms = now;
+          const double links = static_cast<double>(amp_->Runtime().CountLinks()) / static_cast<double>(max_links_);
+          const double busy = driver_ && driver_->IsRunning() ? driver_->BusyFraction() : 0.0;
+          io_busy->Set(busy);
+          sample->pump_level = NextServiceLoad(sample->pump_level, busy, false);
+          pump_saturated_.store(serves_others_ && sample->pump_level == ServiceLoad::Full, std::memory_order_relaxed);
+          refused_busy->Set(static_cast<double>(amp_->Runtime().InboundRefusedByAdmission()));
+          if (const auto stats = io_ ? io_->Stats() : std::nullopt) {
+            udp_rcvbuf->Set(static_cast<double>(stats->receive_buffer_bytes));
+            if (stats->receive_drops) {
+              const uint64_t drops = *stats->receive_drops;
+              const double rate = drops >= sample->drops ? static_cast<double>(drops - sample->drops) / seconds : 0.0;
+              sample->drops = drops;
+              sample->drop_pressure = 0.5 * sample->drop_pressure + 0.5 * DropRatePressure(rate);
+              udp_drops->Set(static_cast<double>(drops));
+            }
+          }
+          for (const MeshService service : {MeshService::Park, MeshService::Relay, MeshService::MediaRelay}) {
+            own_load_.SetPressure(service, "links", links);
+            own_load_.SetPressure(service, "io", busy);
+            own_load_.SetPressure(service, "udp_drops", sample->drop_pressure);
+            const Gauges& g = (*gauges)[static_cast<size_t>(service)];
+            g.level->Set(static_cast<double>(own_load_.Level(service)));
+            g.pressure->Set(own_load_.Pressure(service));
+          }
+          return std::chrono::seconds(1);
+        });
   }
   auto io_pump = MakeL4IoPump();
   auto post_worker = MakeL4WorkerPost(executors_.work);
@@ -391,7 +384,7 @@ void MeshHost::StartAmpL4Hosting(const bool host_circuit, const bool host_media,
   host_directory_ = host_directory;
   // Always accept nested Session carriers so NAT call-media (A024) works without hosting circuit.
   if (amp_) {
-    amp_->Links().EnableNestedCarrierAccept(true);
+    amp_->Runtime().EnableNestedCarrierAccept(true);
   }
   // Always Start so SoftMigrate guests / circuit clients can dial; inbound hosting is gated.
   if (amp_circuit_server_ && !amp_circuit_server_->IsStarted()) {
@@ -443,7 +436,7 @@ void MeshHost::StartAmpL4Hosting(const bool host_circuit, const bool host_media,
 void MeshHost::StopAmp() {
   prefer_mesh_pump_ = false;
   if (amp_) {
-    amp_->Links().EnableNestedCarrierAccept(false);
+    amp_->Runtime().EnableNestedCarrierAccept(false);
   }
   // 1. Stop L4 while MeshPump still drives: completions they post during Stop still run.
   if (amp_punch_) {
@@ -521,7 +514,7 @@ Roe<void> MeshHost::AttachAmpStack(std::unique_ptr<pp::amp::AmpStack> stack, std
   amp_->Start();
   amp_listen_multiaddr_ = std::move(listen_multiaddr);
   if (!amp_listen_multiaddr_.empty()) {
-    amp_->Links().SetLocalListenMultiaddrs({amp_listen_multiaddr_});
+    amp_->Runtime().SetLocalListenMultiaddrs({amp_listen_multiaddr_});
   }
   chat_links_ = NewAmpChatPeerLinks(amp_->Runtime());
   EnsureAmpL4Coordinators();
@@ -559,7 +552,7 @@ void MeshHost::ApplyAmpAdvertisement(const MeshHostConfig& config) {
   if (config.host_directory) {
     protocols.push_back(kDirectoryProtocolId);
   }
-  amp_->Links().SetAdvertisedProtocols(std::move(protocols));
+  amp_->Runtime().SetAdvertisedProtocols(std::move(protocols));
 }
 
 void MeshHost::Stop() {
@@ -640,7 +633,7 @@ void MeshHost::RefreshAdvertisedListenAddrs() {
   if (merged.empty()) {
     merged.push_back(amp_listen_multiaddr_);
   }
-  amp_->Links().SetLocalListenMultiaddrs(std::move(merged));
+  amp_->Runtime().SetLocalListenMultiaddrs(std::move(merged));
   if (amp_punch_) {
     amp_punch_->SetLocalCandidateAddrs(observed.MergedForPunch());
   }
@@ -671,7 +664,7 @@ void MeshHost::ApplyAddressDisclosureToAmp() {
   if (const AddressDisclosureGate* gate = address_disclosure_) {
     disclosure = [gate](const std::string& remote_peer_id) { return gate->AllowsDirect(remote_peer_id); };
   }
-  amp_->Links().SetListenAddrDisclosure(std::move(disclosure));
+  amp_->Runtime().SetListenAddrDisclosure(std::move(disclosure));
   if (blocked_listener_amp_ != amp_.get()) {
     blocked_listener_amp_ = amp_.get();
     // projects/privacy T3: a Blocked peer's link is dropped as soon as it connects (either direction).
@@ -768,7 +761,7 @@ AmpReachabilityProbeDeps MeshHost::MakeReachabilityDeps(bool try_upnp_first) con
   if (!amp_ || !amp_dial_back_) {
     return deps;
   }
-  deps.links = &amp_->Links();
+  deps.links = &amp_->Runtime();
   deps.dial_back = amp_dial_back_.get();
   deps.amp_listen_multiaddr = amp_listen_multiaddr_;
   deps.local_peer_id = amp_->LocalPeerId();
@@ -1054,8 +1047,8 @@ MeshOperatorSnapshot MeshHost::OperatorSnapshot() {
   // Counted on the lane, which this does not wait for: the snapshot carries the last count, and asks for the next (a
   // task the runtime runs only while it lives, as pp-node's metrics did). Step 4c moves this onto Amp v7.2's
   // MeshRuntime::CountOpenChannelsByProtocol.
-  runtime.PostToIo([&links = runtime.Links(), counts = lane_counts_]() {
-    auto open = links.CountOpenChannelsByProtocol();
+  runtime.PostToIo([&runtime, counts = lane_counts_]() {
+    auto open = runtime.CountOpenChannelsByProtocol(); // on the lane: no wait
     std::lock_guard lock(counts->mu);
     counts->open_channels = std::move(open);
   });
@@ -1077,7 +1070,7 @@ MeshOperatorSnapshot MeshHost::OperatorSnapshot() {
   if (amp_dht_) {
     snap.dht = amp_dht_->Stats();
   }
-  snap.pump_busy_fraction = pump_.IsRunning() ? pump_.BusyFraction() : 0.0;
+  snap.pump_busy_fraction = driver_ && driver_->IsRunning() ? driver_->BusyFraction() : 0.0;
   return snap;
 }
 

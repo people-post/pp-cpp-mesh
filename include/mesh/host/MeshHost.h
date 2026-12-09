@@ -10,6 +10,7 @@
 #include "mesh/host/MeshHostViews.h"
 #include "mesh/host/MeshIdentityConfig.h"
 #include "mesh/host/MeshPorts.h"
+#include "amp/link/AmpDriver.h"
 #include "mesh/host/MeshPumpThread.h"
 #include "mesh/host/UdpSocketProbe.h"
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
@@ -103,7 +104,7 @@ public:
   MeshPumpThread::Turn PumpTick();
   bool IsRunning() const;
 
-  bool MeshPumpRunning() const { return pump_.IsRunning(); }
+  bool MeshPumpRunning() const { return driver_ && driver_->IsRunning(); }
   /** Where this mesh hands work off its I/O lane (given at construction). */
   const MeshExecutors& Executors() const { return executors_; }
   /** The I/O lane mesh control runs on (Amp's io executor); null when Amp is down. */
@@ -300,7 +301,6 @@ private:
   std::function<void(std::function<void()>)> MakeL4WorkerPost(std::shared_ptr<pp::Executor> executor) const;
 
   std::unique_ptr<ReachabilityEngine> reachability_;
-  MeshPumpThread pump_;
   const MeshExecutors executors_;
   MetricsRegistry& metrics_;
   std::atomic<bool> stopping_{false};
@@ -320,6 +320,8 @@ private:
   std::function<void(const UdpSocketCheck&)> on_udp_socket_check_;
   std::atomic<bool> udp_socket_check_running_{false};
   std::unique_ptr<pp::amp::AmpStack> amp_;
+  /** The runtime's one driver (Amp's AmpDriver, CR031 3e; was this host's MeshPumpThread). After amp_: goes first. */
+  std::unique_ptr<pp::amp::AmpDriver> driver_;
   std::unique_ptr<AmpCircuitHopRegistry> amp_circuit_hops_;
   std::unique_ptr<CircuitRelayServer> amp_circuit_server_;
   std::unique_ptr<CircuitClientCoordinator> amp_circuit_client_;
