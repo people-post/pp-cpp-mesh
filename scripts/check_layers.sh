@@ -4,7 +4,8 @@
 # The allowed edges are the DEPS of each library in its folder's CMakeLists.txt (transitively), so
 # the link graph and the include graph cannot drift apart: add the DEPS entry, or do not add the
 # include. Folders map to libraries as: shared/ and l4/shared/ -> shared, l4/<proto>/ -> <proto>,
-# <folder>/ -> <folder>. Every library but types sits on types (pp_mesh_add_folder_library). A
+# <folder>/ -> <folder>. Every library sits on types (pp_mesh_add_folder_library): mesh/types/ is
+# pp-cpp-mesh-types', so its headers are an edge every folder has and no folder here owns. A
 # folder's tests/ follow its library's edges, plus the test harness (testing).
 #
 # Quoted includes name this library (mesh/) or its dependencies (common/ = pp-cpp-common,

@@ -41,7 +41,7 @@ this repo, **B** = pp-browser `src/`.
   run. Across a restart only what the app keeps: `MeshHopPolicy::last_good_relays` (§ 5, the park).
 - DHT soft reputation (M `src/dht/client/DhtClient.cpp:72-101`), in memory, DHT only.
 - The directory cache's refresh backoff; a call's UI-only "seed unreachable" flag.
-- `MeshHopCandidate::recently_failed` and `residual_capacity` exist (M
+- `MeshHopCandidate::recently_failed` and `residual_capacity` exist (pp-cpp-mesh-types
   `include/mesh/types/MeshHopTypes.h:31-34`) but nothing in production sets them.
 
 A reach result (direct / punched / relayed, or the error) is used once and dropped.

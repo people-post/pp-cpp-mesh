@@ -44,7 +44,7 @@ function(pp_mesh_add_library name)
 endfunction()
 
 # pp_mesh_add_folder_library: pp_mesh_add_library for a folder above the vocabulary — it sits on
-# types and Amp. Every folder but types/ uses this one.
+# types (pp_mesh_types, from pp-cpp-mesh-types) and Amp. Every folder uses this one.
 function(pp_mesh_add_folder_library name)
   cmake_parse_arguments(ARG "" "" "SOURCES;DEPS" ${ARGN})
   pp_mesh_add_library(${name}
