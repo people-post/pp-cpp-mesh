@@ -274,9 +274,9 @@ public:
   using DirectoryNodesRoe = AmpDirectoryProtocol::ListRoe;
   /**
    * Ask the directory's query peers (ConfigureAmpDirectory) for the mesh nodes they list — the Amp twin of the relay's
-   * HTTP phone book (v11.3). `done` once: on the io lane, or at once on the caller with NotStarted while Amp or the
-   * directory is down. A request still queued when the mesh stops is dropped unanswered (AmpDirectoryProtocol's
-   * rule): an owner that stops the mesh stops waiting.
+   * HTTP phone book (v11.3). `done` once, never dropped: on the io lane, or at once on the caller with NotStarted
+   * while Amp or the directory is down. A request still queued or in flight when the mesh (or the directory) stops
+   * answers NotStarted at the stop, on the thread that stops it (AmpDirectoryProtocol's rule, v11.4.1).
    */
   void ListDirectoryNodes(std::function<void(DirectoryNodesRoe)> done);
   /**

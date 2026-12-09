@@ -35,10 +35,16 @@ logging::Logger& PeerReachLog() {
 /** The mesh's own addrs (advertised, punch candidates) change without notice: re-read. */
 constexpr std::chrono::milliseconds kLocalViewRefresh{5000};
 
+/** A lookup its wiring outlived: no address learned. */
+void AnswerNotKnown(std::function<void(bool)>& done) {
+  done(false);
+}
+
 } // namespace
 
 MeshConnectivity::MeshConnectivity() {
   redirectLogger("MeshConnectivity");
+  lookups_.Open(); // never closed: an unwired lookup answers false by itself
 }
 
 MeshConnectivity::~MeshConnectivity() {
@@ -136,7 +142,8 @@ void MeshConnectivity::Wire() {
   if (auto old = StateLane(); old && old != lane) {
     old->RunAndWait([this]() { // rewired onto another mesh unreset
       deferred_.Invalidate();
-      DetachPorts(); // their reach lives on the old lane
+      DetachPorts();                      // their reach lives on the old lane
+      lookups_.AnswerAll(AnswerNotKnown); // so did their lookups
     });
   }
   SetStateLane(lane);
@@ -449,7 +456,8 @@ void MeshConnectivity::InvalidateAsyncOps() {
       amp->SetOnRelayChosen({});
     }
     deferred_.Invalidate();
-    objects_.Invalidate(); // mesh stop: in-flight attaches/probes must not reach the objects after reset
+    objects_.Invalidate();              // mesh stop: in-flight attaches/probes must not reach the objects after reset
+    lookups_.AnswerAll(AnswerNotKnown); // their answers were bound to what was just invalidated
   });
 }
 
@@ -472,6 +480,7 @@ void MeshConnectivity::ResetAfterMeshStop() {
     work_.reset();
   });
   SetStateLane(nullptr);
+  lookups_.AnswerAll(AnswerNotKnown); // posted to the stopped mesh's lane: they would never run now
 }
 
 void MeshConnectivity::Clear() {
@@ -488,6 +497,7 @@ void MeshConnectivity::Clear() {
     PublishListenBook();
   });
   SetStateLane(nullptr);
+  lookups_.AnswerAll(AnswerNotKnown); // posted to the lane just left: they would never run now
   SetHopPolicy({});
 }
 
@@ -568,39 +578,40 @@ std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::stri
 }
 
 void MeshConnectivity::LookUpPeer(const std::string& peer_id, std::function<void(bool known)> done) {
-  Post([this, peer_id, done = std::move(done)]() {
-    const auto tell = [](const std::function<void(bool)>& cb, const bool known) {
-      if (cb) {
-        cb(known);
-      }
-    };
+  // Held until answered (v11.4.1): an edge that invalidates the wiring answers what is still pending false.
+  auto pending = lookups_.Hold(std::move(done), AnswerNotKnown);
+  if (!pending) {
+    return; // the registry never closes; answered at once if it did
+  }
+  const auto tell = [pending](const bool known) { (void)pending->Answer(known); };
+  Post([this, peer_id, tell]() {
     IDialRegistry* dial = Dial();
     MeshHost* m = wired_ ? mesh() : nullptr;
     if (peer_id.empty() || !dial || !m) {
-      tell(done, false);
+      tell(false);
       return;
     }
     if (dial->IsConnected(peer_id) || dial->IsDialable(peer_id)) {
-      tell(done, true);
+      tell(true);
       return;
     }
     AmpDhtProtocol* dht = m->AmpDht();
     if (!dht || !dht->IsStarted()) {
-      tell(done, false);
+      tell(false);
       return;
     }
     // On the lane: the lookup starts at once, and answers where it finishes (the lane, or here when it cannot start).
-    dht->FindPeer(peer_id, deferred_.Bind([this, peer_id, done, tell](const AmpDhtProtocol::FindPeerRoe& found) {
+    dht->FindPeer(peer_id, deferred_.Bind([this, peer_id, tell](const AmpDhtProtocol::FindPeerRoe& found) {
       if (!found || found.value().record.multiaddrs.empty()) {
         log().info << "DHT lookup found no address peer=" << peer_id
                    << (found ? std::string() : " error=" + found.error().message);
-        Post([done, tell]() { tell(done, false); });
+        Post([tell]() { tell(false); });
         return;
       }
       RegisterPeerListenMultiaddrs(peer_id, found.value().record.multiaddrs,
-                                   [this, done, tell](const std::string& registered) {
+                                   [this, tell](const std::string& registered) {
                                      // The dial registry posts its write to the lane: told after it, so the peer reads dialable by then.
-                                     Post([done, tell, known = !registered.empty()]() { tell(done, known); });
+                                     Post([tell, known = !registered.empty()]() { tell(known); });
                                    });
     }));
   });

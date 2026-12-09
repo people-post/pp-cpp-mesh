@@ -3,6 +3,7 @@
 #include "mesh/discovery/DirectoryTypes.h"
 #include "mesh/discovery/client/DirectoryClient.h"
 #include "mesh/discovery/serve/DirectoryServer.h"
+#include "mesh/shared/PendingDones.h"
 #include "mesh/types/IDirectoryClient.h"
 #include "amp/link/AmpRuntime.h"
 #include "amp/link/NamedTask.h"
@@ -45,25 +46,20 @@ public:
   ListRoe ListMeshNodes() { return client_.ListMeshNodes(); }
   /**
    * Any thread. The request runs on the io lane, where the link calls it makes belong: off it, it is posted, never
-   * waiting for the lane's turn (pp-browser #816), and one still queued when Stop runs is dropped unanswered.
+   * waiting for the lane's turn (pp-browser #816). `on_done` once (v11.4.1: never dropped): where the request finishes
+   * (the io lane); NotStarted at once on the caller while stopped; NotStarted at Stop, on the thread that stops, for a
+   * request still queued or in flight then.
    */
-  void ListMeshNodesAsync(std::function<void(ListRoe)> on_done) {
-    if (runtime_.OnDriverThread()) {
-      client_.ListMeshNodesAsync(std::move(on_done));
-      return;
-    }
-    runtime_.PostToIo(pp::amp::Named("list the directory's mesh nodes",
-                                     lane_calls_.Bind([this, on_done = std::move(on_done)]() mutable {
-                                       client_.ListMeshNodesAsync(std::move(on_done));
-                                     })));
-  }
+  void ListMeshNodesAsync(std::function<void(ListRoe)> on_done);
 
 private:
   DirectoryServer server_;
   DirectoryClient client_;
   pp::amp::AmpRuntime& runtime_;
-  /** ListMeshNodesAsync's posts: dropped once Stop has run. */
+  /** ListMeshNodesAsync's posts: dropped once Stop has run (their requests answered there). */
   pp::Lifetime lane_calls_;
+  /** ListMeshNodesAsync's requests not answered yet: Stop answers them. */
+  PendingDones<std::function<void(ListRoe)>> pending_;
 };
 
 /**

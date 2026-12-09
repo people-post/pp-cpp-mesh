@@ -174,7 +174,7 @@ struct LivePathCounters {
  * One call's paths (a handle; `LivePaths` holds the set). Mutating calls may come from any thread: they post to the
  * Amp lane and run there in the order posted; their `done` runs on the lane. `Send`, `State` and `Counters` answer at
  * once. A handle outlives its set safely (calls then do nothing, or answer Closed; NotStarted once the service is
- * stopped).
+ * stopped). Each `done` is answered exactly once, never dropped.
  */
 class LivePathSet {
 public:
@@ -310,14 +310,17 @@ public:
   /**
    * Open a set to `peer_id`: reach it as `spec` says and open the call's control channel on the reached link (class
    * RealtimeControl). `on_control_open` once, on the lane: OK when control is up (the caller then says its hello, and
-   * `OpenMedia` after its answer), else why (the set is gone). `within` bounds the whole open, up to ready; past it the
+   * `OpenMedia` after its answer), else why (the set is gone); NotStarted at once on the caller once stopped. `within` bounds the whole open, up to ready; past it the
    * set goes (`on_paths_gone(Timeout)`). Any thread.
    */
   std::shared_ptr<LivePathSet> Open(const std::string& peer_id, const LivePathSpec& spec, LivePathSetOptions options,
                                     std::chrono::milliseconds within, LivePathEvents events,
                                     LivePathDone on_control_open);
 
-  /** Close every set (no events; pending dones answer NotStarted), stop serving and ticking. Idempotent. */
+  /**
+   * Close every set (no events), stop serving and ticking. Every done still pending answers NotStarted, inside the
+   * stop (v11.4.1: also a call queued on the lane, which may never run now). Idempotent.
+   */
   void Stop();
   bool Stopped() const;
   /** The sets now (inbound ones not yet accepted included). Any thread. */

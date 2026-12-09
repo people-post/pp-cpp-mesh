@@ -9,6 +9,7 @@
 #include "mesh/reach/CircuitRendezvousCoordinator.h"
 #include "mesh/reach/MeshReachPorts.h"
 #include "mesh/reach/PunchIntroducerWalk.h"
+#include "mesh/shared/PendingDones.h"
 #include "common/Lifetime.h"
 #include "common/SerialExecutor.h"
 
@@ -107,7 +108,8 @@ struct MeshLocalView {
  * evaluated here. The relay-chosen consumer hook runs on the lane — consumers hop to their own
  * thread. The object accessors (`Dial` / `CircuitReach` / `Lane`) are read by consumers at their
  * bind points, between rewire edges (L015 sequencing). Async callbacks that capture `this` (and the
- * rendezvous coordinator's) are dropped after `InvalidateAsyncOps`.
+ * rendezvous coordinator's) are dropped after `InvalidateAsyncOps`; a callback a caller handed in is
+ * answered instead (a port's opens LinkGone, `LookUpPeer` false).
  */
 class MeshConnectivity : public Module {
 public:
@@ -150,7 +152,10 @@ public:
   /** Tests / harness without MeshHost objects: use these instead (not owned), reach running on `lane`. */
   void BindTestPath(IDialRegistry* dial, ICircuitHopReach* circuit_reach,
                     std::shared_ptr<pp::SerialExecutor> lane = nullptr);
-  /** Drop async callbacks, relay-chosen notices and the re-park listener (mesh stop / teardown). */
+  /**
+   * Drop async callbacks, relay-chosen notices and the re-park listener (mesh stop / teardown); detach the ports and
+   * answer the lookups still pending (false), inside the edge.
+   */
   void InvalidateAsyncOps();
   /** Dial registry (capability refresh); Wire makes a new one. */
   void ResetDialRegistry();
@@ -212,9 +217,11 @@ public:
    * Find `peer_id` in the DHT when no address is known for it, and register what its record holds as
    * RegisterPeerListenMultiaddrs does (v11.3): a product's prefetch before an invite, now the mesh's. A mesh port's
    * open and Warm do it themselves (`MeshHopPolicy::dht_peer_lookup`); this is the same step for a caller with no port
-   * (it does not read that policy). `done(known)` on the io lane (on the caller when unwired): true when the peer is
-   * connected or dialable already, or has an address now; false when the DHT is not running or found nothing, or the
-   * mesh is not wired. Any thread. Dropped, never told, once InvalidateAsyncOps has run.
+   * (it does not read that policy). `done(known)` once, on the io lane (on the caller when unwired): true when the peer
+   * is connected or dialable already, or has an address now; false when no address was learned — the DHT is not
+   * running or found nothing, the mesh is not wired, or the wiring was invalidated or the mesh stopped before the
+   * lookup ended (v11.4.1: never dropped; `InvalidateAsyncOps`, `ResetAfterMeshStop`, `Clear` and a rewire answer
+   * those still pending, inside their edge). Any thread.
    */
   void LookUpPeer(const std::string& peer_id, std::function<void(bool known)> done = {});
   /** LAN-confirmed: a connected Amp link (mDNS / LAN dial). */
@@ -298,6 +305,8 @@ private:
   std::vector<std::weak_ptr<MeshPort>> ports_;
   pp::Lifetime deferred_;
   pp::Lifetime objects_;
+  /** LookUpPeer's callbacks not answered yet: the edges that invalidate the wiring answer them false. */
+  PendingDones<std::function<void(bool)>> lookups_;
   /** Everything Post()ed: the destructor drops what is queued and waits for one running. */
   pp::Lifetime self_;
 };

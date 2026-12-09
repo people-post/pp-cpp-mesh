@@ -19,21 +19,48 @@ void AmpDhtProtocol::Configure(AmpDhtProtocolConfig config) {
   client_.Configure(config_);
 }
 
+namespace {
+
+void RefuseStopped(std::function<void(AmpDhtProtocol::FindPeerRoe)>& done) {
+  done(AmpDhtProtocol::FindPeerRoe::error(
+      AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::NotStarted, "dht service stopped")));
+}
+
+} // namespace
+
 void AmpDhtProtocol::Start() {
   if (client_.IsStarted()) {
     return;
   }
   server_.Start();
   client_.Start();
+  pending_.Open();
   if (config_.participate) {
     Tick();
   }
 }
 
 void AmpDhtProtocol::Stop() {
-  lane_calls_.InvalidateAndWait(); // a lookup still queued is dropped; one running finishes first
+  lane_calls_.InvalidateAndWait(); // a lookup still queued is not run; one running finishes first
   client_.Stop();
+  // Every lookup not answered yet — queued, or in flight on links that may never call back — answers NotStarted.
+  pending_.CloseAndAnswer(RefuseStopped);
   server_.Stop();
+}
+
+void AmpDhtProtocol::FindPeer(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done) {
+  auto pending = pending_.Hold(std::move(on_done), RefuseStopped);
+  if (!pending) {
+    return; // stopped: answered at once
+  }
+  auto run = [this, target_peer_id, pending]() {
+    client_.FindPeer(target_peer_id, [pending](FindPeerRoe found) { (void)pending->Answer(std::move(found)); });
+  };
+  if (runtime_.OnDriverThread()) {
+    run();
+    return;
+  }
+  runtime_.PostToIo(pp::amp::Named("find a peer in the DHT", lane_calls_.Bind(std::move(run))));
 }
 
 DhtOpsStats AmpDhtProtocol::Stats() const {

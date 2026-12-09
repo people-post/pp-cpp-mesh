@@ -42,6 +42,7 @@ TEST(LanePostedDirectoryTest, ADirectoryListNeverWaitsForTheLaneAndStillAnswers)
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   AmpDirectoryProtocol directory(*harness.runtime_a);
+  directory.Start();
   std::optional<bool> listed;
   {
     LaneHeld held(*harness.runtime_a);
@@ -56,16 +57,77 @@ TEST(LanePostedDirectoryTest, ADirectoryListNeverWaitsForTheLaneAndStillAnswers)
   EXPECT_FALSE(*listed) << "no directory peers configured";
 }
 
-TEST(LanePostedDirectoryTest, ARequestStillQueuedWhenTheDirectoryStopsIsDropped) {
+// Every callback the mesh takes is answered exactly once (v11.4.1): a request still queued on the lane when the
+// directory stops answers NotStarted at the stop — it was dropped unanswered before.
+TEST(LanePostedDirectoryTest, ARequestStillQueuedWhenTheDirectoryStopsAnswersNotStartedOnce) {
   auto created = test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   AmpDirectoryProtocol directory(*harness.runtime_a);
-  bool answered = false;
-  directory.ListMeshNodesAsync([&](AmpDirectoryProtocol::ListRoe) { answered = true; });
+  directory.Start();
+  int answers = 0;
+  std::optional<AmpDirectoryProtocol::Err> code;
+  directory.ListMeshNodesAsync([&](AmpDirectoryProtocol::ListRoe result) {
+    ++answers;
+    code = result ? AmpDirectoryProtocol::Err::Ok : result.error().GetCode();
+  });
+  EXPECT_EQ(answers, 0) << "posted: it waits for the lane";
   directory.Stop();
-  harness.PumpBoth();
-  EXPECT_FALSE(answered) << "dropped, not run against a stopped directory";
+  EXPECT_EQ(answers, 1) << "the stop answered it";
+  EXPECT_EQ(code, AmpDirectoryProtocol::Err::NotStarted);
+  for (int i = 0; i < 20; ++i) {
+    harness.PumpBoth();
+  }
+  EXPECT_EQ(answers, 1) << "not run against a stopped directory, nor answered again";
+}
+
+// The same for a request in flight: its query peer never answers (its runtime is not driven), so only the stop can.
+TEST(LanePostedDirectoryTest, ARequestInFlightWhenTheDirectoryStopsAnswersNotStartedOnce) {
+  auto created = test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto& harness = **created;
+  ASSERT_TRUE(static_cast<bool>(harness.mgr_a().RegisterEndpoint("seed", harness.ma_b)));
+  AmpDirectoryProtocol directory(*harness.runtime_a);
+  AmpDirectoryProtocolConfig config;
+  config.local_peer_id = harness.peer_id_a;
+  config.query_peer_keys = {"seed"};
+  directory.Configure(config);
+  directory.Start();
+  int answers = 0;
+  std::optional<AmpDirectoryProtocol::Err> code;
+  directory.ListMeshNodesAsync([&](AmpDirectoryProtocol::ListRoe result) {
+    ++answers;
+    code = result ? AmpDirectoryProtocol::Err::Ok : result.error().GetCode();
+  });
+  for (int i = 0; i < 5; ++i) { // A alone: the request runs and dials B, who never answers
+    harness.clock->Advance(1);
+    harness.runtime_a->Pump();
+    harness.runtime_a->Tick();
+  }
+  EXPECT_EQ(answers, 0) << "in flight";
+  directory.Stop();
+  EXPECT_EQ(answers, 1) << "the stop answered it";
+  EXPECT_EQ(code, AmpDirectoryProtocol::Err::NotStarted);
+  harness.PumpUntil([] { return false; }, 200); // the dial now settles: its answer finds the request answered
+  EXPECT_EQ(answers, 1);
+}
+
+// A request made while the directory is stopped answers NotStarted at once, on the caller.
+TEST(LanePostedDirectoryTest, ARequestWhileStoppedAnswersAtOnce) {
+  auto created = test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto& harness = **created;
+  AmpDirectoryProtocol directory(*harness.runtime_a);
+  int answers = 0;
+  directory.ListMeshNodesAsync([&](AmpDirectoryProtocol::ListRoe result) {
+    ++answers;
+    EXPECT_FALSE(result);
+  });
+  EXPECT_EQ(answers, 1) << "never started";
+  directory.Start();
+  directory.Stop();
+  directory.ListMeshNodesAsync([&](AmpDirectoryProtocol::ListRoe) { ++answers; });
+  EXPECT_EQ(answers, 2) << "stopped";
 }
 
 } // namespace

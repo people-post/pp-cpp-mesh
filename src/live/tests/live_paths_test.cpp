@@ -574,6 +574,26 @@ TEST_F(LivePathsTest, AfterStopEveryCallIsAnsweredAndNothingIsSent) {
   EXPECT_FALSE(a_->paths->Serve([](std::shared_ptr<LivePathSet>, const std::string&, const std::vector<uint8_t>&) {}));
 }
 
+// Every callback the mesh takes is answered exactly once (v11.4.1): calls still queued on the lane when the service
+// stops answer NotStarted at the stop — before, they waited for a lane that a stopping runtime may never drive again —
+// and the lane, when it runs them, answers nothing more.
+TEST_F(LivePathsTest, CallsQueuedOnTheLaneWhenTheServiceStopsAreAnsweredOnceByTheStop) {
+  auto call = ReadyCall("call-queued");
+  const auto link = call.set->State().active_link;
+  std::vector<LivePathErr> errs;
+  const auto record = [&](LivePathRoe r) { errs.push_back(r ? LivePathErr::Ok : r.error().GetCode()); };
+  call.set->MigrateTo(link, record);
+  call.set->AddStandby(LivePathSpec{}, 1s, record);
+  (void)a_->paths->Open("b", {}, LivePathSetOptions{}, 1s, {}, record); // no tag: BadRequest, answered on the lane
+  EXPECT_TRUE(errs.empty()) << "posted: they wait for the lane";
+  a_->paths->Stop();
+  EXPECT_EQ(errs, std::vector<LivePathErr>(3, LivePathErr::NotStarted)) << "the stop answered them";
+  for (int i = 0; i < 20; ++i) {
+    harness_->PumpBoth();
+  }
+  EXPECT_EQ(errs.size(), 3u) << "never answered twice";
+}
+
 // LLC ConnectDetachKCycleNoHang: call, frame, close — five times over; nothing is left behind.
 TEST_F(LivePathsTest, OpenSendCloseCyclesLeaveNothingBehind) {
   for (int cycle = 0; cycle < 5; ++cycle) {
