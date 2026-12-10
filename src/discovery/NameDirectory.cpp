@@ -17,7 +17,7 @@ std::string PreferAccountName(const DirectoryHit& hit) {
   return hit.hit_id;
 }
 
-/** N032: what a node says it runs, carried from its record into each of its directory nodes. */
+/** What a node says it runs, carried from its record into each of its directory nodes. */
 void CopyClaims(const NameRecord& record, MeshDirectoryNode& node) {
   node.amp_wire = record.amp_wire;
   node.node_version = record.node_version;

@@ -9,7 +9,7 @@
 namespace pp::mesh {
 
 /**
- * Is Amp's UDP socket still alive? (#416) iOS can leave an app's socket dead across a suspend or a
+ * Is Amp's UDP socket still alive? iOS can leave an app's socket dead across a suspend or a
  * path change: `sendto` fails or nothing is ever received, while HTTPS keeps working — and Amp
  * never says so (receive errors end the pump quietly). The probe sends a short datagram from the
  * socket to its own port and waits for any datagram to arrive; a short one is rejected by Amp

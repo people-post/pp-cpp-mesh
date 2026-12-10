@@ -68,7 +68,7 @@ TEST(LanMdnsDiscoveryTest, BuildAdpMultiaddrNeedsAPort) {
   EXPECT_FALSE(LanMdnsDiscovery::BuildAdpMultiaddr(peer).has_value());
 }
 
-// pp-browser #596: a socket that stayed "readable" with nothing to read spun the discovery thread at a full core.
+// A socket that stayed "readable" with nothing to read spun the discovery thread at a full core.
 // Every empty read now waits longer, up to a second, and a run of them reopens the socket.
 TEST(LanMdnsEmptyReadsTest, AnEmptyReadWaitsLongerAndARunReopens) {
   using std::chrono::milliseconds;

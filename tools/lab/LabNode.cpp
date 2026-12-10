@@ -1,7 +1,7 @@
-// pp-mesh-lab-node: one mesh node for the mesh's lab (pp-dude capability-repos CR031, NETWORK_LAYERS § The mesh's own
-// lab). A MeshHost on a real UDP socket that serves an echo protocol, and on commands read from stdin reaches a peer
-// (direct, punched or relayed), echoes over it and reports its operator snapshot. One JSON object per line in and
-// out, so a scenario driver can run it in a network namespace and assert on what it says.
+// pp-mesh-lab-node: one mesh node for the mesh's lab (tools/lab/README.md). A MeshHost on a real UDP socket that
+// serves an echo protocol, and on commands read from stdin reaches a peer (direct, punched or relayed), echoes over it
+// and reports its operator snapshot. One JSON object per line in and out, so a scenario driver can run it in a network
+// namespace and assert on what it says.
 //
 //   pp-mesh-lab-node [--port N] [--relay] [--seed <multiaddr>]... [--introducer <multiaddr>]...
 //   --seed: a bootstrap seed that relays (rendezvous, seed, introducer); --introducer: one that only introduces punches.
@@ -60,7 +60,7 @@ using namespace std::chrono_literals;
 using pp::common::Object;
 
 constexpr const char* kEchoProtocol = "/pp-mesh-lab/echo/1";
-/** The call's protocol (pp-dude's, comms'): what the lab's live paths carry, as a product's would. */
+/** The call's protocol (an app's): what the lab's live paths carry, as a product's would. */
 constexpr const char* kLabCallProtocol = "/pp/realtime/1.0.0";
 
 std::mutex out_mu;
@@ -190,7 +190,7 @@ public:
         pp::mesh::PeerReachPorts{connectivity_.Dial(), connectivity_.CircuitReach(), connectivity_.Lane(),
                                  [this]() { return host_.AdvertisedListenMultiaddrs(); },
                                  [this]() { return pp::mesh::MeshHostInternal::Amp(host_)->Runtime().NowMs(); }});
-    // As comms' calls do (CallMediaPlane): a reach parks on a bootstrap seed before its circuit, and dials a same-LAN
+    // As an app's calls do: a reach parks on a bootstrap seed before its circuit, and dials a same-LAN
     // peer's private address first (H010).
     reach_->SetSeedParkAwait(
         [rendezvous = &connectivity_.Rendezvous()](std::function<void(bool)> done, const int timeout_ms) {
@@ -202,8 +202,8 @@ public:
       Fail("ready", "no mesh port");
       return false;
     }
-    // A call's paths (CR031 step 8): the live paths on the mesh's port of /pp/realtime/1.0.0, answering every call.
-    // The lab speaks the call's protocol on the wire (pp-dude's and comms' /pp/realtime/1.0.0, its policies by class):
+    // A call's paths: the live paths on the mesh's port of /pp/realtime/1.0.0, answering every call.
+    // The lab speaks the call's protocol on the wire (an app's /pp/realtime/1.0.0, its policies by class):
     // the mesh names no product protocol (v12), the lab names this one for wire realism.
     pp::mesh::LivePaths::Options live_options;
     live_options.protocol = pp::mesh::LivePathProtocol{kLabCallProtocol, pp::mesh::LivePathPolicies()};
@@ -226,7 +226,7 @@ public:
     return true;
   }
 
-  /** The product's order (pp-dude ProductStackHarness, THREADING.md § Shutdown order). */
+  /** The order a product stops in. */
   void Stop() {
     StopStream();
     if (live_paths_) {
@@ -601,7 +601,7 @@ private:
     });
   }
 
-  /** Punch toward a relayed peer with the circuit's relay introducing (a relayed call's k3 upgrade). */
+  /** Punch toward a relayed peer with the circuit's relay introducing (a relayed call's upgrade). */
   void Upgrade(const Object& cmd) {
     const auto peer = cmd.getString("peer").value_or("");
     const auto timeout = std::chrono::milliseconds(cmd.getNonNegInt("timeout_ms").value_or(20000));
@@ -717,7 +717,7 @@ private:
         return;
       }
       if (auto set = self->lock(); set && parsed->getIf<bool>("ok").value_or(false)) {
-        set->OpenMedia({}); // comms' order: media after the answer
+        set->OpenMedia({}); // a call's order: media after the answer
       }
     };
     events.on_media = [stats](const pp::mesh::LiveMediaFrame& frame) {
@@ -744,7 +744,7 @@ private:
     return events;
   }
 
-  /** An inbound call's hello: take it (comms' answer: accept, then hello_ack); it becomes the call held. */
+  /** An inbound call's hello: take it (a call's answer: accept, then hello_ack); it becomes the call held. */
   void Answer(const std::shared_ptr<pp::mesh::LivePathSet>& set, const std::vector<uint8_t>& first) {
     const auto hello = pp::common::TryParseObject(std::string(first.begin(), first.end()));
     if (!hello || hello->getString("type").value_or("") != "hello") {

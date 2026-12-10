@@ -102,7 +102,7 @@ MediaRelayBundleCloseDecision DecideMediaRelayBundleClose(const MediaRelayBundle
 
 bool MediaRelayBundlePhaseIsActive(MediaRelayBundlePhase phase);
 
-/** Default volunteer quote (parity with MediaRelayRuntime::BuildQuote defaults). */
+/** Default volunteer quote (parity with the former relay runtime's quote defaults). */
 MediaRelayQuote BuildDefaultMediaRelayQuote(const MediaRelayQuoteRequest& req, double rate = 0.0,
                                             const std::string& mode = "volunteer");
 
@@ -110,7 +110,7 @@ MediaRelayQuote BuildDefaultMediaRelayQuote(const MediaRelayQuoteRequest& req, d
  * Host: quotes issued and not yet accepted. The accept may arrive on another channel (a direct
  * quote channel is one-shot), so a quote cannot die with its channel — it expires after `ttl`
  * instead, and the book is capped. Without this a quote nobody accepted stayed until the service
- * stopped (V050 invitees quote hops while ringing and never accept those quotes).
+ * stopped (invitees quote hops while ringing and never accept those quotes).
  */
 class MediaRelayQuoteBook {
 public:

@@ -435,7 +435,7 @@ TEST_F(MeshPortTest, ExistingLinkOnlyNeverDialsAndOpensOnALinkThatIsUp) {
   });
 }
 
-// No address for a peer: the open looks it up in the DHT first (what pp-dude's SessionMesh did before an invite). B
+// No address for a peer: the open looks it up in the DHT first (what an app did itself before an invite). B
 // publishes its record at S; A, which knows only S, opens to B by PeerId, finds B's address there and goes direct.
 // With the app's policy off, the same open answers NoAddress.
 TEST_F(MeshPortTest, AnOpenLooksAPeerWithNoAddressUpInTheDht) {

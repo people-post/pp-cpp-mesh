@@ -16,12 +16,12 @@
 namespace pp::mesh {
 
 /**
- * Client side of `/pp-mesh/datagram-relay/1.0.0` on AmpRuntime ([A022]): outbound quote and
- * accept → attach bundles to a hop, then the one attached client session (subscribe / send /
- * frames / loss observers). Both its channels — control (reliable) and the data lane (best effort, all
- * media) — ride the hop's link: direct, or nested through a circuit relay when the hop is reachable only
- * that way (reached before the quote, ICircuitHopReach). MeshHost owns one when Amp is up; `AmpMediaRelayClient` adapts it to `IMediaRelayClient`
- * ([A020]).
+ * Client side of `/pp-mesh/datagram-relay/1.0.0` on AmpRuntime: outbound quote and accept → attach bundles to a hop,
+ * then the one attached client session (subscribe / send / frames / loss observers). Both its channels — control
+ * (reliable) and the data lane (best effort, all media) — ride the hop's link: direct, or nested through a circuit
+ * relay when the hop is reachable only that way (reached before the quote, ICircuitHopReach). MeshHost owns one when
+ * Amp is up; `AmpMediaRelayClient` adapts it to `IMediaRelayClient`
+ *.
  *
  * `local_server` (optional, must outlive this) is this node's `MediaRelayServer`: when the hop is
  * this node, `AttachAsLocalHop` joins the hosted session without dialing itself.

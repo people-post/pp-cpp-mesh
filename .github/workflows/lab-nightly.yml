@@ -1,6 +1,6 @@
 name: lab-nightly
 
-# The mesh's lab every night on main (tools/lab/README.md; pp-dude capability-repos CR031): every scenario three
+# The mesh's lab every night on main (tools/lab/README.md): every scenario three
 # times in the lab's container. A scenario that fails opens or updates an issue labelled lab-nightly (its failures,
 # and this run); one that passes again closes it. Never on pull requests — run it by hand for a change to reach,
 # punch, relay or the host.

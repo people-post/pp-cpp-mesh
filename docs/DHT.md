@@ -2,9 +2,8 @@
 
 Status: design agreed 2026-10-21 (decisions D1–D5 as recommended below). Step 6 of
 docs/PEER_REACH.md § 7. Progress: § 7 (build order).
-Wire and record format: pp-dude `docs/contracts/MESH_DHT.md` (the contract; the record v2 is
-§ 4.5b here until the contract follows); this document
-says how to make the mesh do what it describes, what changes in it, and what to decide first.
+Wire and record format: the DHT contract (what changes in it: § 4.3; the record v2: § 4.5b); this
+document says how to make the mesh do what it describes, what changes in it, and what to decide first.
 
 ## 1. Where it is
 
@@ -29,7 +28,7 @@ already knows — when those are down or do not hold it, the DHT adds nothing.
 For: **PeerId → signed routing record** when contacts, the directory and the seeds do not have
 it — (a) the org's infrastructure is down or unreachable (partition escape); (b) more peers than
 a few seeds should hold; (c) a source of relay candidates beyond the org, offered only to
-consumers that take Public hops (pp-dude now scopes DHT hops Public).
+consumers that take Public hops (an app now scopes DHT hops Public).
 
 Not for (unchanged from the contract): content or blob routing, pubsub, a relay market, names /
 people search (the directory's job), third-party record storage.
@@ -109,20 +108,18 @@ A publish nobody answered is tried again in 10 s (`kPublishRetrySeconds`) — a 
 that every peer asked *refused* — each answered `bad_version` (it does not read our version) or
 serves no DHT (the channel open refused: no handler) — is not cured in 10 s: it backs off, 10 s
 then twice as long each time, at most `ttl / 2` (`DhtClient::NextPublishBackoffSeconds`); a
-publish someone heard resets it. `publish_backoff_seconds` in the status shows it
-(pp-dude projects/release-compatibility T11).
+publish someone heard resets it. `publish_backoff_seconds` in the status shows it.
 
 ### 4.5a Versions
 
 Every request carries `version` 1 and the server checks it first, before the op and any crypto
 (strictly, as v9.0.0 did); a mismatch is `{"op":"error","code":"bad_version",
 "supported_versions":[1]}` and the client reads it as `VersionMismatch` (update needed), not a
-protocol error (U7). The wire stays at 1; the record inside it is v2 (§ 4.5b).
+protocol error. The wire stays at 1; the record inside it is v2 (§ 4.5b).
 
-A record is read in the receiver's order of pp-dude SIGNED_FORMATS § 1.1
-(`PeerRoutingRecordFromObject`, then the signature, then `PeerRoutingRecordHasUnknownCritical`;
-`ReadPeerRoutingRecord` does all of it for a record checked on its own), each refusal a
-`PeerRoutingRecordErr`:
+A record is read in the receiver's order (`PeerRoutingRecordFromObject`, then the signature, then
+`PeerRoutingRecordHasUnknownCritical`; `ReadPeerRoutingRecord` does all of it for a record checked on
+its own), each refusal a `PeerRoutingRecordErr`:
 
 | Step | Refusal | Answered record (client) | `store` (server) |
 |------|---------|--------------------------|------------------|
@@ -134,14 +131,13 @@ A record is read in the receiver's order of pp-dude SIGNED_FORMATS § 1.1
 | 5 extensions | verifies, and carries an unknown critical entry: `UnknownCritical` | skipped, `records_update_needed` | `bad_version` |
 
 Only steps 2 and 4 count against the soft reputation of the peer that served the record: the
-others are versions, not misbehaviour (V3). A record's `bad_version` names `record_versions`
+others are versions, not misbehaviour. A record's `bad_version` names `record_versions`
 (`[2]`) and `signature_algs` (`["ml-dsa-65"]`).
 
 ### 4.5b The record (v2)
 
-Since the release-1 cutover (pp-cpp-mesh 10.0.0; pp-dude SIGNED_FORMATS § 2.10, RC020) a
-`PeerRoutingRecord` is v2, and v2 is its floor: a v1 record is not read (pre-release cutover,
-no reader for older forms).
+Since the release-1 cutover (pp-cpp-mesh 10.0.0) a `PeerRoutingRecord` is v2, and v2 is its
+floor: a v1 record is not read (pre-release cutover, no reader for older forms).
 
 ```json
 {
@@ -170,7 +166,7 @@ no reader for older forms).
   unknown non-critical entries are ignored and kept (a stored record is served with them, so it
   still verifies), an unknown critical one makes the record "update needed" once it verifies.
 
-The signed bytes (`BuildPeerRoutingSignBytes`): SIGNED_FORMATS § 1.4's header, v1's fields from
+The signed bytes (`BuildPeerRoutingSignBytes`): the header (domain, 00, version byte), v1's fields from
 `type=peer_routing` on unchanged, and the extension area last. `Len(x)` is a u32 big-endian
 byte length, then the UTF-8 bytes; numbers are decimal text inside their field, as in v1.
 
@@ -185,7 +181,7 @@ byte length, then the UTF-8 bytes; numbers are decimal text inside their field, 
 
 v1 had the domain `pp-mesh:dht-record-v1` 00 and a `Len("sign_version=1")` field where v2 has
 the version byte; it had no area. Frozen vectors: pp-specs `vectors/dht_record_vectors.json`
-(SIGNED_FORMATS § 6 "Per object": the signed bytes of a fixed input with an empty area and with
+(the signed bytes of a fixed input with an empty area and with
 one unknown non-critical entry, signed records that verify, and the refusals of the table above),
 checked by `dht_record_vectors_test.cpp`; `PP_WRITE_DHT_RECORD_VECTORS=<path>` writes a fresh
 file (new hedged signatures, everything else equal).
@@ -199,7 +195,7 @@ most 3 refreshes an hour in total. No other background traffic.
 ### 4.7 What the consumers see
 
 Unchanged API: `FindPeer(peer_id, cb)` → a record or `NotFound`, now found beyond the seeds. The
-pp-dude triggers (prefetch when a contact has no fresh endpoint; partition escape) stay; DHT
+app's triggers (prefetch when a contact has no fresh endpoint; partition escape) stay; DHT
 hops reach media ranking as Public candidates.
 
 ## 5. Tests and the lab
@@ -209,7 +205,7 @@ hops reach media ranking as Public candidates.
   rounds; a lookup through a few lying nodes still returning the valid record.
 - Mesh compose: three Amp stacks (existing harness) — publish at the closest, find from the far
   one with no direct query peer holding the record.
-- Lab (new, `pp_local_test.sh --suite dht`): ~12 Node containers; the org seeds stop after the
+- Lab (new, the app's DHT suite): ~12 Node containers; the org seeds stop after the
   table fills; every node finds every other node's record; a call between two of them connects
   through a DHT-found address.
 
@@ -228,7 +224,7 @@ the server fills `closer_peers` (never the asker) and admits accepted `store` se
 admits participants that answer and pings a full bucket's oldest when it has been quiet 15 min;
 `FindPeer` is the iterative `DhtLookup` with the negative cache; publishing walks to the k closest
 behind the gate and follows address changes; stale buckets are refreshed; `reach_held_down`
-(the reach record, wired by pp-dude) keeps held-down peers out of walks, stores and the table
+(the reach record, wired by the app) keeps held-down peers out of walks, stores and the table
 (swept every 30 s); the soft reputation counts only malformed or wrongly signed answers (an
 expired record is skipped, not held against its server).
 
@@ -238,11 +234,11 @@ expired record is skipped, not held against its server).
 4. Publish to the k closest; the publish gate; refresh.
 5. Soft reputation narrowed to misbehaviour; liveness from the reach record.
 6. The lab; contract update (MESH_DHT.md: `closer_peers ≤ k_closer`, admission, publish target,
-   `public_key_b64` in the record, `participant` in answers) — done. pp-dude
-   `pp_local_test.sh --suite dht` (N-DHT): a seed and 12 Nodes on an internal network, each in its
-   own /24, k = 3 (`PP_NODE_DHT_K`); once the tables fill the seed stops, and every Node finds
-   every other Node's record (about 110 of 132 by lookup); then N-DHT-CALL: a product-stack caller,
-   bootstrapped from a Node and handed a dead address for the callee, finds the callee's record
-   and the call connects at that address. `pp_node_dht_smoke.sh` passes again
-   (a publish nobody answered retries in 10 s; missing query-peer records are looked up every
-   15 s; the reachability probe no longer opens a second link to its seed).
+   `public_key_b64` in the record, `participant` in answers) — done. The app's DHT lab suite
+   (N-DHT): a seed and 12 Nodes on an internal network, each in its own /24, k = 3; once the
+   tables fill the seed stops, and every Node finds every other Node's record (about 110 of 132
+   by lookup); then N-DHT-CALL: a product-stack caller, bootstrapped from a Node and handed a dead
+   address for the callee, finds the callee's record and the call connects at that address. The
+   node's DHT smoke test passes again (a publish nobody answered retries in 10 s; missing
+   query-peer records are looked up every 15 s; the reachability probe no longer opens a second
+   link to its seed).

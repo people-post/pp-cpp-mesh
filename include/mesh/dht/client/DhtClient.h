@@ -32,7 +32,7 @@ namespace pp::mesh {
  * accepted, is `NoteHeard`; when its bucket is full and the bucket's oldest has been quiet a while,
  * the oldest is pinged and leaves if it does not answer (docs/DHT.md § 4.2, D5).
  *
- * Errors follow pp-dude docs/contracts/CODED_FAILURE.md — wrap Amp's link failures (LinkErr) at this owning layer.
+ * Errors follow docs/ERRORS.md — wrap Amp's link failures (LinkErr) at this owning layer.
  */
 class DhtClient {
 public:
@@ -80,21 +80,20 @@ public:
   /** A publish nobody answered is tried again this soon (not at ttl / 2). */
   static constexpr int kPublishRetrySeconds = 10;
   /**
-   * T11: a publish every peer refused — each said it does not read our version, or serves no DHT — is not a network
+   * A publish every peer refused — each said it does not read our version, or serves no DHT — is not a network
    * blip that 10 s cures. It is tried again after kPublishRetrySeconds, then twice as long each time, at most
    * ttl / 2 (the regular republish); a publish someone heard resets it.
    */
   static int64_t NextPublishBackoffSeconds(int64_t previous_seconds, int ttl_seconds);
-  /** An ask that failed this way is a refusal (T11), not silence: the peer answered that it cannot serve us. */
+  /** An ask that failed this way is a refusal, not silence: the peer answered that it cannot serve us. */
   static bool IsRefusal(Err code) { return code == Err::VersionMismatch || code == Err::NotServed; }
   /** A DHT `op`:`error` reply as a failure: `bad_version` is VersionMismatch, any other code a ProtocolError. */
   static Failure FailureFromErrorReply(const common::Object& reply, const std::string& context);
   /** Query peers whose record we lack are looked up again this often. */
   static constexpr int kWarmSeconds = 15;
   /**
-   * pp-browser#382: a query peer whose own record nobody has (a seed that serves the DHT without
-   * publishing itself) is asked about less and less often — each ask dials the query peers — from
-   * 1 min up to 30 min; a find resets it.
+   * A query peer whose own record nobody has (a seed that serves the DHT without publishing itself) is asked about less
+   * and less often — each ask dials the query peers — from 1 min up to 30 min; a find resets it.
    */
   static constexpr int64_t kWarmMissFirstMs = 60 * 1000;
   static constexpr int64_t kWarmMissMaxMs = 30 * 60 * 1000;
@@ -182,7 +181,7 @@ private:
   std::vector<std::string> published_addrs_;
   std::atomic<bool> publishing_{false};
   std::atomic<bool> retry_publish_{false};
-  /** How soon a `retry_publish_` publish goes: kPublishRetrySeconds, or the refused backoff (T11). */
+  /** How soon a `retry_publish_` publish goes: kPublishRetrySeconds, or the refused backoff. */
   std::atomic<int64_t> publish_retry_seconds_{kPublishRetrySeconds};
   /** The refused backoff now (0: the last publish was heard, or failed otherwise). */
   std::atomic<int64_t> publish_backoff_seconds_{0};

@@ -9,7 +9,7 @@
 #include <thread>
 
 // The hub asks the DHT for a peer from its own thread: posted onto the io lane, where its state and link calls belong,
-// never waiting for its turn (pp-browser #816, step 5c). (The directory's twin: discovery/tests.)
+// never waiting for its turn. (The directory's twin: discovery/tests.)
 
 namespace pp::mesh {
 namespace {

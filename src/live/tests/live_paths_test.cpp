@@ -1,7 +1,7 @@
-// The live paths between two peers on one link (pp-dude capability-repos CR031 step 8): opening a call's set, serving
-// inbound ones by class, many sets at once, and what comms' LiveLinkCoordinator tests checked of the mechanics — a
-// placeholder that ends, an alias move, a lost datagram, sends racing a link drop, a redial past a stale link, the
-// ready deadline, a timer clock apart from Amp's. On the mesh's VirtualClock harness (AmpMeshHarness).
+// The live paths between two peers on one link: opening a call's set, serving inbound ones by class, many sets at once,
+// and what the call layer's tests checked of the mechanics — a placeholder that ends, an alias
+// move, a lost datagram, sends racing a link drop, a redial past a stale link, the ready deadline, a timer clock apart
+// from Amp's. On the mesh's VirtualClock harness (AmpMeshHarness).
 #include "mesh/live/LivePaths.h"
 
 #include "amp/link/AmpRuntime.h"
@@ -107,8 +107,8 @@ protected:
   std::shared_ptr<test::RecordingLivePathPort> b_port_;
 };
 
-// LLC ControlChannelThatEndsBeforeHelloIsDropped: an inbound control channel is held until its first message; one that
-// ends first carries nothing and is dropped (placeholders once stayed for the process's lifetime).
+// An inbound control channel is held until its first message; one that ends first carries nothing and is dropped
+// (placeholders once stayed for the process's lifetime).
 TEST_F(LivePathsTest, AControlChannelThatEndsBeforeItsFirstMessageIsDropped) {
   for (int round = 0; round < 3; ++round) {
     std::optional<uint32_t> channel;
@@ -169,7 +169,7 @@ TEST_F(LivePathsTest, AProtocolWithoutAControlOrAMediaPolicyMakesNoService) {
   EXPECT_TRUE(IsLivePathProtocol(test::LiveTestProtocol()));
 }
 
-// LLC HelloAndEncryptedAudioRoundTrip, the paths' half: control opens, the call's own messages pass up unread, media
+// A hello and audio round trip, the paths' half: control opens, the call's own messages pass up unread, media
 // opens after the answer, and sealed frames go both ways unchanged (the caller seals and opens them).
 TEST_F(LivePathsTest, ACallOpensControlThenMediaAndSealedFramesFlowBothWays) {
   auto call = ReadyCall("call-open");
@@ -259,8 +259,8 @@ TEST_F(LivePathsTest, InboundChannelsAreBoundWithTheirClassesPolicyAndAnUnserved
   EXPECT_EQ(b_->paths->PlaceholderCountForTest(), 0u);
 }
 
-// Many calls at once (comms' one-call-at-a-time rule is its own policy): each set its own control, media, de-dupe and
-// end; closing one leaves the others.
+// Many calls at once (a caller's one-call-at-a-time rule is its own policy): each set its own control, media, de-dupe
+// and end; closing one leaves the others.
 TEST_F(LivePathsTest, ManySetsRunAtOnceEachOnItsOwnChannels) {
   std::vector<LiveCallEnd::Call> calls;
   for (int i = 0; i < 4; ++i) {
@@ -303,7 +303,7 @@ TEST_F(LivePathsTest, ManySetsRunAtOnceEachOnItsOwnChannels) {
 }
 
 // Two sets for one call (both ends dialed at once): the paths keep them apart; which one the call keeps is its glare
-// (comms'). Closing one with a bye ends only its counterpart.
+// (the caller's). Closing one with a bye ends only its counterpart.
 TEST_F(LivePathsTest, TwoSetsForOneCallCoexistUntilTheCallKeepsOne) {
   ReadyCall("call-warm").set->Close(true); // the link is up (two dials at once are the link's election, not this)
   harness_->PumpUntil([&] { return a_->paths->SetCount() == 0 && b_->paths->SetCount() == 0; });
@@ -325,8 +325,8 @@ TEST_F(LivePathsTest, TwoSetsForOneCallCoexistUntilTheCallKeepsOne) {
   EXPECT_EQ(kept.log->Frames(), 1u);
 }
 
-// LLC AliasRebindKeepsLinkAlive (B18): a Connected link's dial alias moves (one alias per link); the set is bound to
-// the link by handle, so the move costs it nothing.
+// A Connected link's dial alias moves (one alias per link); the set is bound to the link by handle, so the move costs
+// it nothing.
 TEST_F(LivePathsTest, AnAliasMoveKeepsTheSetAlive) {
   auto call = ReadyCall("call-alias");
   ASSERT_TRUE(static_cast<bool>(harness_->runtime_b->RegisterEndpoint("moved-alias", harness_->ma_a)));
@@ -362,7 +362,7 @@ TEST_F(LivePathsTest, AudioAndVideoFramesGoAsTheirClasses) {
   EXPECT_TRUE(harness_->runtime_a->TransferBudget(TrafficClass::Background).paused) << "a call is live";
 }
 
-// LLC AudioSurvivesSingleDatagramLoss (B19): media rides best effort; one lost datagram costs one frame, not the rest.
+// Media rides best effort; one lost datagram costs one frame, not the rest.
 TEST_F(LivePathsTest, OneLostDatagramCostsOneFrame) {
   auto call = ReadyCall("call-loss");
   constexpr uint32_t kFrames = 300; // past the replay window after the hole
@@ -378,8 +378,8 @@ TEST_F(LivePathsTest, OneLostDatagramCostsOneFrame) {
   EXPECT_GE(answer.log->Frames(), kFrames - 1);
 }
 
-// LLC SendsFromAnotherThreadSurviveTheLinkDropping: a capture thread keeps sending while the pump drops the link
-// under the set (orphaning its sessions) and the set starts reconnecting. Surviving it is the assertion (TSan, ASan).
+// A capture thread keeps sending while the pump drops the link under the set (orphaning its sessions) and the set
+// starts reconnecting. Surviving it is the assertion (TSan, ASan).
 TEST_F(LivePathsTest, SendsFromAnotherThreadSurviveTheLinkDropping) {
   auto call = ReadyCall("call-send-vs-drop");
   std::atomic<bool> stop{false};
@@ -418,8 +418,8 @@ TEST_F(LivePathsTest, SendsFromAnotherThreadSurviveTheLinkDropping) {
   harness_->PumpBoth();
 }
 
-// LLC RedialAfterPeerSilentlyDroppedLink (B21): A evicted the link while B still holds it; A's next call redials and B
-// takes it (not as a duplicate of its stale link).
+// A evicted the link while B still holds it; A's next call redials and B takes it (not as a duplicate of its stale
+// link).
 TEST_F(LivePathsTest, ANewCallAfterThePeerSilentlyDroppedTheLinkConnects) {
   auto first = ReadyCall("call-zombie-1");
   first.set->Close(/*say_bye=*/true);
@@ -442,8 +442,8 @@ TEST_F(LivePathsTest, ANewCallAfterThePeerSilentlyDroppedTheLinkConnects) {
   EXPECT_TRUE(second.log->ready.load());
 }
 
-// LLC ConnectTimeoutReturnsIdle: a set that is not ready within its open's deadline goes (Timeout); the peer's inbound
-// set that was never accepted goes after its own 15 s, telling nobody.
+// A set that is not ready within its open's deadline goes (Timeout); the peer's inbound set that was never accepted
+// goes after its own 15 s, telling nobody.
 TEST_F(LivePathsTest, NotReadyInTimeTheSetIsGone) {
   b_->paths->StopServing();
   ASSERT_TRUE(b_->paths->Serve([](std::shared_ptr<LivePathSet>, const std::string&, const std::vector<uint8_t>&) {
@@ -458,8 +458,8 @@ TEST_F(LivePathsTest, NotReadyInTimeTheSetIsGone) {
   ASSERT_TRUE(PumpVirtualUntil([&] { return b_->paths->SetCount() == 0; }, 16s)) << "the unanswered inbound set went";
 }
 
-// LLC DetachUnblocksConnectWait / FailAfterDetachDoesNotCallOnFailed: a set closed while it opens answers its open
-// Closed and tells its events nothing; the peer's half goes with its channel.
+// A set closed while it opens answers its open Closed and tells its events nothing; the peer's half goes with its
+// channel.
 TEST_F(LivePathsTest, AClosedSetAnswersItsOpenAndReportsNothing) {
   b_->paths->StopServing();
   ASSERT_TRUE(b_->paths->Serve([](std::shared_ptr<LivePathSet>, const std::string&, const std::vector<uint8_t>&) {}));
@@ -482,7 +482,7 @@ TEST_F(LivePathsTest, AClosedSetAnswersItsOpenAndReportsNothing) {
   EXPECT_EQ(b_->paths->SetCount(), 0u) << "the peer's half went with its control channel";
 }
 
-// LLC CallbacksMayReenterCoordinator (B16): events run outside the service's lock, so they may call back in.
+// Events run outside the service's lock, so they may call back in.
 TEST_F(LivePathsTest, EventsMayCallTheServiceBack) {
   std::atomic<bool> state_in_event{false};
   std::atomic<bool> sent_in_event{false};
@@ -519,8 +519,8 @@ TEST_F(LivePathsTest, EventsMayCallTheServiceBack) {
   harness_->PumpBoth();
 }
 
-// LLC AWallClockStepLeavesTheReconnectWindowToTheTimerClock: given a timer clock apart from Amp's (a product whose Amp
-// clock is the wall clock), a step of Amp's clock neither ends nor stretches a reconnect window.
+// Given a timer clock apart from Amp's (a product whose Amp clock is the wall clock), a step of Amp's clock neither
+// ends nor stretches a reconnect window.
 TEST_F(LivePathsTest, AWallClockStepLeavesTheReconnectWindowToTheTimerClock) {
   pp::adp::VirtualClock timer_clock{5'000'000};
   LivePaths::Options options;
@@ -645,7 +645,7 @@ TEST_F(LivePathsTest, CallsQueuedOnTheLaneWhenTheServiceStopsAreAnsweredOnceByTh
   EXPECT_EQ(errs.size(), 3u) << "never answered twice";
 }
 
-// LLC ConnectDetachKCycleNoHang: call, frame, close — five times over; nothing is left behind.
+// Call, frame, close — five times over; nothing is left behind.
 TEST_F(LivePathsTest, OpenSendCloseCyclesLeaveNothingBehind) {
   for (int cycle = 0; cycle < 5; ++cycle) {
     const std::string tag = "call-cycle-" + std::to_string(cycle);

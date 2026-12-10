@@ -10,9 +10,8 @@
 namespace pp::mesh {
 
 /**
- * IMediaRelayClient over MediaRelayClientCoordinator ([A020]).
- * Prefer RequestQuoteAsync / AcceptAndAttachAsync when MeshPump + PostToIo are available;
- * sync wrappers park (do not Tick while MeshPump owns Drive).
+ * IMediaRelayClient over MediaRelayClientCoordinator. Prefer RequestQuoteAsync / AcceptAndAttachAsync when MeshPump +
+ * PostToIo are available; sync wrappers park (do not Tick while MeshPump owns Drive).
  */
 class AmpMediaRelayClient final : public IMediaRelayClient {
 public:

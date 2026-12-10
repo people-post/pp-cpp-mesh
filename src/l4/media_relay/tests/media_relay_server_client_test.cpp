@@ -123,7 +123,7 @@ TEST_F(MediaRelayServerClientTest, AcceptAndAttachRoundTrip) {
   EXPECT_GT(health.reliable_sent, 0u);
 }
 
-// PB-021: a raw control channel to the hop — what anyone who learned a call id could open. An attach
+// A raw control channel to the hop — what anyone who learned a call id could open. An attach
 // that skips this channel's accept, or carries a token other than the one its accept issued, is refused.
 TEST_F(MediaRelayServerClientTest, AnAttachNeedsTheTokenThisChannelsAcceptIssued) {
   auto open_raw = [&](std::vector<std::string>& replies, std::mutex& mu) {
@@ -446,8 +446,8 @@ TEST_F(MediaRelayServerClientTest, MediaTakesTheDataLaneBothWays) {
 // Frame v4 through the hop: a sealed frame with a capture time and extensions reaches the subscriber as it was sent,
 // both ways, and opens. The hop routes by the core only: a stream nobody subscribed to, and a stale lossy video
 // frame (an older seq, no mark), do not reach it.
-// A call's owner (or a viewer) subscribes and unsubscribes: posted to the io lane, never waiting for its turn
-// (pp-browser #816, step 5c). The hop still learns of it once the lane is free.
+// A call's owner (or a viewer) subscribes and unsubscribes: posted to the io lane, never waiting for its turn. The hop
+// still learns of it once the lane is free.
 TEST_F(MediaRelayServerClientTest, SubscribingNeverWaitsForTheLane) {
   const std::string call_id = "call-subscribe-posted";
   MediaRelayQuoteRequest req;
@@ -574,7 +574,7 @@ TEST_F(MediaRelayServerClientTest, AV4FrameWithExtensionsCrossesTheHopAsItWasSen
 
 // The attach is done once its data lane is open; a lane the hop lost (reset: busy, restarted) is opened again. Media
 // sent meanwhile is dropped, never put on the reliable control channel: there it was resent for seconds on a busy
-// hop and arrived later and later (stress lab 2026-11-10/11: up to 18 s late). V065: media rides the lane only.
+// hop and arrived later and later (stress lab 2026-11-10/11: up to 18 s late). Media rides the lane only.
 TEST_F(MediaRelayServerClientTest, NoMediaGoesOnTheControlChannelWhileTheLaneIsNotOpen) {
   const std::string call_id = "call-lane-again";
   MediaRelayQuoteRequest req;
@@ -699,8 +699,8 @@ TEST_F(MediaRelayServerClientTest, ADetachOnAnotherThreadClosesTheDataLaneUnderT
   EXPECT_EQ(hop_->RuntimeStats().data_lane_participants, 0u) << "the hop saw the lane close";
 }
 
-// B009: the relay answers the publisher's offer with the levels it carries, and drops that
-// publisher's video of any other level — and any reserved channel — at ingest.
+// The relay answers the publisher's offer with the levels it carries, and drops that publisher's video of any other
+// level — and any reserved channel — at ingest.
 TEST_F(MediaRelayServerClientTest, RelayCarriesOnlyTheVideoLevelsItAnswered) {
   hop_->SetVideoPolicy(MediaRelayVideoPolicy{{2}, /*carry_levels=*/1, /*strict=*/false});
   const std::string session = "show-levels";

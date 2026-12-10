@@ -38,12 +38,12 @@ enum class CircuitTunnelRole {
   RelayServe,
 };
 
-/** Relay-wide standby circuits, and per dialer PeerId (K009 per-account cap, device-scoped). */
+/** Relay-wide standby circuits, and per dialer PeerId (a per-account cap, device-scoped). */
 inline constexpr size_t kCircuitDefaultMaxStandby = 64;
 inline constexpr size_t kCircuitDefaultMaxStandbyPerDialer = 4;
 
 /**
- * What one relay holds for others (PB-022): live bridges relay-wide and from one dialer PeerId, and
+ * What one relay holds for others: live bridges relay-wide and from one dialer PeerId, and
  * parked reservations (one per PeerId — PeerIds cost nothing to make). Far above a device's need
  * (a call's bridge or two, a standby, a probe); past them a request is refused Busy.
  */
@@ -55,14 +55,14 @@ inline constexpr int64_t kCircuitDefaultBridgeTimeoutMs = 8'000;
 inline constexpr int64_t kCircuitMaxBridgeTimeoutMs = 30'000;
 inline constexpr int64_t kCircuitDefaultReserveTimeoutMs = 30'000;
 inline constexpr int64_t kCircuitMaxReserveTimeoutMs = 60'000;
-/** New target addresses one dialer may make this relay dial, per minute (PB-023). */
+/** New target addresses one dialer may make this relay dial, per minute. */
 inline constexpr size_t kCircuitMaxNewTargetsPerDialerPerMinute = 16;
 
 /** The requested timeout: the default when absent or 0, at most `max`. */
 int64_t CircuitRequestTimeoutMs(std::optional<int64_t> requested, int64_t fallback, int64_t max);
 
 /**
- * Protocols a bridge may open on its target (PB-020): the far leg opens with the relay's identity,
+ * Protocols a bridge may open on its target: the far leg opens with the relay's identity,
  * so a dialer may reach only what a circuit is for — the call-media carrier, a media relay behind a
  * circuit, a nested circuit — and lab probes' `/test/…` protocols (no product handler serves one).
  */
@@ -73,7 +73,7 @@ enum class CircuitAdmitDecision {
   RefuseStranger,
   RefuseNotReady,
   RefuseBadOp,
-  /** K003: standby capacity (for this priority) or the dialer's standby cap is used up. */
+  /** Standby capacity (for this priority) or the dialer's standby cap is used up. */
   RefuseStandbyFull,
 };
 
@@ -84,7 +84,7 @@ struct CircuitAdmitContext {
   std::string op;
   RelayScopeMask serve_scope_mask = kRelayScopeVolunteerServe;
   std::unordered_set<std::string> contact_peer_ids;
-  /** K003 standby admission: this request's priority and the relay's live standby circuits. */
+  /** Standby admission: this request's priority and the relay's live standby circuits. */
   CircuitStandbyPriority standby_priority = CircuitStandbyPriority::None;
   size_t standby_total = 0;
   size_t standby_from_dialer = 0;

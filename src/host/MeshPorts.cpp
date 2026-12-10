@@ -188,13 +188,13 @@ std::optional<uint16_t> UdpPortFromAdpMultiaddr(const std::string& multiaddr) {
 /**
  * Amp's link plane is mutated under AmpRuntime::io_mu_ (Drive / PostToIo).
  * Lock the same mutex for every façade call so Coordinator/UI reads cannot race
- * FinishDial / ScheduleDropLink (dogfood 091029 / 091740).
+ * FinishDial / ScheduleDropLink (dogfooding).
  */
 class AmpChatPeerLinks final : public IChatPeerLinks {
 public:
   explicit AmpChatPeerLinks(pp::amp::AmpRuntime& runtime) : runtime_(runtime) {}
 
-  // Calls that answer by callback, or not at all, never wait for a drive turn off the lane (pp-browser #816): they run
+  // Calls that answer by callback, or not at all, never wait for a drive turn off the lane: they run
   // at once on the driver's thread and are posted from any other. A posted call captures only the runtime: a post the
   // runtime drops (Stop) never runs. Registration is answered at once (the dial book's check) and
   // posted. Reads, binding a channel and protocol handlers still take the io lock: a read answers now; a handler set or

@@ -134,7 +134,7 @@ void DialBackClient::ProbeAsync(const std::string& seed_peer_key, const std::vec
                         parsed.refusal = DialBackRefusalFromCode(root->getString("code").value_or(""));
                       }
                       if (parsed.refusal == DialBackRefusal::BadVersion) {
-                        // The seed needs an update: not a reachability answer (U7 / V4).
+                        // The seed needs an update: not a reachability answer.
                         (*finish)(ProbeRoe::error(Failure::Of(
                             Err::VersionMismatch,
                             detail::AppendFrom("amp dial-back: seed does not read our version", "seed",

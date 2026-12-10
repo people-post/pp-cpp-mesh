@@ -31,7 +31,7 @@ TEST(LinkErrWrapTest, ALinkVersionMismatchIsEachLayersVersionMismatch) {
 
   const auto dht = DhtClient::WrapLinkFailure(link);
   EXPECT_EQ(dht.GetCode(), DhtClient::Err::VersionMismatch);
-  EXPECT_TRUE(DhtClient::IsRefusal(dht.GetCode())) << "a publish every peer refuses so backs off (T11)";
+  EXPECT_TRUE(DhtClient::IsRefusal(dht.GetCode())) << "a publish every peer refuses so backs off";
   ExpectKeepsAmpsText(dht);
 
   const auto directory = DirectoryClient::WrapLinkFailure(link);

@@ -220,7 +220,7 @@ void DirectoryClient::ListMeshNodesAsync(std::function<void(ListRoe)> on_done) {
           } else if (op == "error") {
             const std::string message = resp->getString("message").value_or(resp->getString("code").value_or("error"));
             if (resp->getString("code").value_or("") == kBadVersionCode) {
-              // U7: the peer needs an update — not a protocol error. The reply names the versions it reads.
+              // The peer needs an update — not a protocol error. The reply names the versions it reads.
               const std::string versions = SupportedVersionsText(*resp);
               state->last_failure = Failure::Of(
                   Err::VersionMismatch,

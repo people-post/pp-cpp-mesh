@@ -5,7 +5,7 @@
 
 namespace pp::mesh {
 
-/** Active helper load aggregates for ambient chrome (network-status-chrome s3 / S008–S009). */
+/** Active helper load aggregates for an app's network status. */
 struct CircuitRelayRuntimeStats {
   /** Live inbound bridges this Node is hosting (≈ helped dialer clients). */
   size_t active_bridges = 0;

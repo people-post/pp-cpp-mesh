@@ -7,21 +7,20 @@
 
 namespace pp::mesh {
 
-// The decisions of a call's paths (pp-dude capability-repos CR031 step 8): pure functions of what the live paths saw,
-// ported from comms' LiveBundleLogic (call-path-resilience k3/k4/K008/K014) with their values. `LivePaths` acts on
-// them; every time is milliseconds on Amp's clock.
+// The decisions of a call's paths: pure functions of what the live paths saw, ported from the call layer with their
+// values. `LivePaths` acts on them; every time is milliseconds on Amp's clock.
 
 /** A path set's open (control → ready) when its caller gives no deadline; an inbound set's too. */
 inline constexpr int64_t kLivePathConnectTimeoutMs = 15000;
 /** An inbound control channel is held (a placeholder) this long for its first message. */
 inline constexpr int64_t kLivePathPlaceholderTimeoutMs = 15000;
-/** k3: a candidate path must be up and acknowledged within this, or the set stays where it is. */
+/** A candidate path must be up and acknowledged within this, or the set stays where it is. */
 inline constexpr int64_t kLivePathMigrateTimeoutMs = 5000;
-/** k3: the default wait between automatic moves of a relayed set onto a direct link. */
+/** The default wait between automatic moves of a relayed set onto a direct link. */
 inline constexpr int64_t kLivePathAutoUpgradeBackoffMs = 10000;
-/** k4 (K008): the default time a set without any path waits for a new one before it is gone. */
+/** The default time a set without any path waits for a new one before it is gone. */
 inline constexpr int64_t kLivePathReconnectWindowMs = 30000;
-/** k4 (K008): heartbeat cadence per path role, and when a silent path counts as dead. */
+/** Heartbeat cadence per path role, and when a silent path counts as dead. */
 inline constexpr int64_t kLivePathActiveHeartbeatMs = 500;
 inline constexpr int64_t kLivePathStandbyHeartbeatMs = 10000;
 inline constexpr int64_t kLivePathActiveSilenceFailoverMs = 1500;
@@ -32,19 +31,19 @@ inline constexpr int64_t kLivePathActiveSilenceFailoverMs = 1500;
 inline constexpr int64_t kLivePathActiveSilenceLostMs = 3000;
 inline constexpr int64_t kLivePathStandbyStaleMs = 25000;
 /**
- * k7: a set that lost its path while the peer is still connected on another link moves there quietly; the loss is
+ * A set that lost its path while the peer is still connected on another link moves there quietly; the loss is
  * reported only if that has not landed by then.
  */
 inline constexpr int64_t kLivePathQuietRebindGraceMs = 1000;
 /** After a failover, silence alone does not switch again for this long (the peer is still moving). */
 inline constexpr int64_t kLivePathFailoverHoldDownMs = 3000;
 /**
- * K014: the peer closed the active path's media channel while its control channel is up. The media channel's CLOSE is
+ * The peer closed the active path's media channel while its control channel is up. The media channel's CLOSE is
  * best effort and can overtake the reliable `bye` sent before it, so the path waits this long for the control channel's
  * word (the caller's `bye`, or its close) before it counts as lost.
  */
 inline constexpr int64_t kLivePathByeAwaitMs = 1500;
-/** k3: after a switch the old path is released once media arrived on the new one and this long passed ... */
+/** After a switch the old path is released once media arrived on the new one and this long passed ... */
 inline constexpr int64_t kLivePathRetireAfterSwitchMs = 1000;
 /** ... or after this long regardless (a muted / silent peer). */
 inline constexpr int64_t kLivePathRetireAtMostMs = 5000;
@@ -83,7 +82,7 @@ enum class LiveChannelCloseAction : uint8_t {
   DropRetiring,
   /** The set loses its standby only. */
   DropStandby,
-  /** K014: a ready set's active path closed under it — DecideLiveActiveClose says what next. */
+  /** A ready set's active path closed under it — DecideLiveActiveClose says what next. */
   ActivePathClosed,
   /** A set that is not ready yet goes, unreported as the peer's (a local or link-side close). */
   TearDown,
@@ -94,7 +93,7 @@ enum class LiveChannelCloseAction : uint8_t {
 /** Where a closed channel's set goes: by the path that held it, then whether the set is ready. */
 LiveChannelCloseAction RouteLiveChannelClose(const LiveChannelCloseInput& in);
 
-/** K014: a channel of a ready set's active path closed — not by this end. */
+/** A channel of a ready set's active path closed — not by this end. */
 struct LiveActiveCloseInput {
   bool media = true;
   /** The peer closed or reset the channel (vs. the link going or a write failing). */
@@ -119,7 +118,7 @@ enum class LiveActiveCloseAction : uint8_t {
 };
 
 /**
- * K014: a close the peer did not announce (its caller's `bye`) is a lost path — never the call's end: the path falls
+ * A close the peer did not announce (its caller's `bye`) is a lost path — never the call's end: the path falls
  * back, fails over, or waits for a new one exactly as for a dead link.
  */
 LiveActiveCloseAction DecideLiveActiveClose(const LiveActiveCloseInput& in);
@@ -135,7 +134,7 @@ struct LiveFailoverInput {
   int64_t standby_silence_ms = 0;
   /** Since this end last failed over (large when never). */
   int64_t since_failover_ms = INT64_MAX;
-  /** K014: the path waits for its control channel's word: silence decides nothing meanwhile; a lost link still does. */
+  /** The path waits for its control channel's word: silence decides nothing meanwhile; a lost link still does. */
   bool awaiting_bye = false;
   /** The active path silent this long fails over, and is lost (MeshLimits; the presets' are these). */
   int64_t silence_failover_ms = kLivePathActiveSilenceFailoverMs;
@@ -143,17 +142,17 @@ struct LiveFailoverInput {
 };
 
 /**
- * k4 failover: switch TX to the standby when the active path is lost, or silent 1.5 s while the peer is known to
+ * Failover: switch TX to the standby when the active path is lost, or silent 1.5 s while the peer is known to
  * heartbeat (a muted mic still heartbeats — only a dead path goes quiet) and no word is awaited. Never onto a standby
  * that is itself gone or stale.
  */
 bool ShouldFailOverToStandby(const LiveFailoverInput& in);
 
-/** k4: the active path is lost and there is no failover — its link went, or it went silent. */
+/** The active path is lost and there is no failover — its link went, or it went silent. */
 bool ShouldEnterPathLost(const LiveFailoverInput& in);
 
 /**
- * Receive-side seq de-dupe for one media channel (k3): while two paths overlap a frame can arrive on both. Remembers
+ * Receive-side seq de-dupe for one media channel: while two paths overlap a frame can arrive on both. Remembers
  * the last kWindow seqs below the highest seen; a seq more than kWindow behind the highest is a sender restart,
  * accepted and re-anchored.
  */
@@ -182,12 +181,13 @@ struct LiveRetiringInput {
 
 enum class LiveRetiringAction : uint8_t { Keep, Drop, SendRelease };
 
-/** k3 make-before-break: what happens to the path a set just left. */
+/** Make-before-break: what happens to the path a set just left. */
 LiveRetiringAction DecideLiveRetiring(const LiveRetiringInput& in);
 
 /**
  * The migration glare winner (and quiet rebind's driver): the call's offerer beats its answerer; with equal roles the
- * greater PeerId wins; without both PeerIds nobody claims a win. Antisymmetric, as comms' LocalWinsPairGlareForRoles.
+ * greater PeerId wins; without both PeerIds nobody claims a win. Antisymmetric, as the call layer's
+ * rule.
  */
 bool LocalWinsLivePathGlare(bool local_offerer, bool remote_offerer, const std::string& local_peer_id,
                             const std::string& remote_peer_id);

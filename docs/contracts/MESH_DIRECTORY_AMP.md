@@ -1,31 +1,31 @@
 # Mesh Directory — Amp twin (spec)
 
-> Moved from pp-dude `docs/contracts/MESH_DIRECTORY_AMP.md` at [3e407e3](https://github.com/people-post/pp-dude/blob/3e407e342320719794edd3025c0c7a632bb5f13a/docs/contracts/MESH_DIRECTORY_AMP.md) (pp-dude [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)). Links back into pp-dude point at its `main`.
+> Moved here from the app it was written in, with the library.
 
-**Tier:** contract (N029 nd4)  
+**Tier:** contract  
 **Status:** Draft v1  
 **Date:** 2026-09-02  
-**Related:** [N029](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DECISIONS.md#n029--name-directory-north-star-chain-later-http-now), [PRE_CHAIN_PLAN](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/PRE_CHAIN_PLAN.md), [MESH_DIRECTORY.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/MESH_DIRECTORY.md), [SERVICE_ENDPOINTS.md](https://github.com/people-post/pp-dude/blob/main/docs/contracts/SERVICE_ENDPOINTS.md), [AMP-CHANNEL.md](https://github.com/people-post/pp-cpp-amp/blob/main/docs/contracts/AMP-CHANNEL.md), [MESH_DHT.md](https://github.com/people-post/pp-dude/blob/main/docs/contracts/MESH_DHT.md)
+**Related:** [AMP-CHANNEL.md](https://github.com/people-post/pp-cpp-amp/blob/main/docs/contracts/AMP-CHANNEL.md), [DHT.md](../DHT.md)
 
 ## Purpose
 
-Amp control-channel **phone book** twin of Brief HTTP `ListMeshNodes` / person lookup. Same records as HTTP (`MeshNodeHit` / `NameRecord`). This is **not** DHT PeerId routing and **not** final name authority (chain later).
+Amp control-channel **phone book** twin of the relay's HTTP `ListMeshNodes` / person lookup. Same records as HTTP (`MeshNodeHit` / `NameRecord`). This is **not** DHT PeerId routing and **not** final name authority (chain later).
 
 | Plane | Role |
 |-------|------|
-| HTTP `/v1/mesh/nodes` | Twin A (Brief / www) |
+| HTTP `/v1/mesh/nodes` | Twin A (the relay's HTTP API) |
 | Amp `/pp-mesh/directory/1.0.0` | Twin B (mesh-native after L0 seed dial) |
 | Mesh DHT | PeerId → multiaddr only — **no names** |
 
-Clients prefer Amp when mesh + bootstrap peers are available, then fail over to HTTP (`FailoverDirectoryClient` / `providers[]`).
+Clients prefer Amp when mesh + bootstrap peers are available, then fail over to HTTP (the app's failover directory client, `providers[]`).
 
 ## Participation
 
 | Rule | Value |
 |------|--------|
-| Serve | pp-node / org seed (Node role); answers from local snapshot (self + optional cached listings) |
+| Serve | A serving node / org seed (Node role); answers from local snapshot (self + optional cached listings) |
 | Consume | Any mesh client after ADP association to a query peer |
-| Default advertise | When `host_directory` (pp-node mesh on; desktop Node optional) |
+| Default advertise | When `host_directory` (a serving node with the mesh on; desktop Node optional) |
 | Non-goal | Open HTTP CONNECT proxy through Amp |
 
 ## Transport
@@ -81,7 +81,7 @@ Response (error):
 
 ### Person ops (v1)
 
-`search` / `lookup_account` are **not** required on Amp v1. Amp `IDirectoryClient` adapters return failure for person lookups so failover reaches HTTP. Future wire ops may mirror Brief paths.
+`search` / `lookup_account` are **not** required on Amp v1. Amp `IDirectoryClient` adapters return failure for person lookups so failover reaches HTTP. Future wire ops may mirror the relay's HTTP paths.
 
 ## Consumer integration
 
@@ -103,7 +103,7 @@ Config:
 
 For `transport: amp`, `base_url` is a PeerId (endpoint key) or ADP multiaddr (PeerId extracted). Product may also auto-prepend Amp against `mesh.bootstrap_peers` when the Amp stack is up.
 
-`CreateOrgBackendClients` (HTTP-only factory) still skips `amp` — Amp backends need `PeerLinkManager` and are owned by `MeshHost` / `ConversationsHub`.
+The app's HTTP-only backend factory still skips `amp` — Amp backends need `PeerLinkManager` and are owned by `MeshHost` and the app.
 
 ## Hardening (v1)
 

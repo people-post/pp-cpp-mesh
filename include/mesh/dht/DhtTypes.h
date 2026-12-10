@@ -16,7 +16,7 @@ inline constexpr const char* kDhtProtocolId = "/pp-mesh/dht/1.0.0";
 inline constexpr int kDhtWireVersion = 1;
 /**
  * The `version` a `PeerRoutingRecord` carries, outside (JSON `version`, read first) and inside (the byte after the
- * domain in its signed bytes): 2 since the release-1 cutover (pp-dude SIGNED_FORMATS § 2.10, RC020), the floor and
+ * domain in its signed bytes): 2 since the release-1 cutover (docs/DHT.md § 4.5b), the floor and
  * the only version this build reads. A newer one is "update needed", an older one (or none) "made by an older build";
  * neither is ever counted as misbehaviour (`PeerRoutingRecordSupportOf`). The DHT wire's own `version` stays 1.
  */
@@ -36,7 +36,7 @@ struct PeerRoutingRecord {
   std::vector<std::string> multiaddrs;
   std::optional<PeerRoutingCapabilities> capabilities;
   /**
-   * The signed extension area (SIGNED_FORMATS § 1.2), the last field of the signed bytes; JSON `ext_b64`. Empty at
+   * The signed extension area (pp-cpp-common's ExtArea), the last field of the signed bytes; JSON `ext_b64`. Empty at
    * release 1 (no entry type is defined for the record). Unknown non-critical entries are kept, so a stored or
    * forwarded record still verifies; an unknown critical one makes the record "update needed" once it verifies.
    */
@@ -76,7 +76,7 @@ struct DhtFindPeerResult {
   bool from_cache = false;
 };
 
-/** Ops snapshot for pp-node --status / Me→Network debug (n2-hard). */
+/** Ops snapshot for an operator's status or an app's network debug view. */
 struct DhtOpsStats {
   bool started = false;
   bool participate = false;

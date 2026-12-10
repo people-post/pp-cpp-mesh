@@ -81,7 +81,7 @@ void PunchIntroducerWalk::TryColdPunchAsync(const std::string& target_peer_id, D
     return links->IsConnected(id) || !facts || !ReachHeldDown(facts(id), now);
   };
 
-  // B29: if the first introducer misses (target unknown / channel fail), try the next. The attempt
+  // If the first introducer misses (target unknown / channel fail), try the next. The attempt
   // holds its own retry function; the chain ends when it settles (no self-owning cycle past that).
   struct IntroAttempt {
     std::unordered_set<std::string> tried;

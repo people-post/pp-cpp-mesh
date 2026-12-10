@@ -11,9 +11,9 @@
 namespace pp::mesh {
 
 /**
- * Keepalive cadences (call-path-resilience K008). Amp ≥ keepalive v2 announces the cadence to the
- * peer, which widens its liveness window to 5/2 × cadence and echoes each keepalive
- * (pp-cpp-amp docs/KEEPALIVE.md), so these only need to beat NAT mapping timeouts:
+ * Keepalive cadences. Amp ≥ keepalive v2 announces the cadence to the peer, which widens its liveness window to
+ * 5/2 × cadence and echoes each keepalive (pp-cpp-amp docs/KEEPALIVE.md), so these only need to beat NAT mapping
+ * timeouts:
  * - hot: relay reservations / standby paths — cellular CGNAT can drop idle UDP in 20–30 s;
  * - warm: chat peers — also bounds dead-peer detection to ~1 min.
  */
@@ -28,22 +28,22 @@ inline constexpr std::chrono::milliseconds kProductWarmKeepaliveInterval{25'000}
  */
 /**
  * A server's table by default (the operator's mesh.limits.max_links overrides it). Measured on a two-core node,
- * Release, clients parked and renewing every 10 s, with pp-cpp-amp v5.1.0 (pp-dude docs/ops/STRESS_LAB.md,
- * 2026-11-08): 6k links 5 % of a core, 12k 17 %, 20k 46 %, ~20 KB each; past ~23k the one pump thread saturates.
- * 16384 keeps an idle table near a third of a core, with busy / full from ~11.5k / ~15.6k. (8192 under Amp v5.0.3,
- * whose walks every pump round cost a node ~40 % of a core at 6k.)
+ * Release, clients parked and renewing every 10 s, with pp-cpp-amp v5.1.0 (a stress lab, 2026-11-08): 6k links 5 % of
+ * a core, 12k 17 %, 20k 46 %, ~20 KB each; past ~23k the one pump thread saturates. 16384 keeps an idle table near a
+ * third of a core, with busy / full from ~11.5k / ~15.6k. (8192 under Amp v5.0.3, whose walks every pump round cost a
+ * node ~40 % of a core at 6k.)
  */
 inline constexpr size_t kServerMaxLinks = 16384;
 inline constexpr size_t kServerMaxPendingInbound = 128;
 /**
  * The UDP socket buffers a host others connect to asks for (receive and send): bursts wait in the kernel instead of
- * being dropped while the pump works. Linux grants at most net.core.rmem_max / wmem_max (pp-node's packaging raises
- * them; pp-dude docs/ops/BUILD.md); a device keeps the OS default.
+ * being dropped while the pump works. Linux grants at most net.core.rmem_max / wmem_max (a serving node's packaging
+ * raises them); a device keeps the OS default.
  */
 inline constexpr size_t kServerUdpBufferBytes = 8 * 1024 * 1024;
 
 /**
- * What a host is for (pp-dude CR031 step 4d): its preset limits (PresetFor) — the link table and what Amp's budgets let
+ * What a host is for: its preset limits (PresetFor) — the link table and what Amp's budgets let
  * a stranger or a peer make it do (pp-cpp-amp docs/HOST_API.md 3d). Said, never inferred (v12): a host that serves
  * others (MeshHostConfig::services) is a ServingNode, and Start refuses a Phone or Desktop that serves.
  */

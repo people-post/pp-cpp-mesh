@@ -1,7 +1,7 @@
 # Threading
 
-How a mesh instance uses threads, and what it asks of the application that hosts it. Decided in
-pp-dude on 2026-10-19 (its `docs/architecture/THREADING.md` keeps the history and the app's side).
+How a mesh instance uses threads, and what it asks of the application that hosts it. Decided
+2026-10-19, before the mesh moved here (the app keeps the history and its own side).
 
 ## Lanes
 
@@ -30,7 +30,7 @@ a post, a sooner timer, a reliable send, or any change while it waits past the 5
 interval). Mesh io ticks say when they are next due (`AddIoDueTick`): the load sample and the DHT
 gate once a second, circuit tunnels and reservations at their deadlines, the media relay while it
 keeps sessions; a tick that polls state other events change (a link gone) is run soon after those
-events. It waited 5 ms at a time before — 200 wakeups a second on an idle phone (pp-browser #596).
+events. It waited 5 ms at a time before — 200 wakeups a second on an idle phone.
 A wait that ends for nothing again and again (a socket "ready" with nothing to read) does not spin:
 the pump waits plainly (no poll; at least 5 ms) for a second, and a receive that fails reaches the
 host, which checks the socket and reopens a dead one (`UdpSocketCheckReason::ReceiveError`, at most
@@ -69,10 +69,10 @@ control too), and no separate serial lane the library must require of its host.
 
 **The live paths** (`LivePaths`, v11.4) keep their state on the I/O lane behind one lock of their own, taken inside the
 lane's (the lane calls in holding the io lock) and never around a call out: events and dones are collected under it and
-run once it is released (comms' B16 rule, kept). The app's threads may call a set at any time: `Send`, `State` and
-`Counters` take only that lock (a frame then goes to the lane through `MediaLanePosters`: audio and video wait apart,
-each with its own cap, and audio frames run as tier-1 posts, before the turn's others — pp-specs traffic-classes
-TC014), every other call posts to the lane. `Create`, `Serve` and `Stop` are lifecycle edges.
+run once it is released (the call layer's rule, kept). The app's threads may call a set at any time: `Send`,
+`State` and `Counters` take only that lock (a frame then goes to the lane through `MediaLanePosters`: audio and video
+wait apart, each with its own cap, and audio frames run as tier-1 posts, before the turn's others — pp-specs
+traffic-classes TC014), every other call posts to the lane. `Create`, `Serve` and `Stop` are lifecycle edges.
 
 ## Lifecycle edges stay synchronous
 

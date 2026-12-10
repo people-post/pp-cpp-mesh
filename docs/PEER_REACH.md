@@ -1,7 +1,7 @@
 # Peer reach: what we know about reaching peers, and choosing seeds
 
 Status: design agreed 2026-10-21; build order § 7 — steps 1–4 implemented in pp-cpp-mesh (local
-branches; amp v2.25.0 and common v1.2.1 released); step 5 partly (pp-dude, local); 6 open.
+branches; amp v2.25.0 and common v1.2.1 released); step 5 partly (the app, local); 6 open.
 
 A mesh node reaches other peers for many jobs — a call's peer, a media hop, a rendezvous relay, a
 punch introducer, a directory provider, a DHT peer. Today each job builds its own candidate list,
@@ -17,21 +17,21 @@ mesh PeerId.
 
 ### 1.1 Peer lists
 
-Each list is built separately, with its own sources, order and (no) cap. File references: **M** =
-this repo, **B** = pp-dude `src/`.
+Each list is built separately, with its own sources, order and (no) cap. File references (**M**) are
+this repo's.
 
 | List | Built at | Sources, order | Cap / cadence | Used by |
 |------|----------|----------------|---------------|---------|
-| Effective bootstrap peers | B `foundation/data/MeshRole.cpp:42-88` | directory nodes, then config `bootstrap_peers` (else 2 built-in seeds) | none; per call | DHT endpoints, rendezvous, `bootstrap_seeds` |
-| `MeshHopPolicy::bootstrap_seeds` | B `feature/conversations/MeshConnectivityWiring.cpp:68-75` | effective list, or config only (`trusted_relays_only`); org seeds dropped when the probe failed | pushed every 5 s and on directory update | seed warm / park (M `src/reach/CircuitRendezvousCoordinator.cpp`) |
-| `MeshHopPolicy::rendezvous_candidates` | B `domain/people/MeshHopPolicy.cpp:169-209` | contacts ∪ directory ∪ DHT ∪ seeds, kept only when a circuit relay (org seed, or listed with `circuit_relay`) | none | reserve, park, `DialableRelayIds` |
+| Effective bootstrap peers | the app | directory nodes, then config `bootstrap_peers` (else 2 built-in seeds) | none; per call | DHT endpoints, rendezvous, `bootstrap_seeds` |
+| `MeshHopPolicy::bootstrap_seeds` | the app | effective list, or config only (`trusted_relays_only`); org seeds dropped when the probe failed | pushed every 5 s and on directory update | seed warm / park (M `src/reach/CircuitRendezvousCoordinator.cpp`) |
+| `MeshHopPolicy::rendezvous_candidates` | the app | contacts ∪ directory ∪ DHT ∪ seeds, kept only when a circuit relay (org seed, or listed with `circuit_relay`) | none | reserve, park, `DialableRelayIds` |
 | Park surface | M `CircuitRendezvousCoordinator.cpp:248-280` | sticky R1, then Connected, then the rest | park cold-dials the selected ones, staggered 750 ms | PeerReach park gate, Accept |
-| Circuit reach relays | M `src/reach/AmpCircuitHopReach.cpp` (`PutAdvertisedRelaysFirst`, `OrderCircuitRelayAttempts`, `CircuitRelayRefusals`) | the relays the target advertised (`PeerReachRequest::advertised_relays`: a call's CallAccept names where the callee is parked), in its order; then sticky R1, Connected, the rest; a relay that refused a circuit in the last 10 min goes behind all but the advertised | 4 bridges in a 14 s envelope, two at once; a `not registered` miss retries once only on an advertised relay | `EnsureViaCircuit` |
-| `MeshHopPolicy::punch_introducers` | B `MeshConnectivityWiring.cpp:76-82` | contacts (Connected first), then config seeds | walk with a tried set | cold punch (M `src/reach/PunchIntroducerWalk.cpp`) |
-| Directory query peers | B `feature/conversations/ConversationsHub.cpp:916-941` | Amp directory providers, then seeds | none; every 300 s | directory refresh |
-| DHT query peers | B `feature/node/NodeMeshServices.cpp:50-68` | directory nodes, then seeds | none | DHT store / find_peer |
+| Circuit reach relays | M `src/reach/AmpCircuitHopReach.cpp` (`PutAdvertisedRelaysFirst`, `OrderCircuitRelayAttempts`, `CircuitRelayRefusals`) | the relays the target advertised (`PeerReachRequest::advertised_relays`: a call's accept names where the callee is parked), in its order; then sticky R1, Connected, the rest; a relay that refused a circuit in the last 10 min goes behind all but the advertised | 4 bridges in a 14 s envelope, two at once; a `not registered` miss retries once only on an advertised relay | `EnsureViaCircuit` |
+| `MeshHopPolicy::punch_introducers` | the app | contacts (Connected first), then config seeds | walk with a tried set | cold punch (M `src/reach/PunchIntroducerWalk.cpp`) |
+| Directory query peers | the app | Amp directory providers, then seeds | none; every 300 s | directory refresh |
+| DHT query peers | the app | directory nodes, then seeds | none | DHT store / find_peer |
 | Reachability probe seed | M `src/reachability/ReachabilityEngine.cpp:48-55` | first ADP addr of config `bootstrap_peers` | Node at start; any role on network change | sets `seed_dial_ok` |
-| Media hops | B `feature/calls/CallHopRanking.cpp:34-71` | the same merge, ranked by capacity × affinity, filtered by media_relay ads | per call | calls, SoftMigrate |
+| Media hops | the app | the same merge, ranked by capacity × affinity, filtered by media_relay ads | per call | calls, soft migration |
 
 ### 1.2 What is remembered
 
@@ -61,7 +61,7 @@ A reach result (direct / punched / relayed, or the error) is used once and dropp
 
 - A silent dead seed costs **every** call ~10–12 s: the park dials it (8 s Amp dial timeout),
   redials once, then gives up — and the caller's private dial waits behind that park. Seen as the
-  pp-dude app lab's `seed_down` flake (5 of 12 runs over 8 s). "Fail early" (b3d10fe) only
+  app lab's `seed_down` flake (5 of 12 runs over 8 s). "Fail early" (b3d10fe) only
   covers seeds that refuse.
 - A seed that dies **during** use still looks Connected until its liveness window ends: the park
   answers "parked" at once and the call goes for a circuit through it, losing the circuit budget
@@ -81,9 +81,8 @@ A reach result (direct / punched / relayed, or the error) is used once and dropp
 - Participation (publish, find_peer from the product) is Node role with `capabilities.dht`
   (default off). Clients only read their (empty) store.
 - Consumers: hop lists (`DhtDiscovered` affinity), peer prefetch for chat / calls. Media ranking
-  drops DHT hops (`CandidateRelayScopes` returns no scope for them, B
-  `domain/people/MeshHopPolicy.cpp:57-63`).
-- Not implemented from the contract (B `docs/contracts/MESH_DHT.md`): XOR metric / record keys,
+  drops DHT hops (the app gives them no relay scope).
+- Not implemented from the DHT contract: XOR metric / record keys,
   α/k lookup, `closer_peers`, the publish gate (reachability ≠ Blocked), the negative cache.
 
 In effect the DHT today is "ask the directory nodes and seeds whether they hold a peer's signed
@@ -183,7 +182,7 @@ Rules built on it:
 - **The park:** reserve on the selected set (every Connected relay, then the cold walk, seeds
   first; a cold relay that has not answered in 750 ms does not hold up the next — Happy Eyeballs:
   dialed one after another, an unreachable one cost its whole 8 s dial timeout, and a call's caller
-  had walked its relays before the answerer was parked anywhere, pp-browser #502), and wait on
+  had walked its relays before the answerer was parked anywhere), and wait on
   **bootstrap seeds only**: settle once enough are Connected — the target, or
   every seed not held down (and dialable) when there are fewer; ≥1 after a short grace or at the
   deadline, as before. When every seed is held down, the park answers **not parked at once**.
@@ -199,10 +198,10 @@ Rules built on it:
   parked in under 2 s — 8 s serially; a near seed behind a 1.5 s one, under 2 s — 4.6 s serially),
   that slow seeds are still parked on, the walk's stop at two live relays, seeds first, the chosen
   R1 and the deadline. A park rule changes there first; the app lab
-  (pp-dude `call_path_*_two_hops`) is the end-to-end check.
+  (`call_path_*_two_hops`) is the end-to-end check.
 - **After a start** the mesh knows no good relay yet (the sticky R1 lives for one run), so the cold
-  walk went in the app's order — to whichever seed was listed first (pp-browser #577: the first
-  call after a launch took 71 s; 6 of 8 seed dials then ended `handshake-timeout`).
+  walk went in the app's order — to whichever seed was listed first (the first call after a
+  launch took 71 s; 6 of 8 seed dials then ended `handshake-timeout`).
   `MeshHopPolicy::last_good_relays` (default empty) lets the app hand back what
   `MeshConnectivity::SetOnRelayChosen` reported in earlier runs, best first: within each band
   (seeds, then the other relays) those go first, then the rest — staggered as always (750 ms), so
@@ -212,15 +211,15 @@ Rules built on it:
   start: a Client dials them only when the app asks (a park's cold walk, ≤3 a round, staggered;
   overlapping rounds share Amp's dial; a missed seed redialed once within a park; the directory's
   two chosen peers; the serial warm). Seed misses right after a launch that coincide with the
-  app's HTTP timeouts (#577's three `PollInbox` timeouts) say the network was not up yet — no dial
+  app's HTTP timeouts (three inbox-poll timeouts in one case) say the network was not up yet — no dial
   order fixes that.
 - **Circuit dial:** the relays circuit reach may bridge through leave out those held down
   (unless Connected) — a StartBridge through one would only time out. Relays the target
-  advertised go first (pp-dude media-hop-reachability H013): the target knows where it holds a
+  advertised go first (media-hop-reachability H013): the target knows where it holds a
   reservation; the dialer only guesses. Only those get a second try on `not registered`.
   The walk bridges to the first two relays at once (`kCircuitParallelBridges`) and keeps two out
   as it goes down the list: one that never answers no longer costs its whole bridge timeout (4 s)
-  before the next is tried (pp-browser #577: 9.6 s for a circuit whose first relay was silent,
+  before the next is tried (9.6 s for a circuit whose first relay was silent,
   ~3.2 s otherwise). The first bridge to ack wins and the nested link is established over it
   alone; a second ack meanwhile is released, and once the nested link is up every bridge still
   out is cancelled. A dropped bridge that had acked has its channel to the relay closed
@@ -233,18 +232,18 @@ Rules built on it:
   2 s (4.6 s one at a time); two live: one splice left, at the winner.
 - **Awaiting side:** `PeerReachRequest::await_hold_ms` keeps an await open at least that long from
   its start, waiting for the peer's circuit (a call's answerer: the caller starts only once our
-  CallAccept crossed its inbox). The waiter ends it sooner by cancelling.
+  call accept crossed its inbox). The waiter ends it sooner by cancelling.
 - **PeerReach:** the park before a private dial uses the selection; with every rendezvous peer
   Down it answers at once and the private dial goes ahead. A same-LAN private Preferred (on one
   of our listen addresses' /24s, `PeerReachPorts::local_listen_addrs`) is dialed first, without
-  the park — the dual-NAT case the park guards (fd4e3de) cannot arise there. Two homes on the
+  the park — the dual-NAT case the park guards cannot arise there. Two homes on the
   same 192.168.1.0/24 look alike, so that dial gets 1.5 s (a LAN handshake takes milliseconds);
   without an answer it is abandoned and the reach parks as before. Reach only: the awaiting side
   keeps its seed link untouched.
 - **Racing the circuit** (`PeerReachRequest::race_circuit`, off by default): by default a reach
   gives its direct dial a 12 s budget (redialing within it — not after a version mismatch, which a
   redial would get again, docs/ERRORS.md) and only then builds the circuit — a
-  peer the dial cannot reach costs 12 s and then the circuit (pp-browser #577: a 9 s handshake
+  peer the dial cannot reach costs 12 s and then the circuit (a 9 s handshake
   timeout, the pivot at 12 s, then a 9.6 s circuit). With the option the circuit starts with the
   dial (after its seed park, as always) and the first link to connect settles the reach: a direct
   link that lands first still settles it Direct; a circuit that lands first, Relayed. Neither is
@@ -256,8 +255,8 @@ Rules built on it:
   dial to a public Preferred is raced: a private one is still parked for first, and once parked it
   is skipped and the circuit starts at once anyway (H010). Await and `exclude_direct` ignore it.
   The reach deadline covers the circuit from its start (16 s), the dial overlap after a miss
-  (V049) and the watchdog as before. For: call pairs whose relay is the anchor anyway — any mobile
-  end (pp-dude K013), where a direct path would not be kept; pp-dude sets it there. Costs a
+  and the watchdog as before. For: call pairs whose relay is the anchor anyway — any mobile
+  end, where a direct path would not be kept; the app sets it there. Costs a
   circuit (a bridge at a relay) for a pair whose direct dial would have landed. On a bench:
   `src/reach/tests/peer_reach_race_test.cpp` (one ManualExecutor lane, virtual ms;
   `PeerReachPorts::now_ms` is the lane's clock).
@@ -275,8 +274,8 @@ Rules built on it:
 
 ## 5a. Service load
 
-A node says how busy it is, per service, as it judges it: not the numbers behind it (`ServiceLoad.h`; pp-dude
-p2p-mesh N033). The reach record (§4) holds what the mesh observes; what a node says of itself is kept apart, in the
+A node says how busy it is, per service, as it judges it: not the numbers behind it (`ServiceLoad.h`). The reach
+record (§4) holds what the mesh observes; what a node says of itself is kept apart, in the
 host's `PeerLoadBook`.
 
 - **Services:** `park` (a circuit reservation and the link holding it), `relay` (a 1:1 call's bridge),
@@ -330,7 +329,7 @@ list, each candidate with its roles (`MeshHopCandidate::roles`, `MeshReachRole`)
 the rendezvous surface, the bootstrap seeds and the introducers from it (`MeshHopPolicy::
 Rendezvous` / `Seeds` / `Introducers`). The DHT (step 6) is docs/DHT.md.
 
-Each step ships on its own (unit tests + the pp-dude labs):
+Each step ships on its own (unit tests + the app's labs):
 
 1. **Settle on connect during a park** — done on branch `fix/seed-park-settles-on-connect`.
 2. **The record** (§4), fed by dial / link / circuit / punch / directory outcomes; published view.
@@ -339,8 +338,8 @@ Each step ships on its own (unit tests + the pp-dude labs):
    stopped; call inside and after the liveness window).
 4. **Introducers** use the record; **directory and DHT query peers** get `ChoosePeers` for the app
    to call; the probe stays (§ 5).
-5. **The app's lists** (pp-dude): the directory config sets `choose_query_peers` to
-   `ChoosePeers` (`ConversationsHub::ConfigureAmpDirectoryProtocol`, `NodeMeshServices`); media ranking (`CallHopRanking`) reads
+5. **The app's lists**: the directory config sets `choose_query_peers` to
+   `ChoosePeers` (where an app or a node configures the directory and the DHT); the app's media ranking reads
    `recently_failed` from `ReachFacts`; DHT hops get a relay scope; then one candidate list with
    roles in `MeshHopPolicy` — `bootstrap_seeds` / `punch_introducers` / effective-bootstrap
    merging go.
@@ -358,7 +357,7 @@ Each step ships on its own (unit tests + the pp-dude labs):
 - **One peer, two dial keys** (addressed): the reachability probe dialled a seed as
   `reachability:seed` while the DHT / directory dial it by PeerId; dialled at once, the two links
   dropped each other (`connection-closed`) and the first exchanges on the other key failed (seen
-  in pp-dude's `pp_node_dht_smoke.sh`). The probe now dials the seed under its PeerId (and
+  in the node's DHT smoke test). The probe now dials the seed under its PeerId (and
   keeps an endpoint already registered for it). The DHT also retries a publish nobody answered in
   10 s and looks query peers up again every 15 s. The seed's dial-back keeps its own key on
   purpose: it must prove a fresh inbound dial.
@@ -366,8 +365,6 @@ Each step ships on its own (unit tests + the pp-dude labs):
 ## Related
 
 - THREADING.md (here) — lanes, and rule 1 (candidate policy is the app's).
-- [contracts/MESH_DIRECTORY_AMP.md](contracts/MESH_DIRECTORY_AMP.md) (here); pp-dude `docs/contracts/MESH_DHT.md`,
-  `docs/ops/CONFIGURATION.md` (Mesh DHT, Trusted relays only), `docs/architecture/MESH.md`.
+- [contracts/MESH_DIRECTORY_AMP.md](contracts/MESH_DIRECTORY_AMP.md) (here); [DHT.md](DHT.md) (here).
 - [projects/media-hop-reachability/DECISIONS.md](projects/media-hop-reachability/DECISIONS.md) (here)
-  H010 (seed park gate), H011 (R1 rendezvous); pp-dude `projects/p2p-mesh/DECISIONS.md` N015,
-  N028; `projects/p2p-mesh/DESIGN.md` (bootstrap seed, DHT, relay selection).
+  H010 (seed park gate), H011 (R1 rendezvous).

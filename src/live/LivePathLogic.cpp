@@ -16,7 +16,7 @@ LiveChannelCloseAction RouteLiveChannelClose(const LiveChannelCloseInput& in) {
     case LivePathSlot::Active:
       break;
   }
-  // K014: whoever closed it — the peer's hang-up comes as its caller's `bye` first (the set is gone by its close).
+  // Whoever closed it — the peer's hang-up comes as its caller's `bye` first (the set is gone by its close).
   if (in.ready) {
     return LiveChannelCloseAction::ActivePathClosed;
   }

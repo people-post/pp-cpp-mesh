@@ -1,8 +1,7 @@
 # Error codes
 
 Every failure a pp-cpp-mesh port reports carries a stable code — callers branch on codes, never on
-`message`, which is developer detail (logs, support). The rules are pp-dude's
-`docs/contracts/CODED_FAILURE.md`: each **owning** layer has its own `Err` enum
+`message`, which is developer detail (logs, support). The rules: each **owning** layer has its own `Err` enum
 (`CodedFailure<Err>` / `CodedRoe<T, Err>`, pp-cpp-common `common/CodedFailure.h`), wraps only its
 **immediate** child's code, and appends the child's message (`detail::AppendFrom`); an **adapter**
 port keeps its child's codes as they are.
@@ -48,7 +47,7 @@ Amp's `LinkErr`, name for name and value for value — its own enum, not an alia
 | 10 | `TransportFailed` | the OS could not send, or the peer closed the association |
 | 11 | `DualDialLost` | the other dial of a simultaneous open won |
 | 12 | `ChannelOpenFailed` | the channel open was refused, or the mux failed |
-| 13 | `VersionMismatch` | the peer speaks another wire or MSH version (Amp N032 / U5): it answered, and it or this side must update (`message` says which) |
+| 13 | `VersionMismatch` | the peer speaks another wire or MSH version: it answered, and it or this side must update (`message` says which) |
 | 14 | `Generic` | unclassified |
 
 Before v10.1.0 the port lacked `VersionMismatch` and cast Amp's code across by number: Amp's
@@ -58,7 +57,7 @@ What keeps the two in step: `MeshPorts.cpp` asserts each code's value equal to A
 code; `Generic` last in both, so neither has a code between them that the other lacks), and `ToMeshLinkErr`
 names every Amp code in a `switch` without `default`, where a missing case is an error on every compiler — a code
 Amp adds does not build until the port has it. `MeshLinkErrTest.EveryAmpCodeCrossesAsItself` walks every Amp
-value through the map. pp-dude's `docs/contracts/AMP-LINK-ERRORS.md` lists the same table.
+value through the map.
 
 A link `VersionMismatch` is "update needed", not a network failure, in every layer that wraps link codes: it is
 each owning layer's `VersionMismatch` — `DhtClient` (a refusal: a publish every peer refuses backs off),
@@ -99,10 +98,10 @@ the op, admission or any crypto, and answers a version it does not read with the
 `bad_version` and `supported_versions` (the versions it reads, `[1]` today), so the asker can say
 "update needed" instead of guessing from a failure.
 
-- **Circuit, media relay, dial-back, punch** (V4): only a `v` *above* ours is refused; an absent or
+- **Circuit, media relay, dial-back, punch**: only a `v` *above* ours is refused; an absent or
   odd `v` is served as before (v9.0.0 sends 1 and is served exactly as it always was). Media relay
   attached: the message is refused and not applied, the participant stays.
-- **DHT, directory** (U7): the check stays strict, as in v9.0.0 (any `version` but 1, or none, is
+- **DHT, directory**: the check stays strict, as in v9.0.0 (any `version` but 1, or none, is
   refused); the refusal now names the versions.
 - **The client side** reads `bad_version` as its layer's `VersionMismatch`: `DhtClient`,
   `DirectoryClient`, `CircuitTunnelErr`, `MediaRelayErr`, `PunchErr`, `DialBackErr`. Downstream:
@@ -113,7 +112,7 @@ the op, admission or any crypto, and answers a version it does not read with the
 
 The punch server answers every frame while it waits for one — an op it does not know, one the
 phase does not take (a `sync` before an `offer`), or not JSON — with a `result` coded
-`bad_request`, instead of leaving the opener to wait out its 8 s deadline (T10). While it
+`bad_request`, instead of leaving the opener to wait out its 8 s deadline. While it
 introduces or bursts, its result is already coming and a stray frame changes nothing.
 
 ## Module codes
@@ -245,4 +244,4 @@ circuit's when that ran last.
 | `Closed` | the set was closed, or a channel ended before the step finished |
 
 A set's end comes as `on_paths_gone(LivePathsGone)`: `Timeout` (not ready in time), `LinkLost` / `ClosedByPeer` /
-`Closed` (before ready), `ReconnectWindow` (a ready set that found no path in time: a dropped call, K014).
+`Closed` (before ready), `ReconnectWindow` (a ready set that found no path in time: a dropped call).

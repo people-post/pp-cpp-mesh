@@ -25,8 +25,8 @@ std::optional<bool> Associate(test::ChatHarness& harness, Links& links, const st
   return done;
 }
 
-// projects/privacy T1: people-facing transports never dial a peer outside the audience — it learns
-// our address only from a link that already exists (P003).
+// People-facing transports never dial a peer outside the audience — it learns our address only from a link that already
+// exists.
 TEST(DisclosureGatedPeerLinksTest, DialsOnlyTheAudienceOrOverAnExistingLink) {
   auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
@@ -88,7 +88,7 @@ void Walks(test::ChatHarness& harness) {
   }
 }
 
-// pp-browser #816: the UI reads link state from what the lane published, never under the io lock, and through the
+// The UI reads link state from what the lane published, never under the io lock, and through the
 // gate it gets the same answers the direct reads give.
 TEST(DisclosureGatedPeerLinksTest, ThePublishedReadsAnswerAsTheDirectOnesThroughTheGate) {
   auto created = test::ChatHarness::Create();

@@ -28,7 +28,7 @@ struct AmpDirectoryProtocolConfig {
   int inbound_rate_window_seconds = 10;
 };
 
-/** Snapshot source for inbound list_mesh_nodes (pp-node / Node host). */
+/** Snapshot source for inbound list_mesh_nodes (a serving node's host). */
 using AmpDirectoryNodesProvider = std::function<std::vector<MeshNodeHit>()>;
 
 } // namespace pp::mesh

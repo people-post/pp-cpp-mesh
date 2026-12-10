@@ -17,9 +17,9 @@ namespace pp::mesh {
 
 class DialBackClient;
 
-/** Inputs for an Amp dial-back reachability probe (D8). */
+/** Inputs for an Amp dial-back reachability probe. */
 struct AmpReachabilityProbeDeps {
-  /** The node's runtime: the seed's address, its dial (CR031 4c-2: was the link manager). */
+  /** The node's runtime: the seed's address, its dial (was the link manager). */
   pp::amp::AmpRuntime* links = nullptr;
   DialBackClient* dial_back = nullptr;
   std::string amp_listen_multiaddr;
@@ -58,10 +58,10 @@ public:
   /** Fire-and-forget Amp dial-back probe (steps on the mesh's io lane). */
   void StartProbe(AmpReachabilityProbeDeps deps);
 
-  /** Block until an in-flight probe completes (pp-node --status). */
+  /** Block until an in-flight probe completes (an operator's status command). */
   void RunProbeBlocking(AmpReachabilityProbeDeps deps);
 
-  /** Ops / pp-node --status JSON line. */
+  /** Ops / operator status JSON line. */
   std::string FormatOpsStatusJson() const;
 
   /** Subscribe to probe completion. Runs on the mesh's io lane — consumers hop to their own thread. */

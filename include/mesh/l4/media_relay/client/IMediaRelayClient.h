@@ -75,7 +75,7 @@ public:
       on_done(AcceptAndAttach(hop_peer_key, quote_id, session_id, auth_stub, std::move(on_frame), timeout_ms));
     }
   }
-  /** After AcceptAndAttach + StartSfu — begin inbound frame delivery. */
+  /** After AcceptAndAttach and the call's media start — begin inbound frame delivery. */
   virtual void StartClientFrameReader() = 0;
   /**
    * Client session-end observers (each feature that attaches registers its own): transport loss,
@@ -99,9 +99,9 @@ public:
   virtual void Detach() = 0;
   virtual bool IsAttached() const = 0;
   virtual bool IsLocalHopAttached() const = 0;
-  /** Hop drop pressure 0..1 (V032); the relay does not report one yet, so 0. */
+  /** Hop drop pressure 0..1; the relay does not report one yet, so 0. */
   virtual double PathPressure() const { return 0.0; }
-  /** The session's health (V032); default empty. */
+  /** The session's health; default empty. */
   virtual MediaRelayClientHealth HealthSnapshot() const { return {}; }
 };
 

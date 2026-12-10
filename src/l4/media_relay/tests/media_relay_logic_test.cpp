@@ -27,7 +27,7 @@ TEST(MediaRelayAttachSmTest, QuoteAcceptAttachHappyPath) {
 }
 
 TEST(MediaRelayAttachSmTest, AttachOnlyAfterThisChannelsAccept) {
-  // PB-021: attach follows this channel's own accept — its token is the one issued here. Joining an
+  // Attach follows this channel's own accept — its token is the one issued here. Joining an
   // existing session (a call-scoped guest, a reattach) quotes and accepts on its channel first.
   MediaRelayAttachSm sm;
   ASSERT_TRUE(sm.Apply(MediaRelayAttachEvent::StreamOpened));

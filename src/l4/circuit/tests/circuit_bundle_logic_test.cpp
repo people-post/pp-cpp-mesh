@@ -23,7 +23,7 @@ TEST(CircuitBundleLogicTest, AdmitRefusesStranger) {
   EXPECT_EQ(DecideCircuitAdmit(ctx), CircuitAdmitDecision::RefuseStranger);
 }
 
-// K003: a full relay refuses standby circuits lowest priority first; primary circuits are never
+// A full relay refuses standby circuits lowest priority first; primary circuits are never
 // refused for standby load; one dialer holds at most its cap of standby circuits.
 TEST(CircuitBundleLogicTest, StandbyAdmissionByPriorityAndPerDialerCap) {
   CircuitAdmitContext ctx;

@@ -19,7 +19,7 @@ namespace {
 /**
  * A rendezvous relay must be directly reachable: a peer we only reach through a relay carrier
  * (typically the call peer itself) cannot relay for us — reserving on it just sends op=reserve
- * over the peer's own carrier ("circuit-relay service not ready"), every renewal (dogfood 16:17).
+ * over the peer's own carrier ("circuit-relay service not ready"), every renewal (dogfooding).
  */
 bool ReachableOnlyViaCarrier(IChatPeerLinks& links, const std::string& peer_id) {
   const pp::amp::LinkSnapshotEx snap = links.SnapshotByPeerId(peer_id);
@@ -35,8 +35,8 @@ void RegisterDialableEndpoint(IChatPeerLinks& links, const MeshHopCandidate& hop
 
 /**
  * Once ≥1 seed is Connected, how long the park still waits for the others (the dialer may bridge
- * through any seed — dogfood ae4900eb). Before: the whole 12 s deadline whenever one seed was
- * unreachable, which delayed the answerer's CallAccept by 12 s (call-path-resilience k2).
+ * through any seed — seen in dogfooding). Before: the whole 12 s deadline whenever one seed was
+ * unreachable, which delayed the answerer's call accept by 12 s.
  */
 constexpr std::chrono::milliseconds kSeedParkGrace{2000};
 
@@ -127,7 +127,7 @@ std::vector<MeshHopCandidate> CircuitRendezvousCoordinator::RendezvousCandidates
     const std::string& exclude_peer_id) const {
   std::vector<MeshHopCandidate> hops =
       deps_.rendezvous_candidates ? deps_.rendezvous_candidates() : std::vector<MeshHopCandidate>{};
-  // B41: the merged surface can contain this node's own PeerId (and the target's); reserving on
+  // The merged surface can contain this node's own PeerId (and the target's); reserving on
   // ourselves burns a 7-15 s dial budget per attempt.
   std::string self_peer_id;
   if (MeshHost* m = mesh(); m && MeshHostInternal::Amp(*m)) {
@@ -167,7 +167,7 @@ std::vector<std::string> CircuitRendezvousCoordinator::DialableRelayIds(const st
     bool amp_ok = false;
     if (links && links->GetLinkSnapshot(hop.peer_id).has_endpoint) {
       // Capability ingest can replace a public seed Preferred with /ip4/0.0.0.0 listen
-      // (dogfood 084055). Skip undialable Preferred unless already Connected (peer-id-only).
+      // (dogfooding). Skip undialable Preferred unless already Connected (peer-id-only).
       if (links->IsConnected(hop.peer_id)) {
         amp_ok = true;
       } else if (auto ma = links->PreferredMultiaddr(hop.peer_id)) {
@@ -270,7 +270,7 @@ void CircuitRendezvousCoordinator::WarmBootstrapSeedSessions() {
   if (!m || !MeshHostInternal::ChatDeps(*m)) {
     return;
   }
-  // EnsureAssociation / RegisterEndpoint run on Amp IO (dogfood 085210 Coordinator vs MeshPump).
+  // EnsureAssociation / RegisterEndpoint run on Amp IO (dogfooding: Coordinator vs MeshPump).
   PostIoOrRun(deferred_.Bind([this]() { WarmBootstrapSeedSessionsOnIo(); }));
 }
 
@@ -282,7 +282,7 @@ void CircuitRendezvousCoordinator::WarmBootstrapSeedSessionsOnIo() {
   }
   const auto hops = deps_.bootstrap_seeds ? deps_.bootstrap_seeds() : std::vector<MeshHopCandidate>{};
   // Register public bootstrap MAs; dial at most one cold seed (serial). Parallel EnsureAssociation
-  // on both Brief hops + peer Preferred contended on ADP UDP (dogfood fd4e3de).
+  // on both org seed hops + peer Preferred contended on ADP UDP (dogfooding).
   for (const auto& hop : hops) {
     RegisterDialableEndpoint(chat->links, hop);
   }
@@ -301,7 +301,7 @@ void CircuitRendezvousCoordinator::WarmBootstrapSeedSessionsOnIo() {
     }
     if (chat->links.IsConnected(hop.peer_id)) {
       log().info << "bootstrap warm already connected peer=" << hop.peer_id;
-      continue; // still warm remaining seeds (dialer may pick hop2 — dogfood ae4900eb)
+      continue; // still warm remaining seeds (dialer may pick hop2 — seen in dogfooding)
     }
     IChatPeerLinks* links = &chat->links;
     log().info << "bootstrap warm assoc start peer=" << hop.peer_id << " (serial)";
@@ -397,7 +397,7 @@ void CircuitRendezvousCoordinator::ReserveOnBootstrapSeedsOnIo() {
   log().info << "circuit rendezvous reserve surface=" << surface.size() << " connected=" << pick.connected.size()
              << " cold=" << pick.cold.size() << " held_down=" << pick.down.size()
              << " target=" << kRendezvousLiveTarget;
-  // Reserve every Connected relay first (H011 / dogfood 39412f), then dial the selected cold ones.
+  // Reserve every Connected relay first (H011), then dial the selected cold ones.
   for (const std::string& relay : pick.connected) {
     StartReserveOnRelay(relay, "circuit reserve");
   }
@@ -414,7 +414,7 @@ void CircuitRendezvousCoordinator::OrderColdWalk(std::vector<ReachCandidate>& vi
   // Seeds first (stable): the park waits on them (H010), so the capped cold
   // walk must reach them. Within each, the app's last good relays first — a
   // node that just started dials the relay that worked last before the others
-  // (pp-browser #577) — then the ones that said they are open before busy ones.
+  // — then the ones that said they are open before busy ones.
   const std::vector<std::string> seeds = BootstrapSeedPeerIds();
   const auto seeds_end = std::stable_partition(view.begin(), view.end(), [&seeds](const ReachCandidate& c) {
     return std::find(seeds.begin(), seeds.end(), c.peer_id) != seeds.end();
@@ -562,7 +562,7 @@ void CircuitRendezvousCoordinator::StartReserveOnRelay(const std::string& relay,
       relay, deferred_.Bind([this, relay, what](CircuitClientCoordinator::BridgeRoe result) {
         const ServiceLoad load = ParkLoad(relay); // the reply's level, noted by the circuit client
         if (!result) {
-          // Live Brief may still lack op=reserve (dogfood fd4e3de "unsupported op"). A Connected
+          // A deployed org relay may still lack op=reserve (dogfooding: "unsupported op"). A Connected
           // PeerLink alone is enough for peer-id-only ServeDial — log and keep the link.
           log().warning << what << " miss peer=" << relay << " err=" << result.error().message
                         << " load=" << ServiceLoadWire(load);
@@ -661,7 +661,7 @@ void CircuitRendezvousCoordinator::EnsureBootstrapSeedParkedAsync(std::function<
   }
   // On the lane, after the reserve posted above: the listener, then the first check, which settles at once when enough
   // seeds are Connected already, or when the record holds every one down. The calls owner asks for this: adding the
-  // listener from here waited for the lane's turn (pp-browser #816). One task, so no connect falls between the two; a
+  // listener from here waited for the lane's turn. One task, so no connect falls between the two; a
   // park that settled before it ran (its deadline) adds none.
   PostIoOrRun(deferred_.Bind([this, park, seed_ids]() {
     if (park->settled.load(std::memory_order_acquire)) {

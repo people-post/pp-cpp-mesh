@@ -206,7 +206,7 @@ std::vector<std::string> MeshConnectivity::ChoosePeers(const std::vector<std::st
   std::vector<ReachCandidate> view;
   view.reserve(candidates.size());
   for (const std::string& id : candidates) {
-    // Published (no wait for the lane's turn off it: pp-browser #816).
+    // Published (no wait for the lane's turn off it).
     view.push_back({id, chat && chat->links.PublishedIsConnected(id), reach_record_->Facts(id, gen)});
   }
   return ChooseForJob(view, PeerReachRecord::NowMs(), max);
@@ -351,7 +351,8 @@ void MeshConnectivity::ArmLocalViewRefresh() {
 }
 
 void MeshConnectivity::WireDialRegistry(MeshHost* m, const MeshIoContext& io) {
-  // Keep the dial registry stable across N025 listen sync — recreating mid-call drops answerer state.
+  // Keep the dial registry stable across the mobile's call-scoped listen sync — recreating mid-call drops answerer
+  // state.
   if (!dial_registry_) {
     dial_registry_ = std::make_unique<PeerSessionDialRegistry>();
   }
@@ -403,7 +404,7 @@ void MeshConnectivity::WireCircuitHopReach(MeshHost* m, const MeshIoContext& io)
           }
         });
       });
-  reach->SetStopping([m]() { return m->IsStopping(); }); // reset before the mesh goes (L015)
+  reach->SetStopping([m]() { return m->IsStopping(); }); // reset before the mesh goes
   circuit_hop_reach_ = std::move(reach);
   log().info << "circuit-hop reach=amp";
 }
@@ -574,7 +575,7 @@ std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::stri
   }
   const std::string peer_id = PeerIdFromListenMultiaddr(dialable.front());
   if (dial_registry_) {
-    // B28: best-first through RegisterEndpoints (atomic DialBook replace). Single RegisterEndpoint
+    // Best-first through RegisterEndpoints (atomic DialBook replace). Single RegisterEndpoint
     // writes post async and out-of-order posts scramble Preferred / candidate order.
     (void)dial_registry_->RegisterEndpoints(key, dialable);
     dial_registry_->ClearDialBackoff(key);

@@ -136,7 +136,7 @@ protected:
   std::unique_ptr<AmpCircuitHopReach> reach_;
 };
 
-// V065: media rides a best-effort data lane on every path. A hop behind a circuit used to be reached by a tunnel of
+// Media rides a best-effort data lane on every path. A hop behind a circuit used to be reached by a tunnel of
 // the media-relay protocol alone: one reliable channel, media on it, no lane.
 TEST_F(AmpCircuitMediaRelayComposeTest, AHopBehindACircuitGetsADataLaneAndMediaFlowsBothWays) {
   ASSERT_FALSE(harness_->runtime_a->GetLinkSnapshot(harness_->peer_id_b).has_endpoint);

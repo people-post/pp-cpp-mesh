@@ -9,9 +9,9 @@ namespace pp::mesh {
 
 /**
  * Peer links for product transports that talk to people (chat, attachments, history), limited to the
- * address-disclosure audience (projects/privacy T1): a peer outside it is reached only over a link
- * that already exists (P003) — no new dial, so it never learns our address from us. Everything else
- * passes through. Relays and seeds use the plain links (their operators see addresses: T4).
+ * address-disclosure audience: a peer outside it is reached only over a link that already exists — no new dial,
+ * so it never learns our address from us. Everything else passes through. Relays and seeds use the plain links (their
+ * operators see addresses).
  */
 class DisclosureGatedPeerLinks : public IChatPeerLinks {
 public:

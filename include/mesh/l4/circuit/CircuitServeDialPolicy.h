@@ -32,7 +32,7 @@ inline constexpr int64_t kCircuitServeDialFarLegWaitMs = 6000;
 
 /**
  * Slack before tunnel deadline so hop can fail_near(ack) before dialer WaitAck timeout.
- * 100ms raced IoTick + UDP loss → dialer saw opaque `bridge timed out` (dogfood c44e34).
+ * 100ms raced IoTick + UDP loss → dialer saw opaque `bridge timed out` (dogfooding).
  */
 inline constexpr int64_t kCircuitServeDialFarLegDeadlineSlackMs = 750;
 
@@ -69,7 +69,7 @@ inline bool CircuitServeDialOpenOnLiveLink(const bool resolved_multiaddr_empty) 
 
 /**
  * After a seed park, skip EnsureAssociation of a non-public Preferred to the peer being
- * reached — that UDP dial can drop the hop PeerLink (dogfood 39412f).
+ * reached — that UDP dial can drop the hop PeerLink (dogfooding).
  */
 inline bool ShouldSkipPrivatePreferredDialAfterSeedPark(const bool seed_park_ok, const bool dial_public_direct) {
   return seed_park_ok && !dial_public_direct;

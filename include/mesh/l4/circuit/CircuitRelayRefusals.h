@@ -13,10 +13,9 @@ namespace pp::mesh {
 inline constexpr int64_t kCircuitRelayRefusedHoldMs = 10 * 60 * 1000;
 
 /**
- * Relays that refused us lately (pp-browser #379: a peer that is no relay answered "service not ready"
- * to every try and kept its place at the head of the list). A refusal demotes the relay behind every
- * other until the hold ends or it serves a bridge; it is not dropped, so a relay that was only starting
- * is still tried when nothing else is left. Thread-safe.
+ * Relays that refused us lately (a peer that is no relay answered "service not ready" to every try and kept its place
+ * at the head of the list). A refusal demotes the relay behind every other until the hold ends or it serves a bridge;
+ * it is not dropped, so a relay that was only starting is still tried when nothing else is left. Thread-safe.
  */
 class CircuitRelayRefusals {
 public:

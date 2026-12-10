@@ -39,8 +39,8 @@ TEST(CircuitRendezvousPolicyTest, ParkOrderWithoutConnectedKeepsInputOrder) {
   EXPECT_EQ(out[2], "c");
 }
 
-// call-path-resilience k2: one unreachable seed used to hold the answerer's Accept for the whole
-// 12 s park deadline. Now ≥1 Connected arms a short grace; enough Connected settles at once.
+// One unreachable seed used to hold the answerer's Accept for the whole 12 s park deadline. Now ≥1 Connected arms a
+// short grace; enough Connected settles at once.
 TEST(SeedParkStepTest, OneSeedConnectedArmsGraceInsteadOfWaitingTheDeadline) {
   using pp::mesh::DecideSeedParkStep;
   using pp::mesh::SeedParkStep;

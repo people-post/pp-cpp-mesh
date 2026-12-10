@@ -1,7 +1,6 @@
-// A call's paths moving (pp-dude capability-repos CR031 step 8): comms' LiveLinkCoordinator tests of the mechanics —
-// amp_circuit_pair_compose_test.cpp's LivePathMigrationTest and RelayedSessionDisturbanceTest — on the live paths, and
-// relay-only holding everywhere. A reaches B over a relay circuit (A↔R, R↔B, a nested link over the carrier); a direct
-// A↔B link may join. On the mesh's VirtualClock harness (AmpMeshTripleHarness).
+// A call's paths moving: the call layer's tests of the mechanics — migration, and a relayed session under disturbance —
+// on the live paths, and relay-only holding everywhere. A reaches B over a relay circuit (A↔R, R↔B, a nested link over
+// the carrier); a direct A↔B link may join. On the mesh's VirtualClock harness (AmpMeshTripleHarness).
 #include "mesh/live/LivePaths.h"
 
 #include "amp/link/AmpRuntime.h"
@@ -257,7 +256,7 @@ protected:
     return false;
   }
 
-  /** The call moved relayed → direct, the relay kept as both ends' standby (LLC's ASSERT_ON_DIRECT_WITH_RELAY_STANDBY). */
+  /** The call moved relayed → direct, the relay kept as both ends' standby. */
   void OnDirectWithRelayStandby() {
     LiveRelayedCallWithDirectLink();
     Result moved;
@@ -284,17 +283,18 @@ protected:
   std::unique_ptr<LiveCallEnd> b_;
   /** B's port, recording the channels it hands over (InjectMediaCloseFromB). */
   std::shared_ptr<test::RecordingLivePathPort> b_port_;
-  const std::string tag_ = "call-k3-migrate";
+  const std::string tag_ = "call-migrate";
   LiveCallEnd::Call call_;
   pp::amp::LinkHandle direct_link_{};
   uint32_t seq_ = 0;
 };
 
-// ---- LLC LivePathMigrationTest ----------------------------------------------------------------------------------------
+// ---- migration
+// -------------------------------------------------------------------------------------------------------
 
 using LivePathMigrationTest = LivePathCircuitTest;
 
-// k3-2 make-before-break: the call moves from the relay to a direct link while frames keep flowing — every frame once,
+// Make-before-break: the call moves from the relay to a direct link while frames keep flowing — every frame once,
 // in order — then the relay path is released and may go silent without touching the call.
 TEST_F(LivePathMigrationTest, RelayedSessionMovesToDirectWithoutLosingAFrame) {
   LiveRelayedCallWithDirectLink();
@@ -340,7 +340,7 @@ TEST_F(LivePathMigrationTest, RelayedSessionMovesToDirectWithoutLosingAFrame) {
   EXPECT_EQ(call_.log->gone.load() + B().log->gone.load(), 0);
 }
 
-// k4: the direct link dies mid-call; both ends switch to the warm relay standby at once.
+// The direct link dies mid-call; both ends switch to the warm relay standby at once.
 TEST_F(LivePathMigrationTest, LostDirectLinkFailsOverToTheRelayStandby) {
   OnDirectWithRelayStandby();
   ASSERT_GT(harness_->runtime_a->RequestDropLink("b-direct"), 0u);
@@ -359,7 +359,7 @@ TEST_F(LivePathMigrationTest, LostDirectLinkFailsOverToTheRelayStandby) {
   EXPECT_EQ(call_.log->gone.load() + B().log->gone.load(), 0);
 }
 
-// k4: the direct path goes quiet while its link stays up: after 1.5 s without heartbeat or media both ends move.
+// The direct path goes quiet while its link stays up: after 1.5 s without heartbeat or media both ends move.
 TEST_F(LivePathMigrationTest, SilentDirectPathFailsOverToTheRelayStandby) {
   OnDirectWithRelayStandby();
   b_->paths->SetSilencedKindForTest(PeerLinkKind::Direct);
@@ -375,7 +375,7 @@ TEST_F(LivePathMigrationTest, SilentDirectPathFailsOverToTheRelayStandby) {
   EXPECT_EQ(call_.log->gone.load() + B().log->gone.load(), 0);
 }
 
-// K014: the peer's media CLOSE (best effort) can overtake its bye. While the path waits for the control channel's word,
+// The peer's media CLOSE (best effort) can overtake its bye. While the path waits for the control channel's word,
 // silence switches nothing and frames drop quietly; with no word by the wait's end the path is lost — onto the standby.
 TEST_F(LivePathMigrationTest, AMediaCloseAheadOfTheByeHoldsThePathForTheWait) {
   OnDirectWithRelayStandby();
@@ -405,7 +405,7 @@ TEST_F(LivePathMigrationTest, AMediaCloseAheadOfTheByeHoldsThePathForTheWait) {
   EXPECT_EQ(call_.log->byes.load(), 0);
 }
 
-// k4: a muted peer still heartbeats and sends silence frames — a quiet mic never trips failover.
+// A muted peer still heartbeats and sends silence frames — a quiet mic never trips failover.
 TEST_F(LivePathMigrationTest, QuietButAliveDirectPathStays) {
   OnDirectWithRelayStandby();
   EXPECT_FALSE(PumpVirtualUntil(
@@ -416,7 +416,7 @@ TEST_F(LivePathMigrationTest, QuietButAliveDirectPathStays) {
       2500ms));
 }
 
-// k4-3: the call's only path (the relay) dies and the peer has no other link. Both ends keep the set (reconnecting)
+// The call's only path (the relay) dies and the peer has no other link. Both ends keep the set (reconnecting)
 // and say so, until the offerer moves it onto a new direct link.
 TEST_F(LivePathMigrationTest, SessionWithNoPathLeftReconnectsOntoANewLink) {
   LiveRelayedCallWithDirectLink(/*with_direct=*/false);
@@ -454,7 +454,7 @@ TEST_F(LivePathMigrationTest, SessionWithNoPathLeftReconnectsOntoANewLink) {
   EXPECT_EQ(call_.log->gone.load() + B().log->gone.load(), 0);
 }
 
-// k4-3: no new path within the reconnect window → the set is gone (a dropped call, never a clean end).
+// No new path within the reconnect window → the set is gone (a dropped call, never a clean end).
 TEST_F(LivePathMigrationTest, NoNewPathWithinTheWindowFailsTheSession) {
   reconnect_window_ = 300ms;
   LiveRelayedCallWithDirectLink(/*with_direct=*/false);
@@ -472,7 +472,7 @@ TEST_F(LivePathMigrationTest, NoNewPathWithinTheWindowFailsTheSession) {
   EXPECT_EQ(call_.log->byes.load() + B().log->byes.load(), 0);
 }
 
-// K014: a close with bye says it on the active path ahead of the channels' close: the peer's call hears its word (and
+// A close with bye says it on the active path ahead of the channels' close: the peer's call hears its word (and
 // ends) — no lost path, no reconnect window.
 TEST_F(LivePathMigrationTest, AHangUpSaysByeAndThePeersLinkEndsCleanly) {
   LiveRelayedCallWithDirectLink(/*with_direct=*/false);
@@ -490,7 +490,7 @@ TEST_F(LivePathMigrationTest, AHangUpSaysByeAndThePeersLinkEndsCleanly) {
   EXPECT_EQ(call_.log->gone.load(), 0) << "our own close reports nothing";
 }
 
-// K014: one end lost the path (its peer went quiet) and closed it. That close, with no bye, is a lost path at the other
+// One end lost the path (its peer went quiet) and closed it. That close, with no bye, is a lost path at the other
 // end too: both keep the set, and the offerer's move onto a new link brings it back.
 TEST_F(LivePathMigrationTest, APathClosedWithoutByeIsLostAtBothEndsAndTheSessionComesBack) {
   LiveRelayedCallWithDirectLink(/*with_direct=*/false);
@@ -525,7 +525,7 @@ TEST_F(LivePathMigrationTest, APathClosedWithoutByeIsLostAtBothEndsAndTheSession
   ExpectMediaFlows("frames flow again");
 }
 
-// k7: the call's link dies while the peer is still connected on another one (a dual-dial election dropped the link the
+// The call's link dies while the peer is still connected on another one (a dual-dial election dropped the link the
 // call had bound). The offerer moves the set there at once and neither end reports a loss.
 TEST_F(LivePathMigrationTest, LostLinkWithAnotherLinkToThePeerRebindsQuietly) {
   LiveRelayedCallWithDirectLink();
@@ -559,7 +559,7 @@ TEST_F(LivePathMigrationTest, LostLinkWithAnotherLinkToThePeerRebindsQuietly) {
   ExpectMediaFlows("frames flow on the direct link");
 }
 
-// k6 (K003): a second path joins as the warm standby (`path_add`) while TX stays; losing the active path fails over.
+// A second path joins as the warm standby (`path_add`) while TX stays; losing the active path fails over.
 TEST_F(LivePathMigrationTest, AddedStandbyKeepsTheSessionWhereItIsAndTakesOverOnLoss) {
   LiveRelayedCallWithDirectLink();
   Result added;
@@ -595,7 +595,7 @@ TEST_F(LivePathMigrationTest, AddedStandbyKeepsTheSessionWhereItIsAndTakesOverOn
   EXPECT_EQ(call_.log->gone.load() + B().log->gone.load(), 0);
 }
 
-// K008: a standby carries nothing until a failover, so the call's own control channel keeps its link hot — at both
+// A standby carries nothing until a failover, so the call's own control channel keeps its link hot — at both
 // ends — and only while the set holds it.
 TEST_F(LivePathMigrationTest, AStandbyKeepsItsLinkHotOnlyWhileTheSessionHoldsIt) {
   LiveRelayedCallWithDirectLink();
@@ -772,7 +772,7 @@ TEST_F(LivePathMigrationTest, AnUnansweredMigrateLeavesTheSessionOnItsPath) {
   EXPECT_EQ(BState().phase, LivePathState::Phase::Ready);
 }
 
-// k3-4: either end may migrate (the answerer can be the one that notices the path is bad).
+// Either end may migrate (the answerer can be the one that notices the path is bad).
 TEST_F(LivePathMigrationTest, TheAnswererMayMigrateToo) {
   LiveRelayedCallWithDirectLink();
   Result moved;
@@ -799,8 +799,8 @@ TEST_F(LivePathMigrationTest, SimultaneousMigrationsTheOffererWins) {
   EXPECT_EQ(AState().active_gen, 1u) << "moved exactly once";
 }
 
-// k7 (LLC OffererThatJoinedTheAnswerersHelloStillWinsGlare, the paths' half): the role the caller gives — not the
-// PeerId order — decides the glare. The offerer is made the PeerId loser here; it still drives.
+// An offerer that joined the answerer's hello still wins the glare (the paths' half): the role the caller gives — not
+// the PeerId order — decides the glare. The offerer is made the PeerId loser here; it still drives.
 TEST_F(LivePathMigrationTest, TheOffererTheCallerNamesWinsMigrationGlareWhateverThePeerIdOrder) {
   MakeEnds();
   auto nested = EstablishNestedPairPath();
@@ -829,7 +829,7 @@ TEST_F(LivePathMigrationTest, TheOffererTheCallerNamesWinsMigrationGlareWhatever
   EXPECT_EQ(answerer.set->State().active_kind, PeerLinkKind::Direct);
 }
 
-// k3-4 TX-only escalation, make-before-break: a set on a direct link moves onto the relay; the automatic upgrade never
+// TX-only escalation, make-before-break: a set on a direct link moves onto the relay; the automatic upgrade never
 // takes it back onto the link it left.
 TEST_F(LivePathMigrationTest, MovedToTheRelayItStaysOffTheLinkItLeft) {
   LiveRelayedCallWithDirectLink();
@@ -861,7 +861,7 @@ TEST_F(LivePathMigrationTest, MovedToTheRelayItStaysOffTheLinkItLeft) {
       1500ms));
 }
 
-// LLC SessionSurvivesRelaySilenceWithDirectPath (k0's red test): a relayed set whose peer becomes reachable over a
+// A session survives its relay's silence with a direct path: a relayed set whose peer becomes reachable over a
 // direct link moves there by itself (auto-upgrade, told by the link event first); the relay then goes silent unnoticed.
 TEST_F(LivePathMigrationTest, AutoUpgradeMovesARelayedSetOntoADirectLinkAndTheRelayMayGoSilent) {
   LiveRelayedCallWithDirectLink(/*with_direct=*/false);
@@ -886,7 +886,7 @@ TEST_F(LivePathMigrationTest, AutoUpgradeMovesARelayedSetOntoADirectLinkAndTheRe
 
 using LivePathRelayOnlyTest = LivePathCircuitTest;
 
-// LLC:1492-1508 let a quiet rebind land a relay-only call on a direct link. A relay-only set whose relay dies with a
+// A quiet rebind once could land a relay-only call on a direct link. A relay-only set whose relay dies with a
 // direct link to the peer up does not take it: the loss is reported and the set waits for a relayed path.
 TEST_F(LivePathRelayOnlyTest, AQuietRebindNeverTakesADirectLink) {
   b_options_ = {};
@@ -948,7 +948,7 @@ TEST_F(LivePathRelayOnlyTest, AutoUpgradeAndMovesNeverTakeADirectLink) {
   EXPECT_EQ(AKind(), PeerLinkKind::Relayed);
 }
 
-// The peer (not relay-only, or an older comms) asks a relay-only set onto a direct link: refused, it stays relayed.
+// The peer (not relay-only, or an older build) asks a relay-only set onto a direct link: refused, it stays relayed.
 TEST_F(LivePathRelayOnlyTest, APeersMoveOntoADirectLinkIsRefused) {
   MakeEnds();
   b_->answer_relay_only = true;
@@ -964,7 +964,8 @@ TEST_F(LivePathRelayOnlyTest, APeersMoveOntoADirectLinkIsRefused) {
   ExpectMediaFlows("the call is unharmed");
 }
 
-// ---- LLC RelayedSessionDisturbanceTest -------------------------------------------------------------------------------
+// ---- a relayed session under disturbance
+// -----------------------------------------------------------------------------
 
 class RelayedSessionDisturbanceTest : public LivePathCircuitTest {
 protected:
@@ -1067,7 +1068,7 @@ TEST_F(RelayedSessionDisturbanceTest, BurstLossOnRelayRecovers) {
 }
 
 // The hop bound the dialer's carrier as reliable while the dialer sends it best effort: one lost caller frame wedged
-// caller→callee (dogfood 2026-09-24). 20 % uplink loss must not.
+// caller→callee (dogfooding). 20 % uplink loss must not.
 TEST_F(RelayedSessionDisturbanceTest, OffererUplinkLossDoesNotWedgeOffererToAnswerer) {
   ASSERT_TRUE(SessionLive());
   harness_->io_a->SetRngSeed(7);

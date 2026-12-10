@@ -50,7 +50,7 @@ public:
   using ProtocolHandler =
       std::function<void(pp::amp::LinkHandle handle, const std::string& remote_peer_id, uint32_t channel_id)>;
 
-  /** Stable codes: Amp's `LinkErr` (above) — see pp-dude docs/contracts/AMP-LINK-ERRORS.md. */
+  /** Stable codes: Amp's `LinkErr` (above) — see docs/ERRORS.md § DialErr. */
   static bool IsAssociationNotReady(const Failure& failure) { return failure.GetCode() == Err::AssociationNotReady; }
 
   static bool IsDialInBackoff(const Failure& failure) { return failure.GetCode() == Err::DialInBackoff; }
@@ -67,8 +67,7 @@ public:
   virtual Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) = 0;
   /**
    * Replace dial candidates for `peer_key` (best-first). Amp's dial book probes with
-   * short per-attempt timeouts (B28). Default: reverse RegisterEndpoint so Preferred
-   * lands on multiaddrs.front().
+   * short per-attempt timeouts. Default: reverse RegisterEndpoint so Preferred lands on multiaddrs.front().
    */
   virtual Roe<void> RegisterEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) {
     if (multiaddrs.empty()) {
@@ -90,7 +89,7 @@ public:
    * EnsureAssociation / OpenChannel over a link that is up now, never a new dial: refused EndpointNotRegistered with
    * `refused` when none is. The check and the use are one step on the io lane, so a link that went meanwhile is never
    * dialled again (DisclosureGatedPeerLinks: a peer outside the audience never learns our address from us), and the
-   * caller never waits for the lane's turn (pp-browser #816). Default (fakes, links with no lane): IsConnected, then the
+   * caller never waits for the lane's turn. Default (fakes, links with no lane): IsConnected, then the
    * plain call.
    */
   virtual void EnsureExistingAssociation(const std::string& peer_key, std::string refused, LinkCb on_complete) {
@@ -129,7 +128,7 @@ public:
    * Any thread, with no io lock: GetLinkSnapshot, IsConnected and IsReachable as the io lane last published them (Amp's
    * AmpRuntime::PublishLinkState, which the host turns on): a registration or a link event is in the view at the end
    * of its turn, anything else within a housekeeping interval. On the lane's own thread they are the live reads. For a
-   * thread that must not wait for the lane — a UI, inside a platform callback, the send path (pp-browser #816).
+   * thread that must not wait for the lane — a UI, inside a platform callback, the send path.
    * While nothing is published (a host that does not publish, or before the lane's first publish) they are the direct
    * reads, so nobody is told "unreachable" for want of a view. Default (fakes, links with no lane): the direct reads.
    */
@@ -156,7 +155,7 @@ public:
   }
 
   virtual void MarkWarm(const std::string& peer_key) = 0;
-  /** Let the link go idle again (MarkWarm's undo; CR031 step 4b). Default no-op for fakes. */
+  /** Let the link go idle again (MarkWarm's undo). Default no-op for fakes. */
   virtual void ClearWarm(const std::string& /*peer_key*/) {}
 
   /** Clear Amp's dial-failure cooldown (default no-op for fakes). */
@@ -178,7 +177,7 @@ public:
 
   /**
    * Close the live link for this dial key / PeerId so the manager evicts it on the next Tick
-   * and later dials use fresh dial-book candidates (B39: peer changed network but the old link
+   * and later dials use fresh dial-book candidates (peer changed network but the old link
    * still reads Connected). Default no-op for fakes.
    */
   virtual void DropLink(const std::string& /*peer_key*/) {}

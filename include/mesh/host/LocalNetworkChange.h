@@ -5,8 +5,8 @@
 namespace pp::mesh {
 
 /**
- * The device's network attachment changed (k5). Mesh vocabulary only: the platform's monitor
- * (foundation/platform/NetworkMonitor) is translated by the product assembler.
+ * The device's network attachment changed. Mesh vocabulary only: the platform's monitor is translated by the product
+ * assembler.
  */
 struct LocalNetworkChange {
   bool was_online = false;

@@ -15,16 +15,14 @@ std::string FormatLinkEndpointForLog(const pp::adp::IpEndpoint& endpoint);
 std::string FormatLinkEventForLog(const pp::amp::LinkEvent& event);
 
 /**
- * Log every Amp link event under the `MeshLink` logger (call-path-resilience k0):
- * Connected / PathChanged at INFO, Dropped of a connected link at WARNING, failed
- * dial attempts at DEBUG (punch bursts create many). Listener lives as long as `runtime`.
+ * Log every Amp link event under the `MeshLink` logger: Connected / PathChanged at INFO, Dropped of a connected link at
+ * WARNING, failed dial attempts at DEBUG (punch bursts create many). Listener lives as long as `runtime`.
  */
 void InstallMeshLinkEventLog(pp::amp::AmpRuntime& runtime);
 
 /**
- * Count every Amp link event in the operator metrics (pp-dude docs/contracts/NODE_METRICS.md § Links:
- * connects, drops by reason / stage, path changes) and feed its round trips into the RTT
- * histogram. Listeners live as long as `runtime`.
+ * Count every Amp link event in the operator metrics (links: connects, drops by reason / stage,
+ * path changes) and feed its round trips into the RTT histogram. Listeners live as long as `runtime`.
  */
 void InstallMeshLinkMetrics(pp::amp::AmpRuntime& runtime, MetricsRegistry& metrics);
 

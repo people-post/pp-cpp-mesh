@@ -230,8 +230,8 @@ TEST_F(MediaRelayAttachTest, RelayRefusalsSurface) {
   EXPECT_EQ(attached->error().GetCode(), MediaRelayErr::AuthFailed);
 }
 
-// PR #233 review: the mesh may stop (and free relay / dial) while service reach is outstanding —
-// the continuation must fail on the owner's liveness, not touch the freed objects.
+// The mesh may stop (and free relay / dial) while service reach is outstanding — the continuation must fail on the
+// owner's liveness, not touch the freed objects.
 TEST_F(MediaRelayAttachTest, MeshStopDuringServiceReachFailsWithoutTouchingPorts) {
   pp::Lifetime objects;
   MediaRelayAttachPorts ports = Ports();

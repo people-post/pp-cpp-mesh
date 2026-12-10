@@ -9,8 +9,8 @@
 namespace pp::mesh {
 
 /**
- * Per-peer sliding-window rate limit for DHT control ops (n2-hard).
- * Window is wall-clock seconds; counts completed Allow() grants.
+ * Per-peer sliding-window rate limit for DHT control ops. Window is wall-clock seconds; counts completed Allow()
+ * grants.
  */
 class DhtRateLimiter {
 public:

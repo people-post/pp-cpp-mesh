@@ -9,7 +9,7 @@
 #include <thread>
 
 // The hub asks the directory for mesh nodes from its own thread: posted onto the io lane, where its link calls belong,
-// never waiting for its turn (pp-browser #816, step 5c). (The DHT's twin: dht/tests.)
+// never waiting for its turn. (The DHT's twin: dht/tests.)
 
 namespace pp::mesh {
 namespace {

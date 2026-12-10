@@ -1,11 +1,10 @@
-// Frozen DHT record vectors (pp-browser projects/release-compatibility/SIGNED_FORMATS § 6 "Per object", § 2.10; RC020),
-// in pp-specs' vectors/dht_record_vectors.json:
+// Frozen DHT record vectors (docs/DHT.md § 4.5b), in pp-specs' vectors/dht_record_vectors.json:
 //
 //  - the signed bytes of a fixed `PeerRoutingRecord` v2 with an empty extension area, and with one unknown
 //    non-critical entry (hex): a change to the signed bytes without a version bump fails here;
 //  - signed records (the device key of pp-cpp-crypto's seeded keygen vectors, seed 0x0b…): one that verifies, and one
 //    with the unknown non-critical entry that verifies with the entry kept;
-//  - refusals, each with the step of the receiver's order (SIGNED_FORMATS § 1.1) that refuses it: version + 1 (update
+//  - refusals, each with the step of the receiver's order (docs/DHT.md § 4.5a) that refuses it: version + 1 (update
 //    needed, before anything is verified), version − 1 and none (older), an unknown critical entry (verifies, then
 //    update needed), an unknown algorithm id in the signature or the key (update needed), id 0 and a bad area
 //    (malformed), a changed field and a key that is not the subject's (forgery).
@@ -88,7 +87,7 @@ ExtArea CriticalArea() {
   return AreaOf({{0x8001, {0xaa, 0xbb}}});
 }
 
-/** The receiver's class of a refusal (SIGNED_FORMATS § 1.1). */
+/** The receiver's class of a refusal (docs/DHT.md § 4.5a). */
 std::string ResultOf(const PeerRoutingRecordErr err) {
   switch (err) {
     case PeerRoutingRecordErr::Older:

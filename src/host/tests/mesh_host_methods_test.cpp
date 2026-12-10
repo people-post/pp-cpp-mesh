@@ -23,7 +23,7 @@
 #include <utility>
 #include <vector>
 
-// The host methods (pp-dude CR031 step 4b): what a host reads and sets on MeshHost — the pointers are the mesh's own
+// The host methods: what a host reads and sets on MeshHost — the pointers are the mesh's own
 // since v12. Each answers safely while Amp is down.
 
 namespace pp::mesh {
@@ -114,7 +114,7 @@ TEST(MeshHostMethodsTest, WhileAmpIsDownEachAnswersSafely) {
   EXPECT_EQ(host.DhtOpsStatusJson(), "{}");
   EXPECT_FALSE(host.OperatorSnapshot().running);
   EXPECT_FALSE(host.AmpGuest().has_value());
-  // v11.3 (CR031 step 8).
+  // v11.3.
   EXPECT_TRUE(host.DhtNodes().empty());
   EXPECT_FALSE(host.SetDirectoryNodesProvider([]() { return std::vector<MeshNodeHit>{}; }));
   std::optional<MeshHost::DirectoryNodesRoe> listed;
@@ -177,7 +177,7 @@ TEST(MeshHostMethodsTest, AConnectedPeerShowsInTheMethodsAndTheSnapshot) {
   h.b.Stop();
 }
 
-// The guest view (CR031 step 6): a library hosted on the mesh — pp-ledger in pp-node — serves and opens through it,
+// The guest view: a library hosted on the mesh — a ledger in a serving node — serves and opens through it,
 // with no Amp(). A's guest opens B's guest's protocol by B's dial key.
 TEST(MeshHostMethodsTest, AHostedLibraryServesAndOpensThroughTheGuest) {
   TwoHosts h;
@@ -341,7 +341,7 @@ TEST(MeshHostMethodsTest, SlowTurnObserversFanOutAndSurviveARestart) {
   host.Stop();
 }
 
-// The lane's turn budget by role (v11.3; pp-dude set 10 ms itself before): a phone's and a desktop's lane yields after
+// The lane's turn budget by role (v11.3; an app set 10 ms itself before): a phone's and a desktop's lane yields after
 // 10 ms of posted tasks, a serving node's too. Seen in Amp's count of turns that stopped at the budget.
 TEST(MeshHostMethodsTest, TheLanesTurnBudgetFollowsTheRoleAndItsLimits) {
   EXPECT_EQ(PresetFor(MeshRole::Phone).turn_budget, std::chrono::milliseconds(10));

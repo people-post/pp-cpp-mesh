@@ -61,37 +61,36 @@ struct PeerReachRequest {
   PeerReachMode mode = PeerReachMode::Reach;
   /** Previous direct link was unusable (e.g. one-way media) — insist on a relayed link. */
   bool exclude_direct = false;
-  /** Previous "connected" link was stale — drop it and redial (B39). */
+  /** Previous "connected" link was stale — drop it and redial. */
   bool fresh_link = false;
   /**
-   * Await may punch toward the peer (call-path policy, k6). False: wait for the peer's circuit
+   * Await may punch toward the peer (call-path policy). False: wait for the peer's circuit
    * only — a mobile pair anchors on the relay, and a punched path dies with the next rebind.
    * Reach still punches after a circuit miss (a last resort, whatever the policy).
    */
   bool allow_punch = true;
-  /** exclude_direct for a call's standby (K003): the relay may refuse it for load, lowest first. */
+  /** exclude_direct for a call's standby: the relay may refuse it for load, lowest first. */
   CircuitStandbyPriority circuit_standby_priority = CircuitStandbyPriority::None;
   /**
-   * Reach: the relays the peer says it holds reservations on (a call's CallAccept, H013), best
+   * Reach: the relays the peer says it holds reservations on (a call's accept, H013), best
    * first. The circuit tries them before its own ranking; only they earn a same-relay retry.
    */
   std::vector<std::string> advertised_relays;
   /**
    * Await: keep waiting for the peer's circuit at least this long from the start (a call's answerer
-   * waits for the caller, whose CallAccept may still be crossing a slow inbox — H013). The waiter
+   * waits for the caller, whose call accept may still be crossing a slow inbox — H013). The waiter
    * ends it sooner by cancelling. 0: the usual dial-overlap budget.
    */
   int64_t await_hold_ms = 0;
   /**
    * Reach: build the relay circuit at once, beside the direct dial, instead of after the dial budget
    * (12 s), and settle on whichever link connects first — for a pair whose relay is the anchor anyway
-   * (a call with a mobile end, pp-dude K013): a peer the dial cannot reach then costs the circuit's
-   * time, not 12 s and then the circuit. The dial goes on (redials within its budget) while the
-   * circuit builds; a direct link that lands first settles the reach Direct, as without the race. The
-   * racing circuit does not punch: the punch, the last resort, waits until the dial is done. Only a
-   * dial to a public Preferred is raced — a private one is still parked for first and skipped once
-   * parked (H010; the circuit then starts at once anyway). Ignored by Await and exclude_direct (no
-   * direct dial to race). docs/PEER_REACH.md § 5.
+   * (a call with a mobile end): a peer the dial cannot reach then costs the circuit's time, not 12 s and then the
+   * circuit. The dial goes on (redials within its budget) while the circuit builds; a direct link that lands first
+   * settles the reach Direct, as without the race. The racing circuit does not punch: the punch, the last resort, waits
+   * until the dial is done. Only a dial to a public Preferred is raced — a private one is still parked for first and
+   * skipped once parked (H010; the circuit then starts at once anyway). Ignored by Await and exclude_direct (no direct
+   * dial to race). docs/PEER_REACH.md § 5.
    */
   bool race_circuit = false;
 };
@@ -223,15 +222,14 @@ public:
    */
   void AbortCircuitAttempts();
   /**
-   * During a relayed call (call-path-resilience k3): punch toward `peer_id` with the circuit's
-   * relay as introducer. OK once a direct link is Connected — the call moves onto it by itself.
-   * `on_done` on the lane (inline when there is none).
+   * During a relayed call: punch toward `peer_id` with the circuit's relay as introducer. OK once a direct link is
+   * Connected — the call moves onto it by itself. `on_done` on the lane (inline when there is none).
    */
   void UpgradeToDirect(const std::string& peer_id, std::function<void(UpgradeRoe)> on_done);
   /**
    * Pick the dial key for a peer known under both an alias (e.g. `account:`) and its mesh PeerId.
    * The PeerId is preferred: the Connected PeerLink lives under it, while the alias can look
-   * dialable through a stale entry (dogfood 7bd62: AssociationNotReady forever). When only the
+   * dialable through a stale entry (dogfooding: AssociationNotReady forever). When only the
    * alias is dialable, its Preferred multiaddr is copied onto the PeerId. Returns the alias only
    * when the alias is dialable and the PeerId still is not (no Preferred to copy).
    */

@@ -20,7 +20,7 @@ std::string EncodePunchResult(const PunchResult& msg);
 
 std::optional<std::string> PunchOp(const common::Object& root);
 
-/** The longest burst window a peer may ask for (PB-019); the product asks for 2 s. */
+/** The longest burst window a peer may ask for; the product asks for 2 s. */
 inline constexpr uint64_t kPunchMaxWindowMs = 10'000;
 /** A message's window_ms, 2000 when absent, at most kPunchMaxWindowMs. */
 int PunchWindowMs(const common::Object& root);
@@ -37,7 +37,7 @@ std::vector<std::string> SanitizePunchAddrs(const std::vector<std::string>& addr
 /**
  * The candidates worth dialing: SanitizePunchAddrs minus hosts no peer can reach (IsUsableAdpListen —
  * unspecified, loopback, link-local). For burst / endpoint lists only; a self-report may still carry
- * a wildcard host, since the introducer leads the sync list with the address it observes (#235).
+ * a wildcard host, since the introducer leads the sync list with the address it observes.
  */
 std::vector<std::string> DialablePunchAddrs(const std::vector<std::string>& addrs, size_t max_addrs = 8);
 
@@ -52,13 +52,13 @@ std::vector<std::string> WithObservedPunchAddr(const std::optional<std::string>&
 /** Epoch still open relative to start + window. */
 bool PunchWindowOpen(int64_t start_ms, int window_ms, int64_t now_ms);
 
-/** Upsert punch winner under PeerId (and multiaddr PeerId if different) for SoftMigrate IsDialable. */
+/** Upsert punch winner under PeerId (and multiaddr PeerId if different) for a soft migration's IsDialable. */
 void PublishPunchWinnerAddrs(pp::amp::AmpRuntime& runtime, const std::string& known_peer_id,
                              const std::string& winner_multiaddr);
 
 /**
  * Prefer a connected contact with an endpoint, else any contact with endpoint,
- * then the same for seeds. Skips exclude_peer_id and any ids in also_exclude (B29).
+ * then the same for seeds. Skips exclude_peer_id and any ids in also_exclude.
  */
 std::optional<std::string> PickPunchIntroducer(const std::vector<std::string>& contact_peer_ids,
                                                const std::vector<std::string>& seed_peer_ids,

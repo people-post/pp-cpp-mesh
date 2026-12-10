@@ -93,8 +93,8 @@ struct MeshLocalView {
  * time): the dial registry + peer listen book, circuit / service reach, and the reach pieces it is
  * built from — `PunchIntroducerWalk` (punch step) and `CircuitRendezvousCoordinator` (relay surface
  * for dialing, and parking so this node is reachable). Composition and lifecycle only: reach
- * mechanics live in `domain/mesh/reach` and `domain/mesh/reachability`. Media is not here — the
- * media_relay client lives in `MeshMediaRelay`, which builds on this.
+ * mechanics live in `reach/` and `reachability/`. Media is not here — the media_relay client lives in `MeshMediaRelay`,
+ * which builds on this.
  *
  * The owner sequences rewires: dependents holding `Dial()` / `CircuitReach()` must be detached
  * before `Wire`, `ResetDialRegistry`, `ResetAfterMeshStop` or teardown replace them. The ports it
@@ -109,9 +109,9 @@ struct MeshLocalView {
  * snapshots. The candidate policy is the app's, pushed from any thread (`SetHopPolicy`), never
  * evaluated here. The relay-chosen consumer hook runs on the lane — consumers hop to their own
  * thread. The object accessors (`Dial` / `CircuitReach` / `Lane`) are read by consumers at their
- * bind points, between rewire edges (L015 sequencing). Async callbacks that capture `this` (and the
- * rendezvous coordinator's) are dropped after `InvalidateAsyncOps`; a callback a caller handed in is
- * answered instead (a port's opens LinkGone, `LookUpPeer` false).
+ * bind points, between rewire edges. Async callbacks that capture `this` (and the rendezvous coordinator's) are dropped
+ * after `InvalidateAsyncOps`; a callback a caller handed in is answered instead (a port's opens LinkGone, `LookUpPeer`
+ * false).
  */
 class MeshConnectivity : public Module {
 public:
@@ -182,12 +182,11 @@ public:
   MeshHost* Mesh() const { return mesh(); }
 
   /**
-   * A protocol to a peer (`MeshPort`, the mesh's half of the protocol port; pp-dude CR031 step 4c-4):
-   * serve `protocol_id`, open it to a peer by PeerId (reached first: dial, punch or relay, with the
-   * bootstrap-seed park), warm a peer. Null when not wired (no mesh, or Amp down). The port belongs
-   * to this wiring: `Wire`, `ResetDialRegistry`, `InvalidateAsyncOps`, `ResetAfterMeshStop` and
-   * `Clear` detach it (its opens answer LinkGone) — make a new one after a rewire. Setup: an app
-   * thread, never the lane (an edge).
+   * A protocol to a peer (`MeshPort`, the mesh's half of the protocol port): serve `protocol_id`, open it to a peer by
+   * PeerId (reached first: dial, punch or relay, with the bootstrap-seed park), warm a peer. Null when not wired (no
+   * mesh, or Amp down). The port belongs to this wiring: `Wire`, `ResetDialRegistry`, `InvalidateAsyncOps`,
+   * `ResetAfterMeshStop` and `Clear` detach it (its opens answer LinkGone) — make a new one after a rewire. Setup: an
+   * app thread, never the lane (an edge).
    */
   std::shared_ptr<MeshPort> Port(const std::string& protocol_id, pp::amp::ChannelPolicy policy);
   /**

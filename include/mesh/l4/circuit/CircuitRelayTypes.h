@@ -11,7 +11,7 @@
 
 namespace pp::mesh {
 
-/** Provider admission (nf / N023): scope mask + contact PeerIds. */
+/** Provider admission: scope mask + contact PeerIds. */
 struct CircuitRelayAdmissionPolicy {
   RelayScopeMask serve_scope_mask = kRelayScopeVolunteerServe;
   std::unordered_set<std::string> contact_peer_ids;

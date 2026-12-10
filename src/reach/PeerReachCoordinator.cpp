@@ -11,7 +11,7 @@
 namespace pp::mesh {
 namespace {
 
-/** Direct-dial (EnsureAssociation) budget before circuit / punch pivot (V049 / B31). */
+/** Direct-dial (EnsureAssociation) budget before circuit / punch pivot. */
 constexpr int64_t kDialBudgetMs = 12000;
 /**
  * AmpCircuitHopReach envelope (H010 / kCircuitReachEnvelopeMs) + nest settle slack. Once a
@@ -19,16 +19,16 @@ constexpr int64_t kDialBudgetMs = 12000;
  */
 constexpr int64_t kCircuitEnsureBudgetMs = 16000;
 /**
- * Extra wait so the peer's own simultaneous dial (V049) can land before we give up. Await mode
- * holds this window open after its punch; the hard watchdog covers it for both modes.
+ * Extra wait so the peer's own simultaneous dial can land before we give up. Await mode holds this window open after
+ * its punch; the hard watchdog covers it for both modes.
  */
 constexpr int64_t kPeerDialOverlapMs = 15000;
 constexpr int kPollMs = 250;
-/** Backoff between EnsureAssociation attempts within the dial budget (B31 / V049). */
+/** Backoff between EnsureAssociation attempts within the dial budget. */
 constexpr int kAssocRedialBackoffMs = 1500;
 /**
  * Await bootstrap seed Connected before circuit / punch (H010). Must cover a full Amp hop dial
- * (~8 s) — 4 s parked=0 while the hop dial was still in flight (dogfood fd4e3de).
+ * (~8 s) — 4 s parked=0 while the hop dial was still in flight (dogfooding).
  */
 constexpr int kSeedParkAwaitMs = 12000;
 /**
@@ -515,7 +515,7 @@ void PeerReachCoordinator::Start(const AttemptPtr& a) {
   }
   const bool circuit = circuit_.load(std::memory_order_acquire) != nullptr;
   const bool connected = AnyConnected(*a);
-  // IsDialable (has_endpoint) is not Connected — dogfood 19f845: a dialable skip then hung
+  // IsDialable (has_endpoint) is not Connected — seen in dogfooding: a dialable skip then hung
   // OpenChannel on connected=0. Only a Connected link is reused.
   if (connected && !a->req.exclude_direct && !a->req.fresh_link) {
     PeerReachResult r;
@@ -526,7 +526,7 @@ void PeerReachCoordinator::Start(const AttemptPtr& a) {
     return;
   }
   if (connected && a->req.fresh_link) {
-    // B39: amp can still report the old link Connected after the peer changed network. Drop it
+    // Amp can still report the old link Connected after the peer changed network. Drop it
     // so the dial below uses fresh DialBook candidates.
     IDialRegistry* dial = dial_.load(std::memory_order_acquire);
     for (const auto& k : a->req.keys) {
@@ -545,9 +545,9 @@ void PeerReachCoordinator::Start(const AttemptPtr& a) {
 
   a->started_ms = NowMs();
   a->deadline_ms = a->started_ms + a->dial_budget_ms;
-  // Hard deadline independent of the tick chain (dogfood af934e: EnsureAssociation never called
-  // back). Covers the peer's dial overlap (V049) + circuit slack, or an await's hold (H013). Must
-  // not touch dial state — it can fire mid-StartBridge and race PeerLinkManager::FinishDial (dogfood 091029).
+  // Hard deadline independent of the tick chain (dogfooding: EnsureAssociation never called
+  // back). Covers the peer's dial overlap + circuit slack, or an await's hold (H013). Must
+  // not touch dial state — it can fire mid-StartBridge and race PeerLinkManager::FinishDial (dogfooding).
   const int64_t watchdog_ms =
       std::max(a->dial_budget_ms + kPeerDialOverlapMs + kCircuitEnsureBudgetMs, AwaitHoldMs(*a)) + 250;
   ScheduleOn(Lane(), std::chrono::milliseconds(watchdog_ms), [this, alive = alive_, a]() {
@@ -612,7 +612,7 @@ void PeerReachCoordinator::Tick(const AttemptPtr& a) {
     return;
   }
   // PeerLinkManager is Amp-IO only: do not read link state while our own EnsureAssociation or
-  // circuit StartBridge is mutating it (dogfood 085210 / 091029). Hop registry reads are mutexed.
+  // circuit StartBridge is mutating it (dogfooding). Hop registry reads are mutexed.
   if (TrySettleConnected(a)) {
     return;
   }
@@ -662,8 +662,8 @@ void PeerReachCoordinator::Tick(const AttemptPtr& a) {
 
 bool PeerReachCoordinator::MaybeParkBeforePrivateDial(const AttemptPtr& a) {
   // Dual-NAT: a private Preferred dial shares ADP UDP with the seed hop warm. Park on the seed
-  // first so it owns the socket alone (dogfood fd4e3de). A timeout must not count as parked —
-  // that skipped a real park before punch and ServeDial saw "endpoint not registered" (88e16f5c).
+  // first so it owns the socket alone (dogfooding). A timeout must not count as parked — that skipped a real park
+  // before punch and ServeDial saw "endpoint not registered" (88e16f5c).
   if (a->seed_park_preassoc_done || !circuit_.load(std::memory_order_acquire) || PreferredIsPublic(*a)) {
     return false;
   }
@@ -758,8 +758,8 @@ bool PeerReachCoordinator::MaybeStartAssociation(const AttemptPtr& a) {
   const bool circuit = circuit_.load(std::memory_order_acquire) != nullptr;
   const bool public_preferred = PreferredIsPublic(*a);
   // Await: never dial a private Preferred — that UDP path drops the seed link the peer's
-  // ServeDial needs us Connected on (dogfood ae4900eb / 39412f). Reach: skip it only after a
-  // successful seed park (H010 CircuitServeDialPolicy).
+  // ServeDial needs us Connected on (dogfooding). Reach: skip it only after a successful seed park (H010
+  // CircuitServeDialPolicy).
   const bool await_skip_private = a->IsAwait() && circuit && !public_preferred;
   if (await_skip_private || ShouldSkipPrivatePreferredDialAfterSeedPark(a->seed_park_ok, public_preferred)) {
     a->assoc_started = true;
@@ -773,7 +773,7 @@ bool PeerReachCoordinator::MaybeStartAssociation(const AttemptPtr& a) {
   ++a->assoc_attempts;
   log().info << "EnsureAssociation start peer=" << a->Primary() << " attempt=" << a->assoc_attempts
              << " mode=" << (a->IsAwait() ? "await" : "reach");
-  // V049 / B31: both modes dial (simultaneous open); Amp A026 elects one PeerLink.
+  // Both modes dial (simultaneous open); Amp A026 elects one PeerLink.
   dial->EnsureAssociation(a->Primary(), [this, alive = alive_, lane = Lane(), a](DialRoe assoc) {
     if (!alive->load(std::memory_order_acquire)) {
       return;
@@ -834,11 +834,11 @@ void PeerReachCoordinator::OnAssociationDone(const AttemptPtr& a, DialRoe assoc,
     log().info << "EnsureAssociation miss peer=" << a->Primary() << " err=" << a->last_error.message
                << " attempt=" << a->assoc_attempts;
     // The dial already finished (this callback): ClearDialBackoff only. AbortInflightDial on a
-    // Backoff link schedules a second drop racing FinishDial (dogfood 130521).
+    // Backoff link schedules a second drop racing FinishDial (dogfooding).
     ClearBackoff(*a);
-    // B31 / V049: re-dial within budget. assoc_done stays false so circuit / punch waits for the
-    // next attempt (otherwise a 250 ms poll pivots before the peer opens its hole). Not after a
-    // version mismatch: the peer answered, in another version, and would answer a re-dial the same.
+    // Re-dial within budget. assoc_done stays false so circuit / punch waits for the next attempt (otherwise a 250 ms
+    // poll pivots before the peer opens its hole). Not after a version mismatch: the peer answered, in another version,
+    // and would answer a re-dial the same.
     const bool redial = a->last_error.GetCode() != Err::VersionMismatch;
     if (redial && NowMs() + kAssocRedialBackoffMs < RedialUntilMs(*a)) {
       rearm();
@@ -858,7 +858,7 @@ bool PeerReachCoordinator::MaybeStartCircuit(const AttemptPtr& a) {
     return false;
   }
   // Await: punch only and wait for the peer's circuit. Building our own toward the reacher fails
-  // with "endpoint not registered" when fleet seeds do not see it (dogfood 072a7425).
+  // with "endpoint not registered" when fleet seeds do not see it (dogfooding).
   const bool allow_circuit = !a->IsAwait() || a->req.exclude_direct;
   BeginCircuit(a, allow_circuit ? CircuitStep::CircuitThenPunch : CircuitStep::PunchOnly);
   ScheduleTick(a, kPollMs);
@@ -885,7 +885,7 @@ void PeerReachCoordinator::BeginCircuit(const AttemptPtr& a, const CircuitStep s
              << " allow_circuit=" << (allow_circuit ? 1 : 0)
              << (step == CircuitStep::RaceCircuit ? " (beside the direct dial)" : "");
   // Always confirm a Connected seed before StartBridge / punch-wait: the pre-assoc park may have
-  // timed out, or a later private dial dropped the hop link (dogfood 88e16f5c).
+  // timed out, or a later private dial dropped the hop link (dogfooding).
   if (!a->seed_park) {
     KickCircuit(a, step);
     return;
@@ -908,7 +908,7 @@ void PeerReachCoordinator::BeginCircuit(const AttemptPtr& a, const CircuitStep s
 
 bool PeerReachCoordinator::MaybeRaceCircuit(const AttemptPtr& a) {
   // Only a dial to a public Preferred is raced: a private one shares the ADP socket with the seed
-  // park the circuit starts with (dogfood fd4e3de) — it goes after a failed park, alone, as before.
+  // park the circuit starts with (dogfooding) — it goes after a failed park, alone, as before.
   const bool racing = a->req.race_circuit && !a->IsAwait() && !a->req.exclude_direct;
   if (!racing || a->circuit_started || !circuit_.load(std::memory_order_acquire) || !PreferredIsPublic(*a)) {
     return false;
@@ -922,7 +922,7 @@ bool PeerReachCoordinator::MaybeRaceStep(const AttemptPtr& a) {
   if (!a->raced) {
     return false;
   }
-  // The dial's redial beside the circuit (V049: the peer may be dialing us too), within its budget.
+  // The dial's redial beside the circuit (the peer may be dialing us too), within its budget.
   if (!a->assoc_started && MaybeStartAssociation(a)) {
     return true;
   }
@@ -1012,7 +1012,7 @@ void PeerReachCoordinator::OnCircuitDone(const AttemptPtr& a, CircuitReachRoe vi
   if (a->settled.load(std::memory_order_acquire)) {
     return;
   }
-  // has_endpoint / punch "ok" is not PeerLink Connected — dogfood 612b: via_ok=1, connected=0.
+  // has_endpoint / punch "ok" is not PeerLink Connected — seen in dogfooding: via_ok=1, connected=0.
   if (connected_now) {
     PeerReachResult r;
     r.kind = relayed_now ? PeerLinkKind::Relayed : PeerLinkKind::Punched;
@@ -1034,9 +1034,9 @@ void PeerReachCoordinator::OnCircuitDone(const AttemptPtr& a, CircuitReachRoe vi
     Finish(a, a->last_error);
     return;
   }
-  // Our own circuit missed, but the peer reaches for us too (V049): its dial or circuit can still
+  // Our own circuit missed, but the peer reaches for us too: its dial or circuit can still
   // land. Wait the peer-dial overlap for it, as the awaiting side does, instead of failing on the
-  // spent dial budget (#235: the caller gave up at 15 s while the callee's relay link was coming
+  // spent dial budget (the caller gave up at 15 s while the callee's relay link was coming
   // up). The hard watchdog still caps the whole reach.
   const int64_t peer_window_ms = a->dial_budget_ms >= kDialBudgetMs ? kPeerDialOverlapMs : a->dial_budget_ms;
   a->deadline_ms = std::max(a->deadline_ms, NowMs() + peer_window_ms);

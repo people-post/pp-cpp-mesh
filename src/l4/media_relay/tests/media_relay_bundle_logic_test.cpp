@@ -66,7 +66,7 @@ TEST(MediaRelayQuoteBookTest, AcceptTakesTheQuoteOnce) {
   EXPECT_EQ(book.size(), 0u);
 }
 
-// V050 invitees quote hops while ringing and never accept: those quotes must not stay forever.
+// Invitees quote hops while ringing and never accept: those quotes must not stay forever.
 TEST(MediaRelayQuoteBookTest, UnacceptedQuotesExpire) {
   MediaRelayQuoteBook book(std::chrono::seconds(60));
   const auto t0 = MediaRelayQuoteBook::Clock::time_point{};

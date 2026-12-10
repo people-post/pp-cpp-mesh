@@ -14,8 +14,8 @@
 namespace pp::mesh {
 
 /**
- * Periodic cache of Brief mesh_node listings (n-dir).
- * Fetcher is injected so base/mesh stays free of HTTP client wiring.
+ * Periodic cache of the relay's directory listings (mesh_node). Fetcher is injected so base/mesh stays free of HTTP
+ * client wiring.
  *
  * A refresh runs on `blocking` (the sync fetcher waits on HTTP; persisting writes a file) and lands
  * there: `on_updated` runs on that thread — the app moves its own work to its thread (docs/THREADING.md
@@ -40,8 +40,8 @@ public:
   /** When set, RequestRefresh prefers this over parking a worker on sync Fetcher. */
   void SetAsyncFetcher(AsyncFetcher fetcher);
   /**
-   * Machine-wide last-good mesh_node list (N027 cold start before HTTP).
-   * Call LoadPersisted() after set so Snapshot is non-empty before first refresh.
+   * Machine-wide last-good mesh_node list (a cold start before HTTP answers). Call LoadPersisted() after set so
+   * Snapshot is non-empty before first refresh.
    */
   void SetPersistPath(std::string path);
   /**
@@ -81,10 +81,10 @@ private:
   pp::Lifetime lifetime_;
 };
 
-/** Flatten Brief mesh_node hits into per-endpoint rows for hop policy. */
+/** Flatten the directory's mesh_node hits into per-endpoint rows for hop policy. */
 /**
- * N032 rule 4, claims only exclude: drop the nodes that say they speak another amp wire version. A node that says
- * nothing (amp_wire 0: before N032) stays and is dialed as before; a claim never ranks a node higher.
+ * Claims only exclude: drop the nodes that say they speak another amp wire version. A node that says
+ * nothing (amp_wire 0: before nodes said it) stays and is dialed as before; a claim never ranks a node higher.
  */
 std::vector<MeshDirectoryNode> WithoutOtherWireVersions(std::vector<MeshDirectoryNode> nodes);
 

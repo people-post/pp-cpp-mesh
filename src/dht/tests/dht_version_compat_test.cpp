@@ -1,9 +1,9 @@
-// Release compatibility (pp-dude projects/release-compatibility V3, T11, U7; SIGNED_FORMATS § 2.10) for
-// /pp-mesh/dht/1.0.0 and its PeerRoutingRecord: a v9.0.0 request (`version`:1) is served exactly as before; a version
-// mismatch is a refusal that names the versions served, which the client reads as VersionMismatch. The record is v2
-// since the release-1 cutover, its floor: a v1 record (older) and a newer one, an unknown algorithm or an unknown
-// critical extension (update needed) are skipped and never counted against the peer that served them, and a STORE
-// of one is refused `bad_version`; a publish every peer refused backs off instead of retrying every 10 s.
+// Release compatibility (docs/DHT.md § 4.5, § 4.5a, § 4.5b) for /pp-mesh/dht/1.0.0 and its
+// PeerRoutingRecord: a v9.0.0 request (`version`:1) is served exactly as before; a version mismatch is a refusal that
+// names the versions served, which the client reads as VersionMismatch. The record is v2 since the release-1 cutover,
+// its floor: a v1 record (older) and a newer one, an unknown algorithm or an unknown critical extension (update needed)
+// are skipped and never counted against the peer that served them, and a STORE of one is refused `bad_version`; a
+// publish every peer refused backs off instead of retrying every 10 s.
 
 #include "mesh/dht/AmpDhtProtocol.h"
 #include "mesh/dht/DhtRecordCodec.h"
@@ -71,7 +71,7 @@ std::string WithAlgId(const std::string& typed_b64, const uint8_t id) {
   return crypto::Base64Encode(*bytes);
 }
 
-// ---- the record (V3) ----
+// ---- the record ----
 
 TEST(DhtRecordVersionTest, AV2RecordIsSupportedAV1IsOlderAndOthersAreUpdateNeeded) {
   auto keys = crypto::MlDsa::GenerateKeyPair();
@@ -126,7 +126,7 @@ TEST(DhtRecordVersionTest, AV2RecordIsSupportedAV1IsOlderAndOthersAreUpdateNeede
   EXPECT_FALSE(PeerRoutingRecordNeedsUpdate(PeerRoutingRecordErr::BadSignature));
 }
 
-// ---- the server (U7, V3) ----
+// ---- the server ----
 
 class DhtVersionCompatTest : public ::testing::Test {
 protected:
@@ -265,7 +265,7 @@ TEST_F(DhtVersionCompatTest, AStoreOfARecordWeCannotReadIsATypedBadVersion) {
   seed.Stop();
 }
 
-// ---- the client (U7, V3, T11) ----
+// ---- the client ----
 
 TEST_F(DhtVersionCompatTest, ASeedsBadVersionIsAVersionMismatchNotAProtocolError) {
   FakeSeed([](const common::Object& request) {
@@ -410,7 +410,7 @@ TEST(DhtPublishBackoffTest, ARefusedPublishWaitsLongerEachTimeUpToTheRepublish) 
   EXPECT_FALSE(DhtClient::IsRefusal(DhtClient::Err::ChannelFailed));
 }
 
-// T11: a publish every peer refused (a version it does not read, or no DHT) backs off; one that is heard does not.
+// A publish every peer refused (a version it does not read, or no DHT) backs off; one that is heard does not.
 TEST_F(DhtVersionCompatTest, APublishEveryPeerRefusedBacksOff) {
   const auto publish_once = [this](AmpDhtProtocol& client) {
     client.Configure(ClientConfig(true));

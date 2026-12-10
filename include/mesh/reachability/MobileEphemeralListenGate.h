@@ -9,7 +9,7 @@ struct MobileEphemeralListenInput {
   bool on_wifi = false;
   bool foreground = false;
   bool active_local_call = false;
-  /** When true, includes joined sessions and foreground incoming ring (N025). */
+  /** When true, includes joined sessions and foreground incoming ring. */
   bool ephemeral_active = false;
 };
 

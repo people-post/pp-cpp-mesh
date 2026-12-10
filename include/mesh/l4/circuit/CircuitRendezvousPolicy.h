@@ -20,7 +20,7 @@ inline std::vector<std::string> OrderRendezvousParkAttempts(
   return OrderCircuitRelayAttempts(std::move(surface), sticky, is_connected);
 }
 
-/** What a bootstrap-seed park wait does on each check (H010; call-path-resilience k2). */
+/** What a bootstrap-seed park wait does on each check (H010). */
 enum class SeedParkStep {
   Wait,       // keep waiting (listener / timers)
   ArmGrace,   // ≥1 relay Connected: give the others a short grace instead of the whole deadline

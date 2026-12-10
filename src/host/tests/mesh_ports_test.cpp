@@ -62,10 +62,10 @@ TEST_F(MeshPortsTest, ChatPortMatchesManagerLinkFailureCode) {
   EXPECT_EQ(static_cast<int32_t>(port_result.error().GetCode()), static_cast<int32_t>(mgr_result.error().GetCode()));
 }
 
-// A dial to a node of another wire version: it answers every datagram with version negotiation (N032), so
+// A dial to a node of another wire version: it answers every datagram with version negotiation, so
 // Amp fails the dial as VersionMismatch. The port reports it as that — not Generic, the code at the same
 // number before the mirror had VersionMismatch.
-/** A version negotiation (N032) answering `received` (Amp's test-only encoder: amp/testing/WireTesting.h). */
+/** A version negotiation answering `received` (Amp's test-only encoder: amp/testing/WireTesting.h). */
 std::vector<uint8_t> VersionNegotiation(const std::vector<uint8_t>& received, const std::vector<uint8_t>& versions) {
   return pp::amp::testing::EncodeVersionNegotiation(received, versions);
 }

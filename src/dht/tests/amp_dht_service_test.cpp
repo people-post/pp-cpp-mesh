@@ -354,7 +354,7 @@ TEST(AmpDhtProtocolTest, PeersTheReachRecordHoldsDownAreSkippedAndDropped) {
   node_r.Stop();
 }
 
-/** Lab acceptance: two participating Nodes discover each other's ADP addrs (no Brief HTTP). */
+/** Lab acceptance: two participating Nodes discover each other's ADP addrs (no relay HTTP). */
 TEST(AmpDhtProtocolTest, MutualDiscoverViaStoreAndWarmFindPeer) {
   auto created = pp::mesh::test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
@@ -419,9 +419,9 @@ TEST(AmpDhtProtocolTest, MutualDiscoverViaStoreAndWarmFindPeer) {
   node_b.Stop();
 }
 
-// pp-browser#382: a participant's warm-up looked up each query peer's own record until found. A seed
-// that serves the DHT without publishing itself never has one, so every minute the client dialed the
-// seed again (and the idle link died 20 s later). After each miss it now waits longer: 1, 2, 4 … 30 min.
+// A participant's warm-up looked up each query peer's own record until found. A seed that serves the DHT without
+// publishing itself never has one, so every minute the client dialed the seed again (and the idle link died 20 s
+// later). After each miss it now waits longer: 1, 2, 4 … 30 min.
 TEST(AmpDhtProtocolTest, AWarmUpMissWaitsLongerEachTime) {
   EXPECT_EQ(DhtClient::NextWarmMissDelayMs(0), DhtClient::kWarmMissFirstMs);
   EXPECT_EQ(DhtClient::NextWarmMissDelayMs(DhtClient::kWarmMissFirstMs), 2 * DhtClient::kWarmMissFirstMs);

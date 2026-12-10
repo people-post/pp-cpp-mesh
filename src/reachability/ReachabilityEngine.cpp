@@ -69,7 +69,7 @@ void ApplyDialBackResult(ReachabilitySnapshot& result, DialBackClient::ProbeRoe&
         result.signals.has_global_ipv6 = true;
       }
     }
-    // B26: seed-observed reflexive counts as a public IPv4 listen signal for chrome.
+    // Seed-observed reflexive counts as a public IPv4 listen signal for chrome.
     if (!probed->observed.empty()) {
       const std::string oh = IpHostFromMultiaddrPrefix(probed->observed);
       if (probed->observed.rfind("/ip4/", 0) == 0 && IsPublicIpv4(oh)) {
@@ -178,7 +178,7 @@ void ReachabilityEngine::RunProbe(AmpReachabilityProbeDeps deps) {
   result.signals = AnalyzeAmpListen(deps.amp_listen_multiaddr, reachability_netif::GlobalIpv6Addresses());
 
   const auto udp_port = UdpPortFromMultiaddr(deps.amp_listen_multiaddr);
-  // N013: prefer IPv6 advertise over UPnP when a global address is already present.
+  // Prefer IPv6 advertise over UPnP when a global address is already present.
   if (deps.try_upnp_first && udp_port && !ShouldSkipUpnpForListen(deps.amp_listen_multiaddr) &&
       !result.signals.has_global_ipv6) {
     // UPnP discovery blocks on a socket (~2 s): a `blocking` step, then back onto the lane. The step

@@ -25,7 +25,7 @@ bool IsUsableAdpListen(const std::string& ma) {
   if (host.empty() || host == "0.0.0.0" || host == "::" || host == "127.0.0.1" || host == "::1") {
     return false;
   }
-  // Link-local / APIPA / virbr dogfood nets — never publish or dial (B13).
+  // Link-local / APIPA / virbr dogfood nets — never publish or dial.
   if (IsLikelyUndialableLanIpv4(host)) {
     return false;
   }
@@ -71,7 +71,7 @@ std::vector<std::string> AmpObservedAddrSet::MergedForPunch() const {
 AmpObservedAddrSet CollectAmpObservedAddrs(const std::string& amp_listen_multiaddr, const std::string& local_peer_id,
                                            const ReachabilitySnapshot& snapshot) {
   AmpObservedAddrSet out;
-  // Prefer global /ip6 first (H002/N013); LAN private /ip4 follows for PreferLocal.
+  // Prefer global /ip6 first (H002); LAN private /ip4 follows for PreferLocal.
   out.listen = BuildAmpGlobalIpv6AdvertisedAddrs(amp_listen_multiaddr, local_peer_id);
   for (const std::string& ma : BuildAmpLanAdvertisedAddrs(amp_listen_multiaddr, local_peer_id)) {
     if (std::find(out.listen.begin(), out.listen.end(), ma) == out.listen.end()) {
@@ -98,8 +98,8 @@ AmpObservedAddrSet CollectAmpObservedAddrs(const std::string& amp_listen_multiad
       IsUsableAdpListen(snapshot.signals.dial_back_dialed)) {
     out.dial_back.push_back(snapshot.signals.dial_back_dialed);
   }
-  // B26: seed-observed reflexive endpoint is required for cross-net IPv4 when UPnP/global
-  // listen are absent. Prefer it even when the seed could not dial our LAN advertise targets.
+  // Seed-observed reflexive endpoint is required for cross-net IPv4 when UPnP/global listen are absent. Prefer it even
+  // when the seed could not dial our LAN advertise targets.
   if (!snapshot.signals.dial_back_observed.empty() && IsUsableAdpListen(snapshot.signals.dial_back_observed)) {
     const std::string host = IpHostFromMultiaddrPrefix(snapshot.signals.dial_back_observed);
     const bool usable_public_v4 = snapshot.signals.dial_back_observed.rfind("/ip4/", 0) == 0 && IsPublicIpv4(host);

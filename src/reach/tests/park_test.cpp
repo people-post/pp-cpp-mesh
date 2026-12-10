@@ -18,7 +18,7 @@ std::unique_ptr<ParkHarness> MakeBench() {
   return bench ? std::move(*bench) : nullptr;
 }
 
-// pp-browser #502: a phone that cannot get through to its first seed still parks on the next within a second or
+// A phone that cannot get through to its first seed still parks on the next within a second or
 // so. Dialed one after another, the unreachable seed cost its whole dial timeout (8 s) first, and a call's caller
 // had walked its relays and given up (target_not_reserved) before the answerer was parked anywhere.
 TEST(ParkTest, AnUnreachableFirstSeedDoesNotHoldUpTheReservation) {

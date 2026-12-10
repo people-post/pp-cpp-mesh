@@ -30,7 +30,7 @@ inline LivePaths::Options WithTestProtocol(LivePaths::Options options) {
   return options;
 }
 
-/** The call's own control messages, as comms' LiveControlCodec writes them (the live paths pass them up unread). */
+/** The call's own control messages, as the call layer writes them (passed up unread). */
 inline std::string LiveHello(const std::string& tag, const bool offerer) {
   return R"({"v":1,"type":"hello","call_id":")" + tag + R"(","media_epoch":1,"role":")" +
          (offerer ? "offerer" : "answerer") + R"("})";
@@ -146,8 +146,8 @@ private:
 };
 
 /**
- * One end of calls on the live paths: a `LivePaths` on a runtime (through Amp's port) and comms' part, as small as a
- * test needs — the hello / hello_ack exchange on the control channel, media opened after the answer, `bye` ends the
+ * One end of calls on the live paths: a `LivePaths` on a runtime (through Amp's port) and the call's part, as small as
+ * a test needs — the hello / hello_ack exchange on the control channel, media opened after the answer, `bye` ends the
  * call. Calls are kept by tag.
  */
 class LiveCallEnd {
@@ -282,7 +282,7 @@ private:
       if (type == "hello_ack" && parsed->getIf<bool>("ok").value_or(false) && set) {
         set->OpenMedia({});
       } else if (type == "bye") {
-        ++log->byes; // the peer ended the call (K014): comms ends it here
+        ++log->byes; // the peer ended the call: the call ends it here
         if (set) {
           set->Close(false);
         }

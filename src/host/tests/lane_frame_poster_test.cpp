@@ -9,7 +9,7 @@
 #include <thread>
 #include <vector>
 
-// pp-browser #816, step 4: a media frame from the capture thread is posted to the io lane, never waits for a turn; at
+// A media frame from the capture thread is posted to the io lane, never waits for a turn; at
 // most `cap` wait, past it a frame is refused at once.
 
 namespace pp::mesh {

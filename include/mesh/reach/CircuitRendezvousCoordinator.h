@@ -39,7 +39,7 @@ struct CircuitRendezvousDeps {
  * - **dial side**: which relays circuit reach may StartBridge through (`DialableRelayIds`);
  * - **park side**: make this node ServeDial-reachable through them — warm seeds, StartReserve over
  *   the surface (connected first, then a bounded serial cold walk), late-reserve a chosen R1, await
- *   a seed park (H010), and re-park when a surface peer reconnects after a path change (B27).
+ *   a seed park (H010), and re-park when a surface peer reconnects after a path change.
  *
  * Both sides choose from the reach record (docs/PEER_REACH.md § 5): a relay it holds down is not
  * dialed, the cold walk (seeds first) stops at kRendezvousLiveTarget live relays and spends at most
@@ -77,7 +77,7 @@ public:
    */
   void EnsureBootstrapSeedParkedAsync(std::function<void(bool parked)> on_done, int timeout_ms = 12000);
 
-  /** B27: arm re-park on reconnect for the running mesh (after the owner wires it). */
+  /** Arm re-park on reconnect for the running mesh (after the owner wires it). */
   void InstallReparkListener();
   /** Drop async callbacks and the re-park listener, and answer pending parks `false` (mesh stop / teardown). */
   void Invalidate();
@@ -108,7 +108,7 @@ private:
   /**
    * How long a park's reservation is held (the relay's own default; at most 60 s there). Longer than the app's
    * renewal (every 10 s in a call, every 20 s for a desktop staying reachable): at 15 s a desktop was unparked 5 s in
-   * every 20 (pp-dude stress lab, 2026-11-06).
+   * every 20 (a stress lab, 2026-11-06).
    */
   static constexpr int kParkReserveHoldMs = 30000;
   int64_t replace_park_at_ms_ = 0;
@@ -140,7 +140,7 @@ private:
    * Dial the park's next cold relay and reserve on it once it associates, until enough are live. One that has
    * not answered within kColdParkStagger does not hold up the next (Happy Eyeballs): an unreachable relay used to
    * cost its whole dial timeout (8 s) before the next was tried, and a call's caller had walked its relays and
-   * given up before the answerer was parked anywhere (pp-browser #502, target_not_reserved).
+   * given up before the answerer was parked anywhere (target_not_reserved).
    */
   void ReserveColdSurface(const std::shared_ptr<ColdPark>& park);
   /** A dial to `hop` missed: when a park waits on it, dial it again if the miss may pass (or fail the park). */

@@ -1,5 +1,5 @@
 # Each installed header (include/mesh/…) compiles alone, on what a consumer has: the public include paths of pp_mesh
-# and pp_mesh_testing, never the mesh's internal/ (v12; CR031 step 9). A header that includes an internal one (the
+# and pp_mesh_testing, never the mesh's internal/ (v12). A header that includes an internal one (the
 # chat port, the host's pointers), or leans on an include it does not make, fails the build here.
 file(GLOB_RECURSE _pp_mesh_public_headers CONFIGURE_DEPENDS RELATIVE "${PP_MESH_SOURCE_ROOT}/include"
      "${PP_MESH_SOURCE_ROOT}/include/mesh/*.h")

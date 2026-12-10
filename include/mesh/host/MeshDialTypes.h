@@ -30,7 +30,7 @@ enum class DialErr : int32_t {
   DualDialLost,
   ChannelOpenFailed,
   /**
-   * The peer speaks another wire or MSH version (Amp N032 / U5): it answered, and no dial reaches it until
+   * The peer speaks another wire or MSH version: it answered, and no dial reaches it until
    * one side updates — not a network failure. `message` says which version and who must update.
    */
   VersionMismatch,

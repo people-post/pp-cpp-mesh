@@ -12,8 +12,7 @@
 namespace pp::mesh {
 
 /**
- * Normalized phone-book capabilities (N029).
- * HTTP / Amp / future chain providers map into this shape.
+ * Normalized phone-book capabilities. HTTP / Amp / future chain providers map into this shape.
  */
 struct NameCapabilities {
   bool circuit_relay = false;
@@ -24,8 +23,7 @@ struct NameCapabilities {
 };
 
 /**
- * Stable name-directory record (N029 frozen fields).
- * `name` is the human key (prefer account_id); PeerId is mesh identity;
+ * Stable name-directory record (frozen fields). `name` is the human key (prefer account_id); PeerId is mesh identity;
  * endpoints/multiaddrs are dial hints.
  */
 struct NameRecord {
@@ -39,13 +37,13 @@ struct NameRecord {
   int64_t seq = 0;
   std::string expires_at;
   std::string nickname;
-  /** What the node says it runs (N032; see MeshNodeHit): 0 / empty = not said. */
+  /** What the node says it runs (see MeshNodeHit): 0 / empty = not said. */
   int amp_wire = 0;
   std::string node_version;
   std::vector<std::string> features;
 };
 
-/** Abstract phone book — backends: HTTP now, Amp later, chain later (N029). */
+/** Abstract phone book — backends: HTTP now, Amp later, chain later. */
 class INameDirectory {
 public:
   virtual ~INameDirectory() = default;
@@ -68,7 +66,7 @@ NameRecord NameRecordFromDirectoryHit(const DirectoryHit& hit);
 
 std::vector<NameRecord> NameRecordsFromMeshNodeHits(const std::vector<MeshNodeHit>& hits);
 
-/** Flatten NameRecords to per-PeerId hop-cache rows (preserves N029 fields). */
+/** Flatten NameRecords to per-PeerId hop-cache rows (preserves the record's fields). */
 std::vector<MeshDirectoryNode> MeshDirectoryNodesFromNameRecords(const std::vector<NameRecord>& records);
 
 /** HTTP (or any IDirectoryClient) adapter for INameDirectory. */

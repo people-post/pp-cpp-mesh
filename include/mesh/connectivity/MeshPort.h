@@ -29,7 +29,7 @@ const char* PeerReachErrName(PeerReachCoordinator::Err err);
 /**
  * A channel a mesh port opened (v11.3), and the kind of link it is on — direct, punched or relayed — as it was when the
  * channel opened (Unknown: the link went before the answer). What the opens by link and class answer: a call's
- * control and media need to say which path they took (pp-dude CR031 step 8).
+ * control and media need to say which path they took.
  */
 struct MeshPortChannel {
   pp::amp::PortChannel channel;
@@ -39,7 +39,7 @@ using MeshPortOpenRoe = pp::CodedRoe<MeshPortChannel, pp::amp::PortOpenErr>;
 using MeshPortOpenCb = std::function<void(MeshPortOpenRoe)>;
 
 /**
- * A protocol to a peer: the mesh's half of the protocol port (pp-dude CR031 step 4c-4; Amp's `ProtocolPort` is the
+ * A protocol to a peer: the mesh's half of the protocol port (Amp's `ProtocolPort` is the
  * other half, a protocol on a link). The same shape as Amp's: serve a protocol id, open it to a peer, warm a peer.
  * An open REACHES the peer first — direct dial, punch or relay circuit, with the bootstrap-seed park every product
  * reach needs (a same-LAN peer's private address is dialed only with it) — then opens through Amp's port by the

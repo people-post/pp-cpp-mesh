@@ -186,7 +186,7 @@ struct DialBackServer::Impl {
   }
 
   /**
-   * B26: the seed's view of the client's Amp UDP endpoint on this association — comes from the
+   * The seed's view of the client's Amp UDP endpoint on this association — comes from the
    * authenticated connection, not anything the peer put in the request, so it also doubles as
    * what decides which hosts `target_multiaddrs` may name (see DialBackTargetAllowed). IO strand only (link
    * state is IO-affine).
@@ -218,7 +218,7 @@ struct DialBackServer::Impl {
     response.set("ok", result.ok);
     response.set("dialed", result.dialed);
     response.set("observed", result.observed);
-    // Additive (V4): a v9.0.0 client reads `ok` and the text, and ignores `code`.
+    // Additive: a v9.0.0 client reads `ok` and the text, and ignores `code`.
     if (const char* code = DialBackRefusalWire(result.refusal); !result.ok && *code != '\0') {
       response.set("code", std::string(code));
     }
@@ -247,7 +247,7 @@ struct DialBackServer::Impl {
       Refuse(reply, std::move(result), DialBackRefusal::BadRequest, "invalid dial-back json");
       return;
     }
-    // The version first, before the op (V4): a newer probe is named, not misread.
+    // The version first, before the op: a newer probe is named, not misread.
     if (auto newer = NewerWireVersion(*root, "v", kDialBackWireVersion)) {
       Refuse(reply, std::move(result), DialBackRefusal::BadVersion,
              "unsupported dial-back version " + std::to_string(*newer));

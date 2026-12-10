@@ -16,7 +16,7 @@ namespace pp::mesh {
  * Client side of the Amp directory twin (`/pp-mesh/directory/1.0.0`): `list_mesh_nodes` fanned
  * out to the configured query peers, first success wins.
  *
- * Errors follow pp-dude docs/contracts/CODED_FAILURE.md — wrap Amp's link failures (LinkErr) at this owning layer.
+ * Errors follow docs/ERRORS.md — wrap Amp's link failures (LinkErr) at this owning layer.
  */
 class DirectoryClient {
 public:

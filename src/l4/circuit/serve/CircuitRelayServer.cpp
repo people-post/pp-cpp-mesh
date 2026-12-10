@@ -110,7 +110,7 @@ int64_t SteadyMs(const Clock::time_point t) {
 
 namespace {
 
-/** Operator metrics (pp-dude docs/contracts/NODE_METRICS.md § Circuit relay). */
+/** Operator metrics (circuit relay). */
 struct CircuitRelayMetrics {
   MetricCounter& bridge_accepted;
   MetricCounter& bridge_refused_admission;
@@ -225,7 +225,7 @@ struct CircuitRelayServer::Impl {
   size_t max_tunnels = kCircuitMaxTunnels;
   /** PeerId → parked inbound circuit channel from an answerer (op=reserve). */
   std::unordered_map<std::string, Reservation> reservations;
-  /** Dialer PeerId → when it last had this relay dial new target addresses (PB-023), this minute. */
+  /** Dialer PeerId → when it last had this relay dial new target addresses, this minute. */
   struct TargetWindow {
     Clock::time_point start{};
     size_t count = 0;
@@ -234,7 +234,7 @@ struct CircuitRelayServer::Impl {
   /** PeerId → ServeDial tunnels waiting for Connected / reserve (H010 event wait). */
   std::unordered_map<std::string, std::vector<CircuitTunnelId>> far_leg_waiters_;
 
-  /** Live bridges, relay-wide and from `dialer` (PB-022). Under `mu`. */
+  /** Live bridges, relay-wide and from `dialer`. Under `mu`. */
   /**
    * Requires `mu`. The park and relay pressures this server sees (reservations
    * held, bridges live, of their limits), then the level for `service`.
@@ -266,7 +266,7 @@ struct CircuitRelayServer::Impl {
     return {total, from_dialer};
   }
 
-  /** One more new target address from `dialer` this minute, or false when it had its share (PB-023). */
+  /** One more new target address from `dialer` this minute, or false when it had its share. */
   bool TakeNewTargetLocked(const std::string& dialer) {
     const auto now = Clock::now();
     if (new_targets_by_dialer.size() > max_tunnels) {
@@ -284,7 +284,7 @@ struct CircuitRelayServer::Impl {
     return true;
   }
 
-  /** Live standby circuits this relay serves (K003), relay-wide and from `dialer`. Under `mu`. */
+  /** Live standby circuits this relay serves, relay-wide and from `dialer`. Under `mu`. */
   void CountStandbyLocked(const std::string& dialer, CircuitAdmitContext& admit) const {
     admit.max_standby = max_standby;
     admit.max_standby_per_dialer = max_standby_per_dialer;
@@ -561,7 +561,7 @@ struct CircuitRelayServer::Impl {
       std::lock_guard lock(mu);
       if (auto* tunnel = Find(id)) {
         // ServeDial must always fail_near before TearDown — otherwise dialer WaitAck expires as
-        // opaque `bridge timed out` (dogfood c44e34) and H010 sticky cannot classify the miss.
+        // opaque `bridge timed out` (dogfooding) and H010 sticky cannot classify the miss.
         const bool serve_dial = tunnel->phase == CircuitTunnelPhase::ServeDial;
         const bool far_wait = serve_dial && tunnel->serve_far_wait_deadline_ms != 0;
         const bool peer_id_only = tunnel->target.target_multiaddr.empty() && !tunnel->target.target_peer_id.empty();
@@ -814,7 +814,7 @@ struct CircuitRelayServer::Impl {
   /** Off-IO continuation of an inbound request (op=reserve or op=bridge). */
   void HandleRequest(const std::shared_ptr<pp::amp::ChannelSession>& near_session, const std::string& remote,
                      const common::Object& root) {
-    // The version first, before the op and admission (V4): a newer request is named, not misread.
+    // The version first, before the op and admission: a newer request is named, not misread.
     if (auto newer = NewerWireVersion(root, "v", kCircuitWireVersion)) {
       CircuitTunnelLog().info << "circuit request refused dialer=" << remote << " v=" << *newer;
       near_session->Send(
@@ -919,7 +919,7 @@ struct CircuitRelayServer::Impl {
       // The near leg was bound Control (Reliable, strict in-order) to read this JSON request. A
       // call-media carrier is sent best-effort by the dialer: keep Control and the first lost /
       // reordered frame makes the mux reject every later one ("out of order seq") — dialer→target
-      // dead for the rest of the call (hard lab CGNAT + 1 % loss; dogfood 2026-09-24 16:17). Match
+      // dead for the rest of the call (hard lab CGNAT + 1 % loss; dogfooding, 2026-09-24). Match
       // the far leg's policy.
       (void)near_session->SetPolicy(CircuitTargetChannelPolicy(tunnel->target.target_protocol));
       const int64_t timeout_ms = CircuitRequestTimeoutMs(root.getNonNegInt("timeout_ms"),
@@ -985,7 +985,7 @@ struct CircuitRelayServer::Impl {
     }
     auto started_req = std::make_shared<std::atomic<bool>>(false);
     // Prefer protocol-handler PeerId (authenticated) over link.RemotePeerId() which can be
-    // empty mid-handshake — empty reserve key breaks ServeDial lookup (B27).
+    // empty mid-handshake — empty reserve key breaks ServeDial lookup.
     std::string remote = handler_peer_id;
     if (remote.empty()) {
       // The link's snapshot (Amp v7.8): its PeerId, else its own dial key. Reached only when the runtime derives no

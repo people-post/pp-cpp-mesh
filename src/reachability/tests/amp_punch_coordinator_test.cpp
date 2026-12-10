@@ -156,7 +156,7 @@ TEST(AmpPunchCoordinatorTest, SeedIntroducerColdPunchConnectsAToB) {
   EXPECT_TRUE(harness->runtime_b->SnapshotByPeerId(harness->peer_id_a).handle.valid());
   EXPECT_EQ(harness->runtime_a->LinksOfPeer(harness->peer_id_b).size(), 1u);
   EXPECT_EQ(harness->runtime_b->LinksOfPeer(harness->peer_id_a).size(), 1u);
-  // L3.25b: initiator address-book upsert — SoftMigrate IsDialable(peer_id) on the dialer.
+  // L3.25b: initiator address-book upsert — soft migration IsDialable(peer_id) on the dialer.
   EXPECT_TRUE(harness->runtime_a->GetLinkSnapshot(harness->peer_id_b).has_endpoint);
   // Target may already be Connected via inbound A026; book upsert is best-effort there.
   if (harness->runtime_b->GetLinkSnapshot(harness->peer_id_a).has_endpoint) {
@@ -168,8 +168,8 @@ TEST(AmpPunchCoordinatorTest, SeedIntroducerColdPunchConnectsAToB) {
   punch_b.Stop();
 }
 
-// projects/privacy T1: the target answers a punch only for initiators its audience allows —
-// answering hands the initiator our candidates and a burst from our IP.
+// The target answers a punch only for initiators its audience allows — answering hands the initiator our candidates and
+// a burst from our IP.
 TEST(AmpPunchCoordinatorTest, TargetDeclinesAnInitiatorOutsideItsAudience) {
   PunchExpiryStageFixture f;
   ASSERT_TRUE(PunchExpiryStageFixture::Create(&f));
@@ -597,7 +597,7 @@ TEST(AmpPunchCoordinatorTest, SyncWindowExpiryReturnsPunchFailed) {
   EXPECT_FALSE(out.a_connected_to_b);
 }
 
-// k7: neither peer knows a reachable address of its own (behind NAT, no seed dial-back yet); the
+// Neither peer knows a reachable address of its own (behind NAT, no seed dial-back yet); the
 // introducer offers each the endpoint it observes for the other, and the punch lands.
 TEST(AmpPunchCoordinatorTest, IntroducerObservedEndpointsLetThePunchLand) {
   const auto out = RunBlackholeCandidatePunch(/*a_b_reachable=*/true);

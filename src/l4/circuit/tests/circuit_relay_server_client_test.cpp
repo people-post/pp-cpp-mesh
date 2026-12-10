@@ -244,7 +244,7 @@ TEST_F(CircuitRelayServerClientTest, StrangerRefusedWhenContactsOnly) {
 // A peer-id-only bridge to a peer not parked on the relay: the relay says so by its code — the
 // dialer retries that relay once (the answerer may still be parking), never by reading text.
 TEST_F(CircuitRelayServerClientTest, ABridgeToAPeerNotParkedSaysSoByItsCode) {
-  // pp-browser#416: the operator sees this refusal by name, not hidden in the admitted count.
+  // The operator sees this refusal by name, not hidden in the admitted count.
   auto& not_reserved = pp::MetricsRegistry::Global().Counter(
       "pp_circuit_relay_bridge_failures_total",
       "Admitted circuit relay bridges that failed, by the refusal the dialer heard.",
@@ -277,7 +277,7 @@ TEST_F(CircuitRelayServerClientTest, ABridgeToAPeerNotParkedSaysSoByItsCode) {
   EXPECT_EQ(not_reserved.Value(), not_reserved_before + 1);
 }
 
-// PB-020: the far leg opens with the relay's identity, so a bridge reaches only what circuits are for.
+// The far leg opens with the relay's identity, so a bridge reaches only what circuits are for.
 TEST_F(CircuitRelayServerClientTest, ABridgeToAProtocolCircuitsAreNotForIsRefused) {
   CircuitBridgeTarget target;
   target.target_multiaddr = harness_->ma_b;
@@ -290,7 +290,7 @@ TEST_F(CircuitRelayServerClientTest, ABridgeToAProtocolCircuitsAreNotForIsRefuse
   EXPECT_EQ(wait.result.error().GetCode(), CircuitTunnelErr::RelayRefused) << wait.result.error().message;
 }
 
-// PB-023: one dialer cannot make the relay dial address after address.
+// One dialer cannot make the relay dial address after address.
 TEST_F(CircuitRelayServerClientTest, NewTargetAddressesFromOneDialerAreRateLimited) {
   size_t refused_busy = 0;
   for (size_t i = 0; i < kCircuitMaxNewTargetsPerDialerPerMinute + 2; ++i) {
@@ -308,7 +308,7 @@ TEST_F(CircuitRelayServerClientTest, NewTargetAddressesFromOneDialerAreRateLimit
   EXPECT_EQ(refused_busy, 2u) << "the ones past the minute's share";
 }
 
-// PB-022: a dialer's timeout is a wish, bounded; and the allowlist / bounds are pure.
+// A dialer's timeout is a wish, bounded; and the allowlist / bounds are pure.
 TEST(CircuitBundleLogicLimitsTest, TimeoutsAreBoundedAndProtocolsAllowListed) {
   EXPECT_EQ(CircuitRequestTimeoutMs(std::nullopt, 8000, 30000), 8000);
   EXPECT_EQ(CircuitRequestTimeoutMs(0, 8000, 30000), 8000);
@@ -471,7 +471,7 @@ TEST_F(CircuitRelayServerClientTest, ReserveKeepsRelayLinkHotUntilReleased) {
 
 TEST_F(CircuitRelayServerClientTest, ReserveThenBridgePeerIdOnly) {
   // Nested call-media: dialer sends peer-id-only. Relay must accept a Connected/reserved
-  // target without a dial-book multiaddr (dogfood 997c1c6f).
+  // target without a dial-book multiaddr (dogfooding).
   ArmTargetReader();
 
   {

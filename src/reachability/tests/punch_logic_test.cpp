@@ -43,7 +43,7 @@ TEST(PunchLogicTest, SanitizeDropsNonAdpAndCaps) {
   }
 }
 
-// #235: a peer's link-local / loopback / unspecified candidates are never dialable from here.
+// A peer's link-local / loopback / unspecified candidates are never dialable from here.
 TEST(PunchLogicTest, DialableDropsUndialableHosts) {
   const std::string lan = "/ip4/192.168.1.20/udp/9/adp/2/p2p/12D3KooWA";
   const std::string global_v6 = "/ip6/2001:db8::20/udp/9/adp/2/p2p/12D3KooWA";
@@ -174,7 +174,7 @@ TEST(PunchLogicTest, PickPunchIntroducerSkipsAlsoExclude) {
   EXPECT_EQ(*picked, "contact-b");
 }
 
-// k7: the introducer leads each side's candidates with the endpoint it observes for the peer (its
+// The introducer leads each side's candidates with the endpoint it observes for the peer (its
 // NAT mapping) — a peer behind NAT rarely knows that address itself.
 TEST(PunchLogicTest, ObservedEndpointLeadsTheCandidates) {
   const std::string priv = "/ip4/10.0.1.5/udp/4001/adp/2/p2p/QmA";
@@ -192,7 +192,7 @@ TEST(PunchLogicTest, ObservedEndpointLeadsTheCandidates) {
 namespace pp::mesh {
 namespace {
 
-// PB-019: a peer names the burst window; it stays bounded whatever it names.
+// A peer names the burst window; it stays bounded whatever it names.
 TEST(PunchLogicWindowTest, TheBurstWindowIsBounded) {
   common::Object root;
   root.set("op", "sync");

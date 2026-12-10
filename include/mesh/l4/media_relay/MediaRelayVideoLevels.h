@@ -8,8 +8,7 @@
 namespace pp::mesh {
 
 /**
- * Which video levels a relay carries (operator config; peer-scoped-broadcast B009). Levels are
- * opaque ordered integers (pp-dude docs/contracts/MEDIA_CHANNELS.md).
+ * Which video levels a relay carries (operator config). Levels are opaque ordered integers.
  */
 struct MediaRelayVideoPolicy {
   /** Levels this relay serves; empty = any. */

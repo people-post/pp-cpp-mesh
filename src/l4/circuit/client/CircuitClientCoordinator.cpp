@@ -112,8 +112,8 @@ struct CircuitClientCoordinator::Impl {
   std::unordered_map<uint64_t, std::unique_ptr<Tunnel>> tunnels;
   /**
    * Live Reserved tunnels per relay key. The relay never talks first, so a cold relay link idles
-   * past the 5 s ADP liveness window and is evicted with the reservation (dogfood 2026-09-24
-   * "Couldn't connect"). Hot while ≥ 1 reservation is held (K008).
+   * past the 5 s ADP liveness window and is evicted with the reservation (dogfooding, 2026-09-24:
+   * "Couldn't connect"). Hot while ≥ 1 reservation is held.
    */
   std::unordered_map<std::string, int> reserved_relays;
   std::function<void()> on_parked_changed;
@@ -165,7 +165,7 @@ struct CircuitClientCoordinator::Impl {
    * The relay's link went: tear the tunnel down.
    * Do not treat HasLink(key)==false alone as lost: ADP links are often under inbound:…
    * or dial aliases while the tunnel key is PeerId ([A024] / dogfood dual-NAT). Match
-   * CallMediaLeg grace while a dialable endpoint remains during Open/WaitAck.
+   * the call's grace while a dialable endpoint remains during Open/WaitAck.
    */
   bool PeerLinkMissing(const Tunnel& tunnel) const {
     if (!runtime || !tunnel.near_session || tunnel.relay_peer_key.empty()) {
@@ -241,7 +241,7 @@ struct CircuitClientCoordinator::Impl {
       return;
     }
     // Callers hold Impl::mu. try_relay → StartBridge → OpenChannel must not re-enter under lock
-    // (dogfood hop give-up / 130521). Deliver on the IO queue after TearDown returns.
+    // (dogfooding: hop give-up). Deliver on the IO queue after TearDown returns.
     PostFinishCb([cb = std::move(cb), result = std::move(result)]() mutable { cb(std::move(result)); });
   }
 

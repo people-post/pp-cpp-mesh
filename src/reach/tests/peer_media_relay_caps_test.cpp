@@ -5,7 +5,7 @@
 namespace pp::mesh {
 namespace {
 
-// V030: unknown peers are not relay-capable; only a new capable ad reports "learned".
+// Unknown peers are not relay-capable; only a new capable ad reports "learned".
 TEST(PeerMediaRelayCapsTest, LearnsCapableAdsAndFailsClosed) {
   PeerMediaRelayCaps caps;
   EXPECT_FALSE(caps.Has("12D3a"));

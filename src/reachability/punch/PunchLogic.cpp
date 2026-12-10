@@ -96,7 +96,7 @@ std::optional<std::string> PunchOp(const common::Object& root) {
 }
 
 int PunchWindowMs(const common::Object& root) {
-  // PB-019: the burst runs for the window the peer names; a peer cannot make it run for hours.
+  // The burst runs for the window the peer names; a peer cannot make it run for hours.
   return static_cast<int>(std::min<uint64_t>(root.getNonNegInt("window_ms").value_or(2000), kPunchMaxWindowMs));
 }
 
@@ -195,7 +195,7 @@ std::vector<std::string> SanitizePunchAddrs(const std::vector<std::string>& addr
 }
 
 std::vector<std::string> DialablePunchAddrs(const std::vector<std::string>& addrs, const size_t max_addrs) {
-  // A stale USB-tether 169.254 address was burst-dialed and registered as a dial candidate (#235).
+  // A stale USB-tether 169.254 address was burst-dialed and registered as a dial candidate.
   // Same rule as the listen addrs the product publishes.
   std::vector<std::string> usable;
   usable.reserve(addrs.size());
@@ -234,7 +234,7 @@ void PublishPunchWinnerAddrs(pp::amp::AmpRuntime& runtime, const std::string& kn
   if (auto parsed = pp::amp::ParseAdpMultiaddr(winner_multiaddr)) {
     ma_peer_id = parsed->peer_id;
   }
-  // Always upsert under known PeerId first — SoftMigrate IsDialable reads endpoints_ by PeerId key.
+  // Always upsert under known PeerId first — soft migration IsDialable reads endpoints_ by PeerId key.
   if (!known_peer_id.empty()) {
     (void)runtime.RegisterEndpoint(known_peer_id, winner_multiaddr);
   }

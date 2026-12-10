@@ -18,10 +18,9 @@
 namespace pp::mesh {
 
 /**
- * Serving side of `/pp-mesh/datagram-relay/1.0.0` on AmpRuntime ([A022]): answers inbound
- * quote / accept / attach under the admission policy, keeps the quote book, and fans frames out
- * between the participants of each hosted session. MeshHost owns one when Amp is up; the protocol
- * handler is always registered and `SetServeInbound(false)` refuses new work.
+ * Serving side of `/pp-mesh/datagram-relay/1.0.0` on AmpRuntime: answers inbound quote / accept / attach under the
+ * admission policy, keeps the quote book, and fans frames out between the participants of each hosted session. MeshHost
+ * owns one when Amp is up; the protocol handler is always registered and `SetServeInbound(false)` refuses new work.
  *
  * This node's own client can join a hosted session without dialing itself (the local hop):
  * `MediaRelayClientCoordinator` drives the `*Local` calls. Lock order: client → server.
@@ -47,7 +46,7 @@ public:
   void SetAdmissionPolicy(MediaRelayAdmissionPolicy policy);
   /** Hosted sessions with participants, and those participants (aggregates only). Any thread. */
   MediaRelayRuntimeStats RuntimeStats() const;
-  /** B009: which video levels this relay carries per publisher (from the operator's config). */
+  /** Which video levels this relay carries per publisher (from the operator's config). */
   void SetVideoPolicy(MediaRelayVideoPolicy policy);
   /** Group calls hosted at most: the hard limit, and the 1.0 of its pressure (0 keeps the default). */
   void SetMaxSessions(size_t max_sessions);

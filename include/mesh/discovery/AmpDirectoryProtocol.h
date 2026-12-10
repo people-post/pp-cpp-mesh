@@ -45,7 +45,7 @@ public:
   ListRoe ListMeshNodes() { return client_.ListMeshNodes(); }
   /**
    * Any thread. The request runs on the io lane, where the link calls it makes belong: off it, it is posted, never
-   * waiting for the lane's turn (pp-browser #816). `on_done` once (v11.4.1: never dropped): where the request finishes
+   * waiting for the lane's turn. `on_done` once (v11.4.1: never dropped): where the request finishes
    * (the io lane); NotStarted at once on the caller while stopped; NotStarted at Stop, on the thread that stops, for a
    * request still queued or in flight then.
    */
@@ -62,8 +62,8 @@ private:
 };
 
 /**
- * IDirectoryClient adapter over AmpDirectoryProtocol (N029 nd4).
- * Person lookups fail, so a client that fails over (the app's) falls through to its next backend.
+ * IDirectoryClient adapter over AmpDirectoryProtocol (the directory's Amp twin). Person lookups fail, so a client that
+ * fails over (the app's) falls through to its next backend.
  */
 class AmpDirectoryClient : public IDirectoryClient {
 public:

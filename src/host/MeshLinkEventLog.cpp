@@ -26,7 +26,7 @@ const char* PathKindName(const pp::amp::LinkPathKind kind) {
   return "direct";
 }
 
-/** Operator metrics (pp-dude docs/contracts/NODE_METRICS.md § Links): lifecycle counts, no peer identities. */
+/** Operator metrics (links): lifecycle counts, no peer identities. */
 void CountLinkEvent(MetricsRegistry& r, const pp::amp::LinkEvent& event) {
   switch (event.kind) {
     case pp::amp::LinkEvent::Kind::Connected:

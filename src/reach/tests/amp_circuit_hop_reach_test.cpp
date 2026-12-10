@@ -1,5 +1,5 @@
 // AmpCircuitHopReach's dial policy, counted on the chat port it dials through (internal since v12, so the locks live
-// here; pp-cpp-comms kept them while the port was public): a three-peer bench (A dials, R relays, B is the target).
+// here; a consumer kept them while the port was public): a three-peer bench (A dials, R relays, B is the target).
 #include "mesh/reach/AmpCircuitHopReach.h"
 
 #include "mesh/host/ChatPeerLinks.h"
@@ -94,7 +94,7 @@ private:
 /**
  * hard-w5 Phase-2 policy locks for AmpCircuitHopReach:
  * - nested call-media must not PreferredMultiaddr the *target* (private punch MA poison);
- *   relay Preferred may be read to skip undialable wildcard bind (dogfood 084055)
+ *   relay Preferred may be read to skip undialable wildcard bind (dogfooding)
  * - must not EnsureAssociation on a known-but-undialable endpoint before circuit
  * - relay lookup by PeerId (not only alias "hop"/"relay") must work when that key has an endpoint
  * - CollectDialableCircuitRelayIds must not RegisterEndpoint private hop MAs over public Preferred
@@ -134,7 +134,7 @@ public:
   std::vector<std::string> backoff_cleared;
 };
 
-/** EnsureAssociation answers dial-in-backoff (the poison path CallDirectPath used to hammer); the rest passes. */
+/** EnsureAssociation answers dial-in-backoff (the poison path a call's direct dial used to hammer); the rest passes. */
 class BackoffChatPeerLinks final : public ForwardingChatPeerLinks {
 public:
   using ForwardingChatPeerLinks::ForwardingChatPeerLinks;
@@ -330,7 +330,7 @@ TEST_F(AmpCircuitHopReachPolicyTest, CallMediaEnsureSucceedsDespiteDialablePeerI
       << "call-media Ensure must not ADP-dial a dialable-but-backoff peer (prefer circuit)";
 }
 
-// k6: a call on a direct link wants a relay beside it (standby / TX-only escalation). The plain
+// A call on a direct link wants a relay beside it (standby / TX-only escalation). The plain
 // reach is satisfied by the direct link; the relayed reach builds the nested circuit anyway.
 TEST_F(AmpCircuitHopReachPolicyTest, RelayedReachBuildsACircuitBesideADirectLink) {
   WarmAnswererAndOfferer("relay");
@@ -513,9 +513,8 @@ TEST_F(AmpCircuitHopReachPolicyTest, AbortPendingSkipsPunchFallback) {
 }
 
 /**
- * L3.25 SoftMigrate path (H002): punch epoch miss → circuit fallback.
- * TryEnsureHopReachable runs punch first; on window expiry / no dialable book entry,
- * EnsureViaCircuit must still Install a media_relay hop.
+ * L3.25 soft migration path (H002): punch epoch miss → circuit fallback. TryEnsureHopReachable runs punch first; on
+ * window expiry / no dialable book entry, EnsureViaCircuit must still Install a media_relay hop.
  */
 TEST_F(AmpCircuitHopReachPolicyTest, HopEnsureFallsThroughToCircuitAfterPunchWindowExpiry) {
   WarmAnswererAndOfferer("relay");
@@ -535,7 +534,7 @@ TEST_F(AmpCircuitHopReachPolicyTest, HopEnsureFallsThroughToCircuitAfterPunchWin
   ensure_wait.PumpUntilDone(*harness_);
   ASSERT_TRUE(ensure_wait.Ok()) << ensure_wait.Message();
   EXPECT_EQ(*punch_calls, 1);
-  // V065: a hop behind a circuit is reached by a link nested through it (its control channel and data lane open on
+  // A hop behind a circuit is reached by a link nested through it (its control channel and data lane open on
   // it); it was a tunnel of the media-relay protocol alone, with no lane.
   EXPECT_TRUE(hops_->Find(harness_->peer_id_b, pp::amp::kAmpCircuitCarrierProtocolId).has_value())
       << "circuit fallback must nest a link to the hop after punch window expiry";

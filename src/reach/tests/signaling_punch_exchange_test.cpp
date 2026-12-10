@@ -112,8 +112,7 @@ TEST(SignalingPunchExchangeTest, ABurstAnsweredAfterItsExchangeWentReachesNothin
   EXPECT_EQ(done, 0) << "the exchange went with its epoch";
 }
 
-// projects/privacy T1: answering sends our candidates and bursts from our IP — not for a peer the
-// address-disclosure audience leaves out.
+// Answering sends our candidates and bursts from our IP — not for a peer the address-disclosure audience leaves out.
 TEST(SignalingPunchExchangeTest, DeclinedPeerGetsNoAnswerAndNoBurst) {
   Side a;
   Side b;
@@ -194,7 +193,7 @@ TEST(SignalingPunchExchangeTest, FailsFastWithoutCandidatesOrCarrier) {
   EXPECT_FALSE(a.sent_answer);
 }
 
-// PR #240 review: a request whose offer cannot go out fails alone — the punch in flight stays.
+// A request whose offer cannot go out fails alone — the punch in flight stays.
 TEST(SignalingPunchExchangeTest, AnUnsendableRequestLeavesThePunchInFlight) {
   Side a;
   a.Bind();

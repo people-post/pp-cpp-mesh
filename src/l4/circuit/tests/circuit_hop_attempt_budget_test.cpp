@@ -86,8 +86,8 @@ TEST(CircuitHopAttemptBudgetTest, StickyRetryOnceOnFastFail) {
       pp::mesh::CircuitShouldRetryStickyOnce("seed", "seed", false, true, pp::mesh::kCircuitMaxStartBridgeAttempts));
 }
 
-// pp-browser #379: a peer that refused a circuit goes behind the others until its hold ends or it
-// serves a bridge — it is not dropped, so a relay that was only starting is still tried last.
+// A peer that refused a circuit goes behind the others until its hold ends or it serves a bridge — it is not dropped,
+// so a relay that was only starting is still tried last.
 TEST(CircuitRelayRefusalsTest, ARefusingRelayIsTriedLastUntilItsHoldEnds) {
   using pp::mesh::kCircuitRelayRefusedHoldMs;
   pp::mesh::CircuitRelayRefusals refusals;

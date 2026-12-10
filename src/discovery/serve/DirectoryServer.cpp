@@ -97,7 +97,7 @@ struct DirectoryServer::Impl {
             }
             const std::string req_id = root->getString("req_id").value_or("");
             // Before the op. Strict, as in v9.0.0 (a missing version is refused too); the refusal now names the
-            // versions this node reads (U7).
+            // versions this node reads.
             const int version = static_cast<int>(root->getIf<int64_t>("version").value_or(0));
             if (version != kDirectoryWireVersion) {
               common::Object resp = MakeErrorResponse(req_id, kBadVersionCode,
