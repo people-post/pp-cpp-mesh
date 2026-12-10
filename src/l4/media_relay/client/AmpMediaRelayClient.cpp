@@ -178,6 +178,10 @@ double AmpMediaRelayClient::PathPressure() const {
   return coordinator_.PathPressure();
 }
 
+std::optional<pp::amp::LinkSendBudget> AmpMediaRelayClient::SendBudget() const {
+  return coordinator_.SendBudget();
+}
+
 MediaRelayClientHealth AmpMediaRelayClient::HealthSnapshot() const {
   return coordinator_.HealthSnapshot();
 }

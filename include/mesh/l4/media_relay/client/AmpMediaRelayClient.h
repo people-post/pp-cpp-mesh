@@ -50,6 +50,7 @@ public:
   bool IsAttached() const override;
   bool IsLocalHopAttached() const override;
   double PathPressure() const override;
+  std::optional<pp::amp::LinkSendBudget> SendBudget() const override;
   MediaRelayClientHealth HealthSnapshot() const override;
 
 private:
