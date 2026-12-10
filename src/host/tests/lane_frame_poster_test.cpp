@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <future>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -79,6 +80,49 @@ TEST(LaneFramePosterTest, AFrameARuntimeDropsIsCountedOut) {
     harness.runtime_a->Stop(); // drops what waits
   }
   EXPECT_EQ(poster.Waiting(), 0u) << "a dropped frame does not hold a place";
+}
+
+// pp-specs traffic-classes TC014: audio and video wait apart, each with its own cap, and audio goes first.
+TEST(LaneFramePosterTest, AudioAndVideoWaitApartAndAudioGoesFirst) {
+  auto created = test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto& harness = **created;
+  auto& runtime = *harness.runtime_a;
+  MediaLanePosters posters(2);
+  std::vector<std::string> sent;
+  std::promise<void> holding;
+  std::promise<void> let_go;
+  std::thread lane([&] {
+    runtime.WithIoLock([&] {
+      holding.set_value();
+      let_go.get_future().wait();
+    });
+  });
+  holding.get_future().wait();
+  auto posted = std::async(std::launch::async, [&] {
+    std::vector<bool> taken;
+    for (int i = 0; i < 3; ++i) { // a burst of video past its cap
+      taken.push_back(posters.Post(runtime, false, [&sent] {
+        sent.push_back("video");
+        return true;
+      }));
+    }
+    taken.push_back(posters.Post(runtime, true, [&sent] {
+      sent.push_back("audio");
+      return true;
+    }));
+    return taken;
+  });
+  const bool returned = posted.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+  let_go.set_value();
+  lane.join();
+  ASSERT_TRUE(returned);
+  EXPECT_EQ(posted.get(), (std::vector<bool>{true, true, false, true})) << "video's burst never takes audio's place";
+  EXPECT_EQ(posters.AudioWaiting(), 1u);
+  EXPECT_EQ(posters.VideoWaiting(), 2u);
+  harness.PumpBoth();
+  EXPECT_EQ(sent, (std::vector<std::string>{"audio", "video", "video"}));
+  EXPECT_EQ(posters.Waiting(), 0u);
 }
 
 } // namespace

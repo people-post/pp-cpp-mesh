@@ -96,7 +96,7 @@ struct MediaRelayClientCoordinator::Impl {
   /** Media frames dropped while the hop's data lane was not open (opening, or reopening after it ended). */
   std::atomic<uint64_t> lane_wait_drops{0};
   /** SendFrame's frames onto the data lane: posted to the io lane, never waiting for its turn (pp-browser #816). */
-  LaneFramePoster frame_poster;
+  MediaLanePosters frame_poster;
   pp::amp::AmpRuntime::IoTickId io_tick_id = 0;
   /** PostIo(raw Impl*) — Invalidate on AbortInflight (Stop calls Abort). */
   pp::Lifetime deferred;
@@ -1144,7 +1144,7 @@ MediaRelayRoe<void> MediaRelayClientCoordinator::SendFrame(const MediaDataFrame&
   // writes, SIGSEGV). And not under `mu`: a failed write fails the channel synchronously, and its closed callback
   // (HandleClientTransportLost) takes `mu`. Order: io lock → mu, as the io tick.
   auto body = std::make_shared<std::vector<uint8_t>>(EncodeMediaDataFrame(frame));
-  if (!impl_->frame_poster.Post(runtime_,
+  if (!impl_->frame_poster.Post(runtime_, frame.channel_type == MediaChannelType::Forward,
                                 [channel, body] { return static_cast<bool>(channel->Send(std::move(*body))); })) {
     return Failure::Of(Err::NotAttached, "send queue full");
   }

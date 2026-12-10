@@ -1,6 +1,7 @@
 #pragma once
 
 #include "amp/link/AmpRuntime.h"
+#include "amp/L3/TrafficClass.h"
 #include "amp/link/NamedTask.h"
 
 #include <atomic>
@@ -15,13 +16,16 @@ namespace pp::mesh {
  * Media frames from a capture or encode thread onto an io-affine channel session, without waiting for the io lane
  * (pp-browser #816: under the io lock, a slow lane turn held every frame up): the enqueue is posted to the lane, in the
  * order posted. At most `cap` frames wait; past it a frame is refused at once, as a full send queue was, so a stalled
- * lane drops frames rather than piling them up. On the driver's thread the frame is enqueued at once.
+ * lane drops frames rather than piling them up. On the driver's thread the frame is enqueued at once. A poster's frames
+ * go to the lane as `tier` says (pp-specs traffic-classes TC014): an audio poster's as tier 1, before the turn's other
+ * posts.
  */
 class LaneFramePoster {
 public:
   static constexpr size_t kDefaultCap = 64;
 
-  explicit LaneFramePoster(size_t cap = kDefaultCap) : cap_(cap) {}
+  explicit LaneFramePoster(size_t cap = kDefaultCap, pp::amp::TrafficTier tier = pp::amp::TrafficTier::Shared)
+      : cap_(cap), tier_(tier) {}
 
   /**
    * `enqueue` (it enqueues the frame on its session and says whether the session took it) on the lane. False when the
@@ -37,9 +41,11 @@ public:
     }
     // Counted out when the task goes, run or dropped (a runtime that stops drops what waits).
     auto slot = std::make_shared<Slot>(waiting_);
-    runtime.PostToIo(pp::amp::Named("send a media frame", [slot = std::move(slot), enqueue = std::move(enqueue)] {
-      (void)enqueue(); // a session that refuses it fails its channel, as before
-    }));
+    runtime.PostToIo(pp::amp::Named("send a media frame",
+                                    [slot = std::move(slot), enqueue = std::move(enqueue)] {
+                                      (void)enqueue(); // a session that refuses it fails its channel, as before
+                                    }),
+                     tier_);
     return true;
   }
 
@@ -57,7 +63,31 @@ private:
   };
 
   size_t cap_;
+  pp::amp::TrafficTier tier_;
   std::shared_ptr<std::atomic<size_t>> waiting_ = std::make_shared<std::atomic<size_t>>(0);
+};
+
+/**
+ * A sender's audio and video frames onto the lane apart (TC014): each with its own cap, audio as tier 1, so a burst of
+ * video can never get audio refused, nor wait in front of it.
+ */
+class MediaLanePosters {
+public:
+  explicit MediaLanePosters(size_t cap = LaneFramePoster::kDefaultCap)
+      : audio_(cap, pp::amp::TrafficTier::Immediate), video_(cap, pp::amp::TrafficTier::Shared) {}
+
+  /** LaneFramePoster::Post on the audio poster (`audio`: a Forward channel's frame) or the video one. */
+  bool Post(pp::amp::AmpRuntime& runtime, const bool audio, std::function<bool()> enqueue) {
+    return (audio ? audio_ : video_).Post(runtime, std::move(enqueue));
+  }
+
+  size_t Waiting() const { return audio_.Waiting() + video_.Waiting(); }
+  size_t AudioWaiting() const { return audio_.Waiting(); }
+  size_t VideoWaiting() const { return video_.Waiting(); }
+
+private:
+  LaneFramePoster audio_;
+  LaneFramePoster video_;
 };
 
 } // namespace pp::mesh

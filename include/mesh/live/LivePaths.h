@@ -280,7 +280,7 @@ public:
      * MeshHost::Limits) or a Desktop's preset (Create(runtime, …)). Other fields are not the live paths'.
      */
     MeshLimits limits{};
-    /** Frames that may wait for the lane (LaneFramePoster). */
+    /** Frames that may wait for the lane (LaneFramePoster), audio's and video's each. */
     size_t send_queue_cap = LaneFramePoster::kDefaultCap;
     /**
      * The clock the paths' timers read (it outlives the service). Null: Amp's. A product whose Amp clock is the wall

@@ -127,7 +127,7 @@ struct MediaRelayServer::Impl {
   /** IoTick / protocol handler — Invalidate only on Stop (survives mid-life Abort). */
   pp::Lifetime lifetime;
   /** SendLocal's fan-outs onto the io lane: posted, never waiting for its turn (pp-browser #816). */
-  LaneFramePoster frame_poster;
+  MediaLanePosters frame_poster;
 
   struct HostParticipant {
     std::string peer_id;
@@ -1113,7 +1113,7 @@ bool MediaRelayServer::SendLocal(const MediaDataFrame& frame) {
   auto fanout = impl_->lifetime.Bind([impl = impl_.get(), session, from_peer, frame, body] {
     impl->Fanout(session, from_peer, /*from_remote=*/false, frame, *body);
   });
-  (void)impl_->frame_poster.Post(runtime_, [fanout] {
+  (void)impl_->frame_poster.Post(runtime_, frame.channel_type == MediaChannelType::Forward, [fanout] {
     fanout();
     return true;
   });
