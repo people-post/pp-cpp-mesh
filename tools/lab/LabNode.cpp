@@ -60,6 +60,8 @@ using namespace std::chrono_literals;
 using pp::common::Object;
 
 constexpr const char* kEchoProtocol = "/pp-mesh-lab/echo/1";
+/** The call's protocol (pp-dude's, comms'): what the lab's live paths carry, as a product's would. */
+constexpr const char* kLabCallProtocol = "/pp/realtime/1.0.0";
 
 std::mutex out_mu;
 
@@ -129,7 +131,8 @@ public:
     config.amp_udp_port = options_.port;
     config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
     config.host.device_ml_dsa_public_key = std::move(keys->public_key);
-    config.host_circuit_relay = options_.relay;
+    config.services.circuit_relay = options_.relay;
+    config.role = options_.relay ? pp::mesh::MeshRole::ServingNode : pp::mesh::MeshRole::Desktop; // said (v12)
     config.bootstrap_peers = options_.seeds;
     if (auto started = host_.Start(config); !started) {
       Fail("ready", "mesh start: " + started.error().message);
@@ -200,7 +203,11 @@ public:
       return false;
     }
     // A call's paths (CR031 step 8): the live paths on the mesh's port of /pp/realtime/1.0.0, answering every call.
-    live_paths_ = pp::mesh::LivePaths::Create(connectivity_);
+    // The lab speaks the call's protocol on the wire (pp-dude's and comms' /pp/realtime/1.0.0, its policies by class):
+    // the mesh names no product protocol (v12), the lab names this one for wire realism.
+    pp::mesh::LivePaths::Options live_options;
+    live_options.protocol = pp::mesh::LivePathProtocol{kLabCallProtocol, pp::mesh::LivePathPolicies()};
+    live_paths_ = pp::mesh::LivePaths::Create(connectivity_, live_options);
     if (!live_paths_ || !live_paths_->Serve([this](std::shared_ptr<pp::mesh::LivePathSet> set, const std::string&,
                                                    const std::vector<uint8_t>& first) { Answer(set, first); })) {
       Fail("ready", "no live paths");

@@ -114,18 +114,20 @@ v12 (`internal/`):
   - **A probe's verbs** in a testing header (`mesh/testing/host_testing.h`, `pp_mesh_testing`): `AttachAmpStack`,
     `EnsureAssociation`, `AbortInflightDial`, `MarkHot`, `SetPunchLocalCandidateAddrs` — what pp-dude's call probe
     and benches do that no product does.
-- **A call's paths** (`LivePaths`, v11.4, step 8): the path mechanics a call needs, on one port of
-  `/pp/realtime/1.0.0` — [§ A call's paths](#a-calls-paths-the-live-paths).
+- **A call's paths** (`LivePaths`, v11.4, step 8): the path mechanics a call needs, on one port of the product's
+  protocol — [§ A call's paths](#a-calls-paths-the-live-paths).
 - **The guest view** (`AmpGuest()`, step 6): pp-cpp-amp's `AmpGuest` of this node's Amp — ports, the lane, the clock,
   dial registration, counts — for a library hosted on the mesh (pp-ledger in pp-node), instead of `Amp()`. None while
   Amp is down; good until `Stop`.
-- **The role** (`MeshHostConfig::role`, step 4d): Desktop, Phone or ServingNode — a host serving others is a
-  ServingNode whatever it says (`Start` logs a warning when that overrides Desktop or Phone, v11.4.1). It picks the
-  link table and turns on Amp's budgets (`MakeMeshLinkConfig`, `BudgetsFor`; Amp leaves them off in v7.x):
+- **The services** (`MeshHostConfig::services`, a `MeshServing`, v12): the circuit relay, the media relay, the DHT and
+  the directory this node serves others — the set `Serving()` reports.
+- **The role** (`MeshHostConfig::role`, step 4d): Desktop, Phone or ServingNode — said, never inferred (v12): a host
+  serving any of its services must say ServingNode; `Start` refuses a Phone or Desktop that serves, naming the
+  services. It picks the preset limits (`PresetFor`, `MakeMeshLinkConfig`):
 
   | | Phone | Desktop | Serving node |
   |---|---|---|---|
-  | links / pending handshakes | 48 / 16 | 48 / 16 | 16384 (`capacity.links`) / 128 |
+  | links / pending handshakes | 48 / 16 | 48 / 16 | 16384 / 128 |
   | datagrams naming no association, per source a second | 32 | 64 | 256 (a CGNAT address fronts many phones) |
   | sources counted a window | 4096 | 4096 | 16384 |
   | plain datagrams per association before keys | 256 | 256 | 256 (a handshake at 2 s RTT needs ~128) |
@@ -133,10 +135,16 @@ v12 (`internal/`):
   | a peer's rekeys answered at most every | 10 s | 10 s | 10 s |
   | io lane turn budget (v11.3: posted tasks and timers yield to the socket after it) | 10 ms | 10 ms | 10 ms |
 
-  These are defaults: **`MeshHostConfig::tuning`** (`MeshTuning`, v11.3) overrides any of them field by field — an
-  unset field keeps the role's, 0 turns that limit off — for an operator's or a product's configuration;
-  `capacity.links` sizes the table. Amp checks the result, and a bad one fails `Start`. The operator snapshot says
-  what the host runs with (`limits`) beside what the budgets turned away (`budgets`) and the role.
+  | live paths: heartbeat active / standby, silence to fail over / to lose, reconnect window, migrate timeout | 500 ms / 10 s, 1.5 s / 3 s, 30 s, 5 s | the same | the same |
+
+  **One `MeshLimits`** (v12) holds them all — the link table, Amp's budgets, the lane's turn budget, the live paths'
+  timers: the role's preset (`PresetFor`, every field set) and **`MeshHostConfig::limits`**, the overrides (each set
+  field replaces the role's, one unset keeps it, 0 turns an Amp budget off) for an operator's or a product's
+  configuration. `limits.max_links` sizes the table (it was `capacity.links`: `Start` refuses a configuration that
+  still sets that; `capacity` keeps what the services take on — parked answerers, bridges, group calls). Amp checks the
+  result, and a bad one fails `Start`. `MeshHost::Limits()` and the operator snapshot (`limits`) say what the host runs
+  with, beside what the budgets turned away (`budgets`) and the role. A `LivePaths` on the host takes its timers from
+  there (`LivePaths::Options::limits` overrides them).
 
 Each answers safely while Amp is down.
 
@@ -179,9 +187,9 @@ kind (direct, punched, relayed), a generation and liveness stamps.
   link that is not relayed; quiet rebind takes relayed links only (LLC could land a relay-only call on a direct link);
   auto-upgrade is off; a peer's move onto a direct link is refused (`migrate_ack` no, `relay only`).
 - **The protocol is the product's** (v11.5, `LivePaths::Options::protocol`, a `LivePathProtocol`: its id and a policy for
-  the control and the media class): the call's by default; another session product names its own. **The wire is
-  LLC's:** the protocol id (the call's, pp-cpp-core's `kRealtimeProtocolId`, not a `/pp-mesh/` one), the
-  classes and policies, and the path messages (`hb`, `migrate`, `path_add`, `migrate_ack`, `path_release`,
+  the control and the media class): no default (v12) — the mesh names no product protocol; `Create` answers null
+  without one. The call names `/pp/realtime/1.0.0` with `LivePathPolicies()` (the mesh's lab does too, for wire
+  realism; its tests run a test protocol). **The wire is LLC's:** the classes and policies, and the path messages (`hb`, `migrate`, `path_add`, `migrate_ack`, `path_release`,
   `path_release_ack`; `mesh/live/LivePathMessages.h`) byte for byte — pinned by `live_path_logic_test.cpp`, so a call
   between a comms on LLC and one on the live paths moves its paths. Every other message on the control channel passes
   up unread.

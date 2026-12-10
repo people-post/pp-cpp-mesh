@@ -117,10 +117,6 @@ bool IsLivePathProtocol(const LivePathProtocol& protocol) {
          has(pp::amp::ChannelClass::Realtime);
 }
 
-std::shared_ptr<LivePathPort> AmpLivePathPort(pp::amp::AmpRuntime& runtime) {
-  return AmpLivePathPort(runtime, LivePathProtocol{});
-}
-
 std::shared_ptr<LivePathPort> AmpLivePathPort(pp::amp::AmpRuntime& runtime, const LivePathProtocol& protocol) {
   if (!IsLivePathProtocol(protocol)) {
     return nullptr;

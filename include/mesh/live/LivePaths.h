@@ -3,6 +3,7 @@
 #include "amp/L1/Clock.h"
 #include "amp/link/AmpRuntime.h"
 #include "common/CodedFailure.h"
+#include "mesh/host/AmpLinkConfig.h"
 #include "mesh/live/LivePathLogic.h"
 #include "mesh/live/LivePathPort.h"
 #include "mesh/reach/PeerReachCoordinator.h"
@@ -82,8 +83,11 @@ struct LivePathSetOptions {
   uint32_t media_epoch = 0;
   /** Every path relayed (LivePathSpec::relay_only, for the set's whole life: rebinds and upgrades included). */
   bool relay_only = false;
-  /** k4: how long a set that lost its last path waits for a new one before it is gone. */
-  std::chrono::milliseconds reconnect_window{kLivePathReconnectWindowMs};
+  /**
+   * k4: how long a set that lost its last path waits for a new one before it is gone. Unset: the service's limits'
+   * (MeshLimits::reconnect_window, v12).
+   */
+  std::optional<std::chrono::milliseconds> reconnect_window;
 };
 
 /** Why a set is gone (`on_paths_gone`). */
@@ -270,8 +274,12 @@ private:
 class LivePaths : public std::enable_shared_from_this<LivePaths> {
 public:
   struct Options {
-    /** k3: how long a migration's handshake may take once its control channel is open. */
-    std::chrono::milliseconds migrate_timeout{kLivePathMigrateTimeoutMs};
+    /**
+     * The timers' overrides (v12, MeshLimits: active / standby heartbeat, active silence to fail over and to lose,
+     * reconnect window, migrate timeout): each set field replaces the host's (Create(connectivity, …): its
+     * MeshHost::Limits) or a Desktop's preset (Create(runtime, …)). Other fields are not the live paths'.
+     */
+    MeshLimits limits{};
     /** Frames that may wait for the lane (LaneFramePoster). */
     size_t send_queue_cap = LaneFramePoster::kDefaultCap;
     /**
@@ -280,10 +288,10 @@ public:
      */
     const pp::adp::Clock* timer_clock = nullptr;
     /**
-     * The product's protocol and its policies by class (v11.5): the mesh serves and opens it. The call's by default;
-     * another session product names its own. Read by Create(connectivity, …) — a caller passing its own port chose
-     * the protocol there (AmpLivePathPort(runtime, protocol)). Create answers null for one that cannot carry the paths
-     * (IsLivePathProtocol).
+     * The product's protocol and its policies by class (v11.5): the mesh serves and opens it. No default (v12): the
+     * caller names its own. Read by Create(connectivity, …) — a caller passing its own port chose the protocol there
+     * (AmpLivePathPort(runtime, protocol)). Create answers null for one that cannot carry the paths
+     * (IsLivePathProtocol), an unset one included.
      */
     LivePathProtocol protocol{};
   };
@@ -294,9 +302,11 @@ public:
   using InboundHandler = std::function<void(std::shared_ptr<LivePathSet> set, const std::string& peer_id,
                                             const std::vector<uint8_t>& first_message)>;
 
-  /** The product's: on `connectivity`'s wired mesh, through its port (MeshPort). Null when not wired. Setup thread. */
+  /**
+   * The product's: on `connectivity`'s wired mesh, through its port (MeshPort) of `options.protocol`. Null when not
+   * wired, or without a protocol that can carry the paths. Setup thread.
+   */
   static std::shared_ptr<LivePaths> Create(MeshConnectivity& connectivity, Options options);
-  static std::shared_ptr<LivePaths> Create(MeshConnectivity& connectivity);
   /** On `runtime` through `port` (AmpLivePathPort for a harness or a tool). `runtime` outlives the service. */
   static std::shared_ptr<LivePaths> Create(pp::amp::AmpRuntime& runtime, std::shared_ptr<LivePathPort> port,
                                            Options options);

@@ -137,6 +137,9 @@ struct LiveFailoverInput {
   int64_t since_failover_ms = INT64_MAX;
   /** K014: the path waits for its control channel's word: silence decides nothing meanwhile; a lost link still does. */
   bool awaiting_bye = false;
+  /** The active path silent this long fails over, and is lost (MeshLimits; the presets' are these). */
+  int64_t silence_failover_ms = kLivePathActiveSilenceFailoverMs;
+  int64_t silence_lost_ms = kLivePathActiveSilenceLostMs;
 };
 
 /**

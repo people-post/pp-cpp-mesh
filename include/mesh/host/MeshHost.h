@@ -54,24 +54,29 @@ struct MeshCircuitDeps;
 struct MeshHostConfig {
   /** ML-DSA identity for Amp PeerId (device keys; historically shared with Libp2pHost). */
   MeshIdentityConfig host;
-  /** Start inbound circuit-relay hosting (Node with circuit_relay capability). */
-  bool host_circuit_relay = false;
-  /** Start inbound media_relay hosting (Node with media_relay capability). */
-  bool host_media_relay = false;
-  /** Participate in mesh DHT (Node with dht capability). */
-  bool host_dht = false;
-  /** Serve Amp directory twin (pp-node / org seed; N029 nd4). */
-  bool host_directory = false;
+  /**
+   * The services this node serves others (v12: one set, as Serving() reports it): the circuit relay, the media relay,
+   * the DHT (taking part: answering lookups and storing records) and the directory twin (N029 nd4). Any of them asks
+   * for role ServingNode.
+   */
+  MeshServing services{};
   MediaRelayBudgetConfig media_relay_budget{};
   /**
-   * What the host is for: its link table and Amp's budgets (MakeMeshLinkConfig). A host that serves others (any
-   * host_* above) is a ServingNode whatever this says (Start logs a warning when that overrides Desktop or Phone: set
-   * ServingNode on such a host); a product sets Phone on a phone.
+   * What the host is for: its preset limits (PresetFor). Said, never inferred (v12): a host serving any of `services`
+   * must say ServingNode — Start refuses a Phone or Desktop that serves (an error naming the services); a product
+   * sets Phone on a phone.
    */
   MeshRole role = MeshRole::Desktop;
-  /** Overrides of the role's preset (each set field replaces the role's value; the operator's and product's config). */
-  MeshTuning tuning{};
-  /** What a node serving others takes on (links, parked, bridges, group calls); a device ignores it. */
+  /**
+   * Overrides of the role's preset limits (v12, MeshLimits: the link table, Amp's budgets, the lane's turn budget, the
+   * live paths' timers): each field set replaces the role's value. The operator's and the product's config.
+   */
+  MeshLimits limits{};
+  /**
+   * What a node serving others takes on in its services: parked answerers (`reservations`), live bridges (`bridges`)
+   * and group calls (`group_calls`); a device ignores it. Its `links` moved to `limits.max_links` (v12): Start refuses
+   * a configuration that still sets it.
+   */
   MeshCapacityConfig capacity{};
   RelayPricingConfig media_relay_pricing{};
   /** Video levels the hosted media_relay carries per publisher (B009). */
@@ -236,6 +241,8 @@ public:
   static MeshWireVersions WireVersions();
   /** The services this node serves now. */
   MeshServing Serving() const;
+  /** The limits it runs with (v12): its role's preset with its configuration's overrides, every field set. */
+  MeshLimits Limits() const;
   /** Whether the circuit relay / media relay take new work (they stay registered either way). False: not running. */
   bool SetCircuitRelayServeInbound(bool serve);
   bool SetMediaRelayServeInbound(bool serve);
@@ -303,11 +310,11 @@ private:
   std::optional<MeshCircuitDeps> CircuitDeps();
   pp::amp::AmpStack* Amp();
   const pp::amp::AmpStack* Amp() const;
-  /** circuit serving side (bridge / reserve for others); gated by host_circuit_relay. */
+  /** circuit serving side (bridge / reserve for others); gated by services.circuit_relay. */
   CircuitRelayServer* AmpCircuitServer();
   /** circuit client side (our bridges and reservations on relays). */
   CircuitClientCoordinator* AmpCircuitClient();
-  /** media_relay serving side (inbound quote / attach, hosted sessions); gated by host_media_relay. */
+  /** media_relay serving side (inbound quote / attach, hosted sessions); gated by services.media_relay. */
   MediaRelayServer* AmpMediaRelayServer();
   /** media_relay client side (outbound quote / attach, the attached session). */
   MediaRelayClientCoordinator* AmpMediaRelayClientCoord();
@@ -422,8 +429,8 @@ private:
   bool serves_others_ = false;
   /** The role it runs as (a ServingNode when it serves others): its link table and Amp's budgets. */
   MeshRole role_ = MeshRole::Desktop;
-  /** The budgets it runs with: the role's preset with MeshHostConfig::tuning applied. */
-  MeshRoleBudgets limits_{};
+  /** The limits it runs with: the role's preset with MeshHostConfig::limits applied (EffectiveLimits). */
+  MeshLimits limits_ = EffectiveLimits(MeshRole::Desktop);
   /** The pump's busy share reached full (load tick): new inbound links are refused before their handshake. */
   std::atomic<bool> pump_saturated_{false};
   /** The bound socket (shared with the stack), for its buffers and kernel drops. */

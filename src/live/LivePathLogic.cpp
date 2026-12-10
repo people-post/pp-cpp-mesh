@@ -46,7 +46,7 @@ bool ShouldFailOverToStandby(const LiveFailoverInput& in) {
   if (in.active_link_lost) {
     return true;
   }
-  return !in.awaiting_bye && in.peer_heartbeats && in.active_silence_ms >= kLivePathActiveSilenceFailoverMs &&
+  return !in.awaiting_bye && in.peer_heartbeats && in.active_silence_ms >= in.silence_failover_ms &&
          in.since_failover_ms >= kLivePathFailoverHoldDownMs;
 }
 
@@ -57,7 +57,7 @@ bool ShouldEnterPathLost(const LiveFailoverInput& in) {
   if (in.active_link_lost) {
     return true;
   }
-  return !in.awaiting_bye && in.peer_heartbeats && in.active_silence_ms >= kLivePathActiveSilenceLostMs &&
+  return !in.awaiting_bye && in.peer_heartbeats && in.active_silence_ms >= in.silence_lost_ms &&
          in.since_failover_ms >= kLivePathFailoverHoldDownMs;
 }
 

@@ -103,7 +103,8 @@ protected:
       return;
     }
     a_ = std::make_unique<LiveCallEnd>(*harness_->runtime_a, a_options_);
-    b_port_ = std::make_shared<test::RecordingLivePathPort>(AmpLivePathPort(*harness_->runtime_b, b_options_.protocol));
+    b_port_ = std::make_shared<test::RecordingLivePathPort>(
+        AmpLivePathPort(*harness_->runtime_b, test::WithTestProtocol(b_options_).protocol));
     b_ = std::make_unique<LiveCallEnd>(*harness_->runtime_b, b_port_, b_options_);
     a_->reconnect_window = reconnect_window_;
     b_->reconnect_window = reconnect_window_;
@@ -626,7 +627,7 @@ TEST_F(LivePathMigrationTest, AStandbyKeepsItsLinkHotOnlyWhileTheSessionHoldsIt)
 
 // A `path_add` the peer never answers: the add times out and the set is unharmed.
 TEST_F(LivePathMigrationTest, AnUnansweredStandbyAddLeavesTheSessionWithoutAStandby) {
-  a_options_.migrate_timeout = 300ms;
+  a_options_.limits.migrate_timeout = 300ms;
   LiveRelayedCallWithDirectLink();
   b_->paths->SetIgnorePathRequestsForTest(true);
   Result added;
@@ -752,7 +753,7 @@ TEST_F(LivePathMigrationTest, LostCandidateLeavesTheSessionOnItsPath) {
 
 // A `migrate` the peer never answers: the driver gives up at its timeout and the set stays on its path.
 TEST_F(LivePathMigrationTest, AnUnansweredMigrateLeavesTheSessionOnItsPath) {
-  a_options_.migrate_timeout = 200ms;
+  a_options_.limits.migrate_timeout = 200ms;
   LiveRelayedCallWithDirectLink();
   b_->paths->SetIgnorePathRequestsForTest(true);
   Result moved;

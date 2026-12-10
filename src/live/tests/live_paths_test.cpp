@@ -61,7 +61,8 @@ protected:
       b_->Stop();
     }
     a_ = std::make_unique<LiveCallEnd>(*harness_->runtime_a, options);
-    b_port_ = std::make_shared<test::RecordingLivePathPort>(AmpLivePathPort(*harness_->runtime_b, options.protocol));
+    b_port_ = std::make_shared<test::RecordingLivePathPort>(
+        AmpLivePathPort(*harness_->runtime_b, test::WithTestProtocol(options).protocol));
     b_ = std::make_unique<LiveCallEnd>(*harness_->runtime_b, b_port_, options);
     ASSERT_TRUE(a_->Serve());
     ASSERT_TRUE(b_->Serve());
@@ -110,7 +111,7 @@ protected:
 TEST_F(LivePathsTest, AControlChannelThatEndsBeforeItsFirstMessageIsDropped) {
   for (int round = 0; round < 3; ++round) {
     std::optional<uint32_t> channel;
-    harness_->runtime_a->OpenChannel("b", kLivePathsProtocolId, pp::amp::CallMediaControlChannelPolicy(),
+    harness_->runtime_a->OpenChannel("b", test::kLiveTestProtocolId, pp::amp::CallMediaControlChannelPolicy(),
                                      [&](const pp::amp::ChannelRoe& ch) {
                                        if (ch.isOk()) {
                                          channel = ch.value();
@@ -128,11 +129,11 @@ TEST_F(LivePathsTest, AControlChannelThatEndsBeforeItsFirstMessageIsDropped) {
   }
 }
 
-// A product names its own protocol (v11.5, LivePathProtocol): the mesh carries it as it carries the call's. Two ends
-// on "/test/live/1" talk; the call's ends, on the default, never see it; and the default end does not answer it.
+// A product names its own protocol (v11.5, LivePathProtocol): the mesh carries each as it is named. Two ends on
+// "/test/live/1" talk; the fixture's ends, on the test protocol, never see it, and do not answer it.
 TEST_F(LivePathsTest, AProductCarriesItsOwnProtocolOnThePaths) {
   LivePaths::Options own;
-  own.protocol.protocol_id = "/test/live/1";
+  own.protocol = LivePathProtocol{"/test/live/1", LivePathPolicies()};
   LiveCallEnd a_own(*harness_->runtime_a, own);
   LiveCallEnd b_own(*harness_->runtime_b, own);
   ASSERT_TRUE(a_own.paths && b_own.paths);
@@ -157,14 +158,14 @@ TEST_F(LivePathsTest, AProductCarriesItsOwnProtocolOnThePaths) {
 
 // A protocol the paths cannot carry — no id, or no policy for the control or the media class — makes no service.
 TEST_F(LivePathsTest, AProtocolWithoutAControlOrAMediaPolicyMakesNoService) {
-  LivePathProtocol no_media;
-  no_media.policies = {pp::amp::CallMediaControlChannelPolicy()};
+  const LivePathProtocol no_media{test::kLiveTestProtocolId, {pp::amp::CallMediaControlChannelPolicy()}};
   EXPECT_FALSE(IsLivePathProtocol(no_media));
   EXPECT_EQ(AmpLivePathPort(*harness_->runtime_a, no_media), nullptr);
-  LivePathProtocol no_id;
-  no_id.protocol_id.clear();
+  const LivePathProtocol no_id{"", LivePathPolicies()};
   EXPECT_FALSE(IsLivePathProtocol(no_id));
-  EXPECT_TRUE(IsLivePathProtocol(LivePathProtocol{})) << "the call's, the default";
+  EXPECT_FALSE(IsLivePathProtocol(LivePathProtocol{})) << "no default (v12): the caller names its protocol";
+  EXPECT_EQ(AmpLivePathPort(*harness_->runtime_a, LivePathProtocol{}), nullptr);
+  EXPECT_TRUE(IsLivePathProtocol(test::LiveTestProtocol()));
 }
 
 // LLC HelloAndEncryptedAudioRoundTrip, the paths' half: control opens, the call's own messages pass up unread, media
@@ -243,7 +244,7 @@ TEST_F(LivePathsTest, InboundChannelsAreBoundWithTheirClassesPolicyAndAnUnserved
   std::optional<pp::amp::ChannelOpenRoe> answered;
   harness_->runtime_a->PostToIo([&] {
     harness_->runtime_a->OpenChannel(
-        "b", kLivePathsProtocolId, pp::amp::BulkChannelPolicy(false), [&](const pp::amp::ChannelRoe& ch) {
+        "b", test::kLiveTestProtocolId, pp::amp::BulkChannelPolicy(false), [&](const pp::amp::ChannelRoe& ch) {
           if (!ch) {
             answered = pp::CodedFailure<pp::amp::ChannelOpenErr>::Of(pp::amp::ChannelOpenErr::Refused, "");
             return;

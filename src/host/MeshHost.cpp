@@ -104,32 +104,32 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   // pp-cpp-amp clears IPV6_V6ONLY and maps IPv4 peers both ways; advertise / probe targets come
   // from the interfaces, not the bind family. IPv4 only when the OS has no IPv6 socket support.
   // A host others connect to (seed / relay / DHT / directory) needs a link per client, and buffers for its bursts.
-  const MeshRole role = config.host_circuit_relay || config.host_media_relay || config.host_dht || config.host_directory
-                            ? MeshRole::ServingNode
-                            : config.role;
-  if (role != config.role) {
-    // The role asked for is not the one it runs as: say so once, with why (a ServingNode's table and budgets).
-    std::string hosts;
+  // The role is said, never inferred (v12): serving others asks for a ServingNode's table, budgets and buffers.
+  const MeshRole role = config.role;
+  const MeshServing& services = config.services;
+  if (role != MeshRole::ServingNode &&
+      (services.circuit_relay || services.media_relay || services.dht || services.directory)) {
+    std::string served;
     for (const auto& [on, name] :
-         {std::pair{config.host_circuit_relay, "circuit_relay"}, std::pair{config.host_media_relay, "media_relay"},
-          std::pair{config.host_dht, "dht"}, std::pair{config.host_directory, "directory"}}) {
+         {std::pair{services.circuit_relay, "circuit_relay"}, std::pair{services.media_relay, "media_relay"},
+          std::pair{services.dht, "dht"}, std::pair{services.directory, "directory"}}) {
       if (on) {
-        hosts += (hosts.empty() ? "" : ", ") + std::string(name);
+        served += (served.empty() ? "" : ", ") + std::string(name);
       }
     }
-    // A desktop that helps others (pp-dude's node role) is expected to: told, not warned. A phone serving others is
-    // the surprise worth a warning.
-    auto& line = config.role == MeshRole::Phone ? MeshHostLog().warning : MeshHostLog().info;
-    line << "role " << MeshRoleName(config.role) << " overridden: runs as " << MeshRoleName(role)
-         << " because it hosts " << hosts << " (a host serving others gets a serving node's link table and budgets)";
+    return Error("mesh host: role " + std::string(MeshRoleName(role)) + " serves " + served +
+                 ": a host serving others is a serving_node (set MeshHostConfig::role)");
+  }
+  if (config.capacity.links != 0) {
+    return Error("mesh host: capacity.links moved to limits.max_links (v12)");
   }
   const bool serves_others = role == MeshRole::ServingNode;
   serves_others_ = serves_others;
   role_ = role;
-  // The role's preset with the configuration's overrides (MeshTuning), checked before the socket is bound: a bad value
+  // The role's preset with the configuration's overrides (MeshLimits), checked before the socket is bound: a bad value
   // fails the start instead of running with it.
-  limits_ = EffectiveBudgets(role, config.tuning);
-  pp::amp::PeerLinkConfig link_config = MakeMeshLinkConfig(role, config.capacity.links, config.tuning);
+  limits_ = EffectiveLimits(role, config.limits);
+  pp::amp::PeerLinkConfig link_config = MakeMeshLinkConfig(limits_);
   if (auto valid = pp::amp::ValidatePeerLinkConfig(link_config); !valid) {
     return valid.error();
   }
@@ -177,7 +177,7 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   (*stack)->Runtime().SetRefuseUnhandledOpens(true);
   amp_ = std::move(*stack);
   // The role's lane turn budget (a device's 10 ms; a serving node none), and the host's slow-turn observers.
-  amp_->Runtime().SetTurnBudget(limits_.turn_budget);
+  amp_->Runtime().SetTurnBudget(limits_.turn_budget.value_or(std::chrono::microseconds(0)));
   ApplySlowTurnReporter();
   ApplyLinkStatePublishing();
   WatchSocketChecks();
@@ -188,9 +188,9 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   ApplyAmpAdvertisement(config);
   prefer_mesh_pump_ = true;
   EnsureAmpL4Coordinators();
-  host_dht_ = config.host_dht;
-  host_directory_ = config.host_directory;
-  StartAmpL4Hosting(config.host_circuit_relay, config.host_media_relay, config.host_dht, config.host_directory);
+  host_dht_ = services.dht;
+  host_directory_ = services.directory;
+  StartAmpL4Hosting(services.circuit_relay, services.media_relay, services.dht, services.directory);
   if (amp_media_relay_server_) {
     amp_media_relay_server_->SetVideoPolicy(config.media_relay_video);
     amp_media_relay_server_->SetMaxSessions(config.capacity.group_calls);
@@ -493,10 +493,10 @@ void MeshHost::StartAmpL4Hosting(const bool host_circuit, const bool host_media,
   own_load_.SetServed(MeshService::Park, host_circuit);
   own_load_.SetServed(MeshService::Relay, host_circuit);
   own_load_.SetServed(MeshService::MediaRelay, host_media);
-  ApplyAmpAdvertisement(MeshHostConfig{.host_circuit_relay = host_circuit,
-                                       .host_media_relay = host_media,
-                                       .host_dht = host_dht,
-                                       .host_directory = host_directory});
+  MeshHostConfig hosting;
+  hosting.services = MeshServing{
+      .circuit_relay = host_circuit, .media_relay = host_media, .dht = host_dht, .directory = host_directory};
+  ApplyAmpAdvertisement(hosting);
 }
 
 void MeshHost::StopAmp() {
@@ -607,16 +607,16 @@ void MeshHost::ApplyAmpAdvertisement(const MeshHostConfig& config) {
   std::vector<std::string> protocols = AppProtocols();
   protocols.push_back(kDialBackProtocolId);
   protocols.push_back(kAmpPunchProtocolId);
-  if (config.host_circuit_relay) {
+  if (config.services.circuit_relay) {
     protocols.push_back(kCircuitRelayProtocolId);
   }
-  if (config.host_media_relay) {
+  if (config.services.media_relay) {
     protocols.push_back(kMediaRelayProtocolId);
   }
-  if (config.host_dht) {
+  if (config.services.dht) {
     protocols.push_back(kDhtProtocolId);
   }
-  if (config.host_directory) {
+  if (config.services.directory) {
     protocols.push_back(kDirectoryProtocolId);
   }
   amp_->Runtime().SetAdvertisedProtocols(std::move(protocols));
@@ -760,10 +760,10 @@ void MeshHost::ConfigureAmpDht(AmpDhtProtocolConfig config) {
 
 MeshHostConfig MeshHost::CurrentHosting() const {
   MeshHostConfig hosting;
-  hosting.host_circuit_relay = amp_circuit_server_ && amp_circuit_server_->ServeInbound();
-  hosting.host_media_relay = amp_media_relay_server_ && amp_media_relay_server_->ServeInbound();
-  hosting.host_dht = host_dht_;
-  hosting.host_directory = host_directory_;
+  hosting.services.circuit_relay = amp_circuit_server_ && amp_circuit_server_->ServeInbound();
+  hosting.services.media_relay = amp_media_relay_server_ && amp_media_relay_server_->ServeInbound();
+  hosting.services.dht = host_dht_;
+  hosting.services.directory = host_directory_;
   return hosting;
 }
 
@@ -942,6 +942,10 @@ MeshWireVersions MeshHost::WireVersions() {
   v.dial_back = kDialBackWireVersion;
   v.punch = kPunchWireVersion;
   return v;
+}
+
+MeshLimits MeshHost::Limits() const {
+  return limits_;
 }
 
 MeshServing MeshHost::Serving() const {

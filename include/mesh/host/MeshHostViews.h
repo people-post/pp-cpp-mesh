@@ -15,7 +15,7 @@
 
 namespace pp::mesh {
 
-/** The services this node serves now (each started and taking new work). */
+/** The services a node serves: those it is to (MeshHostConfig::services), or now (MeshHost::Serving: started, taking work). */
 struct MeshServing {
   bool circuit_relay = false;
   bool media_relay = false;
@@ -44,8 +44,8 @@ struct MeshOperatorSnapshot {
   std::string local_peer_id;
   /** The role it runs as (MeshRoleName for its name): its link table and Amp's budgets. */
   MeshRole role = MeshRole::Desktop;
-  /** The limits it runs with: the role's preset with the configuration's overrides (MeshTuning) applied. */
-  MeshRoleBudgets limits{};
+  /** The limits it runs with (v12): the role's preset with the configuration's overrides applied, every field set. */
+  MeshLimits limits{};
   MeshServing serving;
   ReachabilitySnapshot reachability;
   /** Links in the link table. */

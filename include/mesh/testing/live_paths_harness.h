@@ -16,6 +16,20 @@
 
 namespace pp::mesh::test {
 
+/** The protocol the mesh's own tests run the live paths on (the mesh names no product protocol, v12). */
+inline constexpr const char* kLiveTestProtocolId = "/pp-mesh-test/live/1";
+/** kLiveTestProtocolId with a call's policies by class (LivePathPolicies). */
+inline LivePathProtocol LiveTestProtocol() {
+  return LivePathProtocol{kLiveTestProtocolId, LivePathPolicies()};
+}
+/** `options` with the test protocol when it names none. */
+inline LivePaths::Options WithTestProtocol(LivePaths::Options options) {
+  if (options.protocol.protocol_id.empty()) {
+    options.protocol = LiveTestProtocol();
+  }
+  return options;
+}
+
 /** The call's own control messages, as comms' LiveControlCodec writes them (the live paths pass them up unread). */
 inline std::string LiveHello(const std::string& tag, const bool offerer) {
   return R"({"v":1,"type":"hello","call_id":")" + tag + R"(","media_epoch":1,"role":")" +
@@ -144,8 +158,10 @@ public:
     explicit operator bool() const { return set != nullptr; }
   };
 
+  /** On Amp's port of `options.protocol` (the test protocol when it names none). */
   explicit LiveCallEnd(pp::amp::AmpRuntime& runtime, LivePaths::Options options = {})
-      : paths(LivePaths::Create(runtime, AmpLivePathPort(runtime, options.protocol), options)) {}
+      : paths(LivePaths::Create(runtime, AmpLivePathPort(runtime, WithTestProtocol(options).protocol),
+                                WithTestProtocol(options))) {}
   /** The same on `port` (a RecordingLivePathPort over AmpLivePathPort, say). */
   LiveCallEnd(pp::amp::AmpRuntime& runtime, std::shared_ptr<LivePathPort> port, LivePaths::Options options = {})
       : paths(LivePaths::Create(runtime, std::move(port), options)) {}
