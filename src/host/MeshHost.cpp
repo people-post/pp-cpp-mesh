@@ -906,18 +906,10 @@ void MeshHost::RemoveLinkEventListener(const pp::amp::LinkEventListenerId id) {
   }
 }
 
-namespace {
-/**
- * The MSH handshake version Amp speaks (reported, never sent). Amp v8 keeps it internal (kMshVersion in its
- * src/internal/amp/L2/Types.h) and exports none on its supported surface: the same value, until Amp exports it.
- */
-constexpr int kAmpMshVersion = 1;
-} // namespace
-
 MeshWireVersions MeshHost::WireVersions() {
   MeshWireVersions v;
   v.amp_wire = pp::adp::kWireVersion;
-  v.msh = kAmpMshVersion;
+  v.msh = pp::adp::kMshWireVersion;
   v.dht = kDhtWireVersion;
   v.directory = kDirectoryWireVersion;
   v.circuit_relay = kCircuitWireVersion;

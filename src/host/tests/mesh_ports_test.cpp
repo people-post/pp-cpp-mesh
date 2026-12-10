@@ -2,6 +2,7 @@
 #include "amp/L1/MemoryDatagramIo.h"
 #include "mesh/host/ChatPeerLinks.h"
 #include "amp/L1/Types.h"
+#include "amp/testing/WireTesting.h"
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/link/AdpMultiaddr.h"
 #include "mesh/host/AmpLinkErr.h"
@@ -64,14 +65,9 @@ TEST_F(MeshPortsTest, ChatPortMatchesManagerLinkFailureCode) {
 // A dial to a node of another wire version: it answers every datagram with version negotiation (N032), so
 // Amp fails the dial as VersionMismatch. The port reports it as that — not Generic, the code at the same
 // number before the mirror had VersionMismatch.
-/** A version negotiation (N032) answering `received`: the nibble, the first bytes echoed, then the versions spoken. */
+/** A version negotiation (N032) answering `received` (Amp's test-only encoder: amp/testing/WireTesting.h). */
 std::vector<uint8_t> VersionNegotiation(const std::vector<uint8_t>& received, const std::vector<uint8_t>& versions) {
-  std::vector<uint8_t> out(1 + pp::adp::kVersionNegotiationEchoBytes + 1 + versions.size(), 0);
-  out[0] = static_cast<uint8_t>(pp::adp::kVersionNegotiationNibble << 4);
-  std::copy_n(received.begin(), std::min(received.size(), pp::adp::kVersionNegotiationEchoBytes), out.begin() + 1);
-  out[1 + pp::adp::kVersionNegotiationEchoBytes] = static_cast<uint8_t>(versions.size());
-  std::copy(versions.begin(), versions.end(), out.begin() + 2 + pp::adp::kVersionNegotiationEchoBytes);
-  return out;
+  return pp::amp::testing::EncodeVersionNegotiation(received, versions);
 }
 
 TEST_F(MeshPortsTest, ChatPortReportsAnotherWireVersionAsVersionMismatch) {
