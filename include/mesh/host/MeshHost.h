@@ -13,7 +13,6 @@
 #include "mesh/host/MeshPorts.h"
 #include "amp/link/AmpDriver.h"
 #include "amp/link/AmpGuest.h"
-#include "mesh/host/MeshPumpThread.h"
 #include "mesh/host/UdpSocketProbe.h"
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"
@@ -108,11 +107,6 @@ public:
   Roe<void> Start(const MeshHostConfig& config);
   void Stop();
   void Tick();
-  /**
-   * One pump round: a drive, what it read and did, whether datagrams are still waiting (the drain used its whole
-   * budget), and how soon the next round is due (AmpRuntime::Drive).
-   */
-  MeshPumpThread::Turn PumpTick();
   bool IsRunning() const;
 
   bool MeshPumpRunning() const { return driver_ && driver_->IsRunning(); }
@@ -370,7 +364,7 @@ private:
   /** Amp clock of the last check a receive error asked for (io lane); INT64_MIN: none. */
   std::function<void(const UdpSocketCheck&)> on_udp_socket_check_;
   std::unique_ptr<pp::amp::AmpStack> amp_;
-  /** The runtime's one driver (Amp's AmpDriver, CR031 3e; was this host's MeshPumpThread). After amp_: goes first. */
+  /** The runtime's one driver (Amp's AmpDriver, CR031 3e; was this host's own pump thread). After amp_: goes first. */
   std::unique_ptr<pp::amp::AmpDriver> driver_;
   std::unique_ptr<AmpCircuitHopRegistry> amp_circuit_hops_;
   std::unique_ptr<CircuitRelayServer> amp_circuit_server_;

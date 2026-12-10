@@ -1,4 +1,5 @@
 #include "mesh/dht/client/DhtClient.h"
+#include "mesh/shared/ChannelEnds.h"
 
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/L3/ChannelSession.h"
@@ -276,15 +277,15 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
                     },
                     // The reply channel can end with no frame (read timeout, link
                     // dropped, server stopping): settle, or the request never does.
-                    [finish](const char* reason) {
-                      finish(RpcRoe::error(Failure::Of(Err::ChannelFailed,
-                                                       std::string("dht channel closed: ") + (reason ? reason : ""))));
+                    [finish](const auto& reason) {
+                      finish(RpcRoe::error(Failure::Of(Err::ChannelFailed, std::string("dht channel closed: ") +
+                                                                               ChannelEndName(AsChannelEnd(reason)))));
                     });
                 if (!*session_holder) {
                   finish(RpcRoe::error(Failure::Of(Err::ChannelFailed, "dht channel open failed")));
                   return;
                 }
-                if (!(*session_holder)->EnqueueOutbound(JsonToBody(request_json))) {
+                if (!(*session_holder)->Send(JsonToBody(request_json))) {
                   finish(RpcRoe::error(Failure::Of(Err::ProtocolError, "dht request send failed")));
                   return;
                 }

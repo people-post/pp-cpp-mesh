@@ -31,7 +31,7 @@ public:
   /** `metrics`: where it records (its MeshHost's registry). */
   explicit AmpPunchCoordinator(pp::amp::AmpRuntime& runtime, IoPump io_pump = {},
                                MetricsRegistry& metrics = MetricsRegistry::Global())
-      : metrics_(metrics), server_(runtime, io_pump, metrics), client_(runtime, io_pump) {
+      : metrics_(metrics), server_(runtime, metrics), client_(runtime, io_pump) {
     RegisterPunchMetrics();
   }
 

@@ -153,7 +153,9 @@ struct CircuitClientCoordinator::Impl {
       done(false);
       return;
     }
-    AmpWhenChannelOpen(*runtime, peer_key, channel_id, deadline, std::move(done));
+    AmpAwaitChannelOpen(
+        *runtime, peer_key, channel_id, deadline,
+        [done = std::move(done)](const pp::amp::ChannelOpenRoe& opened) { done(static_cast<bool>(opened)); });
   }
 
   /** A link under `key` (its dial key, else its PeerId), in any phase. */
@@ -359,7 +361,7 @@ struct CircuitClientCoordinator::Impl {
           }
           return true;
         },
-        [this, id](const char* reason) {
+        [this, id](const auto& reason) {
           std::lock_guard lock(mu);
           auto* tunnel = Find(id);
           if (!tunnel) {
@@ -463,7 +465,7 @@ struct CircuitClientCoordinator::Impl {
                 }
                 // Not under mu: a write that fails at once closes the channel inline, and its closed
                 // callback (BindNear) takes mu — the I/O thread deadlocked on itself (hard-lab flip).
-                if (!near->EnqueueOutbound(JsonToBody(request_json))) {
+                if (!near->Send(JsonToBody(request_json))) {
                   std::lock_guard lock(mu);
                   if (auto* tunnel = Find(id)) {
                     TearDown(*tunnel, false, false,

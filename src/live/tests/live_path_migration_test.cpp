@@ -4,10 +4,9 @@
 // A↔B link may join. On the mesh's VirtualClock harness (AmpMeshTripleHarness).
 #include "mesh/live/LivePaths.h"
 
-#include "amp/L3/ChannelWire.h"
 #include "amp/link/AmpRuntime.h"
-#include "amp/link/PeerLink.h"
-#include "amp/link/PeerLinkManager.h"
+#include "amp/testing/LinkFaults.h"
+#include "mesh/live/LivePathPort.h"
 #include "mesh/l4/circuit/CircuitRelayTypes.h"
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"
@@ -62,13 +61,13 @@ protected:
     ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
     harness_ = std::move(*created);
     // A↔R and R↔B only: A does not dial B directly.
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_a().RegisterEndpoint("relay", harness_->ma_r)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_r().RegisterEndpoint("a", harness_->ma_a)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_r().RegisterEndpoint("b", harness_->ma_b)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_r().RegisterEndpoint(harness_->peer_id_b, harness_->ma_b)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_b().RegisterEndpoint("relay", harness_->ma_r)));
-    harness_->mgr_a().EnableNestedCarrierAccept(true);
-    harness_->mgr_b().EnableNestedCarrierAccept(true);
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint("relay", harness_->ma_r)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_r->RegisterEndpoint("a", harness_->ma_a)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_r->RegisterEndpoint("b", harness_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_r->RegisterEndpoint(harness_->peer_id_b, harness_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_b->RegisterEndpoint("relay", harness_->ma_r)));
+    harness_->runtime_a->EnableNestedCarrierAccept(true);
+    harness_->runtime_b->EnableNestedCarrierAccept(true);
     hops_ = std::make_unique<AmpCircuitHopRegistry>();
     circuit_r_ = std::make_unique<CircuitRelayServer>(*harness_->runtime_r);
     circuit_a_ = std::make_unique<CircuitClientCoordinator>(*harness_->runtime_a);
@@ -104,7 +103,8 @@ protected:
       return;
     }
     a_ = std::make_unique<LiveCallEnd>(*harness_->runtime_a, a_options_);
-    b_ = std::make_unique<LiveCallEnd>(*harness_->runtime_b, b_options_);
+    b_port_ = std::make_shared<test::RecordingLivePathPort>(AmpLivePathPort(*harness_->runtime_b, b_options_.protocol));
+    b_ = std::make_unique<LiveCallEnd>(*harness_->runtime_b, b_port_, b_options_);
     a_->reconnect_window = reconnect_window_;
     b_->reconnect_window = reconnect_window_;
     ASSERT_TRUE(a_->Serve());
@@ -135,13 +135,13 @@ protected:
     }
     std::atomic<bool> nested{false};
     bool nested_ok = false;
-    harness_->mgr_a().EstablishNestedOverCarrier(harness_->peer_id_b, (*bridge)->session, true,
-                                                 [&](pp::amp::PeerLinkManager::LinkRoe r) {
-                                                   nested_ok = static_cast<bool>(r);
-                                                   nested = true;
-                                                 });
+    harness_->runtime_a->EstablishNestedOverCarrier(harness_->peer_id_b, (*bridge)->session, true,
+                                                    [&](pp::amp::LinkRoe r) {
+                                                      nested_ok = static_cast<bool>(r);
+                                                      nested = true;
+                                                    });
     harness_->PumpUntil([&] { return nested.load(); }, 2000);
-    if (!nested_ok || !harness_->mgr_a().IsConnected(harness_->peer_id_b)) {
+    if (!nested_ok || !harness_->runtime_a->IsConnected(harness_->peer_id_b)) {
       return Error("nested link not connected on A");
     }
     (void)hops_->Install(harness_->peer_id_b, "relay", pp::amp::kAmpCircuitCarrierProtocolId, (*bridge)->session,
@@ -166,19 +166,19 @@ protected:
 
   /** The direct A↔B link ("b-direct" on A). */
   void ConnectDirectLink(const std::string& key = "b-direct") {
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_a().RegisterEndpoint(key, harness_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint(key, harness_->ma_b)));
     std::atomic<bool> done{false};
     bool ok = false;
-    harness_->mgr_a().EnsureAssociation(key, [&](pp::amp::PeerLinkManager::LinkRoe r) {
+    harness_->runtime_a->EnsureAssociation(key, [&](pp::amp::LinkRoe r) {
       ok = static_cast<bool>(r);
       done = true;
     });
     harness_->PumpUntil([&] { return done.load(); }, 2000);
     ASSERT_TRUE(ok);
-    auto* direct = harness_->mgr_a().FindLink(key);
-    ASSERT_NE(direct, nullptr);
-    ASSERT_FALSE(direct->IsCarrierBacked());
-    direct_link_ = direct->Handle();
+    const auto direct = harness_->runtime_a->SnapshotByDialKey(key);
+    ASSERT_TRUE(direct.handle.valid());
+    ASSERT_FALSE(direct.base.carrier_backed);
+    direct_link_ = direct.handle;
   }
 
   LiveCallEnd::Call B() {
@@ -234,25 +234,26 @@ protected:
     EXPECT_GT(BFrames(), before) << what;
   }
 
-  /** B's mux sends A a CLOSE for its media channel on the direct link, behind B's paths' back (no bye follows). */
+  /**
+   * B's mux sends A a CLOSE for its media channel on the direct link, behind B's paths' back (no bye follows): the
+   * channel B's port handed over with class Realtime on its direct link to A, closed from below (Amp's LinkFaults).
+   */
   bool InjectMediaCloseFromB() {
-    return harness_->runtime_b->WithIoLock([&] {
-      auto* link = harness_->mgr_b().FindConnectedLinkByPeerId(harness_->peer_id_a, pp::amp::TransportClass::Adp);
-      if (!link || !link->Mux()) {
-        return false;
-      }
-      auto* mux = link->Mux();
-      for (uint32_t id = 1; id < 256; ++id) {
-        if (mux->State(id) == pp::amp::ChannelState::Open && mux->Class(id) == pp::amp::ChannelClass::Realtime) {
-          pp::amp::ChannelFrame close;
-          close.header.frame_type = pp::amp::ChannelFrameType::Close;
-          close.header.channel_id = id;
-          auto wire = pp::amp::ChannelWire::Encode(close);
-          return wire && static_cast<bool>(mux->InjectFrameForTest(id, std::move(*wire)));
-        }
-      }
+    const auto direct = harness_->runtime_b->SnapshotByPeerId(harness_->peer_id_a, pp::amp::TransportClass::Adp);
+    if (!direct.handle.valid() || direct.base.carrier_backed) {
       return false;
-    });
+    }
+    for (const auto& seen : b_port_->Channels()) {
+      if (seen.link != direct.handle || seen.cls != pp::amp::ChannelClass::Realtime) {
+        continue;
+      }
+      const auto state = harness_->runtime_b->GetChannelState(seen.link, seen.channel_id);
+      if (state == pp::amp::ChannelState::Open) {
+        return static_cast<bool>(
+            pp::amp::testing::CloseChannelFromBelow(*harness_->runtime_b, seen.link, seen.channel_id));
+      }
+    }
+    return false;
   }
 
   /** The call moved relayed → direct, the relay kept as both ends' standby (LLC's ASSERT_ON_DIRECT_WITH_RELAY_STANDBY). */
@@ -280,6 +281,8 @@ protected:
   std::chrono::milliseconds reconnect_window_{kLivePathReconnectWindowMs};
   std::unique_ptr<LiveCallEnd> a_;
   std::unique_ptr<LiveCallEnd> b_;
+  /** B's port, recording the channels it hands over (InjectMediaCloseFromB). */
+  std::shared_ptr<test::RecordingLivePathPort> b_port_;
   const std::string tag_ = "call-k3-migrate";
   LiveCallEnd::Call call_;
   pp::amp::LinkHandle direct_link_{};
@@ -339,7 +342,7 @@ TEST_F(LivePathMigrationTest, RelayedSessionMovesToDirectWithoutLosingAFrame) {
 // k4: the direct link dies mid-call; both ends switch to the warm relay standby at once.
 TEST_F(LivePathMigrationTest, LostDirectLinkFailsOverToTheRelayStandby) {
   OnDirectWithRelayStandby();
-  ASSERT_GT(harness_->mgr_a().RequestDropLink("b-direct"), 0u);
+  ASSERT_GT(harness_->runtime_a->RequestDropLink("b-direct"), 0u);
   SendUntil([&] { return AKind() == PeerLinkKind::Relayed && BKind() == PeerLinkKind::Relayed; });
   EXPECT_EQ(AKind(), PeerLinkKind::Relayed);
   EXPECT_EQ(BKind(), PeerLinkKind::Relayed);
@@ -595,16 +598,19 @@ TEST_F(LivePathMigrationTest, AddedStandbyKeepsTheSessionWhereItIsAndTakesOverOn
 // ends — and only while the set holds it.
 TEST_F(LivePathMigrationTest, AStandbyKeepsItsLinkHotOnlyWhileTheSessionHoldsIt) {
   LiveRelayedCallWithDirectLink();
-  harness_->mgr_a().MarkWarm("b-direct"); // chat to the same peer
+  harness_->runtime_a->MarkWarm("b-direct"); // chat to the same peer
   Result added;
   call_.set->AddStandby(direct_link_, added.Fn());
   ASSERT_TRUE(SendUntil([&] { return added.done.load() && BState().standby; }));
   ASSERT_TRUE(added.ok()) << added.Message();
   const auto tiers = [&] {
     std::pair<pp::amp::KeepaliveTier, pp::amp::KeepaliveTier> out{};
-    harness_->mgr_a().WithLiveLink(direct_link_, [&](pp::amp::PeerLink& link) { out.first = link.GetKeepaliveTier(); });
-    if (auto* b = harness_->mgr_b().FindLinkByPeerId(harness_->peer_id_a); b && !b->IsCarrierBacked()) {
-      out.second = b->GetKeepaliveTier();
+    if (const auto a = harness_->runtime_a->SnapshotOf(direct_link_)) {
+      out.first = a->keepalive_tier;
+    }
+    if (const auto b = harness_->runtime_b->SnapshotByPeerId(harness_->peer_id_a);
+        b.handle.valid() && !b.base.carrier_backed) {
+      out.second = b.keepalive_tier;
     }
     return out;
   };
@@ -645,7 +651,7 @@ TEST_F(LivePathMigrationTest, NewPathDyingBeforeTheReleaseFallsBackToThePathItLe
   ASSERT_TRUE(SendUntil([&] { return moved.done.load() && BKind() == PeerLinkKind::Direct; }));
   ASSERT_TRUE(moved.ok()) << moved.Message();
   ASSERT_TRUE(AState().retiring) << "the relay path is still draining";
-  ASSERT_GT(harness_->mgr_a().RequestDropLink("b-direct"), 0u);
+  ASSERT_GT(harness_->runtime_a->RequestDropLink("b-direct"), 0u);
   SendUntil([&] { return AKind() == PeerLinkKind::Relayed && BKind() == PeerLinkKind::Relayed; });
   EXPECT_EQ(AKind(), PeerLinkKind::Relayed);
   EXPECT_EQ(BKind(), PeerLinkKind::Relayed);
@@ -676,7 +682,7 @@ TEST_F(LivePathMigrationTest, AfterFallingBackTheSessionTakesTheSurvivingDirectL
       },
       3s));
   ASSERT_TRUE(AState().retiring) << "the relay path is still draining";
-  ASSERT_GT(harness_->mgr_a().RequestDropLink("b-direct"), 0u);
+  ASSERT_GT(harness_->runtime_a->RequestDropLink("b-direct"), 0u);
   EXPECT_TRUE(PumpVirtualUntil(
       [&] {
         SendNext();
@@ -706,7 +712,7 @@ TEST_F(LivePathMigrationTest, LostCandidateLinkDoesNotHoldBackTheNextDirectLink)
         return AState().candidate;
       },
       2s));
-  ASSERT_GT(harness_->mgr_a().RequestDropLink("b-direct"), 0u);
+  ASSERT_GT(harness_->runtime_a->RequestDropLink("b-direct"), 0u);
   EXPECT_TRUE(PumpVirtualUntil(
       [&] {
         SendNext();
@@ -731,7 +737,7 @@ TEST_F(LivePathMigrationTest, LostCandidateLeavesTheSessionOnItsPath) {
   LiveRelayedCallWithDirectLink();
   Result moved;
   call_.set->MigrateTo(direct_link_, moved.Fn());
-  ASSERT_GT(harness_->mgr_a().RequestDropLink("b-direct"), 0u);
+  ASSERT_GT(harness_->runtime_a->RequestDropLink("b-direct"), 0u);
   ASSERT_TRUE(SendUntil([&] { return moved.done.load(); }));
   EXPECT_FALSE(moved.ok()) << "the migration did not complete";
   EXPECT_EQ(AKind(), PeerLinkKind::Relayed);

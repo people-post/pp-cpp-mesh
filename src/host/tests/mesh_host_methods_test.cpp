@@ -151,8 +151,7 @@ TEST(MeshHostMethodsTest, AConnectedPeerShowsInTheMethodsAndTheSnapshot) {
 
   ASSERT_TRUE(h.a.RegisterEndpoint("b", h.ma_b).isOk());
   auto connected = std::make_shared<bool>(false);
-  h.a.Amp()->Runtime().EnsureAssociation("b",
-                                         [connected](pp::amp::PeerLinkManager::LinkRoe r) { *connected = r.isOk(); });
+  h.a.Amp()->Runtime().EnsureAssociation("b", [connected](pp::amp::LinkRoe r) { *connected = r.isOk(); });
   h.RunUntil([&] { return *connected && h.a.RemoteCapability(h.peer_b).has_value(); });
   ASSERT_TRUE(*connected);
   EXPECT_GT(*ups, 0) << "told of the link";

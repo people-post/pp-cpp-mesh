@@ -24,11 +24,7 @@ namespace pp::mesh {
  */
 class PunchServer {
 public:
-  /** Only for AmpScheduleWhenChannelOpen parks (harness sole driver). Empty when MeshPump owns Drive. */
-  using IoPump = std::function<void()>;
-
-  explicit PunchServer(pp::amp::AmpRuntime& runtime, IoPump io_pump = {},
-                       MetricsRegistry& metrics = MetricsRegistry::Global());
+  explicit PunchServer(pp::amp::AmpRuntime& runtime, MetricsRegistry& metrics = MetricsRegistry::Global());
   ~PunchServer();
 
   PunchServer(const PunchServer&) = delete;

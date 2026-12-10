@@ -134,8 +134,8 @@ protected:
     auto created = test::AmpMeshHarness::Create();
     ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
     h_ = std::move(*created);
-    ASSERT_TRUE(static_cast<bool>(h_->mgr_a().RegisterEndpoint("seed", h_->ma_b)));
-    ASSERT_TRUE(static_cast<bool>(h_->mgr_b().RegisterEndpoint("client", h_->ma_a)));
+    ASSERT_TRUE(static_cast<bool>(h_->runtime_a->RegisterEndpoint("seed", h_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(h_->runtime_b->RegisterEndpoint("client", h_->ma_a)));
   }
 
   AmpDhtProtocolConfig ClientConfig(const bool participate) const {
@@ -151,7 +151,7 @@ protected:
 
   std::string Ask(const std::string& request) {
     const test::RawJsonReplies replies =
-        test::RawJsonExchange(h_->mgr_a(), [this] { h_->PumpBoth(); }, "seed", kDhtProtocolId, {request});
+        test::RawJsonExchange(*h_->runtime_a, [this] { h_->PumpBoth(); }, "seed", kDhtProtocolId, {request});
     EXPECT_EQ(replies.frames.size(), 1u) << request;
     return replies.frames.empty() ? std::string() : replies.frames.front();
   }
@@ -162,12 +162,12 @@ protected:
         kDhtProtocolId, [this, answer = std::move(answer)](pp::amp::LinkHandle, const std::string& remote_peer_id,
                                                            const uint32_t channel_id) {
           auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
-          *holder = h_->mgr_b().BindChannel(
+          *holder = h_->runtime_b->BindChannel(
               remote_peer_id, channel_id, pp::amp::ControlJsonChannelPolicy(),
               [holder, answer](Roe<std::vector<uint8_t>> frame) {
                 if (frame && *holder) {
                   const std::string reply = answer(Parse(std::string(frame->begin(), frame->end())));
-                  (void)(*holder)->EnqueueOutbound(std::vector<uint8_t>(reply.begin(), reply.end()));
+                  (void)(*holder)->Send(std::vector<uint8_t>(reply.begin(), reply.end()));
                 }
                 return true;
               });
@@ -284,11 +284,11 @@ TEST_F(DhtVersionCompatTest, ASeedsBadVersionIsAVersionMismatchNotAProtocolError
   EXPECT_EQ(DhtClient::FailureFromErrorReply(Parse(R"({"op":"error","code":"rate_limited"})"), "find_peer").GetCode(),
             DhtClient::Err::ProtocolError);
   client.Stop();
-  h_->mgr_b().RemoveProtocolHandler(kDhtProtocolId);
+  h_->runtime_b->RemoveProtocolHandler(kDhtProtocolId);
 }
 
 TEST_F(DhtVersionCompatTest, APeerThatServesNoDhtIsNotServed) {
-  h_->mgr_b().SetRefuseUnhandledOpens(true); // as a product host does: no handler, OpenAck "no handler"
+  h_->runtime_b->SetRefuseUnhandledOpens(true); // as a product host does: no handler, OpenAck "no handler"
   AmpDhtProtocol client(*h_->runtime_a);
   client.Configure(ClientConfig(false));
   client.Start();
@@ -394,7 +394,7 @@ TEST_F(DhtVersionCompatTest, ARecordWeCannotReadIsSkippedAndNotCountedAgainstThe
   }
   EXPECT_EQ(client.Stats().soft_reputation_penalized_peers, 1u);
   client.Stop();
-  h_->mgr_b().RemoveProtocolHandler(kDhtProtocolId);
+  h_->runtime_b->RemoveProtocolHandler(kDhtProtocolId);
 }
 
 TEST(DhtPublishBackoffTest, ARefusedPublishWaitsLongerEachTimeUpToTheRepublish) {
@@ -432,9 +432,9 @@ TEST_F(DhtVersionCompatTest, APublishEveryPeerRefusedBacksOff) {
     AmpDhtProtocol client(*h_->runtime_a);
     EXPECT_EQ(publish_once(client), DhtClient::kPublishRetrySeconds) << "refused: the backoff starts";
   }
-  h_->mgr_b().RemoveProtocolHandler(kDhtProtocolId);
+  h_->runtime_b->RemoveProtocolHandler(kDhtProtocolId);
 
-  h_->mgr_b().SetRefuseUnhandledOpens(true);
+  h_->runtime_b->SetRefuseUnhandledOpens(true);
   {
     AmpDhtProtocol client(*h_->runtime_a);
     EXPECT_EQ(publish_once(client), DhtClient::kPublishRetrySeconds) << "not served: the same";

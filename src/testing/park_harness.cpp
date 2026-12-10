@@ -96,7 +96,7 @@ pp::Roe<std::unique_ptr<MeshHost>> ParkHarness::MakeHost(const pp::adp::IpEndpoi
   if (!stack) {
     return stack.error();
   }
-  (*stack)->GetEndpoint().SetAcceptEnabled(true); // a relay takes inbound associations (the phone's too: harmless)
+  (*stack)->Runtime().SetAcceptInbound(true); // a relay takes inbound associations (the phone's too: harmless)
   auto ma = pp::amp::FormatAdpMultiaddr(addr, *id);
   if (!ma) {
     return ma.error();

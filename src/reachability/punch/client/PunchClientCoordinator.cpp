@@ -6,6 +6,7 @@
 #include "mesh/reachability/punch/PunchLogic.h"
 #include "common/SettledWait.h"
 #include "common/ValueJson.h"
+#include "mesh/shared/AmpChannelOpen.h"
 #include "mesh/shared/AmpParkUntil.h"
 
 #include <atomic>
@@ -180,17 +181,12 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
             (*finish)(PunchRoe::error(WrapPunchLinkFailure(channel.error())));
             return;
           }
-          AmpScheduleWhenChannelOpen(
-              [this](std::function<void()> fn) { PostStrand(std::move(fn)); }, io_pump_,
-              [this, introducer_peer_key, channel_id = *channel]() {
-                const auto state =
-                    runtime_.GetChannelState(runtime_.SnapshotByDialKey(introducer_peer_key).handle, channel_id);
-                return state && *state == pp::amp::ChannelState::Open;
-              },
-              deadline,
+          AmpAwaitChannelOpen(
+              runtime_, introducer_peer_key, *channel, deadline,
               [this, introducer_peer_key, channel_id = *channel, target_peer_id, request_json, finish, session_holder,
-               deadline, read_timeout, settled](bool open) mutable {
-                if (!open) {
+               deadline, read_timeout, settled](const pp::amp::ChannelOpenRoe& opened) mutable {
+                // Stopped while waiting: as a refused open (the poll this replaced checked it each turn).
+                if (!opened || !IsStarted()) {
                   (*finish)(PunchRoe::error(Failure::Of(Err::ChannelFailed, "punch: introducer channel open failed")));
                   return;
                 }
@@ -278,7 +274,7 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
                       }
                       return true;
                     });
-                if (!*session_holder || !(*session_holder)->EnqueueOutbound(JsonToBody(request_json))) {
+                if (!*session_holder || !(*session_holder)->Send(JsonToBody(request_json))) {
                   (*finish)(PunchRoe::error(Failure::Of(Err::ProtocolError, "punch: failed to send connect")));
                   return;
                 }
@@ -291,8 +287,7 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
                     }
                   });
                 }
-              },
-              [this]() { return !IsStarted(); });
+              });
         });
   });
 }

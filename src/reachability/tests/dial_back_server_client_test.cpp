@@ -19,8 +19,8 @@ TEST(DialBackServerClientTest, ProbeRoundTripOk) {
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto harness = std::move(*created);
 
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_a().RegisterEndpoint("seed", harness->ma_b)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_b().RegisterEndpoint("client", harness->ma_a)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("client", harness->ma_a)));
 
   auto pump = [&]() { harness->PumpBoth(); };
   DialBackServer seed(*harness->runtime_b);
@@ -35,7 +35,7 @@ TEST(DialBackServerClientTest, ProbeRoundTripOk) {
   EXPECT_EQ(probed->dialed, harness->ma_a);
   // The seed's probe dial key lasts for the probe only (one set per requester, forever, otherwise).
   harness->PumpBoth();
-  EXPECT_FALSE(harness->mgr_b().GetLinkSnapshot("dialback:probe:" + harness->peer_id_a + ":0").has_endpoint);
+  EXPECT_FALSE(harness->runtime_b->GetLinkSnapshot("dialback:probe:" + harness->peer_id_a + ":0").has_endpoint);
 
   client.Stop();
   seed.Stop();
@@ -53,22 +53,25 @@ TEST(DialBackServerClientTest, ProbeNotStartedReturnsCodedFailure) {
 }
 
 TEST(DialBackServerClientTest, WrapLinkFailureMapsCodes) {
-  using Mgr = pp::amp::PeerLinkManager;
   {
-    const auto wrapped = DialBackClient::WrapLinkFailure(Mgr::Failure::Of(Mgr::Err::EndpointNotRegistered, "missing"));
+    const auto wrapped =
+        DialBackClient::WrapLinkFailure(pp::amp::LinkFailure::Of(pp::amp::LinkErr::EndpointNotRegistered, "missing"));
     EXPECT_EQ(wrapped.GetCode(), DialBackClient::Err::EndpointNotRegistered);
     EXPECT_NE(wrapped.message.find("[link:"), std::string::npos);
   }
   {
-    const auto wrapped = DialBackClient::WrapLinkFailure(Mgr::Failure::Of(Mgr::Err::DialTimeout, "slow"));
+    const auto wrapped =
+        DialBackClient::WrapLinkFailure(pp::amp::LinkFailure::Of(pp::amp::LinkErr::DialTimeout, "slow"));
     EXPECT_EQ(wrapped.GetCode(), DialBackClient::Err::Timeout);
   }
   {
-    const auto wrapped = DialBackClient::WrapLinkFailure(Mgr::Failure::Of(Mgr::Err::ChannelOpenFailed, "mux"));
+    const auto wrapped =
+        DialBackClient::WrapLinkFailure(pp::amp::LinkFailure::Of(pp::amp::LinkErr::ChannelOpenFailed, "mux"));
     EXPECT_EQ(wrapped.GetCode(), DialBackClient::Err::ChannelFailed);
   }
   {
-    const auto wrapped = DialBackClient::WrapLinkFailure(Mgr::Failure::Of(Mgr::Err::AssociationNotReady, "not ready"));
+    const auto wrapped =
+        DialBackClient::WrapLinkFailure(pp::amp::LinkFailure::Of(pp::amp::LinkErr::AssociationNotReady, "not ready"));
     EXPECT_EQ(wrapped.GetCode(), DialBackClient::Err::LinkFailed);
   }
 }
@@ -78,7 +81,7 @@ TEST(DialBackServerClientTest, ProbeRejectsNonAdpTarget) {
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto harness = std::move(*created);
 
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_a().RegisterEndpoint("seed", harness->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
 
   auto pump = [&]() { harness->PumpBoth(); };
   DialBackServer seed(*harness->runtime_b);
@@ -104,8 +107,8 @@ TEST(DialBackServerClientTest, ProbeRejectsTargetNotMatchingObservedHost) {
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto harness = std::move(*created);
 
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_a().RegisterEndpoint("seed", harness->ma_b)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_b().RegisterEndpoint("client", harness->ma_a)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("client", harness->ma_a)));
 
   auto pump = [&]() { harness->PumpBoth(); };
   DialBackServer seed(*harness->runtime_b);
@@ -136,8 +139,8 @@ TEST(DialBackServerClientTest, ProbeFiltersToObservedHostBeforeCappingTargetCoun
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto harness = std::move(*created);
 
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_a().RegisterEndpoint("seed", harness->ma_b)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_b().RegisterEndpoint("client", harness->ma_a)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("client", harness->ma_a)));
 
   auto pump = [&]() { harness->PumpBoth(); };
   DialBackServer seed(*harness->runtime_b);
@@ -204,8 +207,8 @@ TEST(DialBackServerClientTest, GlobalV6TargetIsDialedOverAV4Link) {
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto harness = std::move(*created);
 
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_a().RegisterEndpoint("seed", harness->ma_b)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_b().RegisterEndpoint("client", harness->ma_a)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("client", harness->ma_a)));
 
   auto pump = [&]() { harness->PumpBoth(); };
   DialBackServer seed(*harness->runtime_b);

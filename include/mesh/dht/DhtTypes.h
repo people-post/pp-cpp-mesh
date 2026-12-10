@@ -121,7 +121,7 @@ struct AmpDhtProtocolConfig {
   std::vector<uint8_t> device_signing_secret;
   std::vector<uint8_t> device_signing_public;
   MeshDhtConfig tunables{};
-  /** Registered PeerLinkManager endpoint keys for bootstrap/query targets. */
+  /** Amp dial keys (AmpRuntime::RegisterEndpoint) for bootstrap/query targets. */
   std::vector<std::string> query_peer_keys;
   bool participate = false;
   /** Published in signed record when participate (from Node mesh capabilities). */

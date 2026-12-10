@@ -3,6 +3,7 @@
 #include "amp/link/AmpRuntime.h"
 #include "common/ValueJson.h"
 #include "mesh/l4/shared/MediaFrame.h"
+#include "mesh/live/LivePathPort.h"
 #include "mesh/live/LivePaths.h"
 
 #include <atomic>
@@ -64,6 +65,73 @@ struct LiveCallLog {
 };
 
 /**
+ * A live paths' port that writes down every channel it hands over, opened or served: its link, its id and its class —
+ * what a test reads of a path's channels (v12: instead of Amp's mux, `Mux()->Class`). Callbacks on the Amp lane;
+ * `Channels` from any thread.
+ */
+class RecordingLivePathPort : public LivePathPort {
+public:
+  struct Seen {
+    pp::amp::LinkHandle link;
+    uint32_t channel_id = 0;
+    pp::amp::ChannelClass cls = pp::amp::ChannelClass::Control;
+    bool inbound = false;
+  };
+
+  explicit RecordingLivePathPort(std::shared_ptr<LivePathPort> inner)
+      : inner_(std::move(inner)), log_(std::make_shared<Log>()) {}
+
+  bool Serve(pp::amp::ProtocolPort::Inbound on_inbound) override {
+    return inner_->Serve([log = log_, on_inbound = std::move(on_inbound)](pp::amp::PortChannel channel) {
+      log->Add(channel, true);
+      on_inbound(std::move(channel));
+    });
+  }
+  void StopServing() override { inner_->StopServing(); }
+  void Open(const pp::amp::LinkHandle link, const pp::amp::ChannelClass cls, const std::chrono::milliseconds within,
+            pp::amp::PortHandlers handlers, MeshPortOpenCb done) override {
+    inner_->Open(link, cls, within, std::move(handlers), Recorded(std::move(done)));
+  }
+  void Open(const std::string& peer_id, const PeerReachRequest& request, const pp::amp::ChannelClass cls,
+            const std::chrono::milliseconds within, pp::amp::PortHandlers handlers, MeshPortOpenCb done) override {
+    inner_->Open(peer_id, request, cls, within, std::move(handlers), Recorded(std::move(done)));
+  }
+
+  /** Every channel handed over so far, in order. */
+  std::vector<Seen> Channels() const {
+    std::lock_guard lock(log_->mu);
+    return log_->seen;
+  }
+
+private:
+  struct Log {
+    mutable std::mutex mu;
+    std::vector<Seen> seen;
+    void Add(const pp::amp::PortChannel& channel, const bool inbound) {
+      if (!channel.session) {
+        return;
+      }
+      std::lock_guard lock(mu);
+      seen.push_back(Seen{channel.link, channel.session->ChannelId(), channel.cls, inbound});
+    }
+  };
+
+  MeshPortOpenCb Recorded(MeshPortOpenCb done) const {
+    return [log = log_, done = std::move(done)](MeshPortOpenRoe opened) {
+      if (opened) {
+        log->Add(opened->channel, false);
+      }
+      if (done) {
+        done(std::move(opened));
+      }
+    };
+  }
+
+  std::shared_ptr<LivePathPort> inner_;
+  std::shared_ptr<Log> log_;
+};
+
+/**
  * One end of calls on the live paths: a `LivePaths` on a runtime (through Amp's port) and comms' part, as small as a
  * test needs — the hello / hello_ack exchange on the control channel, media opened after the answer, `bye` ends the
  * call. Calls are kept by tag.
@@ -78,6 +146,9 @@ public:
 
   explicit LiveCallEnd(pp::amp::AmpRuntime& runtime, LivePaths::Options options = {})
       : paths(LivePaths::Create(runtime, AmpLivePathPort(runtime, options.protocol), options)) {}
+  /** The same on `port` (a RecordingLivePathPort over AmpLivePathPort, say). */
+  LiveCallEnd(pp::amp::AmpRuntime& runtime, std::shared_ptr<LivePathPort> port, LivePaths::Options options = {})
+      : paths(LivePaths::Create(runtime, std::move(port), options)) {}
 
   ~LiveCallEnd() { Stop(); }
 

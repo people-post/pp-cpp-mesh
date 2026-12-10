@@ -15,7 +15,7 @@ namespace pp::mesh {
  * Reply side of an inbound request channel whose handler runs off the Amp IO strand.
  *
  * `ChannelSession` is IO-affine, and a frame handler that returns `false` closes the session as
- * soon as it returns — a worker's later `EnqueueOutbound` then fails. Under MeshPump (product,
+ * soon as it returns — a worker's later `Send` then fails. Under MeshPump (product,
  * pp-call-probe) every Amp direct-chat ack was lost that way and each send fell back to the relay
  * after 4 s (2026-09-25). Pattern for L4 request handlers that post to a worker:
  *
@@ -40,7 +40,7 @@ public:
   void Send(std::vector<uint8_t> body) {
     RunOnIo([session = session_, body = std::move(body)]() mutable {
       if (session) {
-        (void)session->EnqueueOutbound(std::move(body));
+        (void)session->Send(std::move(body));
       }
     });
   }

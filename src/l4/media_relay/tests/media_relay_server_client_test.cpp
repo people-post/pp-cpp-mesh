@@ -1,3 +1,4 @@
+#include "amp/testing/LinkFaults.h"
 #include "mesh/l4/media_relay/MediaRelayLogic.h"
 #include "mesh/l4/media_relay/client/MediaRelayClientCoordinator.h"
 #include "mesh/l4/media_relay/serve/MediaRelayServer.h"
@@ -28,8 +29,8 @@ protected:
     auto created = pp::mesh::test::AmpMeshHarness::Create();
     ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
     harness_ = std::move(*created);
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_a().RegisterEndpoint("hop", harness_->ma_b)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_b().RegisterEndpoint("client", harness_->ma_a)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint("hop", harness_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_b->RegisterEndpoint("client", harness_->ma_a)));
 
     hop_ = std::make_unique<MediaRelayServer>(*harness_->runtime_b);
     // The hop node's own client (local hop): joins hop_'s sessions without dialing itself.
@@ -127,28 +128,29 @@ TEST_F(MediaRelayServerClientTest, AcceptAndAttachRoundTrip) {
 TEST_F(MediaRelayServerClientTest, AnAttachNeedsTheTokenThisChannelsAcceptIssued) {
   auto open_raw = [&](std::vector<std::string>& replies, std::mutex& mu) {
     std::optional<uint32_t> channel;
-    harness_->mgr_a().OpenChannel("hop", kMediaRelayProtocolId, pp::amp::MediaRelayClientChannelPolicy(),
-                                  [&](const pp::amp::PeerLinkManager::ChannelRoe& ch) {
-                                    if (ch.isOk()) {
-                                      channel = ch.value();
-                                    }
-                                  });
+    harness_->runtime_a->OpenChannel("hop", kMediaRelayProtocolId, pp::amp::MediaRelayClientChannelPolicy(),
+                                     [&](const pp::amp::ChannelRoe& ch) {
+                                       if (ch.isOk()) {
+                                         channel = ch.value();
+                                       }
+                                     });
     harness_->PumpUntil([&] {
-      auto* link = harness_->mgr_a().FindLink("hop");
-      return channel.has_value() && link && link->Mux() && link->Mux()->State(*channel) == pp::amp::ChannelState::Open;
+      return channel.has_value() &&
+             harness_->runtime_a->GetChannelState(harness_->runtime_a->SnapshotByDialKey("hop").handle, *channel) ==
+                 pp::amp::ChannelState::Open;
     });
     EXPECT_TRUE(channel.has_value());
-    return harness_->mgr_a().BindChannel("hop", channel.value_or(0), pp::amp::MediaRelayClientChannelPolicy(),
-                                         [&](Roe<std::vector<uint8_t>> body) {
-                                           if (body) {
-                                             std::lock_guard lock(mu);
-                                             replies.emplace_back(body->begin(), body->end());
-                                           }
-                                           return true;
-                                         });
+    return harness_->runtime_a->BindChannel("hop", channel.value_or(0), pp::amp::MediaRelayClientChannelPolicy(),
+                                            [&](Roe<std::vector<uint8_t>> body) {
+                                              if (body) {
+                                                std::lock_guard lock(mu);
+                                                replies.emplace_back(body->begin(), body->end());
+                                              }
+                                              return true;
+                                            });
   };
   auto send = [](const std::shared_ptr<pp::amp::ChannelSession>& session, const std::string& json) {
-    return session->EnqueueOutbound(std::vector<uint8_t>(json.begin(), json.end()));
+    return static_cast<bool>(session->Send(std::vector<uint8_t>(json.begin(), json.end())));
   };
 
   { // No quote, no accept: an attach naming a call and a guessed token.
@@ -229,15 +231,15 @@ TEST_F(MediaRelayServerClientTest, AdmitRefusesStrangerOnQuote) {
 // server's lifetime token).
 TEST_F(MediaRelayServerClientTest, ChannelEndingAfterTheServerIsFreedDoesNotTouchIt) {
   std::optional<uint32_t> channel;
-  harness_->mgr_a().OpenChannel("hop", kMediaRelayProtocolId, pp::amp::MediaRelayClientChannelPolicy(),
-                                [&](const pp::amp::PeerLinkManager::ChannelRoe& ch) {
-                                  if (ch.isOk()) {
-                                    channel = ch.value();
-                                  }
-                                });
+  harness_->runtime_a->OpenChannel("hop", kMediaRelayProtocolId, pp::amp::MediaRelayClientChannelPolicy(),
+                                   [&](const pp::amp::ChannelRoe& ch) {
+                                     if (ch.isOk()) {
+                                       channel = ch.value();
+                                     }
+                                   });
   harness_->PumpUntil([&] {
-    auto* link = harness_->mgr_a().FindLink("hop");
-    return channel && link && link->Mux() && link->Mux()->State(*channel) == pp::amp::ChannelState::Open;
+    return channel && harness_->runtime_a->GetChannelState(harness_->runtime_a->SnapshotByDialKey("hop").handle,
+                                                           *channel) == pp::amp::ChannelState::Open;
   });
   ASSERT_TRUE(channel.has_value());
 
@@ -246,16 +248,16 @@ TEST_F(MediaRelayServerClientTest, ChannelEndingAfterTheServerIsFreedDoesNotTouc
   hop_->Stop();
   hop_.reset(); // the hop's inbound channel is still bound, mid-handshake
 
-  auto* link = harness_->mgr_a().FindLink("hop");
-  ASSERT_TRUE(link && link->Mux());
-  ASSERT_TRUE(static_cast<bool>(link->Mux()->CloseChannel(*channel)));
+  const pp::amp::LinkHandle link = harness_->runtime_a->SnapshotByDialKey("hop").handle;
+  ASSERT_TRUE(link.valid());
+  ASSERT_TRUE(static_cast<bool>(pp::amp::testing::CloseChannelFromBelow(*harness_->runtime_a, link, *channel)));
   for (int i = 0; i < 50; ++i) {
     harness_->PumpBoth(); // the hop sees the CLOSE: its closed callback runs
   }
 }
 
 TEST_F(MediaRelayServerClientTest, LocalHopFanoutRoundTrip) {
-  // Ownership canary (A027): adopt into client_ then EnqueueOutbound (Subscribe) must work.
+  // Ownership canary (A027): adopt into client_ then Send (Subscribe) must work.
   const std::string call_id = "call-amp-fanout";
   MediaRelayQuoteRequest req;
   req.session_id = call_id;
@@ -636,8 +638,8 @@ TEST_F(MediaRelayServerClientTest, AHopThatServesNoLaneFailsTheAttach) {
   ASSERT_TRUE(client_->StartQuote("hop", req, quote_wait.Fn(), 8000));
   quote_wait.PumpUntilDone(*harness_);
   ASSERT_TRUE(quote_wait.result);
-  harness_->mgr_b().RemoveProtocolHandler(kMediaRelayDataProtocolId);
-  harness_->mgr_b().SetRefuseUnhandledOpens(true);
+  harness_->runtime_b->RemoveProtocolHandler(kMediaRelayDataProtocolId);
+  harness_->runtime_b->SetRefuseUnhandledOpens(true);
   Wait<MediaRelayAttachResult> attach_wait;
   ASSERT_TRUE(client_->StartAttach(
       "hop", quote_wait.result->quote_id, call_id, call_id, [](MediaDataFrame) {}, attach_wait.Fn(), 8000));

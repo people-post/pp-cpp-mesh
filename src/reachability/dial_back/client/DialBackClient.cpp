@@ -100,11 +100,11 @@ void DialBackClient::ProbeAsync(const std::string& seed_peer_key, const std::vec
             (*finish)(ProbeRoe::error(WrapLinkFailure(channel.error())));
             return;
           }
-          AmpWhenChannelOpen(
+          AmpAwaitChannelOpen(
               runtime_, seed_peer_key, *channel, deadline,
               [this, seed_peer_key, channel_id = *channel, request_json, finish, session_holder, deadline, read_timeout,
-               settled](bool open) mutable {
-                if (!open) {
+               settled](const pp::amp::ChannelOpenRoe& opened) mutable {
+                if (!opened) {
                   (*finish)(ProbeRoe::error(Failure::Of(Err::ChannelFailed, "amp dial-back: channel open failed")));
                   return;
                 }
@@ -146,7 +146,7 @@ void DialBackClient::ProbeAsync(const std::string& seed_peer_key, const std::vec
                       (*finish)(parsed);
                       return false;
                     });
-                if (!*session_holder || !(*session_holder)->EnqueueOutbound(JsonToBody(request_json))) {
+                if (!*session_holder || !(*session_holder)->Send(JsonToBody(request_json))) {
                   (*finish)(ProbeRoe::error(Failure::Of(Err::ProtocolError, "Failed to send dial-back probe")));
                   return;
                 }

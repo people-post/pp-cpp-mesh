@@ -2,6 +2,7 @@
 
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/L3/ChannelSession.h"
+#include "amp/link/AmpRuntime.h"
 #include "amp/link/LinkIdentity.h"
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"
@@ -14,11 +15,6 @@
 #include <optional>
 #include <string>
 #include <vector>
-
-namespace pp::amp {
-class MeshRuntime; // AmpRuntime (Amp v7.3); the class keeps this name until Amp v8, so it can be forward-declared
-struct PeerLinkSnapshot;
-} // namespace pp::amp
 
 namespace pp::mesh {
 
@@ -239,8 +235,9 @@ public:
   virtual void DropLink(const std::string& /*peer_key*/) {}
 
   /**
-   * Poll until mux channel is open or `deadline_ms` (steady_clock epoch ms).
-   * AmpChatPeerLinks converts to Amp clock before AmpRuntime::WhenChannelOpen.
+   * Until the channel is open, or not by `deadline_ms` (steady_clock epoch ms): `done(false)` on a refusal at once.
+   * AmpChatPeerLinks waits with AmpRuntime::AwaitChannelOpen for the time left (v12), which resets a channel still
+   * opening at the deadline.
    */
   virtual void WhenChannelOpen(const std::string& peer_key, uint32_t channel_id, int64_t deadline_ms,
                                std::function<void(bool ok)> done) = 0;
@@ -281,6 +278,6 @@ std::optional<std::string> PeerIdFromAdpMultiaddr(const std::string& multiaddr);
 std::optional<uint16_t> UdpPortFromAdpMultiaddr(const std::string& multiaddr);
 
 /** Wrap Amp AmpRuntime under WithIoLock for feature-layer chat/circuit ports. */
-std::unique_ptr<IChatPeerLinks> NewAmpChatPeerLinks(pp::amp::MeshRuntime& runtime);
+std::unique_ptr<IChatPeerLinks> NewAmpChatPeerLinks(pp::amp::AmpRuntime& runtime);
 
 } // namespace pp::mesh

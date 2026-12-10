@@ -16,7 +16,7 @@ TEST(ReachabilityEngineProbeTest, ItUsesTheLinkToTheSeedThatIsAlreadyUp) {
   auto created = pp::mesh::test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto h = std::move(*created);
-  ASSERT_TRUE(static_cast<bool>(h->mgr_a().RegisterEndpoint(h->peer_id_b, h->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_b, h->ma_b)));
 
   DialBackServer seed(*h->runtime_b);
   auto pump = [&]() { h->PumpBoth(); };
@@ -25,14 +25,14 @@ TEST(ReachabilityEngineProbeTest, ItUsesTheLinkToTheSeedThatIsAlreadyUp) {
   dial_back.Start();
 
   bool linked = false;
-  h->mgr_a().EnsureAssociation(h->peer_id_b, [&](pp::amp::PeerLinkManager::LinkRoe link) { linked = bool(link); });
+  h->runtime_a->EnsureAssociation(h->peer_id_b, [&](pp::amp::LinkRoe link) { linked = bool(link); });
   h->PumpUntil([&]() { return linked; });
   ASSERT_TRUE(linked);
-  const pp::amp::LinkHandle before = h->mgr_a().GetSnapshotByPeerId(h->peer_id_b).handle;
+  const pp::amp::LinkHandle before = h->runtime_a->SnapshotByPeerId(h->peer_id_b).handle;
 
   ReachabilityEngine engine;
   AmpReachabilityProbeDeps deps;
-  deps.links = h->runtime_a.get();
+  deps.links = h->runtime_a;
   deps.dial_back = &dial_back;
   deps.amp_listen_multiaddr = h->ma_a;
   deps.local_peer_id = h->peer_id_a;
@@ -41,10 +41,10 @@ TEST(ReachabilityEngineProbeTest, ItUsesTheLinkToTheSeedThatIsAlreadyUp) {
   engine.RunProbeBlocking(deps);
 
   EXPECT_TRUE(engine.Snapshot().signals.seed_dial_ok) << engine.Snapshot().signals.seed_dial_error;
-  EXPECT_FALSE(h->mgr_a().GetLinkSnapshot("reachability:seed").has_endpoint) << "no second key for the seed";
+  EXPECT_FALSE(h->runtime_a->GetLinkSnapshot("reachability:seed").has_endpoint) << "no second key for the seed";
   h->PumpBoth();
-  EXPECT_TRUE(h->mgr_a().IsConnectedToPeerId(h->peer_id_b));
-  EXPECT_TRUE(h->mgr_a().GetSnapshotByPeerId(h->peer_id_b).handle == before) << "the same link, not a replacement";
+  EXPECT_TRUE(h->runtime_a->IsConnectedToPeerId(h->peer_id_b));
+  EXPECT_TRUE(h->runtime_a->SnapshotByPeerId(h->peer_id_b).handle == before) << "the same link, not a replacement";
 
   dial_back.Stop();
   seed.Stop();

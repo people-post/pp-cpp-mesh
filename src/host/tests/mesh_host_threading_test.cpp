@@ -5,7 +5,6 @@
 #include "amp/link/AmpStack.h"
 #include "mesh/testing/mesh_harness_support.h"
 #include "mesh/host/MeshHost.h"
-#include "mesh/host/MeshPumpThread.h"
 #include "crypto/PeerId.h"
 
 #include <gtest/gtest.h>

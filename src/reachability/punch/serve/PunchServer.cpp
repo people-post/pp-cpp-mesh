@@ -10,7 +10,7 @@
 #include "common/Logger.h"
 #include "common/ValueJson.h"
 #include "common/Lifetime.h"
-#include "mesh/shared/AmpParkUntil.h"
+#include "mesh/shared/AmpChannelOpen.h"
 
 #include <atomic>
 #include <chrono>
@@ -59,16 +59,11 @@ struct PunchServer::Impl {
   pp::amp::AmpRuntime* runtime = nullptr;
   /** This mesh's operator metrics (its MeshHost's registry). */
   MetricsRegistry& metrics;
-  IoPump io_pump; // AmpParkUntil only — never call from SM / PostToIo work
   std::atomic<bool> stopped{false};
   /** Guards protocol-handler raw Impl* past Stop — OWNERSHIP.md § Lifetime. */
   pp::Lifetime deferred;
   std::vector<std::string>* local_addrs = nullptr;
   std::atomic<const AddressDisclosureGate*> disclosure{nullptr};
-
-  std::function<void(std::function<void()>)> MakePostIo() {
-    return [this](std::function<void()> fn) { PostStrand(std::move(fn)); };
-  }
 
   /** Non-teardown SM work on AmpRuntime IO strand (connect/offer continuations). */
   void PostStrand(std::function<void()> fn) {
@@ -103,7 +98,7 @@ struct PunchServer::Impl {
     result.ok = false;
     result.refusal = refusal;
     result.error = error;
-    (void)session->EnqueueOutbound(JsonToBody(EncodePunchResult(result)));
+    (void)session->Send(JsonToBody(EncodePunchResult(result)));
     PostDeferred([session]() {
       if (session) {
         session->Close();
@@ -151,12 +146,12 @@ struct PunchServer::Impl {
                        << " (" << sync_to_initiator.peer_addrs.size() << ")";
     sync_to_target.window_ms = window_ms;
 
-    if (!initiator_session->EnqueueOutbound(JsonToBody(EncodePunchSync(sync_to_initiator)))) {
+    if (!initiator_session->Send(JsonToBody(EncodePunchSync(sync_to_initiator)))) {
       FailSession(initiator_session, epoch_id, PunchRefusal::SendFailed, "punch: failed to send sync to initiator");
       return;
     }
     if (target_session && !target_session->IsClosed()) {
-      if (!target_session->EnqueueOutbound(JsonToBody(EncodePunchSync(sync_to_target)))) {
+      if (!target_session->Send(JsonToBody(EncodePunchSync(sync_to_target)))) {
         FailSession(initiator_session, epoch_id, PunchRefusal::SendFailed, "punch: failed to send sync to target");
         return;
       }
@@ -244,17 +239,12 @@ struct PunchServer::Impl {
               finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(WrapPunchLinkFailure(channel.error())));
               return;
             }
-            AmpScheduleWhenChannelOpen(
-                MakePostIo(), io_pump,
-                [this, target_key, channel_id = *channel]() {
-                  const auto state =
-                      runtime->GetChannelState(runtime->SnapshotByDialKey(target_key).handle, channel_id);
-                  return state && *state == pp::amp::ChannelState::Open;
-                },
-                deadline,
+            AmpAwaitChannelOpen(
+                *runtime, target_key, *channel, deadline,
                 [this, target_key, channel_id = *channel, initiator_peer_id, req, epoch_id, window_ms,
-                 finish_candidates, target_holder, read_timeout](bool open) mutable {
-                  if (!open) {
+                 finish_candidates, target_holder, read_timeout](const pp::amp::ChannelOpenRoe& opened) mutable {
+                  // Stopped while waiting: as a refused open (the poll this replaced checked it each turn).
+                  if (!opened || stopped.load(std::memory_order_acquire)) {
                     finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
                         PunchFailure::Of(PunchErr::ChannelFailed, "punch: target channel open failed")));
                     return;
@@ -301,13 +291,12 @@ struct PunchServer::Impl {
                   offer.addrs = SanitizePunchAddrs(req.addrs);
                   offer.epoch_id = epoch_id;
                   offer.window_ms = window_ms;
-                  if (!*target_holder || !(*target_holder)->EnqueueOutbound(JsonToBody(EncodePunchOffer(offer)))) {
+                  if (!*target_holder || !(*target_holder)->Send(JsonToBody(EncodePunchOffer(offer)))) {
                     finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
                         PunchFailure::Of(PunchErr::ProtocolError, "punch: failed to send offer")));
                     return;
                   }
-                },
-                [this]() { return stopped.load(std::memory_order_acquire); });
+                });
           });
     });
   }
@@ -345,7 +334,7 @@ struct PunchServer::Impl {
       result.winner_multiaddr = burst.dialed;
       result.refusal = burst.ok ? PunchRefusal::Ok : PunchRefusal::NoPath;
       result.error = burst.ok ? "" : burst.error;
-      (void)session->EnqueueOutbound(JsonToBody(EncodePunchResult(result)));
+      (void)session->Send(JsonToBody(EncodePunchResult(result)));
       PostDeferred([session]() {
         if (session) {
           session->Close();
@@ -423,7 +412,7 @@ struct PunchServer::Impl {
       reply.peer_id = runtime->LocalPeerId();
       reply.addrs = local_addrs ? SanitizePunchAddrs(*local_addrs) : std::vector<std::string>{};
       reply.nonce = offer->epoch_id;
-      if (!session->EnqueueOutbound(JsonToBody(EncodePunchCandidates(reply)))) {
+      if (!session->Send(JsonToBody(EncodePunchCandidates(reply)))) {
         *phase = "refused";
         FailSession(session, offer->epoch_id, PunchRefusal::SendFailed, "punch: failed to send candidates");
         return;
@@ -469,10 +458,9 @@ struct PunchServer::Impl {
   }
 };
 
-PunchServer::PunchServer(pp::amp::AmpRuntime& runtime, IoPump io_pump, MetricsRegistry& metrics)
+PunchServer::PunchServer(pp::amp::AmpRuntime& runtime, MetricsRegistry& metrics)
     : impl_(std::make_unique<Impl>(metrics)), runtime_(runtime) {
   impl_->runtime = &runtime_;
-  impl_->io_pump = std::move(io_pump);
   impl_->local_addrs = &local_addrs_;
 }
 

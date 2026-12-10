@@ -33,6 +33,8 @@ inline void AmpParkUntil(const std::function<bool()>& done, const std::chrono::s
 /**
  * Wait until `is_open` (channel Opening→Open) without blocking MeshPump.
  * When `post_io` is set (AmpRuntime::PostToIo), poll via io queue. Otherwise AmpParkUntil.
+ * For an Amp channel prefer AmpAwaitChannelOpen (mesh/shared/AmpChannelOpen.h): Amp's own wait, no poll, and it
+ * answers a refusal at once. The mesh's punch moved to it in v12; this generic poll stays for other predicates.
  */
 inline void AmpScheduleWhenChannelOpen(const std::function<void(std::function<void()>)>& post_io,
                                        const std::function<void()>& io_pump, const std::function<bool()>& is_open,

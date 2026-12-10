@@ -2,7 +2,6 @@
 #include "mesh/l4/circuit/CircuitRelayTypes.h"
 #include "mesh/l4/circuit/CircuitHopAttemptBudget.h"
 
-#include "amp/link/PeerLink.h"
 #include "amp/link/Types.h"
 #include "mesh/types/MeshHopDial.h"
 #include "mesh/l4/shared/L4ProtocolIds.h"

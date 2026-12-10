@@ -41,12 +41,12 @@ protected:
     auto created = test::AmpMeshHarness::Create();
     ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
     h_ = std::move(*created);
-    ASSERT_TRUE(static_cast<bool>(h_->mgr_a().RegisterEndpoint("server", h_->ma_b)));
-    ASSERT_TRUE(static_cast<bool>(h_->mgr_b().RegisterEndpoint("client", h_->ma_a)));
+    ASSERT_TRUE(static_cast<bool>(h_->runtime_a->RegisterEndpoint("server", h_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(h_->runtime_b->RegisterEndpoint("client", h_->ma_a)));
   }
 
   RawJsonReplies Exchange(const char* protocol_id, const std::vector<std::string>& requests, size_t want = 1) {
-    return RawJsonExchange(h_->mgr_a(), [this] { h_->PumpBoth(); }, "server", protocol_id, requests, want);
+    return RawJsonExchange(*h_->runtime_a, [this] { h_->PumpBoth(); }, "server", protocol_id, requests, want);
   }
 
   std::unique_ptr<test::AmpMeshHarness> h_;
@@ -139,10 +139,10 @@ TEST_F(ReachVersionCompatTest, AnIntroducersBadVersionIsAVersionMismatch) {
         auto policy = pp::amp::ControlJsonChannelPolicy();
         policy.read_once = false;
         auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
-        *holder = h_->mgr_b().BindChannel(
+        *holder = h_->runtime_b->BindChannel(
             remote_peer_id, channel_id, policy, [holder, &answer](Roe<std::vector<uint8_t>> frame) {
               if (frame && *holder) {
-                (void)(*holder)->EnqueueOutbound(std::vector<uint8_t>(answer.begin(), answer.end()));
+                (void)(*holder)->Send(std::vector<uint8_t>(answer.begin(), answer.end()));
               }
               return false;
             });
@@ -163,7 +163,7 @@ TEST_F(ReachVersionCompatTest, AnIntroducersBadVersionIsAVersionMismatch) {
   EXPECT_EQ(plain.error().GetCode(), PunchErr::ProtocolError);
 
   initiator.Stop();
-  h_->mgr_b().RemoveProtocolHandler(kAmpPunchProtocolId);
+  h_->runtime_b->RemoveProtocolHandler(kAmpPunchProtocolId);
 }
 
 TEST(PunchWireTest, BadVersionRoundTripsByCode) {
@@ -245,19 +245,18 @@ TEST_F(DialBackVersionCompatTest, RefusalsCarryACode) {
 TEST_F(ReachVersionCompatTest, ASeedsBadVersionIsAVersionMismatchAndAV9RefusalStaysAResult) {
   std::vector<std::shared_ptr<pp::amp::ChannelSession>> sessions;
   std::string answer;
-  h_->runtime_b->SetProtocolHandler(
-      kDialBackProtocolId, [&](pp::amp::LinkHandle, const std::string& remote_peer_id, const uint32_t channel_id) {
-        auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
-        *holder = h_->mgr_b().BindChannel(
-            remote_peer_id, channel_id, pp::amp::ControlJsonChannelPolicy(),
-            [holder, &answer](Roe<std::vector<uint8_t>> frame) {
-              if (frame && *holder) {
-                (void)(*holder)->EnqueueOutbound(std::vector<uint8_t>(answer.begin(), answer.end()));
-              }
-              return true;
-            });
-        sessions.push_back(*holder);
-      });
+  h_->runtime_b->SetProtocolHandler(kDialBackProtocolId, [&](pp::amp::LinkHandle, const std::string& remote_peer_id,
+                                                             const uint32_t channel_id) {
+    auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
+    *holder = h_->runtime_b->BindChannel(remote_peer_id, channel_id, pp::amp::ControlJsonChannelPolicy(),
+                                         [holder, &answer](Roe<std::vector<uint8_t>> frame) {
+                                           if (frame && *holder) {
+                                             (void)(*holder)->Send(std::vector<uint8_t>(answer.begin(), answer.end()));
+                                           }
+                                           return true;
+                                         });
+    sessions.push_back(*holder);
+  });
   DialBackClient client(*h_->runtime_a, [this] { h_->PumpBoth(); });
   client.Start();
 
@@ -274,7 +273,7 @@ TEST_F(ReachVersionCompatTest, ASeedsBadVersionIsAVersionMismatchAndAV9RefusalSt
   EXPECT_EQ(plain->error, "unsupported op");
 
   client.Stop();
-  h_->mgr_b().RemoveProtocolHandler(kDialBackProtocolId);
+  h_->runtime_b->RemoveProtocolHandler(kDialBackProtocolId);
 }
 
 TEST(DialBackWireTest, CodesRoundTrip) {

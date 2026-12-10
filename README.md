@@ -46,6 +46,12 @@ Each folder under `src/` has its own `CMakeLists.txt` defining its library, and 
 `DEPS` are its allowed include edges; a test sits with the highest library it includes and may use
 the harnesses (`pp_mesh_testing`) on top. `pp_mesh` links them all but `testing`.
 
+**On Amp's supported surface** (v12, pp-dude capability-repos CR031 step 9): the sources, the tests, the harnesses and
+the lab use only pp-cpp-amp's supported headers (its docs/HOST_API.md) and, in tests, `amp/testing/LinkFaults.h` —
+nothing Amp v8 removed. The harnesses (`AmpMeshHarness`, `AmpMeshTripleHarness`) build each node with
+`AmpStack::Create` on a `MemoryDatagramIo` and a `VirtualClock`; a test reaches a node through `runtime_x` (its
+`AmpRuntime`) alone. A channel's end is read as Amp's `ChannelEnd` (`mesh/shared/ChannelEnds.h`), never by its text.
+
 ## The host methods
 
 A host (pp-node, pp-cpp-core's node services, pp-cpp-comms, pp-dude) reads and sets a mesh through `MeshHost`'s host

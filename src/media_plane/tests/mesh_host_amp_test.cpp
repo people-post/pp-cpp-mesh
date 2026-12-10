@@ -74,7 +74,7 @@ TEST(MeshHostAmpTest, AttachAmpStackParallelNoMeshHost) {
   ASSERT_NE(host.Amp(), nullptr);
   EXPECT_TRUE(host.Amp()->IsStarted());
   EXPECT_EQ(host.AmpListenMultiaddr(), *ma);
-  EXPECT_EQ(host.Amp()->Links().LocalCapability().listen_multiaddrs, std::vector<std::string>{*ma});
+  EXPECT_EQ(host.Amp()->Runtime().LocalCapability().listen_multiaddrs, std::vector<std::string>{*ma});
   ASSERT_NE(host.AmpCircuitClient(), nullptr);
   ASSERT_NE(host.AmpCircuitServer(), nullptr);
   ASSERT_NE(host.AmpMediaRelayServer(), nullptr);
@@ -197,7 +197,7 @@ struct SilentPeerFixture {
     auto stack_a = MakeTestAmpStack(clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_a), &peer_a);
     stack_b = MakeTestAmpStack(clock, io_b, &peer_b);
     ASSERT_TRUE(stack_a && stack_b);
-    stack_b->GetEndpoint().SetAcceptEnabled(true);
+    stack_b->Runtime().SetAcceptInbound(true);
     stack_b->Start();
     auto ma_a = pp::amp::FormatAdpMultiaddr(addr_a, peer_a);
     auto ma_b = pp::amp::FormatAdpMultiaddr(addr_b, peer_b);
@@ -206,11 +206,11 @@ struct SilentPeerFixture {
     if (after_attach) {
       after_attach();
     }
-    auto& links = host.Amp()->Links();
+    auto& links = host.Amp()->Runtime();
     links.AddLinkEventListener([this](const pp::amp::LinkEvent& event) { events.push_back(event); });
     ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint("b", *ma_b)));
     bool connected = false;
-    links.EnsureAssociation("b", [&](pp::amp::PeerLinkManager::LinkRoe r) { connected = static_cast<bool>(r); });
+    links.EnsureAssociation("b", [&](pp::amp::LinkRoe r) { connected = static_cast<bool>(r); });
     Run(200, 10);
     ASSERT_TRUE(connected);
     links.MarkHot("b"); // hot: its liveness window is far longer than the test
@@ -251,7 +251,7 @@ TEST(MeshHostAmpTest, NetworkChangeEvictsADeadLinkFast) {
   f.host.OnLocalNetworkChanged(LocalNetworkChange{true, true, true});
   f.Run(30, 100); // 3 s
   EXPECT_TRUE(f.Dropped(pp::amp::LinkDropReason::NetworkChanged));
-  EXPECT_EQ(f.host.Amp()->Links().FindLink("b"), nullptr);
+  EXPECT_FALSE(f.host.Amp()->Runtime().SnapshotByDialKey("b").handle.valid());
   EXPECT_EQ(drops.Value(), 1u);
   // The link's reliable handshake was acked: round trips reached the histogram (M2 amp stats).
   const auto rtt =
@@ -260,7 +260,7 @@ TEST(MeshHostAmpTest, NetworkChangeEvictsADeadLinkFast) {
                      {0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5})
           .Read();
   EXPECT_GT(rtt.count, 0u);
-  EXPECT_GT(f.host.Amp()->Runtime().GetEndpoint().Stats().tx_datagrams, 0u);
+  EXPECT_GT(f.host.Amp()->Runtime().DatagramStats().tx_datagrams, 0u);
   f.host.Stop();
 }
 
@@ -354,7 +354,7 @@ TEST(MeshHostAmpTest, Ch0CapabilityKeepsOurAddressesFromAPeerOutsideTheAudience)
   auto stack_a = MakeTestAmpStack(clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_a), &peer_a);
   auto stack_b = MakeTestAmpStack(clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_b), &peer_b);
   ASSERT_TRUE(stack_a && stack_b);
-  stack_b->GetEndpoint().SetAcceptEnabled(true);
+  stack_b->Runtime().SetAcceptInbound(true);
   stack_b->Start();
   auto ma_a = pp::amp::FormatAdpMultiaddr(addr_a, peer_a);
   auto ma_b = pp::amp::FormatAdpMultiaddr(addr_b, peer_b);
@@ -367,22 +367,21 @@ TEST(MeshHostAmpTest, Ch0CapabilityKeepsOurAddressesFromAPeerOutsideTheAudience)
   MeshHost host{MeshExecutors{}, MetricsRegistry::Global()}; // manual drive: L4 work inline
   host.SetAddressDisclosure(&gate);
   ASSERT_TRUE(static_cast<bool>(host.AttachAmpStack(std::move(stack_a), *ma_a)));
-  auto& links = host.Amp()->Links();
+  auto& links = host.Amp()->Runtime();
   ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint("b", *ma_b)));
   bool connected = false;
-  links.EnsureAssociation("b", [&](pp::amp::PeerLinkManager::LinkRoe r) { connected = static_cast<bool>(r); });
-  const pp::amp::PeerLink* on_b = nullptr;
-  for (int i = 0; i < 300 && !(on_b && on_b->RemoteCapability()); ++i) {
+  links.EnsureAssociation("b", [&](pp::amp::LinkRoe r) { connected = static_cast<bool>(r); });
+  std::optional<pp::amp::CapabilityPayload> on_b; // what B holds of A's offer
+  for (int i = 0; i < 300 && !on_b; ++i) {
     clock->Advance(10);
     host.Tick();
     stack_b->Runtime().Drive();
-    on_b = stack_b->Links().FindLinkByPeerId(peer_a);
+    on_b = stack_b->Runtime().RemoteCapability(peer_a);
   }
   ASSERT_TRUE(connected);
-  ASSERT_NE(on_b, nullptr);
-  ASSERT_NE(on_b->RemoteCapability(), nullptr);
-  EXPECT_EQ(on_b->RemoteCapability()->local_peer_id, peer_a);
-  EXPECT_TRUE(on_b->RemoteCapability()->listen_multiaddrs.empty()) << "a stranger learned our addresses over ch0";
+  ASSERT_TRUE(on_b.has_value());
+  EXPECT_EQ(on_b->local_peer_id, peer_a);
+  EXPECT_TRUE(on_b->listen_multiaddrs.empty()) << "a stranger learned our addresses over ch0";
   host.Stop();
 }
 
@@ -399,7 +398,7 @@ TEST(MeshHostAmpTest, Ch0CapabilityAdvertisesTheAppsProtocolsBesideTheMeshs) {
   auto stack_a = MakeTestAmpStack(clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_a), &peer_a);
   auto stack_b = MakeTestAmpStack(clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_b), &peer_b);
   ASSERT_TRUE(stack_a && stack_b);
-  stack_b->GetEndpoint().SetAcceptEnabled(true);
+  stack_b->Runtime().SetAcceptInbound(true);
   stack_b->Start();
   auto ma_a = pp::amp::FormatAdpMultiaddr(addr_a, peer_a);
   auto ma_b = pp::amp::FormatAdpMultiaddr(addr_b, peer_b);
@@ -409,19 +408,18 @@ TEST(MeshHostAmpTest, Ch0CapabilityAdvertisesTheAppsProtocolsBesideTheMeshs) {
   MeshHost host{MeshExecutors{}, MetricsRegistry::Global()}; // manual drive: L4 work inline
   host.SetAppProtocols({app_protocol});
   ASSERT_TRUE(static_cast<bool>(host.AttachAmpStack(std::move(stack_a), *ma_a)));
-  auto& links = host.Amp()->Links();
+  auto& links = host.Amp()->Runtime();
   ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint("b", *ma_b)));
-  links.EnsureAssociation("b", [](pp::amp::PeerLinkManager::LinkRoe) {});
-  const pp::amp::PeerLink* on_b = nullptr;
-  for (int i = 0; i < 300 && !(on_b && on_b->RemoteCapability()); ++i) {
+  links.EnsureAssociation("b", [](pp::amp::LinkRoe) {});
+  std::optional<pp::amp::CapabilityPayload> on_b; // what B holds of A's offer
+  for (int i = 0; i < 300 && !on_b; ++i) {
     clock->Advance(10);
     host.Tick();
     stack_b->Runtime().Drive();
-    on_b = stack_b->Links().FindLinkByPeerId(peer_a);
+    on_b = stack_b->Runtime().RemoteCapability(peer_a);
   }
-  ASSERT_NE(on_b, nullptr);
-  ASSERT_NE(on_b->RemoteCapability(), nullptr);
-  const std::vector<std::string>& protocols = on_b->RemoteCapability()->protocols;
+  ASSERT_TRUE(on_b.has_value());
+  const std::vector<std::string>& protocols = on_b->protocols;
   const auto has = [&protocols](const std::string& id) {
     return std::find(protocols.begin(), protocols.end(), id) != protocols.end();
   };
@@ -443,7 +441,7 @@ TEST(MeshHostAmpTest, ABlockedPeersLinkIsDroppedOnConnect) {
   auto stack_a = MakeTestAmpStack(clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_a), &peer_a);
   auto stack_b = MakeTestAmpStack(clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_b), &peer_b);
   ASSERT_TRUE(stack_a && stack_b);
-  stack_b->GetEndpoint().SetAcceptEnabled(true);
+  stack_b->Runtime().SetAcceptInbound(true);
   stack_b->Start();
   auto ma_a = pp::amp::FormatAdpMultiaddr(addr_a, peer_a);
   auto ma_b = pp::amp::FormatAdpMultiaddr(addr_b, peer_b);
@@ -457,19 +455,19 @@ TEST(MeshHostAmpTest, ABlockedPeersLinkIsDroppedOnConnect) {
   MeshHost host{MeshExecutors{}, MetricsRegistry::Global()}; // manual drive: L4 work inline
   host.SetAddressDisclosure(&gate);
   ASSERT_TRUE(static_cast<bool>(host.AttachAmpStack(std::move(stack_a), *ma_a)));
-  auto& links = host.Amp()->Links();
+  auto& links = host.Amp()->Runtime();
   std::vector<pp::amp::LinkEvent> events;
   links.AddLinkEventListener([&events](const pp::amp::LinkEvent& event) { events.push_back(event); });
   ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint("b", *ma_b)));
   bool connected = false;
-  links.EnsureAssociation("b", [&](pp::amp::PeerLinkManager::LinkRoe r) { connected = static_cast<bool>(r); });
+  links.EnsureAssociation("b", [&](pp::amp::LinkRoe r) { connected = static_cast<bool>(r); });
   for (int i = 0; i < 300; ++i) {
     clock->Advance(10);
     host.Tick();
     stack_b->Runtime().Drive();
   }
   ASSERT_TRUE(connected) << "the handshake still completes (the peer is identified by it)";
-  EXPECT_EQ(links.FindLinkByPeerId(peer_b), nullptr) << "the Blocked peer's link stayed up";
+  EXPECT_FALSE(links.SnapshotByPeerId(peer_b).handle.valid()) << "the Blocked peer's link stayed up";
   bool requested = false;
   for (const auto& event : events) {
     requested |= event.kind == pp::amp::LinkEvent::Kind::Dropped && event.reason == pp::amp::LinkDropReason::Requested;
@@ -489,7 +487,7 @@ TEST(MeshHostAmpTest, GoingOfflineLeavesLinksAlone) {
   f.host.OnLocalNetworkChanged(LocalNetworkChange{true, false, true});
   f.Run(30, 100);
   EXPECT_FALSE(f.Dropped(pp::amp::LinkDropReason::NetworkChanged));
-  EXPECT_NE(f.host.Amp()->Links().FindLink("b"), nullptr);
+  EXPECT_TRUE(f.host.Amp()->Runtime().SnapshotByDialKey("b").handle.valid());
   f.host.Stop();
 }
 

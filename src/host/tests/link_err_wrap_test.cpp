@@ -1,6 +1,6 @@
 // Each owning layer that wraps Amp's link failures reads a link VersionMismatch — the peer speaks another wire or
 // MSH version — as its own VersionMismatch ("update needed", docs/ERRORS.md), never as a plain link failure.
-#include "amp/link/PeerLinkManager.h"
+#include "amp/link/Types.h"
 #include "mesh/dht/client/DhtClient.h"
 #include "mesh/discovery/client/DirectoryClient.h"
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"
@@ -15,10 +15,10 @@
 namespace pp::mesh {
 namespace {
 
-using AmpErr = pp::amp::PeerLinkManager::Err;
+using AmpErr = pp::amp::LinkErr;
 
-pp::amp::PeerLinkManager::Failure Link(const AmpErr code) {
-  return pp::amp::PeerLinkManager::Failure::Of(code, "amp link: the peer speaks wire v3, not v2");
+pp::amp::LinkFailure Link(const AmpErr code) {
+  return pp::amp::LinkFailure::Of(code, "amp link: the peer speaks wire v3, not v2");
 }
 
 template <typename Failure>

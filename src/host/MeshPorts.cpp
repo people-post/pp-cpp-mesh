@@ -399,11 +399,16 @@ public:
 
   void WhenChannelOpen(const std::string& peer_key, uint32_t channel_id, int64_t deadline_ms,
                        std::function<void(bool ok)> done) override {
-    // IChatPeerLinks contract: steady_clock epoch ms. Amp WhenChannelOpen wants Amp clock.
+    // IChatPeerLinks contract: steady_clock epoch ms; Amp's wait takes what remains of it (AmpAwaitChannelOpen).
     OnLane("wait for a channel to open",
            [&runtime = runtime_, peer_key, channel_id, deadline_ms, done = std::move(done)] {
              const auto steady_deadline = std::chrono::steady_clock::time_point(std::chrono::milliseconds(deadline_ms));
-             AmpWhenChannelOpen(runtime, peer_key, channel_id, steady_deadline, done);
+             AmpAwaitChannelOpen(runtime, peer_key, channel_id, steady_deadline,
+                                 [done](const pp::amp::ChannelOpenRoe& opened) {
+                                   if (done) {
+                                     done(static_cast<bool>(opened));
+                                   }
+                                 });
            });
   }
 

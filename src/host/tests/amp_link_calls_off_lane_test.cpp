@@ -70,7 +70,7 @@ TEST(AmpLinkCallsOffLaneTest, CallsThatAnswerByCallbackNeverWaitForTheLane) {
     }));
     EXPECT_FALSE(associated.has_value()) << "nothing ran while the lane was held";
   }
-  harness.ep_b->SetAcceptEnabled(true);
+  harness.runtime_b->SetAcceptInbound(true);
   harness.PumpUntil([&] { return associated.has_value(); }, 2000);
   ASSERT_TRUE(associated.has_value()) << "the posted calls ran once the lane was free";
   EXPECT_TRUE(*associated) << "in order: the registration before the association";
@@ -82,16 +82,13 @@ TEST(AmpLinkCallsOffLaneTest, ClearWarmUndoesMarkWarm) {
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   Links& links = harness.chat_a();
-  harness.ep_b->SetAcceptEnabled(true);
+  harness.runtime_b->SetAcceptInbound(true);
   ASSERT_TRUE(links.RegisterEndpoint(harness.peer_id_b, harness.ma_b).isOk());
   std::optional<bool> associated;
   links.EnsureAssociation(harness.peer_id_b, [&](Links::LinkRoe result) { associated = result.isOk(); });
   harness.PumpUntil([&] { return associated.has_value(); }, 2000);
   ASSERT_EQ(associated, std::optional<bool>(true));
-  const auto tier = [&] {
-    const auto* link = harness.mgr_a().FindLink(harness.peer_id_b);
-    return link ? link->GetKeepaliveTier() : pp::amp::KeepaliveTier::None;
-  };
+  const auto tier = [&] { return harness.runtime_a->SnapshotByDialKey(harness.peer_id_b).keepalive_tier; };
   links.MarkWarm(harness.peer_id_b);
   harness.PumpBoth();
   EXPECT_EQ(tier(), pp::amp::KeepaliveTier::Warm);
@@ -110,9 +107,9 @@ TEST(AmpLinkCallsOffLaneTest, ARegistrationIsRefusedAtOnceOrInTheBookAfterATurn)
   ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint(harness.peer_id_b, harness.ma_b)));
   EXPECT_TRUE(links.GetLinkSnapshot(harness.peer_id_b).has_endpoint) << "a read right after sees it, before the book";
   EXPECT_TRUE(links.PublishedLinkSnapshot(harness.peer_id_b).has_endpoint);
-  EXPECT_FALSE(harness.mgr_a().GetLinkSnapshot(harness.peer_id_b).has_endpoint) << "posted: not in the book yet";
+  EXPECT_FALSE(harness.runtime_a->GetLinkSnapshot(harness.peer_id_b).has_endpoint) << "posted: not in the book yet";
   harness.PumpBoth();
-  EXPECT_TRUE(harness.mgr_a().GetLinkSnapshot(harness.peer_id_b).has_endpoint) << "in the book after the next turn";
+  EXPECT_TRUE(harness.runtime_a->GetLinkSnapshot(harness.peer_id_b).has_endpoint) << "in the book after the next turn";
   EXPECT_TRUE(links.GetLinkSnapshot(harness.peer_id_b).has_endpoint);
 }
 
@@ -135,8 +132,8 @@ TEST(AmpLinkCallsOffLaneTest, ThePublishedReachabilityIsGatedAsTheDirectOne) {
   auto created = test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
-  harness.ep_a->SetAcceptEnabled(true);
-  harness.ep_b->SetAcceptEnabled(true);
+  harness.runtime_a->SetAcceptInbound(true);
+  harness.runtime_b->SetAcceptInbound(true);
   harness.runtime_a->PublishLinkState();
   AddressDisclosureGate gate;
   AddressDisclosurePolicy contacts_only;
@@ -163,7 +160,7 @@ TEST(AmpLinkCallsOffLaneTest, WhileNothingIsPublishedThePublishedReadsAreTheLive
   auto created = test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
-  harness.ep_b->SetAcceptEnabled(true);
+  harness.runtime_b->SetAcceptInbound(true);
   Links& links = harness.chat_a();
   ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint(harness.peer_id_b, harness.ma_b)));
   std::optional<bool> associated;
@@ -182,7 +179,7 @@ TEST(AmpLinkCallsOffLaneTest, ASendRightAfterARegistrationReachesThePeer) {
   auto created = test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
-  harness.ep_b->SetAcceptEnabled(true);
+  harness.runtime_b->SetAcceptInbound(true);
   harness.runtime_a->PublishLinkState();
   harness.PumpBoth();
   Links& links = harness.chat_a();
@@ -200,8 +197,8 @@ TEST(AmpLinkCallsOffLaneTest, AGatedSendOutsideTheAudienceNeverWaitsAndNeverDial
   auto created = test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
-  harness.ep_a->SetAcceptEnabled(true);
-  harness.ep_b->SetAcceptEnabled(true);
+  harness.runtime_a->SetAcceptInbound(true);
+  harness.runtime_b->SetAcceptInbound(true);
   ASSERT_TRUE(static_cast<bool>(harness.chat_a().RegisterEndpoint(harness.peer_id_b, harness.ma_b)));
   harness.PumpBoth();
   AddressDisclosureGate gate;
@@ -257,7 +254,7 @@ TEST(AmpLinkCallsOffLaneTest, TheDialRegistrysReadsArePublishedAndNeverWait) {
   auto created = test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
-  harness.ep_b->SetAcceptEnabled(true);
+  harness.runtime_b->SetAcceptInbound(true);
   harness.runtime_a->PublishLinkState();
   Links& links = harness.chat_a();
   ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint(harness.peer_id_b, harness.ma_b)));

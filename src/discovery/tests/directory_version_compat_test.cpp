@@ -26,13 +26,13 @@ protected:
     auto created = test::AmpMeshHarness::Create();
     ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
     h_ = std::move(*created);
-    ASSERT_TRUE(static_cast<bool>(h_->mgr_a().RegisterEndpoint("seed", h_->ma_b)));
-    ASSERT_TRUE(static_cast<bool>(h_->mgr_b().RegisterEndpoint("client", h_->ma_a)));
+    ASSERT_TRUE(static_cast<bool>(h_->runtime_a->RegisterEndpoint("seed", h_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(h_->runtime_b->RegisterEndpoint("client", h_->ma_a)));
   }
 
   common::Object Ask(const std::string& request) {
     const test::RawJsonReplies replies =
-        test::RawJsonExchange(h_->mgr_a(), [this] { h_->PumpBoth(); }, "seed", kDirectoryProtocolId, {request});
+        test::RawJsonExchange(*h_->runtime_a, [this] { h_->PumpBoth(); }, "seed", kDirectoryProtocolId, {request});
     EXPECT_EQ(replies.frames.size(), 1u) << request;
     auto root = replies.frames.empty() ? std::nullopt : common::TryParseObject(replies.frames.front());
     return root ? *root : common::Object{};
@@ -71,13 +71,13 @@ TEST_F(DirectoryVersionCompatTest, ASeedsBadVersionIsAVersionMismatch) {
   h_->runtime_b->SetProtocolHandler(
       kDirectoryProtocolId, [&](pp::amp::LinkHandle, const std::string& remote_peer_id, const uint32_t channel_id) {
         auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
-        *holder = h_->mgr_b().BindChannel(
+        *holder = h_->runtime_b->BindChannel(
             remote_peer_id, channel_id, pp::amp::ControlJsonChannelPolicy(),
             [holder, &code](Roe<std::vector<uint8_t>> frame) {
               if (frame && *holder) {
                 const std::string answer = R"({"op":"error","req_id":"","version":1,"code":")" + code +
                                            R"(","message":"no","supported_versions":[2]})";
-                (void)(*holder)->EnqueueOutbound(std::vector<uint8_t>(answer.begin(), answer.end()));
+                (void)(*holder)->Send(std::vector<uint8_t>(answer.begin(), answer.end()));
               }
               return true;
             });
@@ -102,7 +102,7 @@ TEST_F(DirectoryVersionCompatTest, ASeedsBadVersionIsAVersionMismatch) {
   EXPECT_EQ(limited.error().GetCode(), DirectoryClient::Err::ProtocolError);
 
   client.Stop();
-  h_->mgr_b().RemoveProtocolHandler(kDirectoryProtocolId);
+  h_->runtime_b->RemoveProtocolHandler(kDirectoryProtocolId);
 }
 
 } // namespace

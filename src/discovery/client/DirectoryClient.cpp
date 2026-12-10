@@ -1,4 +1,5 @@
 #include "mesh/discovery/client/DirectoryClient.h"
+#include "mesh/shared/ChannelEnds.h"
 
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/L3/ChannelSession.h"
@@ -118,14 +119,15 @@ void DirectoryClient::Rpc(const std::string& peer_key, common::Object request,
             return;
           }
           const uint32_t channel_id = *channel;
-          AmpWhenChannelOpen(
+          AmpAwaitChannelOpen(
               runtime_, peer_key, channel_id, deadline,
-              [this, peer_key, channel_id, request_json, finish, session_holder, timeout](bool open) mutable {
+              [this, peer_key, channel_id, request_json, finish, session_holder,
+               timeout](const pp::amp::ChannelOpenRoe& opened) mutable {
                 if (stopped_.load(std::memory_order_acquire)) {
                   finish(RpcRoe::error(Failure::Of(Err::NotStarted, "directory service stopped")));
                   return;
                 }
-                if (!open) {
+                if (!opened) {
                   finish(RpcRoe::error(Failure::Of(Err::ChannelFailed, "directory channel open failed")));
                   return;
                 }
@@ -146,15 +148,15 @@ void DirectoryClient::Rpc(const std::string& peer_key, common::Object request,
                     },
                     // The reply channel can end with no frame (read timeout, link
                     // dropped, server stopping): settle, or the request never does.
-                    [finish](const char* reason) {
-                      finish(RpcRoe::error(Failure::Of(
-                          Err::ChannelFailed, std::string("directory channel closed: ") + (reason ? reason : ""))));
+                    [finish](const auto& reason) {
+                      finish(RpcRoe::error(Failure::Of(Err::ChannelFailed, std::string("directory channel closed: ") +
+                                                                               ChannelEndName(AsChannelEnd(reason)))));
                     });
                 if (!*session_holder) {
                   finish(RpcRoe::error(Failure::Of(Err::ChannelFailed, "directory channel open failed")));
                   return;
                 }
-                if (!(*session_holder)->EnqueueOutbound(JsonToBody(request_json))) {
+                if (!(*session_holder)->Send(JsonToBody(request_json))) {
                   finish(RpcRoe::error(Failure::Of(Err::ProtocolError, "directory request send failed")));
                   return;
                 }

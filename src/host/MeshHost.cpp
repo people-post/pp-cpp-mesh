@@ -19,10 +19,9 @@
 #include <utility>
 
 #include "amp/L1/Clock.h"
-#include "amp/L1/Endpoint.h"
 #include "amp/L1/OsUdpDatagramIo.h"
 #include "amp/L1/Types.h"
-#include "amp/L2/Types.h"
+#include "amp/link/Types.h"
 #include "amp/link/AdpMultiaddr.h"
 #include "crypto/PeerId.h"
 #include "common/Logger.h"
@@ -289,7 +288,7 @@ std::shared_ptr<pp::SerialExecutor> MeshHost::IoLane() const {
 
 std::function<void()> MeshHost::MakeL4IoPump() const {
   // Exclusive Amp Drive: MeshPump product path never Ticks from L4 — AmpParkUntil sleeps
-  // while MeshPumpThread Drives. AttachAmpStack harnesses have no MeshPump; sync Try*
+  // while the driver (AmpDriver) Drives. AttachAmpStack harnesses have no MeshPump; sync Try*
   // AmpParkUntil on the harness thread (sole driver) must Tick here. Never invoke this
   // from PostToIo / mux (nested Drive is refused).
   if (prefer_mesh_pump_) {
@@ -650,21 +649,6 @@ void MeshHost::Tick() {
   }
 }
 
-MeshPumpThread::Turn MeshHost::PumpTick() {
-  MeshPumpThread::Turn turn;
-  if (!amp_) {
-    turn.next_due = MeshPumpThread::kMaxIdleWait;
-    return turn;
-  }
-  // Sole Drive entry under the pump (Tick is the same drive for manual hosts).
-  const pp::amp::DriveResult drive = amp_->Runtime().Drive();
-  turn.received = drive.received;
-  turn.worked = drive.worked;
-  turn.more = drive.received >= pp::adp::kDefaultPumpBudget;
-  turn.next_due = drive.next_due;
-  return turn;
-}
-
 void MeshHost::RunOnLane(const std::function<void()>& task) {
   if (auto lane = IoLane()) {
     lane->RunAndWait(task);
@@ -725,7 +709,7 @@ void MeshHost::ApplyAddressDisclosureToAmp() {
     return;
   }
   // ch0 capability: our listen multiaddrs go only to peers that may learn our address (privacy Y2).
-  pp::amp::PeerLinkManager::ListenAddrDisclosure disclosure;
+  pp::amp::ListenAddrDisclosure disclosure;
   if (const AddressDisclosureGate* gate = address_disclosure_) {
     disclosure = [gate](const std::string& remote_peer_id) { return gate->AllowsDirect(remote_peer_id); };
   }
@@ -936,10 +920,18 @@ void MeshHost::RemoveLinkEventListener(const pp::amp::LinkEventListenerId id) {
   }
 }
 
+namespace {
+/**
+ * The MSH handshake version Amp speaks (reported, never sent). Amp v8 keeps it internal (kMshVersion in its
+ * src/internal/amp/L2/Types.h) and exports none on its supported surface: the same value, until Amp exports it.
+ */
+constexpr int kAmpMshVersion = 1;
+} // namespace
+
 MeshWireVersions MeshHost::WireVersions() {
   MeshWireVersions v;
   v.amp_wire = pp::adp::kWireVersion;
-  v.msh = pp::amp::kMshVersion;
+  v.msh = kAmpMshVersion;
   v.dht = kDhtWireVersion;
   v.directory = kDirectoryWireVersion;
   v.circuit_relay = kCircuitWireVersion;

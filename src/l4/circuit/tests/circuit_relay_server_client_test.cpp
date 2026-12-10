@@ -28,11 +28,11 @@ protected:
     ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
     harness_ = std::move(*created);
 
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_a().RegisterEndpoint("relay", harness_->ma_r)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_b().RegisterEndpoint("relay", harness_->ma_r)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_r().RegisterEndpoint("a", harness_->ma_a)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_r().RegisterEndpoint("b", harness_->ma_b)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_r().RegisterEndpoint(harness_->peer_id_b, harness_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint("relay", harness_->ma_r)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_b->RegisterEndpoint("relay", harness_->ma_r)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_r->RegisterEndpoint("a", harness_->ma_a)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_r->RegisterEndpoint("b", harness_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_r->RegisterEndpoint(harness_->peer_id_b, harness_->ma_b)));
 
     relay_ = std::make_unique<CircuitRelayServer>(*harness_->runtime_r);
     client_ = std::make_unique<CircuitClientCoordinator>(*harness_->runtime_a);
@@ -45,7 +45,7 @@ protected:
   void TearDown() override {
     target_session_.reset();
     if (harness_) {
-      harness_->mgr_b().RemoveProtocolHandler(kAmpBridgeTargetProtocol);
+      harness_->runtime_b->RemoveProtocolHandler(kAmpBridgeTargetProtocol);
     }
     if (client_b_) {
       client_b_->Stop();
@@ -63,19 +63,19 @@ protected:
   }
 
   void ArmTargetReader() {
-    harness_->mgr_b().SetProtocolHandler(kAmpBridgeTargetProtocol, [this](pp::amp::LinkHandle /*handle*/,
-                                                                          const std::string& remote_peer_id,
-                                                                          const uint32_t channel_id) {
-      auto session = harness_->mgr_b().BindChannel(remote_peer_id, channel_id, pp::amp::CircuitTunnelChannelPolicy(),
-                                                   [this](Roe<std::vector<uint8_t>> frame) {
-                                                     if (!frame) {
-                                                       return false;
-                                                     }
-                                                     std::lock_guard lock(target_mu_);
-                                                     target_received_ = *frame;
-                                                     target_got_ = true;
-                                                     return true;
-                                                   });
+    harness_->runtime_b->SetProtocolHandler(kAmpBridgeTargetProtocol, [this](pp::amp::LinkHandle /*handle*/,
+                                                                             const std::string& remote_peer_id,
+                                                                             const uint32_t channel_id) {
+      auto session = harness_->runtime_b->BindChannel(remote_peer_id, channel_id, pp::amp::CircuitTunnelChannelPolicy(),
+                                                      [this](Roe<std::vector<uint8_t>> frame) {
+                                                        if (!frame) {
+                                                          return false;
+                                                        }
+                                                        std::lock_guard lock(target_mu_);
+                                                        target_received_ = *frame;
+                                                        target_got_ = true;
+                                                        return true;
+                                                      });
       target_session_ = session;
     });
   }
@@ -125,7 +125,7 @@ TEST_F(CircuitRelayServerClientTest, BridgeForwardsPayload) {
   ASSERT_TRUE(wait.result->session);
 
   const std::vector<uint8_t> payload = {'c', 'i', 'r', 'c', 'u', 'i', 't'};
-  ASSERT_TRUE(wait.result->session->EnqueueOutbound(payload));
+  ASSERT_TRUE(wait.result->session->Send(payload));
   harness_->PumpUntil([this] {
     std::lock_guard lock(target_mu_);
     return target_got_;
@@ -161,7 +161,7 @@ TEST_F(CircuitRelayServerClientTest, BridgedTunnelIsReleasedWhenItsChannelEnds) 
 // it when the tunnel ends — otherwise its dial book kept one entry per target peer id requested.
 TEST_F(CircuitRelayServerClientTest, RelayForgetsATargetEndpointItRegisteredForOneBridge) {
   ArmTargetReader();
-  harness_->mgr_r().UnregisterEndpoint(harness_->peer_id_b); // the relay does not know the target
+  harness_->runtime_r->UnregisterEndpoint(harness_->peer_id_b); // the relay does not know the target
   CircuitBridgeTarget target;
   target.target_multiaddr = harness_->ma_b;
   target.target_peer_id = harness_->peer_id_b;
@@ -170,10 +170,10 @@ TEST_F(CircuitRelayServerClientTest, RelayForgetsATargetEndpointItRegisteredForO
   ASSERT_TRUE(client_->StartBridge("relay", target, {}, {}, wait.Fn(), 8000));
   wait.PumpUntilDone(*harness_);
   ASSERT_TRUE(wait.result && wait.result->session);
-  EXPECT_TRUE(harness_->mgr_r().GetLinkSnapshot(harness_->peer_id_b).has_endpoint);
+  EXPECT_TRUE(harness_->runtime_r->GetLinkSnapshot(harness_->peer_id_b).has_endpoint);
   wait.result->session->Close();
-  harness_->PumpUntil([this] { return !harness_->mgr_r().GetLinkSnapshot(harness_->peer_id_b).has_endpoint; });
-  EXPECT_FALSE(harness_->mgr_r().GetLinkSnapshot(harness_->peer_id_b).has_endpoint);
+  harness_->PumpUntil([this] { return !harness_->runtime_r->GetLinkSnapshot(harness_->peer_id_b).has_endpoint; });
+  EXPECT_FALSE(harness_->runtime_r->GetLinkSnapshot(harness_->peer_id_b).has_endpoint);
 }
 
 TEST_F(CircuitRelayServerClientTest, BridgeForwardsReversePayload) {
@@ -210,7 +210,7 @@ TEST_F(CircuitRelayServerClientTest, BridgeForwardsReversePayload) {
   ASSERT_TRUE(target_session_);
 
   const std::vector<uint8_t> payload = {'b', 'a', 'c', 'k'};
-  ASSERT_TRUE(target_session_->EnqueueOutbound(payload));
+  ASSERT_TRUE(target_session_->Send(payload));
   harness_->PumpUntil([&] {
     std::lock_guard lock(client_mu);
     return client_got;
@@ -350,7 +350,7 @@ TEST_F(CircuitRelayServerClientTest, ReserveThenBridge) {
   ASSERT_TRUE(wait.result) << wait.result.error().message;
 
   const std::vector<uint8_t> payload = {'r', 'e', 's', 'v'};
-  ASSERT_TRUE(wait.result->session->EnqueueOutbound(payload));
+  ASSERT_TRUE(wait.result->session->Send(payload));
   harness_->PumpUntil([this] {
     std::lock_guard lock(target_mu_);
     return target_got_;
@@ -420,7 +420,7 @@ TEST_F(CircuitRelayServerClientTest, AParkLostWithItsLinkForgetsTheRelaysParkLev
     harness_->PumpAll();
     EXPECT_EQ(book.Load("relay", MeshService::Park, PeerLoadBook::NowMs()), ServiceLoad::Busy) << "round " << round;
   }
-  ASSERT_GT(harness_->mgr_b().RequestDropLink("relay"), 0u);
+  ASSERT_GT(harness_->runtime_b->RequestDropLink("relay"), 0u);
   harness_->PumpUntil([&] { return client_b_->ParkedRelayCount() == 0; }, 400);
   ASSERT_EQ(client_b_->ParkedRelayCount(), 0u);
   EXPECT_EQ(book.Load("relay", MeshService::Park, PeerLoadBook::NowMs()), ServiceLoad::Unknown)
@@ -446,16 +446,16 @@ TEST_F(CircuitRelayServerClientTest, ReserveKeepsRelayLinkHotUntilReleased) {
   EXPECT_EQ(client_b_->ParkedRelays(), std::vector<std::string>{"relay"}) << "what a callee advertises (H013)";
   EXPECT_EQ(parked_changes.load(), 1);
 
-  auto* relay_link = harness_->mgr_b().FindLink("relay");
-  ASSERT_NE(relay_link, nullptr);
-  EXPECT_EQ(relay_link->GetKeepaliveTier(), pp::amp::KeepaliveTier::Hot);
+  auto relay_link = harness_->runtime_b->SnapshotByDialKey("relay");
+  ASSERT_TRUE(relay_link.handle.valid());
+  EXPECT_EQ(relay_link.keepalive_tier, pp::amp::KeepaliveTier::Hot);
 
   // Past the ADP liveness window on the Amp clock: a cold link would be evicted here.
   for (int i = 0; i < 28; ++i) {
     harness_->clock->Advance(250);
     harness_->PumpAll();
   }
-  EXPECT_TRUE(harness_->mgr_b().IsConnected("relay")) << "reserved relay link must not idle out";
+  EXPECT_TRUE(harness_->runtime_b->IsConnected("relay")) << "reserved relay link must not idle out";
   EXPECT_EQ(client_b_->Phase(rid), CircuitTunnelPhase::Reserved);
 
   client_b_->CancelTunnel(rid);
@@ -464,8 +464,9 @@ TEST_F(CircuitRelayServerClientTest, ReserveKeepsRelayLinkHotUntilReleased) {
   EXPECT_TRUE(client_b_->ParkedRelays().empty());
   EXPECT_EQ(parked_changes.load(), 2) << "told when it is held and when it is released";
   // Released: back to the cold lifecycle (may already be evicted — the relay never talks first).
-  relay_link = harness_->mgr_b().FindLink("relay");
-  EXPECT_TRUE(relay_link == nullptr || !relay_link->IsWarm()) << "released reservation must drop the hot tier";
+  relay_link = harness_->runtime_b->SnapshotByDialKey("relay");
+  EXPECT_TRUE(!relay_link.handle.valid() || relay_link.keepalive_tier == pp::amp::KeepaliveTier::None)
+      << "released reservation must drop the hot tier";
 }
 
 TEST_F(CircuitRelayServerClientTest, ReserveThenBridgePeerIdOnly) {
@@ -482,10 +483,10 @@ TEST_F(CircuitRelayServerClientTest, ReserveThenBridgePeerIdOnly) {
     ASSERT_TRUE(reserve_wait.result) << reserve_wait.result.error().message;
   }
   // Link may be keyed as alias/inbound — IsConnected(peer_id) only checks exact key.
-  harness_->PumpUntil([this] { return harness_->mgr_r().CountConnectedLinksForPeerId(harness_->peer_id_b) > 0; });
-  ASSERT_GT(harness_->mgr_r().CountConnectedLinksForPeerId(harness_->peer_id_b), 0u);
+  harness_->PumpUntil([this] { return harness_->runtime_r->LinksOfPeer(harness_->peer_id_b).size() > 0; });
+  ASSERT_GT(harness_->runtime_r->LinksOfPeer(harness_->peer_id_b).size(), 0u);
   // Drop dial-book entry if any — peer-id-only must not depend on RegisterEndpoint.
-  // PeerLinkManager has no Unregister; omit MA in the bridge request instead.
+  // The relay keeps its book; omit MA in the bridge request instead.
 
   CircuitBridgeTarget target;
   target.target_peer_id = harness_->peer_id_b;
@@ -500,7 +501,7 @@ TEST_F(CircuitRelayServerClientTest, ReserveThenBridgePeerIdOnly) {
                            << " peer-id-only bridge must succeed when target is reserved/Connected";
 
   const std::vector<uint8_t> payload = {'p', 'i', 'd'};
-  ASSERT_TRUE(wait.result->session->EnqueueOutbound(payload));
+  ASSERT_TRUE(wait.result->session->Send(payload));
   harness_->PumpUntil([this] {
     std::lock_guard lock(target_mu_);
     return target_got_;

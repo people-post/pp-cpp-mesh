@@ -10,9 +10,6 @@ pp::Roe<std::unique_ptr<AmpMeshHarness>> AmpMeshHarness::Create() {
   harness->addr_b = pp::adp::IpEndpoint::V4(10, 0, 0, 2, 2000);
   harness->io_a = std::make_shared<pp::adp::MemoryDatagramIo>(harness->hub, harness->addr_a);
   harness->io_b = std::make_shared<pp::adp::MemoryDatagramIo>(harness->hub, harness->addr_b);
-  harness->ep_a = std::make_unique<pp::adp::Endpoint>(harness->io_a, harness->clock);
-  harness->ep_b = std::make_unique<pp::adp::Endpoint>(harness->io_b, harness->clock);
-  harness->ep_b->SetAcceptEnabled(true);
 
   auto alice_keys = crypto::MlDsa::GenerateKeyPair();
   auto bob_keys = crypto::MlDsa::GenerateKeyPair();
@@ -32,11 +29,16 @@ pp::Roe<std::unique_ptr<AmpMeshHarness>> AmpMeshHarness::Create() {
   harness->peer_id_a = *alice_id;
   harness->peer_id_b = *bob_id;
 
-  const auto link_config = AmpMeshTestLinkConfig();
-  harness->runtime_a =
-      std::make_unique<pp::amp::AmpRuntime>(*harness->ep_a, harness->alice, harness->peer_id_a, link_config);
-  harness->runtime_b =
-      std::make_unique<pp::amp::AmpRuntime>(*harness->ep_b, harness->bob, harness->peer_id_b, link_config);
+  auto stack_a = MakeHarnessStack(harness->io_a, harness->clock, harness->alice, harness->peer_id_a);
+  auto stack_b = MakeHarnessStack(harness->io_b, harness->clock, harness->bob, harness->peer_id_b);
+  if (!stack_a || !stack_b) {
+    return pp::Error("amp mesh harness: stack failed");
+  }
+  harness->stack_a = std::move(*stack_a);
+  harness->stack_b = std::move(*stack_b);
+  harness->runtime_a = &harness->stack_a->Runtime();
+  harness->runtime_b = &harness->stack_b->Runtime();
+  harness->runtime_b->SetAcceptInbound(true);
   harness->runtime_a->Start();
   harness->runtime_b->Start();
   harness->chat_links_a = pp::mesh::NewAmpChatPeerLinks(*harness->runtime_a);

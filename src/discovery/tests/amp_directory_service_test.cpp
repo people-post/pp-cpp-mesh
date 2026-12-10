@@ -18,8 +18,8 @@ TEST(AmpDirectoryProtocolTest, ListMeshNodesReturnsSeedSnapshot) {
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto harness = std::move(*created);
 
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_a().RegisterEndpoint("seed", harness->ma_b)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_b().RegisterEndpoint("client", harness->ma_a)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("client", harness->ma_a)));
 
   auto pump = [&]() { harness->PumpBoth(); };
 
@@ -87,10 +87,11 @@ TEST(AmpDirectoryProtocolTest, ListMeshNodesReturnsSeedSnapshot) {
 }
 
 TEST(AmpDirectoryProtocolTest, WrapLinkFailureMapsCodes) {
-  using Mgr = pp::amp::PeerLinkManager;
-  EXPECT_EQ(AmpDirectoryProtocol::WrapLinkFailure(Mgr::Failure::Of(Mgr::Err::DialTimeout, "slow")).GetCode(),
-            AmpDirectoryProtocol::Err::Timeout);
-  EXPECT_EQ(AmpDirectoryProtocol::WrapLinkFailure(Mgr::Failure::Of(Mgr::Err::ChannelOpenFailed, "mux")).GetCode(),
+  EXPECT_EQ(
+      AmpDirectoryProtocol::WrapLinkFailure(pp::amp::LinkFailure::Of(pp::amp::LinkErr::DialTimeout, "slow")).GetCode(),
+      AmpDirectoryProtocol::Err::Timeout);
+  EXPECT_EQ(AmpDirectoryProtocol::WrapLinkFailure(pp::amp::LinkFailure::Of(pp::amp::LinkErr::ChannelOpenFailed, "mux"))
+                .GetCode(),
             AmpDirectoryProtocol::Err::ChannelFailed);
 }
 
@@ -99,8 +100,8 @@ TEST(AmpDirectoryProtocolTest, AListAsksOnlyTheChosenQueryPeers) {
   auto created = pp::mesh::test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto harness = std::move(*created);
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_a().RegisterEndpoint("seed", harness->ma_b)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_b().RegisterEndpoint("client", harness->ma_a)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("client", harness->ma_a)));
   auto pump = [&]() { harness->PumpBoth(); };
   AmpDirectoryProtocol seed(*harness->runtime_b, pump);
   AmpDirectoryProtocol client(*harness->runtime_a, pump);

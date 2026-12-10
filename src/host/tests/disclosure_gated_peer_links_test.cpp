@@ -30,8 +30,8 @@ TEST(DisclosureGatedPeerLinksTest, DialsOnlyTheAudienceOrOverAnExistingLink) {
   auto created = test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
-  harness.ep_a->SetAcceptEnabled(true);
-  harness.ep_b->SetAcceptEnabled(true);
+  harness.runtime_a->SetAcceptInbound(true);
+  harness.runtime_b->SetAcceptInbound(true);
   ASSERT_TRUE(static_cast<bool>(harness.chat_links_a->RegisterEndpoint(harness.peer_id_b, harness.ma_b)));
   harness.PumpBoth(); // a registration off the lane is posted: in the book after the next turn
 
@@ -63,7 +63,7 @@ TEST(DisclosureGatedPeerLinksTest, AllowedPeerDialsAsBefore) {
   auto created = test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
-  harness.ep_b->SetAcceptEnabled(true);
+  harness.runtime_b->SetAcceptInbound(true);
   ASSERT_TRUE(static_cast<bool>(harness.chat_links_a->RegisterEndpoint(harness.peer_id_b, harness.ma_b)));
   harness.PumpBoth(); // a registration off the lane is posted: in the book after the next turn
 
@@ -93,8 +93,8 @@ TEST(DisclosureGatedPeerLinksTest, ThePublishedReadsAnswerAsTheDirectOnesThrough
   auto created = test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
-  harness.ep_a->SetAcceptEnabled(true);
-  harness.ep_b->SetAcceptEnabled(true);
+  harness.runtime_a->SetAcceptInbound(true);
+  harness.runtime_b->SetAcceptInbound(true);
   harness.runtime_a->PublishLinkState();
   ASSERT_TRUE(static_cast<bool>(harness.chat_links_a->RegisterEndpoint(harness.peer_id_b, harness.ma_b)));
 

@@ -1,11 +1,11 @@
 #pragma once
 
 #include "amp/L1/Clock.h"
-#include "amp/L1/Endpoint.h"
 #include "amp/L1/MemoryDatagramIo.h"
 #include "crypto/MlDsa.h"
 #include "amp/link/AdpMultiaddr.h"
 #include "amp/link/AmpRuntime.h"
+#include "amp/link/AmpStack.h"
 #include "mesh/host/MeshPorts.h"
 #include "mesh/testing/mesh_harness_support.h"
 
@@ -16,20 +16,26 @@
 
 namespace pp::mesh::test {
 
-/** Two-peer MemoryDatagramIo harness for AMP L4 protocol tests. */
+/**
+ * Two-peer MemoryDatagramIo harness for AMP L4 protocol tests: two AmpStacks (Amp's supported node, v12) on one
+ * hub and one VirtualClock, driven by hand. B takes inbound associations; A only dials until a test says otherwise
+ * (`runtime_a->SetAcceptInbound(true)`).
+ */
 struct AmpMeshHarness {
   std::shared_ptr<pp::adp::VirtualClock> clock;
   std::shared_ptr<pp::adp::MemoryDatagramHub> hub;
   std::shared_ptr<pp::adp::MemoryDatagramIo> io_a;
   std::shared_ptr<pp::adp::MemoryDatagramIo> io_b;
-  std::unique_ptr<pp::adp::Endpoint> ep_a;
-  std::unique_ptr<pp::adp::Endpoint> ep_b;
   pp::adp::IpEndpoint addr_a;
   pp::adp::IpEndpoint addr_b;
   pp::amp::MshIdentity alice;
   pp::amp::MshIdentity bob;
-  std::unique_ptr<pp::amp::AmpRuntime> runtime_a;
-  std::unique_ptr<pp::amp::AmpRuntime> runtime_b;
+  /** The nodes (AmpStack::Create over io_x and clock). */
+  std::unique_ptr<pp::amp::AmpStack> stack_a;
+  std::unique_ptr<pp::amp::AmpStack> stack_b;
+  /** The stacks' runtimes (the stacks own them). */
+  pp::amp::AmpRuntime* runtime_a = nullptr;
+  pp::amp::AmpRuntime* runtime_b = nullptr;
   std::string peer_id_a;
   std::string peer_id_b;
   std::string ma_a;
@@ -37,8 +43,6 @@ struct AmpMeshHarness {
   std::unique_ptr<pp::mesh::IChatPeerLinks> chat_links_a;
   std::unique_ptr<pp::mesh::IChatPeerLinks> chat_links_b;
 
-  pp::amp::PeerLinkManager& mgr_a() { return runtime_a->Links(); }
-  pp::amp::PeerLinkManager& mgr_b() { return runtime_b->Links(); }
   pp::mesh::IChatPeerLinks& chat_a() { return *chat_links_a; }
   pp::mesh::IChatPeerLinks& chat_b() { return *chat_links_b; }
 

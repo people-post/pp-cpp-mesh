@@ -14,7 +14,6 @@
 #include "mesh/l4/shared/ChannelSessionSlot.h"
 #include "mesh/l4/shared/ProductChannelPolicies.h"
 #include "amp/link/AdpMultiaddr.h"
-#include "amp/link/PeerLink.h" // HandleInboundChannel's fallback only (CR031 4c-3)
 #include "amp/link/Types.h"
 #include "common/ValueJson.h"
 #include "common/Logger.h"
@@ -389,7 +388,9 @@ struct CircuitRelayServer::Impl {
       done(false);
       return;
     }
-    AmpWhenChannelOpen(*runtime, peer_key, channel_id, deadline, std::move(done));
+    AmpAwaitChannelOpen(
+        *runtime, peer_key, channel_id, deadline,
+        [done = std::move(done)](const pp::amp::ChannelOpenRoe& opened) { done(static_cast<bool>(opened)); });
   }
 
   /** A link under `key` (its dial key, else its PeerId), in any phase. */
@@ -453,7 +454,7 @@ struct CircuitRelayServer::Impl {
       metrics.BridgeFailure(refusal).Inc();
     }
     if (tunnel.near_session) {
-      tunnel.near_session->EnqueueOutbound(ErrorBody(refusal, message));
+      tunnel.near_session->Send(ErrorBody(refusal, message));
     }
     TearDown(tunnel, false, message);
   }
@@ -639,7 +640,7 @@ struct CircuitRelayServer::Impl {
     if (ServiceLoadMonitor* monitor = load.load(std::memory_order_acquire)) {
       SetLoadFields(response, monitor->Level(MeshService::Relay), monitor);
     }
-    if (!tunnel.near_session->EnqueueOutbound(JsonToBody(common::DumpJson(response)))) {
+    if (!tunnel.near_session->Send(JsonToBody(common::DumpJson(response)))) {
       TearDown(tunnel, false, "failed to ack bridge");
       return;
     }
@@ -816,7 +817,7 @@ struct CircuitRelayServer::Impl {
     // The version first, before the op and admission (V4): a newer request is named, not misread.
     if (auto newer = NewerWireVersion(root, "v", kCircuitWireVersion)) {
       CircuitTunnelLog().info << "circuit request refused dialer=" << remote << " v=" << *newer;
-      near_session->EnqueueOutbound(
+      near_session->Send(
           ErrorBody(CircuitRefusal::BadVersion, "unsupported circuit-relay version " + std::to_string(*newer)));
       near_session->Close();
       return;
@@ -842,7 +843,7 @@ struct CircuitRelayServer::Impl {
       level = PublishLoadLocked(service);
     }
     auto refuse = [&](const CircuitRefusal refusal, const std::string& message) {
-      near_session->EnqueueOutbound(ErrorBody(refusal, message, level, load.load(std::memory_order_acquire)));
+      near_session->Send(ErrorBody(refusal, message, level, load.load(std::memory_order_acquire)));
       near_session->Close();
     };
     if (decision == CircuitAdmitDecision::RefuseStandbyFull) {
@@ -972,7 +973,7 @@ struct CircuitRelayServer::Impl {
     ack.set("op", "reserve");
     // draining: the phone parks elsewhere when it can (still served here meanwhile)
     SetLoadFields(ack, level, load.load(std::memory_order_acquire));
-    near_session->EnqueueOutbound(JsonToBody(common::DumpJson(ack)));
+    near_session->Send(JsonToBody(common::DumpJson(ack)));
     // Answerer park may complete after the dialer already armed a ServeDial wait.
     NotifyFarLegReady(remote);
   }
@@ -987,11 +988,11 @@ struct CircuitRelayServer::Impl {
     // empty mid-handshake — empty reserve key breaks ServeDial lookup (B27).
     std::string remote = handler_peer_id;
     if (remote.empty()) {
-      // Left on the link (CR031 4c-3): no supported call reads a link's PeerId / dial key by handle. Reached only
-      // when the runtime derives no PeerId (peer_id_from_identity unset; MeshHost always sets it).
-      (void)runtime->WithLiveLink(link, [&](pp::amp::PeerLink& live) {
-        remote = !live.RemotePeerId().empty() ? live.RemotePeerId() : live.PeerKey();
-      });
+      // The link's snapshot (Amp v7.8): its PeerId, else its own dial key. Reached only when the runtime derives no
+      // PeerId (peer_id_from_identity unset; MeshHost always sets it).
+      if (const auto snap = runtime->SnapshotOf(link)) {
+        remote = !snap->peer_id.empty() ? snap->peer_id : snap->dial_key;
+      }
     }
     // The session's own frame handler holds it (its only owner until a tunnel or a reservation takes it).
     auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
@@ -1007,7 +1008,7 @@ struct CircuitRelayServer::Impl {
           }
           auto root = common::TryParseObject(BodyToJson(*frame));
           if (!root) {
-            near_session->EnqueueOutbound(ErrorBody(CircuitRefusal::BadRequest, "invalid circuit-relay json"));
+            near_session->Send(ErrorBody(CircuitRefusal::BadRequest, "invalid circuit-relay json"));
             return false;
           }
           PostIo([this, near_session, remote, root = *root]() { HandleRequest(near_session, remote, root); });

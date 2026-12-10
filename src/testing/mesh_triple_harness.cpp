@@ -12,11 +12,6 @@ pp::Roe<std::unique_ptr<AmpMeshTripleHarness>> AmpMeshTripleHarness::Create() {
   harness->io_a = std::make_shared<pp::adp::MemoryDatagramIo>(harness->hub, harness->addr_a);
   harness->io_r = std::make_shared<pp::adp::MemoryDatagramIo>(harness->hub, harness->addr_r);
   harness->io_b = std::make_shared<pp::adp::MemoryDatagramIo>(harness->hub, harness->addr_b);
-  harness->ep_a = std::make_unique<pp::adp::Endpoint>(harness->io_a, harness->clock);
-  harness->ep_r = std::make_unique<pp::adp::Endpoint>(harness->io_r, harness->clock);
-  harness->ep_b = std::make_unique<pp::adp::Endpoint>(harness->io_b, harness->clock);
-  harness->ep_r->SetAcceptEnabled(true);
-  harness->ep_b->SetAcceptEnabled(true);
 
   auto alice_keys = crypto::MlDsa::GenerateKeyPair();
   auto relay_keys = crypto::MlDsa::GenerateKeyPair();
@@ -41,13 +36,20 @@ pp::Roe<std::unique_ptr<AmpMeshTripleHarness>> AmpMeshTripleHarness::Create() {
   harness->peer_id_r = *relay_id;
   harness->peer_id_b = *bob_id;
 
-  const auto link_config = AmpMeshTestLinkConfig();
-  harness->runtime_a =
-      std::make_unique<pp::amp::AmpRuntime>(*harness->ep_a, harness->alice, harness->peer_id_a, link_config);
-  harness->runtime_r =
-      std::make_unique<pp::amp::AmpRuntime>(*harness->ep_r, harness->relay, harness->peer_id_r, link_config);
-  harness->runtime_b =
-      std::make_unique<pp::amp::AmpRuntime>(*harness->ep_b, harness->bob, harness->peer_id_b, link_config);
+  auto stack_a = MakeHarnessStack(harness->io_a, harness->clock, harness->alice, harness->peer_id_a);
+  auto stack_r = MakeHarnessStack(harness->io_r, harness->clock, harness->relay, harness->peer_id_r);
+  auto stack_b = MakeHarnessStack(harness->io_b, harness->clock, harness->bob, harness->peer_id_b);
+  if (!stack_a || !stack_r || !stack_b) {
+    return pp::Error("amp triple harness: stack failed");
+  }
+  harness->stack_a = std::move(*stack_a);
+  harness->stack_r = std::move(*stack_r);
+  harness->stack_b = std::move(*stack_b);
+  harness->runtime_a = &harness->stack_a->Runtime();
+  harness->runtime_r = &harness->stack_r->Runtime();
+  harness->runtime_b = &harness->stack_b->Runtime();
+  harness->runtime_r->SetAcceptInbound(true);
+  harness->runtime_b->SetAcceptInbound(true);
   harness->runtime_a->Start();
   harness->runtime_r->Start();
   harness->runtime_b->Start();
