@@ -1,6 +1,7 @@
 #pragma once
 
 #include "amp/link/Types.h"
+#include "mesh/types/MeshLimits.h"
 
 #include <chrono>
 #include <cstddef>
@@ -26,7 +27,7 @@ inline constexpr std::chrono::milliseconds kProductWarmKeepaliveInterval{25'000}
  * refused everyone ("its link table is full"), so no phone could park on it and every answer waited out the seed park.
  */
 /**
- * A server's table by default (the operator's mesh.capacity.links overrides it). Measured on a two-core node,
+ * A server's table by default (the operator's mesh.limits.max_links overrides it). Measured on a two-core node,
  * Release, clients parked and renewing every 10 s, with pp-cpp-amp v5.1.0 (pp-dude docs/ops/STRESS_LAB.md,
  * 2026-11-08): 6k links 5 % of a core, 12k 17 %, 20k 46 %, ~20 KB each; past ~23k the one pump thread saturates.
  * 16384 keeps an idle table near a third of a core, with busy / full from ~11.5k / ~15.6k. (8192 under Amp v5.0.3,
@@ -49,70 +50,7 @@ inline constexpr size_t kServerUdpBufferBytes = 8 * 1024 * 1024;
 enum class MeshRole { Desktop, Phone, ServingNode };
 const char* MeshRoleName(MeshRole role);
 
-/**
- * A host's limits, in one place (v12; CR031 step 9): the link table, Amp's budgets, the io lane's turn budget and the
- * live paths' timers. One struct twice: a role's preset (PresetFor: every field set) and a host's overrides
- * (MeshHostConfig::limits: each field set replaces the preset's, one unset keeps it). EffectiveLimits merges the two —
- * what the host runs with, every field set (MeshHost::Limits, the operator snapshot's `limits`). For an Amp budget, 0
- * turns that limit off (Amp's meaning). An honest peer stays far under every budget; past one, a datagram is dropped
- * (its dialer resends) or an open refused — a delay, not a failure, for the honest.
- */
-struct MeshLimits {
-  // The link table.
-
-  /** Links in Amp's table: one per peer, a serving node's one per client (kServerMaxLinks; was capacity.links). */
-  std::optional<size_t> max_links;
-  /** Inbound handshakes pending at once: under half the table, so a flood cannot fill it. */
-  std::optional<size_t> max_pending_inbound;
-
-  // Amp's budgets (each per window of 1 s but the rekey interval).
-
-  /**
-   * Datagrams naming no association from one source (an IPv4 address, an IPv6 /64) a second. A serving node's is
-   * generous: one carrier CGNAT address fronts hundreds of phones, which redial together after a carrier blip, each
-   * hello resent up to 6 times — 256 lets ~40 fresh handshakes a second through from one address.
-   */
-  std::optional<uint32_t> per_source;
-  /** Sources counted in one window. */
-  std::optional<size_t> max_sources;
-  /**
-   * Plain datagrams one association takes before it has keys. Amp seals only once the whole handshake is done, and
-   * its chunks are resent and acked plain until then, so the need grows with the RTT: measured (park_test's slow
-   * seeds) 64 passes at 100 ms, not at 200; 96 at 1.5 s; 128 at 2 s. 256 for every role leaves room.
-   */
-  std::optional<uint32_t> per_association;
-  /**
-   * Channel opens one peer may send a second. A serving node's allows a relay in front of many clients opening a
-   * circuit's carrier channel each to it, and a hosted ledger's RPC, one channel a request: honest clients measured
-   * ~125 a second each, a ledger relay forwards thousands a second to its beacon (pp-dude CR031 step 6).
-   */
-  std::optional<uint32_t> opens;
-  /** A peer's rekey requests answered at most this often (Amp rekeys only when asked; one held completes late). */
-  std::optional<std::chrono::milliseconds> min_rekey_interval;
-
-  // The io lane.
-
-  /**
-   * How long one turn of the io lane runs its posted tasks and timers before it yields to the socket, the link walk
-   * and keepalives (Amp's SetTurnBudget; the rest run in the next turn, at once). A device's lane carries the app's
-   * bursts — a reconnect storm, a large sync — that must not starve its calls: 10 ms for every role (a burst on a
-   * node's lane must not starve its keepalives either). 0: no budget.
-   */
-  std::optional<std::chrono::microseconds> turn_budget;
-
-  // The live paths' timers (mesh/live: LivePaths).
-
-  /** A heartbeat on the active path at least this often (500 ms), and on a standby (10 s). */
-  std::optional<std::chrono::milliseconds> active_heartbeat;
-  std::optional<std::chrono::milliseconds> standby_heartbeat;
-  /** The active path silent this long fails over to the standby (1.5 s), and is lost (3 s). */
-  std::optional<std::chrono::milliseconds> active_silence_failover;
-  std::optional<std::chrono::milliseconds> active_silence_lost;
-  /** k4: how long a set that lost its last path waits for a new one before it is gone (30 s). */
-  std::optional<std::chrono::milliseconds> reconnect_window;
-  /** k3: how long a migration's handshake may take once its control channel is open (5 s). */
-  std::optional<std::chrono::milliseconds> migrate_timeout;
-};
+// A host's limits are mesh-types' MeshLimits (mesh/types/MeshLimits.h, v2.0): the role presets and the merge are here.
 
 /** The role's preset: every field set — the defaults a host takes unless its configuration overrides them. */
 MeshLimits PresetFor(MeshRole role);

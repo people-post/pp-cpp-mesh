@@ -120,9 +120,6 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
     return Error("mesh host: role " + std::string(MeshRoleName(role)) + " serves " + served +
                  ": a host serving others is a serving_node (set MeshHostConfig::role)");
   }
-  if (config.capacity.links != 0) {
-    return Error("mesh host: capacity.links moved to limits.max_links (v12)");
-  }
   const bool serves_others = role == MeshRole::ServingNode;
   serves_others_ = serves_others;
   role_ = role;

@@ -140,8 +140,9 @@ v12 (`internal/`):
   **One `MeshLimits`** (v12) holds them all — the link table, Amp's budgets, the lane's turn budget, the live paths'
   timers: the role's preset (`PresetFor`, every field set) and **`MeshHostConfig::limits`**, the overrides (each set
   field replaces the role's, one unset keeps it, 0 turns an Amp budget off) for an operator's or a product's
-  configuration. `limits.max_links` sizes the table (it was `capacity.links`: `Start` refuses a configuration that
-  still sets that; `capacity` keeps what the services take on — parked answerers, bridges, group calls). Amp checks the
+  configuration. `limits.max_links` sizes the table (it was `capacity.links`, which left pp-cpp-mesh-types at v2.0, where
+  `MeshLimits` itself lives so a config carries it; `capacity` keeps what the services take on — parked answerers,
+  bridges, group calls). Amp checks the
   result, and a bad one fails `Start`. `MeshHost::Limits()` and the operator snapshot (`limits`) say what the host runs
   with, beside what the budgets turned away (`budgets`) and the role. A `LivePaths` on the host takes its timers from
   there (`LivePaths::Options::limits` overrides them).

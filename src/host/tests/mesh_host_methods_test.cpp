@@ -382,10 +382,9 @@ TEST(MeshHostMethodsTest, TheLanesTurnBudgetFollowsTheRoleAndItsLimits) {
 }
 
 // The configuration overrides the role's preset field by field (MeshLimits, v12); the host and the operator snapshot
-// say what it runs with, every field set; a configuration Amp refuses fails the start before the socket is bound, and
-// one still sizing the table by capacity.links is refused with where it went.
+// say what it runs with, every field set; a configuration Amp refuses fails the start before the socket is bound.
 TEST(MeshHostMethodsTest, TheConfigurationOverridesThePresetAndTheSnapshotSaysTheLimits) {
-  const auto start = [](MeshHost& host, MeshLimits limits, size_t capacity_links = 0) {
+  const auto start = [](MeshHost& host, MeshLimits limits) {
     auto keys = crypto::MlDsa::GenerateKeyPair();
     EXPECT_TRUE(keys);
     MeshHostConfig config;
@@ -394,7 +393,6 @@ TEST(MeshHostMethodsTest, TheConfigurationOverridesThePresetAndTheSnapshotSaysTh
     config.host.device_ml_dsa_public_key = std::move(keys->public_key);
     config.role = MeshRole::Desktop;
     config.limits = limits;
-    config.capacity.links = capacity_links;
     return host.Start(config);
   };
 
@@ -416,11 +414,6 @@ TEST(MeshHostMethodsTest, TheConfigurationOverridesThePresetAndTheSnapshotSaysTh
   const auto started = start(refused, MeshLimits{.max_sources = 0}); // a per-source budget with no source counted
   EXPECT_FALSE(started.isOk());
   EXPECT_FALSE(refused.OperatorSnapshot().running);
-
-  MeshHost old_config{MeshExecutors{}, MetricsRegistry::Global()};
-  const auto moved = start(old_config, MeshLimits{}, 20000);
-  ASSERT_FALSE(moved.isOk());
-  EXPECT_NE(moved.error().message.find("limits.max_links"), std::string::npos) << moved.error().message;
 }
 
 // The role is said, never inferred (v12): a host runs as its role; one that serves others must say ServingNode — Start
