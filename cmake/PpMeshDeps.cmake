@@ -1,5 +1,5 @@
 # pp-cpp-common, pp-cpp-crypto, pp-cpp-mesh-types and pp-cpp-amp: release tags through FetchContent, or a local checkout
-# through PP_CPP_<NAME>_SOURCE_DIR. A consumer that already has the targets (pp-browser) keeps its own.
+# through PP_CPP_<NAME>_SOURCE_DIR. A consumer that already has the targets (pp-dude) keeps its own.
 # There is no implicit sibling-checkout fallback: a stale ../<repo> must not build silently.
 
 include(FetchContent)

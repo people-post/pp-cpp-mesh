@@ -1,4 +1,4 @@
-// Release compatibility (pp-browser projects/release-compatibility V3, T11, U7; SIGNED_FORMATS § 2.10) for
+// Release compatibility (pp-dude projects/release-compatibility V3, T11, U7; SIGNED_FORMATS § 2.10) for
 // /pp-mesh/dht/1.0.0 and its PeerRoutingRecord: a v9.0.0 request (`version`:1) is served exactly as before; a version
 // mismatch is a refusal that names the versions served, which the client reads as VersionMismatch. The record is v2
 // since the release-1 cutover, its floor: a v1 record (older) and a newer one, an unknown algorithm or an unknown

@@ -32,7 +32,7 @@ namespace pp::mesh {
  * accepted, is `NoteHeard`; when its bucket is full and the bucket's oldest has been quiet a while,
  * the oldest is pinged and leaves if it does not answer (docs/DHT.md § 4.2, D5).
  *
- * Errors follow pp-browser docs/contracts/CODED_FAILURE.md — wrap Amp's link failures (LinkErr) at this owning layer.
+ * Errors follow pp-dude docs/contracts/CODED_FAILURE.md — wrap Amp's link failures (LinkErr) at this owning layer.
  */
 class DhtClient {
 public:

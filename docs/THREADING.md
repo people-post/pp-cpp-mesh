@@ -1,7 +1,7 @@
 # Threading
 
 How a mesh instance uses threads, and what it asks of the application that hosts it. Decided in
-pp-browser on 2026-10-19 (its `docs/architecture/THREADING.md` keeps the history and the app's side).
+pp-dude on 2026-10-19 (its `docs/architecture/THREADING.md` keeps the history and the app's side).
 
 ## Lanes
 

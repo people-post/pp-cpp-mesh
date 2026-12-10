@@ -110,7 +110,7 @@ int64_t SteadyMs(const Clock::time_point t) {
 
 namespace {
 
-/** Operator metrics (pp-browser docs/contracts/NODE_METRICS.md § Circuit relay). */
+/** Operator metrics (pp-dude docs/contracts/NODE_METRICS.md § Circuit relay). */
 struct CircuitRelayMetrics {
   MetricCounter& bridge_accepted;
   MetricCounter& bridge_refused_admission;

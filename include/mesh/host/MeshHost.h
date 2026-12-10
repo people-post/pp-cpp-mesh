@@ -105,7 +105,7 @@ class MeshHost {
 public:
   /**
    * `executors`: where this mesh hands work off its I/O lane (empty: inline — manual-drive harnesses).
-   * `metrics`: where this mesh records its operator metrics (pp-browser docs/contracts/NODE_METRICS.md); it must
+   * `metrics`: where this mesh records its operator metrics (pp-dude docs/contracts/NODE_METRICS.md); it must
    * outlive the host. pp-node and the product pass the process's registry; tests may pass their own.
    */
   MeshHost(MeshExecutors executors, MetricsRegistry& metrics);
@@ -168,7 +168,7 @@ public:
   void RefreshAmpDirectoryHosting(bool host_directory);
 
   /**
-   * The protocols the app serves on this mesh's links (pp-browser's chat, history, blobs, announce,
+   * The protocols the app serves on this mesh's links (pp-dude's chat, history, blobs, announce,
    * broadcast and call media; a hosted ledger's RPC), advertised beside the mesh's own every time the
    * advertisement is rebuilt. Set before Start / AttachAmpStack; a later call re-advertises. Any
    * thread. The mesh does not serve them: the app binds their handlers.

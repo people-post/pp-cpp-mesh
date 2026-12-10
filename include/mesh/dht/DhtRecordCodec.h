@@ -14,7 +14,7 @@
 namespace pp::mesh {
 
 /**
- * `PeerRoutingRecord` v2 (pp-browser projects/release-compatibility/SIGNED_FORMATS § 2.10 and § 1, RC020; docs/DHT.md
+ * `PeerRoutingRecord` v2 (pp-dude projects/release-compatibility/SIGNED_FORMATS § 2.10 and § 1, RC020; docs/DHT.md
  * § 4.5a). Its signed bytes:
  *
  *   "pp-mesh:dht-record" 00 ‖ u8 2

@@ -19,7 +19,7 @@ Roe<MeshNodeHit> MeshNodeHitFromObject(const common::Object& object);
 common::Value MeshNodeHitsToJsonArray(const std::vector<MeshNodeHit>& hits);
 Roe<std::vector<MeshNodeHit>> MeshNodeHitsFromJsonArray(const common::Array& nodes);
 
-/** The KEM binding blob's version (pp-browser SIGNED_FORMATS § 2.3): its first byte. */
+/** The KEM binding blob's version (pp-dude SIGNED_FORMATS § 2.3): its first byte. */
 inline constexpr uint8_t kKemBindingVersion = 2;
 
 /**

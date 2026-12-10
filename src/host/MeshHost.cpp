@@ -331,7 +331,7 @@ void MeshHost::EnsureAmpL4Coordinators() {
     // Every service needs a link per client: the table's fill is a pressure on
     // each (sampled once a second). The levels for the operator too:
     // pp_service_load{service} (1 open, 2 busy, 3 full, 4 draining) and the
-    // worst pressure behind it (pp-browser docs/contracts/NODE_METRICS.md).
+    // worst pressure behind it (pp-dude docs/contracts/NODE_METRICS.md).
     struct Gauges {
       MetricGauge* level = nullptr;
       MetricGauge* pressure = nullptr;
@@ -346,7 +346,7 @@ void MeshHost::EnsureAmpL4Coordinators() {
                           labels),
           &metrics_.Gauge("pp_service_pressure", "The worst pressure behind the level (0..1)", labels)};
     }
-    // The pump's busy share and the socket's kernel drops: what saturates a node before any count does (pp-browser
+    // The pump's busy share and the socket's kernel drops: what saturates a node before any count does (pp-dude
     // stress lab, 2026-11-06 — a node at 30 s of delay still counted itself open).
     MetricGauge* io_busy =
         &metrics_.Gauge("pp_io_busy_fraction", "Share of the last second the mesh pump worked (0..1)");
@@ -366,7 +366,7 @@ void MeshHost::EnsureAmpL4Coordinators() {
     if (serves_others_) {
       // A saturated pump takes no newcomer: its handshake (an ML-DSA signature and checks) is refused before it
       // starts, and the CPU stays with the links the node has — parked phones' keepalives and renewals. Clients
-      // that ignore "full" re-knocking every round saturated a node at the edge of losing them (pp-browser STRESS_LAB,
+      // that ignore "full" re-knocking every round saturated a node at the edge of losing them (pp-dude STRESS_LAB,
       // 2026-11-09). The same lines as a level, with their gap: closed from 0.95 busy, open again below 0.90.
       amp_->Runtime().SetInboundAdmission([this]() { return !pump_saturated_.load(std::memory_order_relaxed); });
     }

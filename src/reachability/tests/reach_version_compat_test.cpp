@@ -1,4 +1,4 @@
-// Release compatibility (pp-browser projects/release-compatibility T10, V4, U7) for the reach protocols: a v9.0.0
+// Release compatibility (pp-dude projects/release-compatibility T10, V4, U7) for the reach protocols: a v9.0.0
 // message (`v`:1) is served exactly as before; a newer `v` is refused `bad_version`, naming the versions served; an
 // unknown or wrong-phase punch op is answered, not ignored. Each server is spoken to by hand, as an older or a newer
 // peer would.

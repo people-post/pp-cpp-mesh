@@ -19,7 +19,7 @@ std::optional<std::vector<uint8_t>> Base58Decode(std::string_view text);
 
 /**
  * `Key256(PeerId) = BLAKE2b-256("pp-mesh/dht/peer-routing/v1\0" ‖ PeerId multihash bytes)`
- * (pp-browser docs/contracts/MESH_DHT.md). Nullopt when `peer_id` is not base58.
+ * (pp-dude docs/contracts/MESH_DHT.md). Nullopt when `peer_id` is not base58.
  */
 std::optional<DhtKey> DhtKeyOfPeerId(std::string_view peer_id);
 

@@ -1,7 +1,7 @@
 # Error codes
 
 Every failure a pp-cpp-mesh port reports carries a stable code — callers branch on codes, never on
-`message`, which is developer detail (logs, support). The rules are pp-browser's
+`message`, which is developer detail (logs, support). The rules are pp-dude's
 `docs/contracts/CODED_FAILURE.md`: each **owning** layer has its own `Err` enum
 (`CodedFailure<Err>` / `CodedRoe<T, Err>`, pp-cpp-common `common/CodedFailure.h`), wraps only its
 **immediate** child's code, and appends the child's message (`detail::AppendFrom`); an **adapter**
@@ -58,7 +58,7 @@ What keeps the two in step: `MeshPorts.cpp` asserts each code's value equal to A
 code; `Generic` last in both, so neither has a code between them that the other lacks), and `ToMeshLinkErr`
 names every Amp code in a `switch` without `default`, where a missing case is an error on every compiler — a code
 Amp adds does not build until the port has it. `MeshLinkErrTest.EveryAmpCodeCrossesAsItself` walks every Amp
-value through the map. pp-browser's `docs/contracts/AMP-LINK-ERRORS.md` lists the same table.
+value through the map. pp-dude's `docs/contracts/AMP-LINK-ERRORS.md` lists the same table.
 
 A link `VersionMismatch` is "update needed", not a network failure, in every layer that wraps link codes: it is
 each owning layer's `VersionMismatch` — `DhtClient` (a refusal: a publish every peer refuses backs off),

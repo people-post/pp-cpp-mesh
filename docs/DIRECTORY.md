@@ -9,7 +9,7 @@ same three key fields.
 
 ## The keys (since 10.0.0)
 
-Since the release-1 cutover (pp-browser `projects/release-compatibility/SIGNED_FORMATS.md`
+Since the release-1 cutover (pp-dude `projects/release-compatibility/SIGNED_FORMATS.md`
 § 2.2–2.3, RC020) the row carries the account's keys as a key card does:
 
 | Field | Holds |

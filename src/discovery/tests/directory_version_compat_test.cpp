@@ -1,4 +1,4 @@
-// Release compatibility (pp-browser projects/release-compatibility U7) for /pp-mesh/directory/1.0.0: a v9.0.0
+// Release compatibility (pp-dude projects/release-compatibility U7) for /pp-mesh/directory/1.0.0: a v9.0.0
 // request (`version`:1) is served exactly as before; a version mismatch is a refusal naming the versions served,
 // which the client reads as VersionMismatch (update needed), not as a protocol error.
 

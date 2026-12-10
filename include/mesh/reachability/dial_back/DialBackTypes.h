@@ -74,7 +74,7 @@ struct DialBackProbeResult {
   std::string error;
 };
 
-/** Errors follow pp-browser docs/contracts/CODED_FAILURE.md — link failures are wrapped at this layer. */
+/** Errors follow pp-dude docs/contracts/CODED_FAILURE.md — link failures are wrapped at this layer. */
 enum class DialBackErr : int32_t {
   Ok = 0,
   NotStarted,

@@ -52,7 +52,7 @@ std::string MakeSessionToken() {
 
 namespace {
 
-/** Operator metrics (pp-browser docs/contracts/NODE_METRICS.md § Media relay). */
+/** Operator metrics (pp-dude docs/contracts/NODE_METRICS.md § Media relay). */
 struct MediaRelayMetrics {
   MetricCounter& frames_received;
   MetricCounter& bytes_received;

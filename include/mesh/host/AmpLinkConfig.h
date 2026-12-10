@@ -27,7 +27,7 @@ inline constexpr std::chrono::milliseconds kProductWarmKeepaliveInterval{25'000}
  */
 /**
  * A server's table by default (the operator's mesh.capacity.links overrides it). Measured on a two-core node,
- * Release, clients parked and renewing every 10 s, with pp-cpp-amp v5.1.0 (pp-browser docs/ops/STRESS_LAB.md,
+ * Release, clients parked and renewing every 10 s, with pp-cpp-amp v5.1.0 (pp-dude docs/ops/STRESS_LAB.md,
  * 2026-11-08): 6k links 5 % of a core, 12k 17 %, 20k 46 %, ~20 KB each; past ~23k the one pump thread saturates.
  * 16384 keeps an idle table near a third of a core, with busy / full from ~11.5k / ~15.6k. (8192 under Amp v5.0.3,
  * whose walks every pump round cost a node ~40 % of a core at 6k.)
@@ -37,7 +37,7 @@ inline constexpr size_t kServerMaxPendingInbound = 128;
 /**
  * The UDP socket buffers a host others connect to asks for (receive and send): bursts wait in the kernel instead of
  * being dropped while the pump works. Linux grants at most net.core.rmem_max / wmem_max (pp-node's packaging raises
- * them; pp-browser docs/ops/BUILD.md); a device keeps the OS default.
+ * them; pp-dude docs/ops/BUILD.md); a device keeps the OS default.
  */
 inline constexpr size_t kServerUdpBufferBytes = 8 * 1024 * 1024;
 

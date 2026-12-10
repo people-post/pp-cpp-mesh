@@ -85,7 +85,7 @@ struct PeerReachRequest {
   /**
    * Reach: build the relay circuit at once, beside the direct dial, instead of after the dial budget
    * (12 s), and settle on whichever link connects first — for a pair whose relay is the anchor anyway
-   * (a call with a mobile end, pp-browser K013): a peer the dial cannot reach then costs the circuit's
+   * (a call with a mobile end, pp-dude K013): a peer the dial cannot reach then costs the circuit's
    * time, not 12 s and then the circuit. The dial goes on (redials within its budget) while the
    * circuit builds; a direct link that lands first settles the reach Direct, as without the race. The
    * racing circuit does not punch: the punch, the last resort, waits until the dial is done. Only a

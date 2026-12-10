@@ -1,4 +1,4 @@
-// Release compatibility (pp-browser projects/release-compatibility V4) for /pp-mesh/datagram-relay/1.0.0 control: a
+// Release compatibility (pp-dude projects/release-compatibility V4) for /pp-mesh/datagram-relay/1.0.0 control: a
 // v9.0.0 message (`v`:1) is served exactly as before; a newer `v` is refused `bad_version`, naming the versions served
 // (before attach: refused and closed; attached: answered, the participant kept); the client reads that as
 // VersionMismatch.

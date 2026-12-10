@@ -346,7 +346,7 @@ struct PunchServer::Impl {
                    [complete](pp::amp::BurstDialResult r) { (*complete)(ToPunchBurst(std::move(r))); });
   }
 
-  /** pp_punch_served_total{role} (pp-browser docs/contracts/NODE_METRICS.md § Reachability). */
+  /** pp_punch_served_total{role} (pp-dude docs/contracts/NODE_METRICS.md § Reachability). */
   void CountServed(const char* role) {
     metrics.Counter("pp_punch_served_total", "Punch requests this node served, by role.", {{"role", role}}).Inc();
   }

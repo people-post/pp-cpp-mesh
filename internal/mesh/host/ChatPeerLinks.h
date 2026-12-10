@@ -50,7 +50,7 @@ public:
   using ProtocolHandler =
       std::function<void(pp::amp::LinkHandle handle, const std::string& remote_peer_id, uint32_t channel_id)>;
 
-  /** Stable codes: Amp's `LinkErr` (above) — see pp-browser docs/contracts/AMP-LINK-ERRORS.md. */
+  /** Stable codes: Amp's `LinkErr` (above) — see pp-dude docs/contracts/AMP-LINK-ERRORS.md. */
   static bool IsAssociationNotReady(const Failure& failure) { return failure.GetCode() == Err::AssociationNotReady; }
 
   static bool IsDialInBackoff(const Failure& failure) { return failure.GetCode() == Err::DialInBackoff; }

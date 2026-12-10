@@ -6,7 +6,7 @@ services it composes — connectivity (dial registry, listen book), reach and re
 ends). Namespace `pp::mesh`, includes `mesh/…`.
 
 It moved here from [pp-dude](https://github.com/people-post/pp-dude) (`src/domain/mesh/`) with
-its history; pp-browser and its headless node `pp-node` are its first consumers.
+its history; pp-dude and its headless node `pp-node` are its first consumers.
 
 ## Rules
 
@@ -202,7 +202,7 @@ kind (direct, punched, relayed), a generation and liveness stamps.
 
 ## Design history
 
-Project notes that moved here from pp-browser keep their decision ids and live under `docs/projects/`:
+Project notes that moved here from pp-dude keep their decision ids and live under `docs/projects/`:
 [media-hop-reachability](docs/projects/media-hop-reachability/README.md) (dialling a hop by PeerId: the
 address book, punching, circuits, R1 rendezvous; H001–H013).
 
@@ -210,7 +210,7 @@ address book, punching, circuits, R1 rendezvous; H001–H013).
 
 Wire contracts this library alone implements, under `docs/contracts/`:
 [MESH_DIRECTORY_AMP](docs/contracts/MESH_DIRECTORY_AMP.md) (`/pp-mesh/directory/1.0.0`, the Amp twin of the relay's
-HTTP phone book; moved from pp-browser).
+HTTP phone book; moved from pp-dude).
 
 ## Build
 
