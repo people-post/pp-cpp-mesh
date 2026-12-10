@@ -5,8 +5,10 @@
 
 #include "amp/link/AmpRuntime.h"
 #include "amp/testing/LinkFaults.h"
+#include "mesh/live/LivePathMessages.h"
 #include "mesh/live/LivePathPort.h"
 #include "mesh/l4/circuit/CircuitRelayTypes.h"
+#include "mesh/l4/shared/ProductChannelPolicies.h"
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"
 #include "mesh/l4/circuit/serve/CircuitRelayServer.h"
@@ -623,6 +625,41 @@ TEST_F(LivePathMigrationTest, AStandbyKeepsItsLinkHotOnlyWhileTheSessionHoldsIt)
   }
   EXPECT_EQ(tiers().first, pp::amp::KeepaliveTier::Warm) << "the call is over: chat's warm mark, not hot";
   EXPECT_EQ(tiers().second, pp::amp::KeepaliveTier::None) << "the far end held it for the call only";
+}
+
+// Amp v9 keeps no order across a link's channels: a peer that let its standby go and at once added a fresh one on the
+// same link may have its `path_add` read before the old standby's close. The fresh channels replace the old ones —
+// the add is not refused as "standby present".
+TEST_F(LivePathMigrationTest, AFreshPathAddOnTheStandbysLinkReplacesItsOldChannels) {
+  LiveRelayedCallWithDirectLink();
+  Result added;
+  call_.set->AddStandby(direct_link_, added.Fn());
+  ASSERT_TRUE(SendUntil([&] { return added.done.load() && BState().standby; }));
+  ASSERT_TRUE(added.ok()) << added.Message();
+  // As A would send it, on a fresh control channel on the same link, while B still holds the old standby.
+  std::optional<pp::amp::ChannelRoe> opened;
+  const pp::amp::ChannelPolicy control = pp::amp::CallMediaControlChannelPolicy();
+  harness_->runtime_a->OpenChannel(direct_link_, test::kLiveTestProtocolId, control,
+                                   [&](pp::amp::ChannelRoe r) { opened = r; });
+  ASSERT_TRUE(SendUntil([&] {
+    return opened.has_value() &&
+           harness_->runtime_a->GetChannelState(direct_link_, opened->value()) == pp::amp::ChannelState::Open;
+  }));
+  std::vector<std::string> replies;
+  auto fresh =
+      harness_->runtime_a->BindChannel(direct_link_, opened->value(), control, [&](pp::Roe<std::vector<uint8_t>> body) {
+        if (body) {
+          replies.emplace_back(body->begin(), body->end());
+        }
+        return true;
+      });
+  ASSERT_NE(fresh, nullptr);
+  const std::string add = EncodeLivePathMigrate(tag_, 1, BState().active_gen + 1, /*standby_only=*/true);
+  ASSERT_TRUE(fresh->Send(std::vector<uint8_t>(add.begin(), add.end())).isOk());
+  ASSERT_TRUE(SendUntil([&] { return !replies.empty(); }));
+  const auto ack = DecodeLivePathMessage(replies.front());
+  ASSERT_TRUE(ack.has_value());
+  EXPECT_TRUE(ack->ok) << replies.front();
 }
 
 // A `path_add` the peer never answers: the add times out and the set is unharmed.
