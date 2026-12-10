@@ -1,0 +1,509 @@
+// AmpCircuitHopReach's dial policy, counted on the chat port it dials through (internal since v12, so the locks live
+// here; pp-cpp-comms kept them while the port was public): a three-peer bench (A dials, R relays, B is the target).
+#include "mesh/reach/AmpCircuitHopReach.h"
+
+#include "mesh/host/ChatPeerLinks.h"
+#include "mesh/host/MeshPorts.h"
+#include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
+#include "mesh/l4/circuit/client/CircuitClientCoordinator.h"
+#include "mesh/l4/circuit/serve/CircuitRelayServer.h"
+#include "mesh/l4/shared/L4ProtocolIds.h"
+#include "mesh/testing/mesh_triple_harness.h"
+#include "mesh/types/MeshHopDial.h"
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace pp::mesh {
+namespace {
+
+/** Every call to `inner`, passed through: a fake overrides what it counts or changes. */
+class ForwardingChatPeerLinks : public IChatPeerLinks {
+public:
+  explicit ForwardingChatPeerLinks(IChatPeerLinks& inner) : inner_(inner) {}
+
+  std::optional<std::string> PreferredMultiaddr(const std::string& peer_id) const override {
+    return inner_.PreferredMultiaddr(peer_id);
+  }
+  Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
+    return inner_.RegisterEndpoint(peer_key, multiaddr);
+  }
+  void EnsureAssociation(const std::string& peer_key, LinkCb on_complete) override {
+    inner_.EnsureAssociation(peer_key, std::move(on_complete));
+  }
+  void OpenChannel(const std::string& peer_key, const std::string& protocol_id, pp::amp::ChannelPolicy policy,
+                   ChannelCb on_complete) override {
+    inner_.OpenChannel(peer_key, protocol_id, std::move(policy), std::move(on_complete));
+  }
+  void EstablishNestedOverCarrier(const std::string& peer_key, std::shared_ptr<pp::amp::ChannelSession> carrier,
+                                  bool initiator, LinkCb on_complete) override {
+    inner_.EstablishNestedOverCarrier(peer_key, std::move(carrier), initiator, std::move(on_complete));
+  }
+  void SetProtocolHandler(const std::string& protocol_id, ProtocolHandler handler) override {
+    inner_.SetProtocolHandler(protocol_id, std::move(handler));
+  }
+  void RemoveProtocolHandler(const std::string& protocol_id) override { inner_.RemoveProtocolHandler(protocol_id); }
+  MeshPeerLinkSnapshot GetLinkSnapshot(const std::string& peer_key) const override {
+    return inner_.GetLinkSnapshot(peer_key);
+  }
+  pp::amp::LinkSnapshotEx SnapshotByPeerId(const std::string& peer_id) const override {
+    return inner_.SnapshotByPeerId(peer_id);
+  }
+  bool IsConnectedRelayed(const std::string& peer_id) const override { return inner_.IsConnectedRelayed(peer_id); }
+  bool IsConnected(const std::string& peer_key) const override { return inner_.IsConnected(peer_key); }
+  bool IsReachable(const std::string& peer_id) const override { return inner_.IsReachable(peer_id); }
+  void MarkWarm(const std::string& peer_key) override { inner_.MarkWarm(peer_key); }
+  void ClearWarm(const std::string& peer_key) override { inner_.ClearWarm(peer_key); }
+  void ClearDialBackoff(const std::string& peer_key) override { inner_.ClearDialBackoff(peer_key); }
+  void AbortInflightDial(const std::string& peer_key) override { inner_.AbortInflightDial(peer_key); }
+  void DropLink(const std::string& peer_key) override { inner_.DropLink(peer_key); }
+  void VerifyLink(const std::string& peer_key, std::chrono::milliseconds heard_within,
+                  std::function<void(bool alive)> done) override {
+    inner_.VerifyLink(peer_key, heard_within, std::move(done));
+  }
+  void WhenChannelOpen(const std::string& peer_key, uint32_t channel_id, int64_t deadline_ms,
+                       std::function<void(bool ok)> done) override {
+    inner_.WhenChannelOpen(peer_key, channel_id, deadline_ms, std::move(done));
+  }
+  std::shared_ptr<pp::amp::ChannelSession> BindChannel(const std::string& peer_key, uint32_t channel_id,
+                                                       pp::amp::ChannelPolicy policy,
+                                                       pp::amp::ChannelSession::FrameHandler on_frame,
+                                                       pp::amp::ChannelSession::ClosedCallback on_closed) override {
+    return inner_.BindChannel(peer_key, channel_id, std::move(policy), std::move(on_frame), std::move(on_closed));
+  }
+  std::shared_ptr<pp::amp::ChannelSession> BindChannelOnLink(
+      pp::amp::LinkHandle link, uint32_t channel_id, pp::amp::ChannelPolicy policy,
+      pp::amp::ChannelSession::FrameHandler on_frame, pp::amp::ChannelSession::ClosedCallback on_closed) override {
+    return inner_.BindChannelOnLink(link, channel_id, std::move(policy), std::move(on_frame), std::move(on_closed));
+  }
+
+private:
+  IChatPeerLinks& inner_;
+};
+
+/**
+ * hard-w5 Phase-2 policy locks for AmpCircuitHopReach:
+ * - nested call-media must not PreferredMultiaddr the *target* (private punch MA poison);
+ *   relay Preferred may be read to skip undialable wildcard bind (dogfood 084055)
+ * - must not EnsureAssociation on a known-but-undialable endpoint before circuit
+ * - relay lookup by PeerId (not only alias "hop"/"relay") must work when that key has an endpoint
+ * - CollectDialableCircuitRelayIds must not RegisterEndpoint private hop MAs over public Preferred
+ * - StartBridge must skip relays whose Preferred is /ip4/0.0.0.0 (capability ingest poison)
+ */
+class RecordingChatPeerLinks final : public ForwardingChatPeerLinks {
+public:
+  using ForwardingChatPeerLinks::ForwardingChatPeerLinks;
+
+  std::optional<std::string> PreferredMultiaddr(const std::string& peer_id) const override {
+    ++preferred_multiaddr_calls;
+    last_preferred_peer = peer_id;
+    return ForwardingChatPeerLinks::PreferredMultiaddr(peer_id);
+  }
+  void EnsureAssociation(const std::string& peer_key, LinkCb on_complete) override {
+    ++ensure_association_calls;
+    last_ensure_peer = peer_key;
+    ForwardingChatPeerLinks::EnsureAssociation(peer_key, std::move(on_complete));
+  }
+  void EstablishNestedOverCarrier(const std::string& peer_key, std::shared_ptr<pp::amp::ChannelSession> carrier,
+                                  bool initiator, LinkCb on_complete) override {
+    ++nested_over_carrier_calls;
+    ForwardingChatPeerLinks::EstablishNestedOverCarrier(peer_key, std::move(carrier), initiator,
+                                                        std::move(on_complete));
+  }
+
+  mutable int preferred_multiaddr_calls = 0;
+  mutable std::string last_preferred_peer;
+  int ensure_association_calls = 0;
+  std::string last_ensure_peer;
+  int nested_over_carrier_calls = 0;
+};
+
+/** EnsureAssociation answers dial-in-backoff (the poison path CallDirectPath used to hammer); the rest passes. */
+class BackoffChatPeerLinks final : public ForwardingChatPeerLinks {
+public:
+  using ForwardingChatPeerLinks::ForwardingChatPeerLinks;
+
+  void EnsureAssociation(const std::string& peer_key, LinkCb on_complete) override {
+    ++ensure_backoff_calls;
+    last_ensure_peer = peer_key;
+    if (on_complete) {
+      on_complete(Failure::Of(Err::DialInBackoff, "amp link: dial in backoff"));
+    }
+  }
+
+  int ensure_backoff_calls = 0;
+  std::string last_ensure_peer;
+};
+
+/** A punch that misses at once (expected under dual-NAT): the reach falls through to the nested circuit. */
+AmpCircuitHopReach::TryPunchAsync PunchMisses(std::string why) {
+  return [why = std::move(why)](const std::string&, PunchIntroducerWalk::Done on_done) {
+    on_done(PunchIntroducerWalk::Failure::Of(PunchIntroducerWalk::Err::NoPath, why));
+  };
+}
+
+/** One reach's answer: its code and message kept. */
+struct ReachWait {
+  std::atomic<bool> done{false};
+  std::optional<CircuitReachRoe> result;
+
+  CircuitReachDone Fn() {
+    return [this](CircuitReachRoe r) {
+      result = std::move(r);
+      done.store(true, std::memory_order_release);
+    };
+  }
+  bool Ok() const { return result.has_value() && static_cast<bool>(*result); }
+  CircuitReachErr Code() const {
+    if (!result) {
+      return CircuitReachErr::Generic;
+    }
+    return *result ? CircuitReachErr::Ok : result->error().GetCode();
+  }
+  std::string Message() const { return !result ? "pending" : (*result ? "" : result->error().message); }
+
+  void PumpUntilDone(test::AmpMeshTripleHarness& harness, const size_t max_rounds = 2500) {
+    harness.PumpUntil([this] { return done.load(std::memory_order_acquire); }, max_rounds);
+    ASSERT_TRUE(done.load(std::memory_order_acquire));
+  }
+};
+
+class AmpCircuitHopReachPolicyTest : public ::testing::Test {
+protected:
+  void SetUp() override {
+    auto created = test::AmpMeshTripleHarness::Create();
+    ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+    harness_ = std::move(*created);
+
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint("relay", harness_->ma_r)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint(harness_->peer_id_r, harness_->ma_r)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_r->RegisterEndpoint("a", harness_->ma_a)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_r->RegisterEndpoint("b", harness_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_r->RegisterEndpoint(harness_->peer_id_b, harness_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_b->RegisterEndpoint("relay", harness_->ma_r)));
+
+    harness_->runtime_a->EnableNestedCarrierAccept(true);
+    harness_->runtime_b->EnableNestedCarrierAccept(true);
+
+    chat_a_ = NewAmpChatPeerLinks(*harness_->runtime_a);
+    recording_ = std::make_unique<RecordingChatPeerLinks>(*chat_a_);
+    hops_ = std::make_unique<AmpCircuitHopRegistry>();
+    circuit_r_ = std::make_unique<CircuitRelayServer>(*harness_->runtime_r);
+    circuit_a_ = std::make_unique<CircuitClientCoordinator>(*harness_->runtime_a);
+    circuit_r_->Start();
+    circuit_r_->SetServeInbound(true);
+    circuit_a_->Start();
+  }
+
+  void TearDown() override {
+    if (circuit_a_) {
+      circuit_a_->Stop();
+    }
+    if (circuit_r_) {
+      circuit_r_->Stop();
+    }
+    circuit_a_.reset();
+    circuit_r_.reset();
+    hops_.reset();
+    recording_.reset();
+    chat_a_.reset();
+    harness_.reset();
+  }
+
+  /** `runtime` dials `peer_key` and the bench runs until the link is up (or failed). */
+  void Associate(pp::amp::AmpRuntime& runtime, const std::string& peer_key) {
+    std::atomic<bool> done{false};
+    std::optional<pp::amp::LinkRoe> result;
+    runtime.EnsureAssociation(peer_key, [&](pp::amp::LinkRoe r) {
+      result = std::move(r);
+      done.store(true, std::memory_order_release);
+    });
+    harness_->PumpUntil([&done] { return done.load(std::memory_order_acquire); }, 2500);
+    ASSERT_TRUE(done.load(std::memory_order_acquire)) << "no answer dialling " << peer_key;
+    ASSERT_TRUE(static_cast<bool>(*result)) << result->error().message;
+  }
+
+  /** B holds its link to the relay (parked there); A has one to the relay under `hop_key`. */
+  void WarmAnswererAndOfferer(const std::string& hop_key) {
+    ASSERT_NO_FATAL_FAILURE(Associate(*harness_->runtime_b, "relay"));
+    ASSERT_NO_FATAL_FAILURE(Associate(*harness_->runtime_a, hop_key));
+  }
+
+  /** A's reach through `links`, its turns on A's io lane and timers on the Amp clock. */
+  std::unique_ptr<AmpCircuitHopReach> MakeReach(IChatPeerLinks& links, AmpCircuitHopReach::CollectRelays collect,
+                                                AmpCircuitHopReach::TryPunchAsync punch) {
+    auto reach = std::make_unique<AmpCircuitHopReach>(
+        *circuit_a_, *hops_, links, std::move(collect), std::move(punch),
+        AmpCircuitHopReach::TryPunchViaIntroducerAsync{},
+        [rt = harness_->runtime_a](std::function<void()> task) { rt->PostToIo(std::move(task)); },
+        [rt = harness_->runtime_a](std::chrono::milliseconds delay, std::function<void()> task) {
+          (void)rt->PostAfter(delay, std::move(task));
+        });
+    reach->SetClock([clock = harness_->clock]() { return clock->NowMs(); });
+    return reach;
+  }
+
+  static AmpCircuitHopReach::CollectRelays Relays(std::vector<std::string> keys) {
+    return [keys = std::move(keys)](const std::string& exclude) {
+      std::vector<std::string> out;
+      for (const auto& key : keys) {
+        if (key != exclude) {
+          out.push_back(key);
+        }
+      }
+      return out;
+    };
+  }
+
+  std::unique_ptr<test::AmpMeshTripleHarness> harness_;
+  std::unique_ptr<IChatPeerLinks> chat_a_;
+  std::unique_ptr<RecordingChatPeerLinks> recording_;
+  std::unique_ptr<AmpCircuitHopRegistry> hops_;
+  std::unique_ptr<CircuitRelayServer> circuit_r_;
+  std::unique_ptr<CircuitClientCoordinator> circuit_a_;
+};
+
+TEST_F(AmpCircuitHopReachPolicyTest, CallMediaEnsureSkipsEnsureAssociationAndPreferredMultiaddr) {
+  WarmAnswererAndOfferer("relay");
+
+  const std::string private_ma = "/ip4/10.255.255.1/udp/9/adp/2/p2p/" + harness_->peer_id_b;
+  ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint(harness_->peer_id_b, private_ma)));
+  ASSERT_TRUE(recording_->GetLinkSnapshot(harness_->peer_id_b).has_endpoint);
+  ASSERT_FALSE(recording_->IsConnected(harness_->peer_id_b));
+
+  recording_->ensure_association_calls = 0;
+  recording_->preferred_multiaddr_calls = 0;
+  recording_->nested_over_carrier_calls = 0;
+
+  // Punch miss (expected under dual-NAT) — fall through to nested circuit.
+  auto reach = MakeReach(*recording_, Relays({"relay"}), PunchMisses("punch burst dial timed out"));
+
+  ReachWait ensure_wait;
+  reach->TryEnsurePeerReachableAsync(harness_->peer_id_b, ensure_wait.Fn());
+  ensure_wait.PumpUntilDone(*harness_);
+  ASSERT_TRUE(ensure_wait.Ok()) << ensure_wait.Message();
+  EXPECT_TRUE(recording_->IsConnected(harness_->peer_id_b));
+
+  EXPECT_EQ(recording_->ensure_association_calls, 0)
+      << "must not dial private punch MA before circuit (hard-w5 Phase-2)";
+  EXPECT_NE(recording_->last_preferred_peer, harness_->peer_id_b)
+      << "nested call-media must not PreferredMultiaddr the target (private punch MA poison)";
+  EXPECT_GE(recording_->nested_over_carrier_calls, 1);
+}
+
+TEST_F(AmpCircuitHopReachPolicyTest, CallMediaEnsureSucceedsDespiteDialablePeerInDialBackoff) {
+  // Dogfood two-net: peer has_endpoint (dialable) but ADP dial is in backoff. Product Ensure must
+  // still reach Connected via nested circuit and must not call EnsureAssociation (hard-w5 Phase-2).
+  WarmAnswererAndOfferer("relay");
+
+  const std::string private_ma = "/ip4/10.255.255.9/udp/9/adp/2/p2p/" + harness_->peer_id_b;
+  ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint(harness_->peer_id_b, private_ma)));
+  ASSERT_TRUE(recording_->GetLinkSnapshot(harness_->peer_id_b).has_endpoint);
+  ASSERT_FALSE(recording_->IsConnected(harness_->peer_id_b));
+
+  // If EnsureAssociation were called, it would answer dial-in-backoff.
+  BackoffChatPeerLinks backoff_links(*recording_);
+  auto reach = MakeReach(backoff_links, Relays({"relay"}), PunchMisses("punch burst dial timed out"));
+
+  ReachWait ensure_wait;
+  reach->TryEnsurePeerReachableAsync(harness_->peer_id_b, ensure_wait.Fn());
+  ensure_wait.PumpUntilDone(*harness_);
+  ASSERT_TRUE(ensure_wait.Ok()) << ensure_wait.Message();
+  EXPECT_TRUE(backoff_links.IsConnected(harness_->peer_id_b));
+  EXPECT_EQ(backoff_links.ensure_backoff_calls, 0)
+      << "call-media Ensure must not ADP-dial a dialable-but-backoff peer (prefer circuit)";
+}
+
+// k6: a call on a direct link wants a relay beside it (standby / TX-only escalation). The plain
+// reach is satisfied by the direct link; the relayed reach builds the nested circuit anyway.
+TEST_F(AmpCircuitHopReachPolicyTest, RelayedReachBuildsACircuitBesideADirectLink) {
+  WarmAnswererAndOfferer("relay");
+  ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint("b-direct", harness_->ma_b)));
+  ASSERT_NO_FATAL_FAILURE(Associate(*harness_->runtime_a, "b-direct"));
+  ASSERT_TRUE(recording_->IsConnected(harness_->peer_id_b));
+  ASSERT_FALSE(recording_->IsConnectedRelayed(harness_->peer_id_b));
+
+  auto reach = MakeReach(*recording_, Relays({"relay"}), PunchMisses("no punch here"));
+
+  recording_->nested_over_carrier_calls = 0;
+  ReachWait plain;
+  reach->TryEnsurePeerReachableAsync(harness_->peer_id_b, plain.Fn());
+  plain.PumpUntilDone(*harness_);
+  ASSERT_TRUE(plain.Ok()) << plain.Message();
+  EXPECT_EQ(recording_->nested_over_carrier_calls, 0) << "the direct link satisfies a plain reach";
+
+  ReachWait relayed;
+  reach->TryEnsureRelayedAsync(harness_->peer_id_b, relayed.Fn());
+  relayed.PumpUntilDone(*harness_);
+  ASSERT_TRUE(relayed.Ok()) << relayed.Message();
+  EXPECT_GE(recording_->nested_over_carrier_calls, 1);
+  EXPECT_TRUE(recording_->IsConnectedRelayed(harness_->peer_id_b)) << "a relay carrier beside the direct link";
+  EXPECT_TRUE(harness_->runtime_a->ConnectedLinkFor("b-direct").has_value()) << "the direct link is untouched";
+}
+
+TEST_F(AmpCircuitHopReachPolicyTest, CallMediaEnsureAcceptsHopPeerIdRelayKey) {
+  WarmAnswererAndOfferer(harness_->peer_id_r);
+  ASSERT_TRUE(recording_->GetLinkSnapshot(harness_->peer_id_r).has_endpoint);
+
+  recording_->preferred_multiaddr_calls = 0;
+
+  auto reach = MakeReach(*recording_, Relays({harness_->peer_id_r}), AmpCircuitHopReach::TryPunchAsync{});
+
+  ReachWait ensure_wait;
+  reach->TryEnsurePeerReachableAsync(harness_->peer_id_b, ensure_wait.Fn());
+  ensure_wait.PumpUntilDone(*harness_);
+  ASSERT_TRUE(ensure_wait.Ok()) << ensure_wait.Message();
+  EXPECT_TRUE(recording_->IsConnected(harness_->peer_id_b));
+  EXPECT_NE(recording_->last_preferred_peer, harness_->peer_id_b);
+}
+
+TEST_F(AmpCircuitHopReachPolicyTest, PrivateHopMaDoesNotPoisonPublicPreferred) {
+  // Dogfood: CollectDialableCircuitRelayIds used to RegisterEndpoint directory private hop MAs
+  // over a seed-warmed public Preferred → StartBridge sendto fail. Gate keeps public Preferred;
+  // seed already has_endpoint so EnsureViaCircuit still dials the MemoryIo path (ma_r).
+  WarmAnswererAndOfferer(harness_->peer_id_r);
+  ASSERT_TRUE(recording_->GetLinkSnapshot(harness_->peer_id_r).has_endpoint);
+
+  const std::string public_ma = "/ip4/203.0.113.50/udp/4001/adp/2/p2p/" + harness_->peer_id_r;
+  const std::string private_hop_ma = "/ip4/10.255.255.7/udp/9/adp/2/p2p/" + harness_->peer_id_r;
+  ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint(harness_->peer_id_r, public_ma)));
+  ASSERT_EQ(recording_->PreferredMultiaddr(harness_->peer_id_r).value_or(""), public_ma);
+  EXPECT_FALSE(CircuitHopDialBookAllowsRegister(private_hop_ma));
+  EXPECT_TRUE(CircuitHopDialBookAllowsRegister(public_ma));
+
+  // Same gate CircuitRendezvousCoordinator::DialableRelayIds uses.
+  if (IsAdpMultiaddr(private_hop_ma) && CircuitHopDialBookAllowsRegister(private_hop_ma)) {
+    (void)harness_->runtime_a->RegisterEndpoint(harness_->peer_id_r, private_hop_ma);
+  }
+  EXPECT_EQ(recording_->PreferredMultiaddr(harness_->peer_id_r).value_or(""), public_ma)
+      << "private hop MA must not overwrite public PreferredMultiaddr";
+
+  // Restore MemoryIo-dialable relay MA (public_ma is not on the harness fabric).
+  ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint(harness_->peer_id_r, harness_->ma_r)));
+
+  auto reach = MakeReach(*recording_, Relays({harness_->peer_id_r}), PunchMisses("punch burst dial timed out"));
+
+  ReachWait ensure_wait;
+  reach->TryEnsurePeerReachableAsync(harness_->peer_id_b, ensure_wait.Fn());
+  ensure_wait.PumpUntilDone(*harness_);
+  ASSERT_TRUE(ensure_wait.Ok()) << ensure_wait.Message();
+  EXPECT_TRUE(recording_->IsConnected(harness_->peer_id_b));
+}
+
+TEST_F(AmpCircuitHopReachPolicyTest, SkipsWildcardPreferredRelayThenUsesDialable) {
+  // Dogfood 084055: capability ingest left Preferred=/ip4/0.0.0.0 on seed; StartBridge sendto
+  // then AV on next relay. Skip undialable Preferred and advance to a dialable hop.
+  WarmAnswererAndOfferer(harness_->peer_id_r);
+  const std::string wildcard_ma = "/ip4/0.0.0.0/udp/53523/adp/2/p2p/" + harness_->peer_id_r;
+  ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint(harness_->peer_id_r, wildcard_ma)));
+  ASSERT_EQ(recording_->PreferredMultiaddr(harness_->peer_id_r).value_or(""), wildcard_ma);
+  EXPECT_FALSE(CircuitHopMultiaddrIsUdpDialable(wildcard_ma));
+
+  // Alias "relay" keeps MemoryIo-dialable MA so StartBridge can succeed after skip.
+  ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint("relay", harness_->ma_r)));
+  ASSERT_TRUE(CircuitHopMultiaddrIsUdpDialable(recording_->PreferredMultiaddr("relay").value_or("")));
+
+  auto reach =
+      MakeReach(*recording_, Relays({harness_->peer_id_r, "relay"}), PunchMisses("punch burst dial timed out"));
+
+  ReachWait ensure_wait;
+  reach->TryEnsurePeerReachableAsync(harness_->peer_id_b, ensure_wait.Fn());
+  ensure_wait.PumpUntilDone(*harness_);
+  ASSERT_TRUE(ensure_wait.Ok()) << ensure_wait.Message();
+  EXPECT_TRUE(recording_->IsConnected(harness_->peer_id_b));
+}
+
+TEST_F(AmpCircuitHopReachPolicyTest, CallMediaEnsureRunsCircuitBeforePunch) {
+  // Dogfood 130521: punch∥circuit overlapped ADP OpenChannel after sendto-miss and AVd.
+  // Circuit must run first; punch stays idle while nested circuit succeeds.
+  WarmAnswererAndOfferer("relay");
+
+  auto punch_started = std::make_shared<std::atomic<bool>>(false);
+  auto hold_punch = std::make_shared<PunchIntroducerWalk::Done>();
+
+  auto reach = MakeReach(*recording_, Relays({"relay"}),
+                         [punch_started, hold_punch](const std::string&, PunchIntroducerWalk::Done on_done) {
+                           punch_started->store(true, std::memory_order_release);
+                           *hold_punch = std::move(on_done);
+                         });
+
+  ReachWait ensure_wait;
+  reach->TryEnsurePeerReachableAsync(harness_->peer_id_b, ensure_wait.Fn());
+  ensure_wait.PumpUntilDone(*harness_);
+  ASSERT_TRUE(ensure_wait.Ok()) << ensure_wait.Message();
+  EXPECT_TRUE(recording_->IsConnected(harness_->peer_id_b));
+  EXPECT_FALSE(punch_started->load(std::memory_order_acquire))
+      << "successful circuit must not start punch (no ADP overlap)";
+  EXPECT_GE(recording_->nested_over_carrier_calls, 1);
+  EXPECT_FALSE(hold_punch && *hold_punch);
+}
+
+TEST_F(AmpCircuitHopReachPolicyTest, AbortPendingSkipsPunchFallback) {
+  // Leave / ConnectFailed must not fall through to punch after an aborted circuit miss.
+  WarmAnswererAndOfferer("relay");
+
+  auto punch_started = std::make_shared<std::atomic<bool>>(false);
+  auto hold_punch = std::make_shared<PunchIntroducerWalk::Done>();
+
+  // Intentionally no post_io: empty-relay miss + punch start must run synchronously so Abort
+  // can win the race before any PostToIo turn. The empty relay list forces a circuit miss
+  // without StartBridge, so Abort can win before any tunnel work.
+  AmpCircuitHopReach reach(*circuit_a_, *hops_, *recording_, Relays({}),
+                           [punch_started, hold_punch](const std::string&, PunchIntroducerWalk::Done on_done) {
+                             punch_started->store(true, std::memory_order_release);
+                             *hold_punch = std::move(on_done);
+                           });
+
+  ReachWait ensure_wait;
+  reach.TryEnsurePeerReachableAsync(harness_->peer_id_b, ensure_wait.Fn());
+  // Empty relay list fails circuit synchronously, then starts punch (held). Abort before punch
+  // completion — finish must report aborted and must not treat punch as success.
+  ASSERT_TRUE(punch_started->load(std::memory_order_acquire));
+  ASSERT_TRUE(hold_punch && *hold_punch);
+  reach.AbortPending();
+  (*hold_punch)(PunchIntroducerWalk::WalkRoe());
+  ASSERT_TRUE(ensure_wait.done.load(std::memory_order_acquire));
+  ASSERT_FALSE(ensure_wait.Ok());
+  EXPECT_EQ(ensure_wait.Code(), CircuitReachErr::Aborted) << ensure_wait.Message();
+}
+
+/**
+ * L3.25 SoftMigrate path (H002): punch epoch miss → circuit fallback.
+ * TryEnsureHopReachable runs punch first; on window expiry / no dialable book entry,
+ * EnsureViaCircuit must still Install a media_relay hop.
+ */
+TEST_F(AmpCircuitHopReachPolicyTest, HopEnsureFallsThroughToCircuitAfterPunchWindowExpiry) {
+  WarmAnswererAndOfferer("relay");
+
+  ASSERT_FALSE(recording_->GetLinkSnapshot(harness_->peer_id_b).has_endpoint);
+  ASSERT_FALSE(hops_->Find(harness_->peer_id_b, pp::amp::kAmpCircuitCarrierProtocolId).has_value());
+
+  auto punch_calls = std::make_shared<int>(0);
+  auto reach =
+      MakeReach(*recording_, Relays({"relay"}), [punch_calls](const std::string&, PunchIntroducerWalk::Done on_done) {
+        ++(*punch_calls);
+        on_done(PunchIntroducerWalk::Failure::Of(PunchIntroducerWalk::Err::NoPath, "punch burst window expired"));
+      });
+
+  ReachWait ensure_wait;
+  reach->TryEnsureHopReachableAsync(harness_->peer_id_b, ensure_wait.Fn());
+  ensure_wait.PumpUntilDone(*harness_);
+  ASSERT_TRUE(ensure_wait.Ok()) << ensure_wait.Message();
+  EXPECT_EQ(*punch_calls, 1);
+  // V065: a hop behind a circuit is reached by a link nested through it (its control channel and data lane open on
+  // it); it was a tunnel of the media-relay protocol alone, with no lane.
+  EXPECT_TRUE(hops_->Find(harness_->peer_id_b, pp::amp::kAmpCircuitCarrierProtocolId).has_value())
+      << "circuit fallback must nest a link to the hop after punch window expiry";
+  EXPECT_FALSE(hops_->Find(harness_->peer_id_b, kMediaRelayProtocolId).has_value());
+  EXPECT_TRUE(recording_->IsConnectedRelayed(harness_->peer_id_b));
+}
+
+} // namespace
+} // namespace pp::mesh
