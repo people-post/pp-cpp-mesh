@@ -381,10 +381,9 @@ TEST_F(MeshPortTest, TheReachRequestsKnobsPassThroughAndRelayOnlyNeverGoesDirect
   a.host.RunOnLane([&session]() { session.reset(); });
 }
 
-// The transports' modes (v12): ExistingLinkOnly opens on a link that is up, or answers NoAddress at once and dials
-// nothing — even with an address registered (a peer outside the disclosure audience). DialOnly dials the registered
-// address, after which ExistingLinkOnly finds the link.
-TEST_F(MeshPortTest, ExistingLinkOnlyNeverDialsAndDialOnlyDialsTheRegisteredAddress) {
+// The disclosure gate's mode (v12): ExistingLinkOnly opens on a link that is up, or answers NoAddress at once and dials
+// nothing — even with an address registered (a peer outside the audience). Once a reach made the link, it opens there.
+TEST_F(MeshPortTest, ExistingLinkOnlyNeverDialsAndOpensOnALinkThatIsUp) {
   auto served = std::make_shared<Served>();
   Node a;
   Node b;
@@ -400,8 +399,7 @@ TEST_F(MeshPortTest, ExistingLinkOnlyNeverDialsAndDialOnlyDialsTheRegisteredAddr
 
   PeerReachRequest existing;
   existing.mode = PeerReachMode::ExistingLinkOnly;
-  EXPECT_FALSE(port->Reaches(peer, PeerReachMode::ExistingLinkOnly)) << "an address is no way in for it";
-  EXPECT_TRUE(port->Reaches(peer, PeerReachMode::DialOnly));
+  EXPECT_TRUE(port->HasEndpoint(peer)) << "an address is registered: still no way in for it";
   const auto began = std::chrono::steady_clock::now();
   const auto refused = OpenByClassAndWait(*port, peer, existing, pp::amp::ChannelClass::Control, 10s);
   ASSERT_TRUE(refused.has_value());
@@ -412,9 +410,7 @@ TEST_F(MeshPortTest, ExistingLinkOnlyNeverDialsAndDialOnlyDialsTheRegisteredAddr
   EXPECT_FALSE(port->IsConnected(peer)) << "nothing dialed";
   EXPECT_EQ(served->WaitFor(1, 100ms), 0u);
 
-  PeerReachRequest dial_only;
-  dial_only.mode = PeerReachMode::DialOnly;
-  const auto dialed = OpenByClassAndWait(*port, peer, dial_only, pp::amp::ChannelClass::Control, 20s);
+  const auto dialed = OpenByClassAndWait(*port, peer, PeerReachRequest{}, pp::amp::ChannelClass::Control, 20s);
   ASSERT_TRUE(dialed.has_value());
   ASSERT_TRUE(*dialed) << dialed->error().message;
   EXPECT_EQ(dialed->value().kind, PeerLinkKind::Direct);
@@ -437,71 +433,6 @@ TEST_F(MeshPortTest, ExistingLinkOnlyNeverDialsAndDialOnlyDialsTheRegisteredAddr
     first.reset();
     second.reset();
   });
-}
-
-// DialOnly with no address answers NoAddress at once: no DHT lookup, park, punch or circuit (the transports had none).
-TEST_F(MeshPortTest, DialOnlyWithNoAddressAnswersNoAddressAtOnce) {
-  Node a;
-  ASSERT_TRUE(a.Start());
-  auto port = a.connectivity.Port(kEcho, kCall);
-  ASSERT_NE(port, nullptr);
-  PeerReachRequest dial_only;
-  dial_only.mode = PeerReachMode::DialOnly;
-  const auto began = std::chrono::steady_clock::now();
-  const auto opened = OpenByClassAndWait(*port, "12D3KooWUnknownPeerForTheDialOnlyTest", dial_only,
-                                         pp::amp::ChannelClass::Control, 20s);
-  ASSERT_TRUE(opened.has_value());
-  ASSERT_FALSE(*opened);
-  EXPECT_EQ(opened->error().GetCode(), PortOpenErr::NoAddress) << opened->error().message;
-  EXPECT_LT(std::chrono::steady_clock::now() - began, 5s);
-}
-
-// An alias (comms' account-ID key, registered beside the PeerId): with PeerOpenKey::FirstAliasThatReaches the open goes
-// by the alias that reaches — a DialOnly open dials the alias's address, as the transport did. By PeerId, the same open
-// has no address. The answer names the peer's PeerId (Amp's, authenticated).
-TEST_F(MeshPortTest, AnOpenByAnAliasDialsTheAliasThatReaches) {
-  auto served = std::make_shared<Served>();
-  Node a;
-  Node b;
-  ASSERT_TRUE(a.Start());
-  ASSERT_TRUE(b.Start());
-  auto server = b.connectivity.Port(kEcho, kCall);
-  ASSERT_NE(server, nullptr);
-  ASSERT_TRUE(server->Serve(served->Inbound(served)));
-  const std::string alias = "account:b-for-the-alias-test";
-  // Under the alias alone (the dial registry would add the PeerId too, as comms' registration of a contact does).
-  ASSERT_TRUE(a.host.AmpGuest()->RegisterEndpoint(alias, b.LoopbackMultiaddr()));
-  auto port = a.connectivity.Port(kEcho, kCall);
-  ASSERT_NE(port, nullptr);
-  const std::string peer = b.host.LocalPeerId();
-  EXPECT_TRUE(port->Reaches(alias));
-  EXPECT_FALSE(port->Reaches(peer));
-
-  PeerReachRequest by_peer_id;
-  by_peer_id.mode = PeerReachMode::DialOnly;
-  by_peer_id.keys = {alias};
-  const auto missed = OpenByClassAndWait(*port, peer, by_peer_id, pp::amp::ChannelClass::Control, 10s);
-  ASSERT_TRUE(missed.has_value());
-  ASSERT_FALSE(*missed) << "by PeerId: no address";
-  EXPECT_EQ(missed->error().GetCode(), PortOpenErr::NoAddress) << missed->error().message;
-
-  PeerReachRequest by_alias = by_peer_id;
-  by_alias.open_key = PeerOpenKey::FirstAliasThatReaches;
-  const auto opened = OpenByClassAndWait(*port, peer, by_alias, pp::amp::ChannelClass::Control, 20s);
-  ASSERT_TRUE(opened.has_value());
-  ASSERT_TRUE(*opened) << opened->error().message;
-  EXPECT_EQ(opened->value().channel.peer_id, peer);
-  EXPECT_EQ(opened->value().kind, PeerLinkKind::Direct);
-  EXPECT_TRUE(port->IsConnected(alias));
-  EXPECT_EQ(served->WaitFor(1, 5s), 1u);
-
-  auto session = opened->value().channel.session;
-  a.host.RunOnLane([&session]() { session.reset(); });
-  EXPECT_TRUE(port->Guest().has_value());
-  a.connectivity.Wire(); // a rewire detaches the port: its reads answer nothing
-  EXPECT_FALSE(port->Guest().has_value());
-  EXPECT_FALSE(port->IsConnected(alias));
-  EXPECT_FALSE(port->Reaches(alias));
 }
 
 // No address for a peer: the open looks it up in the DHT first (what pp-dude's SessionMesh did before an invite). B

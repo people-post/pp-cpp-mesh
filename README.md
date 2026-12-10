@@ -104,13 +104,11 @@ v12 (`internal/`):
   registering nothing; `done` once (NotStarted at once while the DHT is down).
   - **`MeshPort` answers every open with the link's kind** (`MeshPortChannel`; the `PortOpenCb` open is gone), and
     reads what a transport checks before it opens — `IsConnected`, `IsReachable`, `HasEndpoint`, `PreferredMultiaddr`,
-    `LinkSnapshot`, `Reaches(key, mode)`, `Guest()` — from any thread (the published state while it is published).
-  - **The transports' reach modes** (`PeerReachRequest::mode`): `ExistingLinkOnly` — on a link that is up, or
-    NoAddress at once, never a dial (a peer outside the address-disclosure audience); `DialOnly` — the key's registered
-    addresses, one dial, no DHT lookup, park, punch or circuit. And `PeerReachRequest::open_key` =
-    `FirstAliasThatReaches`: the open goes by the first alias in `keys` that reaches (an account-ID key registered
-    beside the PeerId), else by the PeerId. What comms' transports did on the chat port, so their behaviour holds on
-    `MeshPort`.
+    `LinkSnapshot`, `Guest()` — from any thread (the published state while it is published). It opens by PeerId only:
+    an account or other alias is the caller's to resolve first.
+  - **The disclosure gate's reach mode** (`PeerReachRequest::mode = ExistingLinkOnly`): on a link that is up, or
+    NoAddress at once — never a dial, lookup, punch or circuit (a peer outside the address-disclosure audience).
+    Every other open takes the mesh's full reach (dial, then punch, then a relay circuit).
   - **The dial registry's own types** (`mesh/host/MeshDialTypes.h`): `DialErr` (Amp's `LinkErr`, code for code),
     `DialFailure`, `DialRoe`, `DialCb` — what `IDialRegistry::EnsureAssociation` speaks.
   - **A probe's verbs** in a testing header (`mesh/testing/host_testing.h`, `pp_mesh_testing`): `AttachAmpStack`,

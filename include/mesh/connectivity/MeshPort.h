@@ -112,14 +112,9 @@ public:
    * none: Unreachable). `done` as the other opens', with the link's kind. An Await open does not answer NoAddress at
    * once for a peer with no address: the peer is the one reaching.
    *
-   * The narrow modes (v12; PeerReachMode), what a transport on the chat port did, so it keeps its behaviour here:
-   * - **ExistingLinkOnly**: on a link that is up under the key, or NoAddress at once — never a dial, a lookup, a punch
-   *   or a circuit (a peer outside the address-disclosure audience: reaching it would disclose this node's address).
-   * - **DialOnly**: the key's registered addresses only — one dial (Amp's), no DHT lookup, park, punch or circuit; no
-   *   address: NoAddress.
-   * And `request.open_key` (PeerOpenKey::FirstAliasThatReaches): the open goes by the first alias in `request.keys`
-   * that reaches (`Reaches`), else by `peer_id` — a DialOnly open dials that key's addresses, as a transport opening
-   * by an account-ID key did. The answer's channel names the peer's PeerId (Amp's, authenticated) and the link's kind.
+   * ExistingLinkOnly (v12; PeerReachMode, the address-disclosure gate): on a link that is up, or NoAddress at once —
+   * never a dial, a lookup, a punch or a circuit (a peer outside the audience: reaching it would disclose this node's
+   * address). A port opens by PeerId only (an account or other alias is the caller's to resolve first).
    */
   void Open(const std::string& peer_id, const PeerReachRequest& request, pp::amp::ChannelClass cls,
             std::chrono::milliseconds within, pp::amp::PortHandlers handlers, MeshPortOpenCb done);
@@ -150,11 +145,6 @@ public:
   std::optional<std::string> PreferredMultiaddr(const std::string& key) const;
   /** `key`'s link phase, backoff and address, for a UI (AmpGuest::GetLinkSnapshot). */
   pp::amp::PeerLinkSnapshot LinkSnapshot(const std::string& key) const;
-  /**
-   * Whether an open by `key` has somewhere to go in `mode`: Connected, or (but under ExistingLinkOnly) an address
-   * registered or a link reachable — the rule PeerOpenKey::FirstAliasThatReaches picks a key by (comms' ReachableKey).
-   */
-  bool Reaches(const std::string& key, PeerReachMode mode = PeerReachMode::DialOnly) const;
 
 private:
   friend class MeshConnectivity;
@@ -176,8 +166,6 @@ private:
   void OpenOnLane(const AttemptPtr& attempt);
   /** On the lane: the reach is done (`attempt` not answered yet); open by PeerId (or link) within what is left. */
   void OpenThroughAmp(const AttemptPtr& attempt);
-  /** On the lane: the key an attempt opens by (PeerOpenKey), and for a narrow mode the reach's keys led by it. */
-  void PickOpenKey(const AttemptPtr& attempt) const;
   /** On the lane: the peer has no address and the app's policy allows a DHT lookup (MeshHopPolicy). */
   bool ShouldLookUp(const std::string& peer_id) const;
   /** On the lane: the kind of `link` to `peer_id` now (Unknown: it went). */

@@ -509,8 +509,8 @@ void PeerReachCoordinator::Start(const AttemptPtr& a) {
     Finish(a, NoDialRegistry());
     return;
   }
-  if (a->req.mode == PeerReachMode::ExistingLinkOnly || a->req.mode == PeerReachMode::DialOnly) {
-    StartNarrow(a);
+  if (a->req.mode == PeerReachMode::ExistingLinkOnly) {
+    StartExistingLinkOnly(a);
     return;
   }
   const bool circuit = circuit_.load(std::memory_order_acquire) != nullptr;
@@ -560,56 +560,19 @@ void PeerReachCoordinator::Start(const AttemptPtr& a) {
   Tick(a);
 }
 
-void PeerReachCoordinator::StartNarrow(const AttemptPtr& a) {
-  const bool dial_only = a->req.mode == PeerReachMode::DialOnly;
+void PeerReachCoordinator::StartExistingLinkOnly(const AttemptPtr& a) {
   if (AnyConnected(*a)) {
     PeerReachResult r;
     r.kind = AnyConnectedDirect(*a) ? PeerLinkKind::Direct : PeerLinkKind::Relayed;
     r.reused_link = true;
     log().info << "peer connected peer=" << a->Primary() << " path=" << PeerLinkKindName(r.kind)
-               << " reused=1 mode=" << (dial_only ? "dial-only" : "existing-link-only");
+               << " reused=1 mode=existing-link-only";
     Finish(a, r);
     return;
   }
-  if (!dial_only) {
-    Finish(a, Failure::Of(Err::NoEndpoint,
-                          "peer reach: no link to the peer, and this reach makes none "
-                          "(existing link only)"));
-    return;
-  }
-  IDialRegistry* dial = dial_.load(std::memory_order_acquire);
-  log().info << "reach start peer=" << a->Primary() << " mode=dial-only dialable=" << (AnyDialable(*a) ? 1 : 0);
-  a->assoc_started = true;
-  // The dial's own answer settles it; a watchdog in case it never comes (as Start's, dogfood af934e).
-  ScheduleOn(Lane(), std::chrono::milliseconds(a->dial_budget_ms + kPeerDialOverlapMs), [this, alive = alive_, a]() {
-    if (alive->load(std::memory_order_acquire) && !a->settled.load(std::memory_order_acquire)) {
-      log().warning << "reach deadline watchdog peer=" << a->Primary() << " mode=dial-only";
-      Finish(a, a->last_error);
-    }
-  });
-  // One dial of the registered addresses (Amp's EnsureAssociation answers once, on the lane): no park, circuit or
-  // punch, and no redial — what the transports' own EnsureAssociation did.
-  dial->EnsureAssociation(a->Primary(), [this, alive = alive_, lane = Lane(), a](DialRoe assoc) {
-    if (!alive->load(std::memory_order_acquire)) {
-      return;
-    }
-    const bool connected_now = assoc && AnyConnected(*a);
-    const bool direct_now = connected_now && AnyConnectedDirect(*a);
-    PostOn(lane, [this, alive, a, assoc = std::move(assoc), connected_now, direct_now]() mutable {
-      if (!alive->load(std::memory_order_acquire)) {
-        return;
-      }
-      a->assoc_done = true;
-      if (!assoc) {
-        Finish(a, WrapLinkFailure(assoc.error()));
-        return;
-      }
-      PeerReachResult r;
-      r.kind = !connected_now ? PeerLinkKind::Unknown : direct_now ? PeerLinkKind::Direct : PeerLinkKind::Relayed;
-      log().info << "peer connected peer=" << a->Primary() << " path=" << PeerLinkKindName(r.kind) << " mode=dial-only";
-      Finish(a, r);
-    });
-  });
+  Finish(a, Failure::Of(Err::NoEndpoint,
+                        "peer reach: no link to the peer, and this reach makes none "
+                        "(existing link only)"));
 }
 
 int64_t PeerReachCoordinator::AwaitHoldMs(const Attempt& a) {

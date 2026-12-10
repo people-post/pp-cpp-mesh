@@ -240,8 +240,8 @@ TEST_F(PeerReachCoordinatorTest, ConnectedLinkIsReusedWithoutDial) {
   EXPECT_EQ(circuit_->calls.load(), 0);
 }
 
-// The transports' modes (v12): ExistingLinkOnly takes a link that is up, or nothing — no dial, circuit or punch, even
-// with an address registered (a peer outside the disclosure audience).
+// The disclosure gate's mode (v12): ExistingLinkOnly takes a link that is up, or nothing — no dial, circuit or punch,
+// even with an address registered (a peer outside the audience).
 TEST_F(PeerReachCoordinatorTest, ExistingLinkOnlyNeverDials) {
   dial_->endpoints[kPeer] = kPublicMa;
   dial_->ensure_connects = true;
@@ -259,39 +259,6 @@ TEST_F(PeerReachCoordinatorTest, ExistingLinkOnlyNeverDials) {
   EXPECT_TRUE((*reused->result)->reused_link);
   EXPECT_EQ((*reused->result)->kind, PeerLinkKind::Relayed);
   EXPECT_EQ(dial_->ensure_calls.load(), 0);
-}
-
-// DialOnly: one dial of the registered addresses — no park, circuit or punch, and its code when it misses.
-TEST_F(PeerReachCoordinatorTest, DialOnlyDialsOnceAndNothingElse) {
-  std::atomic<int> parks{0};
-  reach_->SetSeedParkAwait([&parks](std::function<void(bool)> done, int /*timeout_ms*/) {
-    parks.fetch_add(1);
-    done(true);
-  });
-  dial_->endpoints[kPeer] = kPrivateMa; // a Reach would park first
-  dial_->miss_code = DialErr::EndpointNotRegistered;
-  auto missed = Run(Request(PeerReachMode::DialOnly));
-  ASSERT_TRUE(WaitDone(missed, std::chrono::seconds(5)));
-  ASSERT_FALSE(*missed->result);
-  EXPECT_EQ(missed->result->error().GetCode(), PeerReachCoordinator::Err::NoEndpoint) << "the dial's own code";
-  EXPECT_EQ(dial_->ensure_calls.load(), 1);
-  EXPECT_EQ(parks.load(), 0);
-  EXPECT_EQ(circuit_->calls.load(), 0);
-
-  dial_->ensure_connects = true;
-  auto dialed = Run(Request(PeerReachMode::DialOnly));
-  ASSERT_TRUE(WaitDone(dialed, std::chrono::seconds(5)));
-  ASSERT_TRUE(*dialed->result) << dialed->result->error().message;
-  EXPECT_EQ((*dialed->result)->kind, PeerLinkKind::Direct);
-  EXPECT_FALSE((*dialed->result)->reused_link);
-  EXPECT_EQ(dial_->ensure_calls.load(), 2);
-  EXPECT_EQ(circuit_->calls.load(), 0);
-
-  auto reused = Run(Request(PeerReachMode::DialOnly));
-  ASSERT_TRUE(WaitDone(reused, std::chrono::seconds(5)));
-  ASSERT_TRUE(*reused->result);
-  EXPECT_TRUE((*reused->result)->reused_link);
-  EXPECT_EQ(dial_->ensure_calls.load(), 2) << "a link that is up is taken";
 }
 
 // The dial registry speaks the mesh's own types (v12); the chat port's names are the same types.

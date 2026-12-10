@@ -30,9 +30,9 @@ PortOpenFailure Gone() {
   return Fail(PortOpenErr::LinkGone, "mesh port: the port is gone");
 }
 
-/** ExistingLinkOnly and DialOnly: the transports' modes, with no path of their own to build. */
-bool IsNarrow(const PeerReachMode mode) {
-  return mode == PeerReachMode::ExistingLinkOnly || mode == PeerReachMode::DialOnly;
+/** ExistingLinkOnly: the disclosure gate's mode, with no path of its own to build. */
+bool ExistingLinkOnly(const PeerReachRequest& request) {
+  return request.mode == PeerReachMode::ExistingLinkOnly;
 }
 
 } // namespace
@@ -114,8 +114,6 @@ struct MeshPort::Attempt {
   std::optional<pp::amp::LinkHandle> link;
   std::string peer_id;
   PeerReachRequest request;
-  /** The key Amp's open goes by (PeerOpenKey): `peer_id` unless an alias reached (PickOpenKey, on the lane). */
-  std::string open_by;
   /** None: the port's first policy (Amp's Open without a class). */
   std::optional<pp::amp::ChannelClass> cls;
   pp::amp::PortHandlers handlers;
@@ -369,45 +367,6 @@ pp::amp::PeerLinkSnapshot MeshPort::LinkSnapshot(const std::string& key) const {
   return guest && !key.empty() ? guest->GetLinkSnapshot(key) : pp::amp::PeerLinkSnapshot{};
 }
 
-bool MeshPort::Reaches(const std::string& key, const PeerReachMode mode) const {
-  const auto guest = Guest();
-  if (!guest || key.empty()) {
-    return false;
-  }
-  if (guest->IsConnected(key)) {
-    return true;
-  }
-  // A peer the open may not dial (ExistingLinkOnly) reaches only on a link that is up: an address it holds discloses
-  // nothing, and is no way in (comms' DisclosureGatedPeerLinks reads it so).
-  return mode != PeerReachMode::ExistingLinkOnly &&
-         (guest->IsReachable(key) || guest->GetLinkSnapshot(key).has_endpoint);
-}
-
-void MeshPort::PickOpenKey(const AttemptPtr& attempt) const {
-  attempt->open_by = attempt->peer_id;
-  if (attempt->request.open_key != PeerOpenKey::FirstAliasThatReaches) {
-    return;
-  }
-  for (const std::string& key : attempt->request.keys) {
-    if (key != attempt->peer_id && Reaches(key, attempt->request.mode)) {
-      attempt->open_by = key;
-      break;
-    }
-  }
-  if (attempt->open_by == attempt->peer_id || !IsNarrow(attempt->request.mode)) {
-    return; // a Reach or Await settles on the PeerId's link (its circuit and punch target the PeerId); the open goes
-            // by the alias after
-  }
-  // A narrow reach dials (or finds) the key the open goes by: it leads the keys.
-  std::vector<std::string> keys{attempt->open_by};
-  for (const std::string& key : attempt->request.keys) {
-    if (key != attempt->open_by) {
-      keys.push_back(key);
-    }
-  }
-  attempt->request.keys = std::move(keys);
-}
-
 bool MeshPort::ShouldLookUp(const std::string& peer_id) const {
   MeshConnectivity* connectivity = nullptr;
   {
@@ -436,11 +395,8 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
     return;
   }
   const std::string& peer_id = attempt->peer_id;
-  if (attempt->open_by.empty()) {
-    PickOpenKey(attempt);
-  }
-  // The narrow modes find no address of their own: a lookup would register one the transport never had.
-  if (!attempt->looked_up && !IsNarrow(attempt->request.mode) && ShouldLookUp(peer_id)) {
+  // ExistingLinkOnly finds no address of its own: a lookup would register one for a peer it may not reach.
+  if (!attempt->looked_up && !ExistingLinkOnly(attempt->request) && ShouldLookUp(peer_id)) {
     // No address for the peer: ask the DHT first (what a product did before an invite), then go on either way.
     attempt->looked_up = true;
     MeshConnectivity* connectivity = nullptr;
@@ -560,7 +516,7 @@ void MeshPort::OpenThroughAmp(const AttemptPtr& attempt) {
               std::move(opened_cb));
     return;
   }
-  if (attempt->request.exclude_direct && !IsNarrow(attempt->request.mode)) {
+  if (attempt->request.exclude_direct && !ExistingLinkOnly(attempt->request)) {
     // Relay-only: on the relayed link the reach settled on, never the direct one Amp's open by PeerId would prefer.
     const auto relayed = RelayedLinkOf(attempt->peer_id);
     if (!relayed) {
@@ -574,9 +530,9 @@ void MeshPort::OpenThroughAmp(const AttemptPtr& attempt) {
   }
   // By the peer's key, never by the link the reach found: Amp opens on the peer's Connected link (OpenChannel's rule),
   // so a channel opened while relayed stays on its link when a direct one lands, and the next open goes direct.
-  // The narrow modes stay on what their reach found: an ExistingLinkOnly open whose link went is not dialed again.
-  const std::string& key = attempt->open_by.empty() ? attempt->peer_id : attempt->open_by;
-  if (attempt->request.mode == PeerReachMode::ExistingLinkOnly && !IsConnected(key)) {
+  // ExistingLinkOnly stays on what its reach found: an open whose link went is not dialed again.
+  const std::string& key = attempt->peer_id;
+  if (ExistingLinkOnly(attempt->request) && !IsConnected(key)) {
     Forget(attempt);
     (void)attempt->Answer(Fail(PortOpenErr::NoAddress, "mesh port: the link to the peer went (existing link only)"));
     return;
