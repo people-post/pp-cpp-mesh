@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/Error.h"
+#include "common/Lifetime.h"
 #include "common/Module.h"
 
 #include <functional>
@@ -50,6 +51,9 @@ public:
   };
 
   SignalingPunchExchange();
+  ~SignalingPunchExchange();
+  SignalingPunchExchange(const SignalingPunchExchange&) = delete;
+  SignalingPunchExchange& operator=(const SignalingPunchExchange&) = delete;
   void SetPorts(Ports ports) { ports_ = std::move(ports); }
 
   /** Offer `my_addrs` to the peer (whose PeerId is `target_peer_id`); `done` runs when the epoch ends. */
@@ -70,6 +74,8 @@ private:
 
   Ports ports_;
   std::optional<Pending> pending_;
+  /** The bursts' completions: none reaches the exchange once it is gone (the mesh answers each burst, v12.0.1). */
+  pp::Lifetime alive_;
 };
 
 } // namespace pp::mesh
