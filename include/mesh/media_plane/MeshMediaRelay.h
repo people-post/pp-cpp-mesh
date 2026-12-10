@@ -9,9 +9,8 @@
 namespace pp::mesh {
 
 /**
- * The media_relay client shared by calls (group hop) and broadcast (media-client-layers L015),
- * built on `MeshConnectivity` (its dial registry and service reach reach the relays). One client
- * session per mesh host (L013).
+ * The media_relay client shared by calls (group hop) and broadcast, built on `MeshConnectivity` (its dial registry and
+ * service reach reach the relays). One client session per mesh host.
  *
  * The owner sequences rewires: dependents holding `RelayClient()` (or `RelayAttachPorts()`) must be
  * detached before `Wire`, `ResetRelayClient` or teardown replace it.

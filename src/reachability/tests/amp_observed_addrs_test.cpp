@@ -44,7 +44,7 @@ TEST(AmpObservedAddrsTest, SkipsUnusableDialBack) {
 
 TEST(AmpObservedAddrsTest, PrefersSeedObservedReflexiveIpv4OverLanOnly) {
   ReachabilitySnapshot snap;
-  // Probe dial of LAN targets failed, but seed reported reflexive public IPv4 (B26).
+  // Probe dial of LAN targets failed, but seed reported reflexive public IPv4.
   snap.signals.dial_back_ok = false;
   snap.signals.dial_back_error = "dial timed out";
   snap.signals.dial_back_observed = "/ip4/203.0.113.77/udp/19001/adp/2/p2p/12D3KooWObservedPeer";

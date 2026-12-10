@@ -118,7 +118,7 @@ struct DhtServer::Impl {
             }
             const std::string req_id = root->getString("req_id").value_or("");
             // Before the op and any crypto. Strict, as in v9.0.0 (a missing version is refused too); the refusal now
-            // names the versions this node reads (U7).
+            // names the versions this node reads.
             const int version = static_cast<int>(root->getIf<int64_t>("version").value_or(0));
             if (version != kDhtWireVersion) {
               common::Object resp =
@@ -179,7 +179,7 @@ struct DhtServer::Impl {
                 if (!record_obj) {
                   reject_code = "missing_record";
                 } else if (auto parsed = PeerRoutingRecordFromObject(*record_obj); !parsed) {
-                  // A record this build cannot read (V3): a typed refusal, before the signature check — a v1 record
+                  // A record this build cannot read: a typed refusal, before the signature check — a v1 record
                   // (older, below the floor), a newer version, or an algorithm this build does not know.
                   const PeerRoutingRecordErr err = parsed.error().GetCode();
                   if (err == PeerRoutingRecordErr::Malformed) {

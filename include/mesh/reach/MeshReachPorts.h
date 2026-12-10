@@ -18,7 +18,7 @@
 namespace pp::mesh {
 
 // Reach ports shared by every media client (calls, broadcast): which mesh keys are dialable /
-// connected, and circuit / punch reach to a peer or hop. Feature-neutral (media-client-layers L002).
+// connected, and circuit / punch reach to a peer or hop. Feature-neutral.
 
 /** Dial registry surface for hop RegisterEndpoint / IsDialable. */
 class IDialRegistry {
@@ -27,8 +27,8 @@ public:
 
   virtual Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) = 0;
   /**
-   * Best-first candidate list (B28). Default reverse-registers so Preferred =
-   * multiaddrs.front(); PeerSessionDialRegistry uses Amp RegisterEndpoints atomically.
+   * Best-first candidate list. Default reverse-registers so Preferred = multiaddrs.front(); PeerSessionDialRegistry
+   * uses Amp RegisterEndpoints atomically.
    */
   virtual Roe<void> RegisterEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) {
     if (multiaddrs.empty()) {
@@ -67,7 +67,7 @@ public:
   virtual std::optional<std::string> PreferredMultiaddr(const std::string& peer_key) const = 0;
   virtual void ClearDialBackoff(const std::string& peer_key) = 0;
   virtual void AbortInflightDial(const std::string& peer_key) = 0;
-  /** Close the live link for peer_key so the next dial uses fresh candidates (B39: stale
+  /** Close the live link for peer_key so the next dial uses fresh candidates (stale
    *  "connected" link after the peer changed network). Default no-op for fakes. */
   virtual void DropLink(const std::string& /*peer_key*/) {}
   virtual void ClearPeerCircuitHop(const std::string& peer_key) = 0;
@@ -155,7 +155,7 @@ public:
   }
   /**
    * A relayed link to the peer even when a direct one is up (TX-only escalation, a call's relay
-   * standby — k6): a circuit only, never a punch; OK once a relay carrier link is Connected.
+   * standby): a circuit only, never a punch; OK once a relay carrier link is Connected.
    */
   virtual void TryEnsureRelayedAsync(const std::string& peer_key, CircuitReachDone on_done,
                                      CircuitStandbyPriority standby_priority = CircuitStandbyPriority::None) {
@@ -164,8 +164,8 @@ public:
   }
   /**
    * During a relayed call: punch toward the peer with the circuit's relay as introducer. OK once a
-   * direct link to the peer is Connected — the call then moves onto it (make-before-break,
-   * call-path-resilience k3) and the relay stays its fallback. Never demotes the circuit itself.
+   * direct link to the peer is Connected — the call then moves onto it (make-before-break)
+   * and the relay stays its fallback. Never demotes the circuit itself.
    */
   virtual void TryUpgradeToDirectAsync(const std::string& peer_key, CircuitReachDone on_done) {
     (void)peer_key;

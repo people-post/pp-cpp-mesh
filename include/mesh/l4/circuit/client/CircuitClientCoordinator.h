@@ -28,11 +28,10 @@ struct CircuitTunnelBridgeResult {
 };
 
 /**
- * Client side of `/pp-mesh/circuit/1.0.0` on AmpRuntime ([A022]): ask a relay to bridge to a
- * target (`StartBridge`), or park on a relay so it can bridge to us without dialing into our NAT
- * (`StartReserve`). MeshHost Starts one whenever Amp is up. SoftMigrate NAT adopts the bridged
- * ChannelSession via AmpCircuitHopRegistry ([A020] / D9 step 5c).
- * No nested Pump; OpenChannel + PostToIo callbacks only.
+ * Client side of `/pp-mesh/circuit/1.0.0` on AmpRuntime: ask a relay to bridge to a target (`StartBridge`), or park on
+ * a relay so it can bridge to us without dialing into our NAT (`StartReserve`). MeshHost Starts one whenever Amp is up.
+ * Soft migration NAT adopts the bridged ChannelSession via AmpCircuitHopRegistry. No nested Pump; OpenChannel +
+ * PostToIo callbacks only.
  */
 class CircuitClientCoordinator {
 public:

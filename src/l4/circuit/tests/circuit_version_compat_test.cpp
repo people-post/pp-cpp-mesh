@@ -1,4 +1,4 @@
-// Release compatibility (pp-dude projects/release-compatibility V4) for /pp-mesh/circuit/1.0.0: a v9.0.0 request
+// Release compatibility (docs/ERRORS.md § Versions) for /pp-mesh/circuit/1.0.0: a v9.0.0 request
 // (`v`:1) is served exactly as before; a newer `v` is refused `bad_version` before admission, naming the versions
 // served; the dialer reads that as VersionMismatch, not as a plain refusal.
 

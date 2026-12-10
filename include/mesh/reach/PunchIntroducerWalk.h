@@ -21,7 +21,7 @@ struct MeshPunchIntroducers {
 
 struct PunchIntroducerDeps {
   std::function<MeshHost*()> mesh;
-  /** Product policy: who may introduce us (contacts, seeds) — `domain/mesh` does not read contacts. */
+  /** Product policy: who may introduce us (contacts, seeds) — the mesh does not read contacts. */
   std::function<MeshPunchIntroducers()> introducers;
   /** What the reach record says about a peer on the current network (none: every peer Unknown). */
   std::function<PeerReachFacts(const std::string& peer_id)> reach_facts;
@@ -29,7 +29,7 @@ struct PunchIntroducerDeps {
 
 /**
  * The punch step of reach (`AmpCircuitHopReach` calls it when dial and circuit are not enough):
- * a cold punch walks introducers in order, moving on when one does not know the target (B29), and
+ * a cold punch walks introducers in order, moving on when one does not know the target, and
  * falls back to a consumer's own signaling once they are exhausted (H012); an upgrade punch goes
  * through a given introducer (circuit → direct). Mechanism is `AmpPunchCoordinator`.
  *

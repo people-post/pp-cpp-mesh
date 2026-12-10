@@ -276,7 +276,7 @@ TEST_F(PeerReachCoordinatorTest, CarrierOnlyLinkIsRelayed) {
   EXPECT_EQ((*out->result)->kind, PeerLinkKind::Relayed);
 }
 
-// B39: a stale "connected" link must be redialed, not reused.
+// A stale "connected" link must be redialed, not reused.
 TEST_F(PeerReachCoordinatorTest, FreshLinkRedialsInsteadOfReusing) {
   dial_->Connect(kPeer);
   dial_->endpoints[kPeer] = kPublicMa;
@@ -313,7 +313,7 @@ TEST_F(PeerReachCoordinatorTest, ADialThatLandsOnAPunchedLinkIsPunched) {
   EXPECT_EQ((*out->result)->kind, PeerLinkKind::Punched);
 }
 
-// B31 / V049: a dial miss re-dials within budget, then pivots to a circuit (Reach builds one).
+// A dial miss re-dials within budget, then pivots to a circuit (Reach builds one).
 TEST_F(PeerReachCoordinatorTest, ReachPivotsToCircuitAfterDialBudget) {
   dial_->endpoints[kPeer] = kPublicMa;
   auto out = Run(Request(PeerReachMode::Reach));
@@ -518,7 +518,7 @@ TEST_F(PeerReachCoordinatorTest, AwaitSkipsPrivateDialAndPunchesOnly) {
   EXPECT_EQ((*out->result)->kind, PeerLinkKind::Punched);
 }
 
-// k6: a mobile pair's awaiting side does not punch — it waits for the peer's circuit to land.
+// A mobile pair's awaiting side does not punch — it waits for the peer's circuit to land.
 TEST_F(PeerReachCoordinatorTest, AwaitWithoutPunchWaitsForThePeersCircuit) {
   dial_->endpoints[kPeer] = kPrivateMa;
   auto req = Request(PeerReachMode::Await);
@@ -540,7 +540,7 @@ TEST_F(PeerReachCoordinatorTest, AwaitWithoutPunchWaitsForThePeersCircuit) {
 }
 
 // H013: a call's answerer waits for the caller's circuit past the usual budget — the caller only
-// starts once our CallAccept crossed its inbox.
+// starts once our call accept crossed its inbox.
 TEST_F(PeerReachCoordinatorTest, AnAwaitsHoldKeepsWaitingForThePeer) {
   dial_->endpoints[kPeer] = kPrivateMa;
   auto req = Request(PeerReachMode::Await);
@@ -600,7 +600,7 @@ TEST_F(PeerReachCoordinatorTest, ExcludeDirectForcesCircuit) {
   EXPECT_FALSE((*out->result)->reused_link);
 }
 
-// #235: the reacher's own circuit missed, then the peer's relay link landed. The reacher waits the
+// The reacher's own circuit missed, then the peer's relay link landed. The reacher waits the
 // peer-dial overlap for it (as the awaiting side does) instead of failing on its spent dial budget.
 TEST_F(PeerReachCoordinatorTest, ReachWaitsForThePeersLinkAfterItsCircuitMisses) {
   dial_->endpoints[kPeer] = kPublicMa;

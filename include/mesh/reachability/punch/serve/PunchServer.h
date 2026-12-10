@@ -38,8 +38,8 @@ public:
   void SetLocalCandidateAddrs(std::vector<std::string> addrs);
   const std::vector<std::string>& LocalCandidateAddrs() const { return local_addrs_; }
   /**
-   * projects/privacy T1: as the target, answer only initiators this gate allows — answering sends
-   * them our addresses and bursts from our IP. Null = answer everyone. Not owned; outlives this.
+   * As the target, answer only initiators this gate allows — answering sends them our addresses and bursts from our IP.
+   * Null = answer everyone. Not owned; outlives this.
    */
   void SetAddressDisclosure(const AddressDisclosureGate* gate);
 

@@ -1,7 +1,6 @@
-// The live paths' wire and decisions (pp-dude capability-repos CR031 step 8). The path messages are pinned byte for
-// byte as comms' LiveLinkCoordinator writes them (its LiveControlCodec, pinned in comms' live_control_codec_test.cpp
-// EachMessageIsPinned): a call between an old comms and one on the mesh's live paths moves its paths only while these
-// stay equal. The decisions are comms' LiveBundleLogic's, with its tests (live_bundle_logic_test.cpp).
+// The live paths' wire and decisions. The path messages are pinned byte for byte as the call layer's coordinator
+// writes them (pinned there too): a call between an app on that coordinator and one on the mesh's live paths moves its
+// paths only while these stay equal. The decisions are the call layer's, with their tests.
 #include "mesh/live/LivePathLogic.h"
 #include "mesh/live/LivePathMessages.h"
 
@@ -13,9 +12,10 @@
 namespace pp::mesh {
 namespace {
 
-// ---- golden: the path messages as LiveLinkCoordinator sends them -----------------------------------------------------
+// ---- golden: the path messages as the call layer sends them
+// ----------------------------------------------------------
 
-TEST(LivePathMessagesTest, EachPathMessageIsPinnedAsLiveLinkCoordinatorWritesIt) {
+TEST(LivePathMessagesTest, EachPathMessageIsPinnedAsTheCallLayerWritesIt) {
   EXPECT_EQ(EncodeLivePathHeartbeat(true), R"({"v":1,"type":"hb","active":true})");
   EXPECT_EQ(EncodeLivePathHeartbeat(false), R"({"v":1,"type":"hb"})");
   EXPECT_EQ(EncodeLivePathMigrate("call:pin", 3, 7, /*standby_only=*/false),
@@ -32,8 +32,8 @@ TEST(LivePathMessagesTest, EachPathMessageIsPinnedAsLiveLinkCoordinatorWritesIt)
   EXPECT_EQ(EncodeLivePathBye(), R"({"v":1,"type":"bye"})");
 }
 
-// What LiveLinkCoordinator sends decodes here as it meant it (the reverse direction of the same wire).
-TEST(LivePathMessagesTest, LiveLinkCoordinatorsMessagesDecodeAsItMeantThem) {
+// What the call layer sends decodes here as it meant it (the reverse direction of the same wire).
+TEST(LivePathMessagesTest, TheCallLayersMessagesDecodeAsItMeantThem) {
   for (const auto& [json, type, gen] :
        {std::tuple{R"({"v":1,"type":"migrate","call_id":"call:pin","media_epoch":3,"path_gen":7})",
                    LivePathMessageType::Migrate, 7u},
@@ -76,7 +76,8 @@ TEST(LivePathMessagesTest, TheCallsOwnMessagesPassUpAndJunkIsDropped) {
   EXPECT_FALSE(DecodeLivePathMessage("[1,2]"));
 }
 
-// ---- the decisions (LiveBundleLogic's tests) -------------------------------------------------------------------------
+// ---- the decisions (the call layer's tests)
+// --------------------------------------------------------------------------
 
 TEST(LiveSeqWindowTest, DropsDuplicatesAcrossReorderingAndRestarts) {
   LiveSeqWindow window;
@@ -176,7 +177,7 @@ TEST(LiveChannelCloseTest, TheClosedChannelsPathDecidesFirst) {
   in.slot = LivePathSlot::Active;
   EXPECT_EQ(RouteLiveChannelClose(in), LiveChannelCloseAction::ActivePathClosed);
   in.remote_terminal = true;
-  EXPECT_EQ(RouteLiveChannelClose(in), LiveChannelCloseAction::ActivePathClosed) << "K014: never the call's end";
+  EXPECT_EQ(RouteLiveChannelClose(in), LiveChannelCloseAction::ActivePathClosed) << "a lost path, never the call's end";
 }
 
 TEST(LiveChannelCloseTest, ASetNotReadyGoesOnAnyCloseAndSaysWhenThePeerClosedIt) {

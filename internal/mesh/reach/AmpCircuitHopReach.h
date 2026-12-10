@@ -20,8 +20,8 @@
 namespace pp::mesh {
 
 /**
- * ICircuitHopReach over Amp CircuitClientCoordinator + AmpCircuitHopRegistry ([A020]).
- * Reach for relay hops and peers (NAT) when Amp is the mesh transport entry.
+ * ICircuitHopReach over Amp CircuitClientCoordinator + AmpCircuitHopRegistry. Reach for relay hops and peers (NAT) when
+ * Amp is the mesh transport entry.
  *
  * Prefer TryEnsure*Async. Sync forms block their thread until the answer while the host's driver runs the lane: never on the lane, never on a
  * manually driven harness (its tests take the *Async form and pump).

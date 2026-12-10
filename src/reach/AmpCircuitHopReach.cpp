@@ -191,17 +191,17 @@ void AmpCircuitHopReach::TryEnsurePeerReachableViaAsync(const std::string& peer_
       return;
     }
     // has_endpoint alone is not Connected — call-media OpenChannel hangs if we skip dial
-    // (dogfood 612b: via_ok=1 with connected=0). Under dual-NAT, punch sync often registers a
+    // (dogfooding: via_ok=1 with connected=0). Under dual-NAT, punch sync often registers a
     // *private* advertise MA; EnsureAssociation on that MA burns the dial budget and can drop the
     // hop assoc (hard-w5 Phase-2). Prefer circuit (peer-id-only nested) then punch over direct dial.
     //
     // Dogfood 130521: punch∥circuit on the same ADP UDP path (introducer often = circuit relay)
     // overlapped OpenChannel after EnsureAssociation sendto-miss and AVd ~10s with no tunnel log.
-    // Circuit first; punch only if circuit misses. SoftMigrate can still upgrade later.
+    // Circuit first; punch only if circuit misses. Soft migration can still upgrade later.
     //
     // Answerer reverse-dial (allow_circuit=false): punch only and wait. Circuit StartBridge to the
     // offerer fails with "endpoint not registered" on fleet seeds that do not see the offerer
-    // (dogfood 072a7425); offerer dials the reserved answerer after inbound grace instead.
+    // (dogfooding); offerer dials the reserved answerer after inbound grace instead.
     const uint64_t gen = deferred_.Snapshot();
     auto aborted = [tok = deferred_.token(), gen]() { return !pp::Lifetime::Alive(tok, gen); };
     auto settled = std::make_shared<std::atomic<bool>>(false);
@@ -363,9 +363,9 @@ void AmpCircuitHopReach::EnsureViaCircuitAsync(const std::string& target_peer_id
   if (!on_done) {
     return;
   }
-  // PeerLinkManager is Amp-IO only. CallMedia Connect ticks on Coordinator while MeshPump
+  // PeerLinkManager is Amp-IO only. A call's connect ticks on its coordinator while MeshPump
   // Ticks on IO — ClearDialBackoff / snapshot / OpenChannel off-strand AVs around dial
-  // timeout (dogfood 085210, ~8s after StartBridge).
+  // timeout (dogfooding: ~8s after StartBridge).
   auto run = [this, target_peer_id, standby_priority, advertised_relays = std::move(advertised_relays),
               on_done = std::move(on_done)]() mutable {
     if (!circuit_.IsStarted()) {
@@ -422,7 +422,7 @@ void AmpCircuitHopReach::EnsureViaCircuitAsync(const std::string& target_peer_id
     walk->bridge_target.standby_priority = standby_priority;
     // Peer-id-only: punch/sync often registers the peer's *private* advertise MA on the dialer;
     // sending that as target_multiaddr makes the hop overwrite its SNAT-learned book entry and
-    // fail dual-NAT (dogfood / hard-w5 Phase-2).
+    // fail dual-NAT (dogfooding, the hard lab).
     walk->envelope_deadline_ms = NowMs() + kCircuitReachEnvelopeMs;
     walk->aborted = [tok = deferred_.token(), gen = deferred_.Snapshot()]() { return !pp::Lifetime::Alive(tok, gen); };
     walk->on_done = std::move(on_done);
@@ -464,7 +464,7 @@ bool AmpCircuitHopReach::RelayUsable(BridgeWalk& walk, const std::string& relay_
     walk.last_fail = Failure::Of(Err::RelayUnusable, "circuit hop reach failed: relay !endpoint");
     return false;
   }
-  // Defense: capability ingest can leave Preferred as /ip4/0.0.0.0 (dogfood 084055). Connected
+  // Defense: capability ingest can leave Preferred as /ip4/0.0.0.0 (dogfooding). Connected
   // relays are peer-id-only safe; otherwise skip undialable Preferred before StartBridge.
   if (!links_.IsConnected(relay_key)) {
     if (auto relay_ma = links_.PreferredMultiaddr(relay_key);
@@ -633,7 +633,7 @@ void AmpCircuitHopReach::OnBridgeMissed(const WalkPtr& walk, const WalkBridge& b
   AmpReachLog().info << "EnsureViaCircuit tunnel miss relay=" << bridge.relay << " preferred_ma=" << relay_ma
                      << " err=" << walk->last_fail.message;
   if (!result && (tunnel_code == CircuitTunnelErr::RelayRefused || tunnel_code == CircuitTunnelErr::VersionMismatch)) {
-    // Not ready, not for us, or it needs an update: the next reach tries it after the others (#379).
+    // Not ready, not for us, or it needs an update: the next reach tries it after the others.
     refusals_.Note(bridge.relay,
                    std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
   }
@@ -647,7 +647,7 @@ void AmpCircuitHopReach::OnBridgeMissed(const WalkPtr& walk, const WalkBridge& b
     walk->not_reg_retried.push_back(bridge.relay);
     AmpReachLog().info << "EnsureViaCircuit not-reg retry advertised relay=" << bridge.relay
                        << " bridges=" << walk->bridges_started;
-    // B27: announce this R1 so answerer PreferLateReserve re-parks while we retry once.
+    // Announce this R1 so answerer PreferLateReserve re-parks while we retry once.
     if (on_relay_chosen_) {
       on_relay_chosen_(bridge.relay);
     }
@@ -861,7 +861,7 @@ void AmpCircuitHopReach::TryUpgradeToDirectAsync(const std::string& peer_key, Ci
     return;
   }
   // The circuit's relay introduces the punch. The circuit itself is left alone: the call moves
-  // onto the direct link make-before-break (call-path-resilience k3) and releases its relayed path.
+  // onto the direct link make-before-break and releases its relayed path.
   try_punch_via_introducer_(
       hop->relay_peer_key, peer_key,
       [this, peer_key, on_done = std::move(on_done)](PunchIntroducerWalk::WalkRoe punched) mutable {

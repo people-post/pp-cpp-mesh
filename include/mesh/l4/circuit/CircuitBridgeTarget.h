@@ -6,8 +6,8 @@ namespace pp::mesh {
 
 /** Client/relay bridge destination (media-hop L3 / Amp circuit). */
 /**
- * A circuit that backs up a call's direct path (call-path-resilience K003). A loaded relay refuses
- * standby circuits lowest priority first; None = a primary circuit (never refused for load).
+ * A circuit that backs up a call's direct path. A loaded relay refuses standby circuits lowest priority first; None = a
+ * primary circuit (never refused for load).
  */
 enum class CircuitStandbyPriority {
   None = 0,
@@ -52,7 +52,7 @@ struct CircuitBridgeTarget {
   std::string target_multiaddr;
   /** Stream protocol on target after bridge (default circuit-relay). */
   std::string target_protocol;
-  /** A call's standby circuit (K003); None for a primary one. */
+  /** A call's standby circuit; None for a primary one. */
   CircuitStandbyPriority standby_priority = CircuitStandbyPriority::None;
 };
 

@@ -14,7 +14,7 @@ namespace pp::mesh {
 
 /**
  * Media frames from a capture or encode thread onto an io-affine channel session, without waiting for the io lane
- * (pp-browser #816: under the io lock, a slow lane turn held every frame up): the enqueue is posted to the lane, in the
+ * (under the io lock, a slow lane turn held every frame up): the enqueue is posted to the lane, in the
  * order posted. At most `cap` frames wait; past it a frame is refused at once, as a full send queue was, so a stalled
  * lane drops frames rather than piling them up. On the driver's thread the frame is enqueued at once. A poster's frames
  * go to the lane as `tier` says (pp-specs traffic-classes TC014): an audio poster's as tier 1, before the turn's other

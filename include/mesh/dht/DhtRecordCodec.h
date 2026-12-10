@@ -14,8 +14,8 @@
 namespace pp::mesh {
 
 /**
- * `PeerRoutingRecord` v2 (pp-dude projects/release-compatibility/SIGNED_FORMATS § 2.10 and § 1, RC020; docs/DHT.md
- * § 4.5a). Its signed bytes:
+ * `PeerRoutingRecord` v2 (docs/DHT.md § 4.5a, § 4.5b; frozen in pp-specs vectors/dht_record_vectors.json). Its signed
+ * bytes:
  *
  *   "pp-mesh:dht-record" 00 ‖ u8 2
  *   ‖ Len("type=peer_routing") ‖ Len(peer_id) ‖ Len("seq=<decimal>") ‖ Len("ttl_seconds=<decimal>")
@@ -30,7 +30,7 @@ inline constexpr std::string_view kPeerRoutingRecordDomain = "pp-mesh:dht-record
 std::vector<uint8_t> BuildPeerRoutingSignBytes(const PeerRoutingRecord& record);
 
 /**
- * Why a record is refused, by the step of the receiver's order (SIGNED_FORMATS § 1.1) that refuses it: 1 version
+ * Why a record is refused, by the step of the receiver's order (docs/DHT.md § 4.5a) that refuses it: 1 version
  * (`Older`, `NewerVersion`), 2 parse (`Malformed`), 3 algorithms (`UnknownAlgorithm`), 4 signature (`BadSignature`),
  * 5 extensions (`UnknownCritical`). Only `BadSignature` (and `Malformed`) is the sender's fault; the rest are versions.
  */
@@ -57,7 +57,7 @@ bool PeerRoutingRecordNeedsUpdate(PeerRoutingRecordErr err);
 /** The refusal's name in the vector file: `older`, `newer_version`, `malformed`, `unknown_algorithm`, … */
 std::string_view PeerRoutingRecordErrName(PeerRoutingRecordErr err);
 
-/** The outside version (step 1 of the receiver's order), before any parse or signature check (V3). */
+/** The outside version (step 1 of the receiver's order), before any parse or signature check. */
 enum class PeerRoutingRecordSupport : int32_t {
   Supported = 0,
   /** Its `version` is newer than this build reads, or not a number: update needed. */

@@ -1,8 +1,8 @@
-# pp-specs (people-post/pp-specs, public; pp-dude capability-repos CR025): the frozen vectors of the contracts
-# more than one repository implements, which this library's tests read at the pinned tag instead of keeping copies.
-# Files only, fetched only with the tests. -DPP_SPECS_SOURCE_DIR=<checkout> reads a local one; -DPP_SPECS_GIT_TAG=<tag>
-# tries another tag. Sets PP_SPECS_VECTORS_DIR. A new case starts here: this library's test writes the file
-# (PP_WRITE_<NAME>_VECTORS=<path>), a pp-specs pull request adds it, and the pin below moves to that release.
+# pp-specs (people-post/pp-specs, public): the frozen vectors of the contracts more than one repository implements,
+# which this library's tests read at the pinned tag instead of keeping copies. Files only, fetched only with the tests.
+# -DPP_SPECS_SOURCE_DIR=<checkout> reads a local one; -DPP_SPECS_GIT_TAG=<tag> tries another tag. Sets
+# PP_SPECS_VECTORS_DIR. A new case starts here: this library's test writes the file (PP_WRITE_<NAME>_VECTORS=<path>), a
+# pp-specs pull request adds it, and the pin below moves to that release.
 
 set(_pp_specs_pin v1.0.0)
 set(PP_SPECS_GIT_TAG "" CACHE STRING "pp-specs tag the tests read the vectors at (empty: the pin, ${_pp_specs_pin})")

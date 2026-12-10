@@ -37,7 +37,7 @@ struct MeshWireVersions {
 };
 
 /**
- * What an operator reads about one mesh (pp-node's metrics and status), in one copy from any thread. Empty while Amp
+ * What an operator reads about one mesh (a node's metrics and status), in one copy from any thread. Empty while Amp
  * is down (`running` false). A service's own stats are set only while it is up.
  */
 struct MeshOperatorSnapshot {

@@ -280,7 +280,7 @@ MeshDirectoryNode NodeOnWire(const std::string& peer, const int amp_wire) {
   return node;
 }
 
-// N032 rule 4: what a node says it runs reaches the cache through either directory, survives a restart, and a node
+// Rule 4: what a node says it runs reaches the cache through either directory, survives a restart, and a node
 // that says it speaks another wire version is dropped (on refresh and on load); one that says nothing stays.
 TEST(MeshDirectoryCacheTest, NodesOfAnotherWireVersionAreDroppedAndClaimsPersist) {
   MeshNodeHit hit;

@@ -11,11 +11,10 @@
 namespace pp::mesh {
 
 /**
- * Serving side of `/pp-mesh/circuit/1.0.0` on AmpRuntime ([A022]): a relay that answers
- * `op=bridge` (dial the target, then splice the two legs) and `op=reserve` (park an answerer's
- * channel so a later bridge to its PeerId needs no dial into its NAT). Admission (scope, contacts,
- * K003 standby limits) is decided here. MeshHost owns one when Amp is up; the protocol handler is
- * always registered and `SetServeInbound(false)` refuses new work.
+ * Serving side of `/pp-mesh/circuit/1.0.0` on AmpRuntime: a relay that answers `op=bridge` (dial the target, then
+ * splice the two legs) and `op=reserve` (park an answerer's channel so a later bridge to its PeerId needs no dial into
+ * its NAT). Admission (scope, contacts, Standby limits) is decided here. MeshHost owns one when Amp is up; the protocol
+ * handler is always registered and `SetServeInbound(false)` refuses new work.
  */
 class CircuitRelayServer {
 public:
@@ -34,7 +33,7 @@ public:
   /** When false, inbound bridges / reserves are refused. */
   void SetServeInbound(bool serve);
   bool ServeInbound() const;
-  /** K003 standby circuits served at once: relay-wide and per dialer PeerId (0 keeps the default). */
+  /** Standby circuits served at once: relay-wide and per dialer PeerId (0 keeps the default). */
   void SetStandbyLimits(size_t max_standby, size_t max_per_dialer);
   /** Parked answerers and live bridges at most: the hard limits, and the 1.0 of their pressures (0 keeps the default). */
   void SetCapacity(size_t max_reservations, size_t max_tunnels);

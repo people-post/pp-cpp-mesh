@@ -43,7 +43,7 @@ std::string BodyToJson(const std::vector<uint8_t>& body) {
   return std::string(body.begin(), body.end());
 }
 
-/** Unguessable (a counter was "s1", "s2", …): it is what lets an accepted channel attach (PB-021). */
+/** Unguessable (a counter was "s1", "s2", …): it is what lets an accepted channel attach. */
 std::string MakeSessionToken() {
   return "s-" + util::GenerateUuid();
 }
@@ -52,7 +52,7 @@ std::string MakeSessionToken() {
 
 namespace {
 
-/** Operator metrics (pp-dude docs/contracts/NODE_METRICS.md § Media relay). */
+/** Operator metrics (media relay). */
 struct MediaRelayMetrics {
   MetricCounter& frames_received;
   MetricCounter& bytes_received;
@@ -126,7 +126,7 @@ struct MediaRelayServer::Impl {
   pp::Lifetime deferred;
   /** IoTick / protocol handler — Invalidate only on Stop (survives mid-life Abort). */
   pp::Lifetime lifetime;
-  /** SendLocal's fan-outs onto the io lane: posted, never waiting for its turn (pp-browser #816). */
+  /** SendLocal's fan-outs onto the io lane: posted, never waiting for its turn. */
   MediaLanePosters frame_poster;
 
   struct HostParticipant {
@@ -142,7 +142,7 @@ struct MediaRelayServer::Impl {
     FrameHandler local_on_frame;
     std::unordered_set<uint64_t> subscriptions;
     std::unordered_map<uint64_t, uint32_t> last_lossy_seq;
-    /** B009: video levels this participant may publish here; nullopt = any (the local participant). */
+    /** Video levels this participant may publish here; nullopt = any (the local participant). */
     std::optional<std::vector<uint8_t>> video_levels;
   };
 
@@ -265,7 +265,7 @@ struct MediaRelayServer::Impl {
 
   /**
    * Fan-out must not run while `mu` is held across callbacks / Send.
-   * Snapshot participants under lock (same pattern as MediaRelayRuntime::Fanout).
+   * Snapshot participants under lock (the same pattern as the former relay runtime's fan-out).
    */
   /** `from_remote`: the frame came from a remote participant (not this node's own media). */
   void Fanout(const std::shared_ptr<HostSession>& session, const std::string& from_peer, const bool from_remote,
@@ -351,7 +351,7 @@ struct MediaRelayServer::Impl {
     if (op == "subscribe") {
       if (part->subscriptions.size() >= kMediaRelayMaxSubscriptionsPerParticipant &&
           !part->subscriptions.contains(MediaRelaySubKey(stream_id, channel_id))) {
-        return true; // full (PB-053): ignored, no ack
+        return true; // full: ignored, no ack
       }
       part->subscriptions.insert(MediaRelaySubKey(stream_id, channel_id));
       if (part->channel) {
@@ -414,7 +414,7 @@ struct MediaRelayServer::Impl {
     metrics.bytes_received.Inc(body.size());
     if (!CarriesChannelOf(*part, frame->channel_id)) {
       metrics.dropped_not_carried.Inc();
-      return true; // a channel this relay did not agree to carry for this participant (B009)
+      return true; // a channel this relay did not agree to carry for this participant
     }
     Fanout(session, part->peer_id, /*from_remote=*/true, *frame, body);
     return true;
@@ -608,7 +608,7 @@ struct MediaRelayServer::Impl {
   }
 
   /**
-   * B009: a participant that negotiated levels sends audio and video of those levels only — any
+   * A participant that negotiated levels sends audio and video of those levels only — any
    * other channel (another level, a reserved kind) is dropped at ingest. Without a negotiation (a
    * call's hop) every channel passes. Reads the attach-time levels, fixed before the participant is
    * published (no `mu`).
@@ -815,7 +815,7 @@ struct MediaRelayServer::Impl {
       return false;
     }
     std::lock_guard lock(mu);
-    // The version first, before the op (V4): a newer message is named, not misread.
+    // The version first, before the op: a newer message is named, not misread.
     if (auto newer = NewerWireVersion(*root, "v", kMediaRelayWireVersion)) {
       const std::string text = "unsupported media-relay version " + std::to_string(*newer);
       if (sm.phase == MediaRelayAttachPhase::Attached) {
@@ -1106,9 +1106,8 @@ bool MediaRelayServer::SendLocal(const MediaDataFrame& frame) {
     from_peer = impl_->local_peer_id_;
   }
   // The local participant's sender is the capture thread: the fan-out onto the other participants' channels runs on the
-  // io lane (io-affine sessions; see CallMediaLegCoordinator::SendMedia), posted, never waiting for the lane's turn
-  // (pp-browser #816), and only while the server lasts. Io lane → `mu` (Fanout locks it) is the io tick's order. A
-  // frame past the poster's cap is dropped, as a lossy media frame is.
+  // io lane (io-affine sessions), posted, never waiting for the lane's turn and only while the server lasts. Io lane →
+  // `mu` (Fanout locks it) is the io tick's order. A frame past the poster's cap is dropped, as a lossy media frame is.
   auto body = std::make_shared<const std::vector<uint8_t>>(EncodeMediaDataFrame(frame));
   impl_->metrics.frames_received.Inc();
   impl_->metrics.bytes_received.Inc(body->size());

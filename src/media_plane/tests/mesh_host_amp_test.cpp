@@ -237,8 +237,8 @@ struct SilentPeerFixture {
   }
 };
 
-// k5: after a network change the host's link to a peer that no longer answers is gone within
-// Amp's 2 s grace — not after the hot link's liveness window.
+// After a network change the host's link to a peer that no longer answers is gone within Amp's 2 s grace — not after
+// the hot link's liveness window.
 TEST(MeshHostAmpTest, NetworkChangeEvictsADeadLinkFast) {
   ASSERT_GE(sodium_init(), 0);
   SilentPeerFixture f;
@@ -342,8 +342,8 @@ TEST(MeshHostAmpTest, VerifyingASilentLinkMarksThePeerDownFirst) {
   f.host.Stop();
 }
 
-// projects/privacy Y2: a host whose audience leaves a peer out does not hand it our listen addresses
-// in the ch0 capability when a link comes up (it still learns our PeerId and protocols).
+// A host whose audience leaves a peer out does not hand it our listen addresses in the ch0 capability when a link comes
+// up (it still learns our PeerId and protocols).
 TEST(MeshHostAmpTest, Ch0CapabilityKeepsOurAddressesFromAPeerOutsideTheAudience) {
   ASSERT_GE(sodium_init(), 0);
   auto clock = std::make_shared<pp::adp::VirtualClock>(1'000'000);
@@ -387,7 +387,7 @@ TEST(MeshHostAmpTest, Ch0CapabilityKeepsOurAddressesFromAPeerOutsideTheAudience)
 }
 
 // The app's protocols are advertised beside the mesh's own (MeshHost::SetAppProtocols): the mesh
-// names none of the app's — a host that registers none (pp-node) advertises only its own.
+// names none of the app's — a host that registers none (a plain node) advertises only its own.
 TEST(MeshHostAmpTest, Ch0CapabilityAdvertisesTheAppsProtocolsBesideTheMeshs) {
   ASSERT_GE(sodium_init(), 0);
   auto clock = std::make_shared<pp::adp::VirtualClock>(1'000'000);
@@ -430,7 +430,7 @@ TEST(MeshHostAmpTest, Ch0CapabilityAdvertisesTheAppsProtocolsBesideTheMeshs) {
   host.Stop();
 }
 
-// projects/privacy T3: a Blocked peer's link does not stay up — dropped as soon as it connects.
+// A Blocked peer's link does not stay up — dropped as soon as it connects.
 TEST(MeshHostAmpTest, ABlockedPeersLinkIsDroppedOnConnect) {
   ASSERT_GE(sodium_init(), 0);
   auto clock = std::make_shared<pp::adp::VirtualClock>(1'000'000);

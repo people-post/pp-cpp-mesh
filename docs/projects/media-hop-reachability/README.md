@@ -1,15 +1,15 @@
 # Media hop reachability
 
-> Moved from pp-dude `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-dude/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-dude [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-dude point at its `main`.
+> Moved here from the app it was written in, with the library; its decision ids (H001–H013) are unchanged.
 
-**Status:** L1–L3 shipped in Amp mesh; L3.25 punch + L3.5 multi-hop planned (parallel); L4 SoftMigrate consume in progress  
+**Status:** L1–L3 shipped in Amp mesh; L3.25 punch + L3.5 multi-hop planned (parallel); L4 soft migration consume in progress  
 **Owner:** Hongwei + agents  
 
-**Related:** [p2p-mesh](https://github.com/people-post/pp-dude/tree/main/projects/p2p-mesh) (relay policy), [NETWORKING.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/NETWORKING.md), [MESH.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/MESH.md), [p2p-av-calls](https://github.com/people-post/pp-dude/tree/main/projects/p2p-av-calls) (V026), [CALLS.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/CALLS.md)
+**Related:** relay policy and calls stay with the app
 
 ## One-line goal
 
-Peers (and SoftMigrate) can **dial a media hop by PeerId** because the **Amp mesh stack** knows how to find and reach it — address lifecycle, NAT, punch, circuit — not because call signaling invents a second dial toolkit.
+Peers (and soft migration) can **dial a media hop by PeerId** because the **Amp mesh stack** knows how to find and reach it — address lifecycle, NAT, punch, circuit — not because call signaling invents a second dial toolkit.
 
 ## How the pieces fit
 
@@ -26,7 +26,7 @@ flowchart LR
     Quote[Quotes + budgets]
   end
   subgraph calls [p2p-av-calls]
-    SM[SoftMigrate]
+    SM[Soft migration]
   end
   Ads --> Book
   Punch --> Book
@@ -43,7 +43,7 @@ flowchart LR
 | Amp Coordinated Punch | [HOLE_PUNCH.md](HOLE_PUNCH.md) |
 | Circuit R1 rendezvous (multi-candidate meet) | [CIRCUIT_R1_RENDEZVOUS.md](CIRCUIT_R1_RENDEZVOUS.md) |
 | Multi-hop circuit protocol | [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md) |
-| Who may relay, scope, pricing | [p2p-mesh DESIGN](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DESIGN.md), [RELAY_SCOPE.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md) |
+| Who may relay, scope, pricing | The app's mesh policy and relay scope |
 | What's in the repo today? | [CURRENT_STATE.md](CURRENT_STATE.md) |
 | Build order | [PHASES.md](PHASES.md) |
 | Why we chose X | [DECISIONS.md](DECISIONS.md) |
@@ -52,12 +52,12 @@ flowchart LR
 
 | Layer | Owns |
 |-------|------|
-| **Amp + `src/lib/mesh/`** | Discovery, listen/observed addrs, reachability probes, punch, circuit, dial |
-| **p2p-mesh policy** | Who may be a hop (contacts ∪ seed), **relay scope / domain bridging** ([RELAY_SCOPE.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md)), budgets, incentives, settle; introducer eligibility policy |
-| **p2p-av-calls** | SoftMigrate / attach **consume** “is dialable?” |
+| **Amp + the mesh (`src/`)** | Discovery, listen/observed addrs, reachability probes, punch, circuit, dial |
+| **The app's mesh policy** | Who may be a hop (contacts ∪ seed), **relay scope / domain bridging**, budgets, incentives, settle; introducer eligibility policy |
+| **The app's calls** | Soft migration / attach **consume** “is dialable?” |
 | **This project** | Spec for the **in-stack** program; thin consume notes |
 
-**Out of scope here:** App-only `call_hop_addrs` / ICE-like gather over chat. Relay scope, bridge score, and scope escalation — [p2p-mesh RELAY_SCOPE.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md).
+**Out of scope here:** App-only `call_hop_addrs` / ICE-like gather over chat. Relay scope, bridge score, and scope escalation — the app's mesh policy.
 
 ## Documents
 

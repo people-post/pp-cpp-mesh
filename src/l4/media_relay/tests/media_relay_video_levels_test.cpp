@@ -19,7 +19,7 @@ MediaRelayVideoPolicy Serves(Levels levels, int carry = 1, bool strict = false) 
   return MediaRelayVideoPolicy{std::move(levels), carry, strict};
 }
 
-// B009: a desktop offers two levels (one at a time), a phone one; relays serve high, low or both.
+// A desktop offers two levels (one at a time), a phone one; relays serve high, low or both.
 TEST(MediaRelayVideoLevelsTest, EachRelayCarriesWhatItServesOrTheClosestOffered) {
   const Levels desktop{1, 2};
   const Levels phone{1};

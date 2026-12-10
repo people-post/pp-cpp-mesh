@@ -31,7 +31,7 @@ CircuitAdmitDecision DecideCircuitAdmit(const CircuitAdmitContext& ctx) {
     if (ctx.standby_from_dialer >= ctx.max_standby_per_dialer) {
       return CircuitAdmitDecision::RefuseStandbyFull;
     }
-    // Full relays refuse the least needed standby first (K003): stationary pairs on a direct path
+    // Full relays refuse the least needed standby first: stationary pairs on a direct path
     // below half the capacity, punched paths below 80 %, mobile / unknown pairs up to the cap.
     size_t limit = ctx.max_standby;
     if (ctx.standby_priority == CircuitStandbyPriority::Low) {

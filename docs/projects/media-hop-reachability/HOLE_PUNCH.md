@@ -1,16 +1,16 @@
 # Amp Coordinated Punch (ACP) — plan
 
-> Moved from pp-dude `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-dude/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-dude [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-dude point at its `main`.
+> Moved here from the app it was written in, with the library; its decision ids (H001–H013) are unchanged.
 
-**Status:** Spec accepted; **L3.25a–c complete** — seed/contact introducer cold punch, PeerId address-book upsert, SoftMigrate dialability via punch-before-circuit, upgrade-from-circuit (R1→direct demote). Gap tests: dual-dial A026 race + sync-window expiry → circuit fallback.
+**Status:** Spec accepted; **L3.25a–c complete** — seed/contact introducer cold punch, PeerId address-book upsert, soft migration dialability via punch-before-circuit, upgrade-from-circuit (R1→direct demote). Gap tests: dual-dial A026 race + sync-window expiry → circuit fallback.
 **Stack ADR:** [H009](DECISIONS.md#h009--amp-coordinated-punch-acp)  
 **Preference order:** [H002](DECISIONS.md#h002--publish-in-stack--punch--circuit--fail)  
-**Underlay:** Amp UDP (D10 / A017) — not libp2p DCUtR as a product path  
-**Related:** dial-back / UPnP ([D8](https://github.com/people-post/pp-dude/blob/main/projects/adp/DECISIONS.md)), circuit ([H005](DECISIONS.md#h005--circuit-last-resort-bill-media-hop), [H008](DECISIONS.md#h008--multi-hop-circuit-chains-planned)), keepalive ([pp-cpp-amp KEEPALIVE](https://github.com/people-post/pp-cpp-amp/blob/main/docs/KEEPALIVE.md))
+**Underlay:** Amp UDP — not libp2p DCUtR as a product path  
+**Related:** dial-back / UPnP, circuit ([H005](DECISIONS.md#h005--circuit-last-resort-bill-media-hop), [H008](DECISIONS.md#h008--multi-hop-circuit-chains-planned)), keepalive ([pp-cpp-amp KEEPALIVE](https://github.com/people-post/pp-cpp-amp/blob/main/docs/KEEPALIVE.md))
 
 ## Problem
 
-Both peers may be **outbound-only** (home NAT, mobile CGNAT-adjacent) yet still able to open a **direct** Amp UDP PeerLink if they exchange **observed endpoints** and dial **simultaneously**. Today the stack jumps from failed direct dial to **circuit** (and SoftMigrate). Keepalive and `MaybeLearnPath` only refresh or migrate an **already-authenticated** path — they do not create a new direct path.
+Both peers may be **outbound-only** (home NAT, mobile CGNAT-adjacent) yet still able to open a **direct** Amp UDP PeerLink if they exchange **observed endpoints** and dial **simultaneously**. Today the stack jumps from failed direct dial to **circuit** (and soft migration). Keepalive and `MaybeLearnPath` only refresh or migrate an **already-authenticated** path — they do not create a new direct path.
 
 ```text
 Today:     A ──direct fail──► circuit R1 ──► B
@@ -22,18 +22,18 @@ This doc plans **Amp Coordinated Punch (ACP)** — a DCUtR-*shaped* protocol own
 ## Goals
 
 1. **Create direct Amp PeerLinks** when both sides are punchable but neither is inbound-Reachable alone.
-2. **Stay in-stack** — SoftMigrate / call signaling only consume dialability ([H001](DECISIONS.md#h001--separate-project-implementation-in-amp-mesh), [H007](DECISIONS.md#h007--no-app-layer-hop-candidate-exchange-as-product-path)).
+2. **Stay in-stack** — soft migration / call signaling only consume dialability ([H001](DECISIONS.md#h001--separate-project-implementation-in-amp-mesh), [H007](DECISIONS.md#h007--no-app-layer-hop-candidate-exchange-as-product-path)).
 3. **Reuse existing trust planes** — introducer is a peer that already has authenticated Sessions to both ends (seed, Reachable contact, or circuit R1), not a public STUN service.
 4. **Fit Session rules** — at most one Connected PeerLink per PeerId ([A026](https://github.com/people-post/pp-cpp-amp/blob/main/docs/DECISIONS.md#a026--one-session-per-peerid-under-dual-dial-mesh-election)); parent-only destroy ([A027](https://github.com/people-post/pp-cpp-amp/blob/main/docs/DECISIONS.md#a027--parent-only-destroy-l3l4-ownership-hierarchy)).
-5. **Prefer cheaper paths** — successful punch updates the address book and `IsPeerDialable` so circuit / SoftMigrate are used less often.
+5. **Prefer cheaper paths** — successful punch updates the address book and `IsPeerDialable` so circuit / soft migration are used less often.
 
 ## Non-goals (v1 plan)
 
 - WebRTC / ICE / libjuice / app STUN ([H004](DECISIONS.md#h004--no-webrtc--no-app-stun-for-hops)).
-- Reviving libp2p Host/TCP DCUtR as the product punch path (A017 purge stands).
+- Reviving libp2p Host/TCP DCUtR as the product punch path (libp2p stays retired).
 - Claiming **symmetric NAT / carrier CGNAT** coverage in hard-lab or UX before measured.
 - Replacing multi-hop circuit ([H008](DECISIONS.md#h008--multi-hop-circuit-chains-planned)) — punch and multi-hop are **parallel**: punch for punchable pairs; multi-hop for unpunchable partitions.
-- Putting introducer eligibility, pricing, or scope escalation inside Amp — mesh policy owns who may introduce ([RELAY_SCOPE.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md)).
+- Putting introducer eligibility, pricing, or scope escalation inside Amp — mesh policy (the app's) owns who may introduce.
 
 ## Preference order (H002)
 
@@ -41,7 +41,7 @@ This doc plans **Amp Coordinated Punch (ACP)** — a DCUtR-*shaped* protocol own
 1. Publish + direct dial (addr book, ch0 ads, UPnP, IPv6, LAN)
 2. Amp Coordinated Punch (this doc)
 3. Circuit (single-hop today; multi-hop later)
-4. Fail (SoftMigrate skips hop / surfaces hop-needed)
+4. Fail (soft migration skips hop / surfaces hop-needed)
 ```
 
 Circuit remains the TURN-analogue for PeerId paths when punch fails or is skipped.
@@ -115,9 +115,9 @@ Exact wire frames land with implementation; semantics:
 
 Do not implement punch as “send more keepalives.”
 
-## Interaction with SoftMigrate / calls
+## Interaction with soft migration / calls
 
-- SoftMigrate continues to **rank** hops and open `media_relay`; it does **not** run punch.
+- Soft migration continues to **rank** hops and open `media_relay`; it does **not** run punch.
 - Punch improves **stack dialability** so more hops succeed on direct attach ([H005](DECISIONS.md#h005--circuit-last-resort-bill-media-hop)).
 - Call-media over circuit (A024 nested Session) may later **upgrade** to direct PeerLink via ACP without reinventing ICE in call signaling.
 
@@ -133,12 +133,12 @@ Do not implement punch as “send more keepalives.”
 ## Testing
 
 - Loopback / dual-stack fixtures first (deterministic sync window).
-- Hard-lab NAT shapes only after v1 lands — do **not** claim CGNAT / symmetric-NAT punch coverage early ([hard-lab](https://github.com/people-post/pp-dude/blob/main/projects/hard-lab/DESIGN.md), [HARD_LAB.md](https://github.com/people-post/pp-dude/blob/main/packaging/pp-node/HARD_LAB.md)).
-  - Wave 5 **N-HARD-CGNAT-ISH** proves forced/circuit hop under dual-SNAT — **not** ACP punch success.
+- Hard-lab NAT shapes only after v1 lands — do **not** claim CGNAT / symmetric-NAT punch coverage early (the app's hard lab).
+  - Wave 5 (CGNAT-ish) proves forced/circuit hop under dual-SNAT — **not** ACP punch success.
   - Phase-2 **B-HARD-CALL-NAT-PRODUCT**: punch miss is OK when nested circuit wins.
-  - **N-HARD-HOLEPUNCH** stays Wave 7 until measured punch shapes exist.
+  - The hole-punch wave stays Wave 7 until measured punch shapes exist.
 - Compose tests must assert A026 single Session and A027 parent-only teardown under dual-dial races.
-- Sync-window expiry must surface coded `PunchFailed` so SoftMigrate / hop reach falls through to circuit (H002).
+- Sync-window expiry must surface coded `PunchFailed` so soft migration / hop reach falls through to circuit (H002).
 
 ## Phasing
 
@@ -146,16 +146,16 @@ Do not implement punch as “send more keepalives.”
 |-------|--------|
 | **Docs** | This file + H009 + DESIGN/PHASES reset (Amp framing) — **this change** |
 | **L3.25a** | Addr lifecycle clarity on Amp (observed/listen/advertise); cold punch via seed introducer |
-| **L3.25b** | Contact introducer; address-book upsert; SoftMigrate dialability benefit — **done** |
+| **L3.25b** | Contact introducer; address-book upsert; soft migration dialability benefit — **done** |
 | **L3.25c** | Upgrade-from-circuit (R1 as I); promote then demote circuit — **done** |
-| **L3.25 tests** | Dual-dial A026 race; sync-window expiry → PunchFailed + SoftMigrate circuit fallback; hard-lab no CGNAT overclaim — **done** |
+| **L3.25 tests** | Dual-dial A026 race; sync-window expiry → PunchFailed + soft migration circuit fallback; hard-lab no CGNAT overclaim — **done** |
 | **L3.25d** | Signaling introducer fallback ([H012](DECISIONS.md#h012--punch-via-call-signaling-when-no-amp-introducer)) when Amp I unavailable — **landed** (`call_punch_*` + `TrySignalingPunchBurstAsync`) |
 
 **Parallel:** [L3.5 multi-hop circuit](PHASES.md#l35--multi-hop-circuit-v2) — do not block punch on multi-hop or vice versa.
 
 ## Signaling introducer fallback (H012)
 
-When cold punch cannot pick an Amp Session introducer (circuit not-reg on all seeds — dogfood B27/B29), **call-control** may carry the same collect + sync-window payload that H009 would send over Sessions to I. Both peers then run the existing simultaneous Amp dial / A026 election. This is **not** SoftMigrate hop shopping (`call_hop_addrs`); it is ACP with inbox as the introducer channel.
+When cold punch cannot pick an Amp Session introducer (circuit not-reg on all seeds, seen in dogfood), **call-control** may carry the same collect + sync-window payload that H009 would send over Sessions to I. Both peers then run the existing simultaneous Amp dial / A026 election. This is **not** soft migration hop shopping (`call_hop_addrs`); it is ACP with inbox as the introducer channel.
 
 Preference remains: Amp seed/contact/R1 introducer first; signaling fallback only after Amp I miss.
 
@@ -163,7 +163,7 @@ Preference remains: Amp seed/contact/R1 introducer first; signaling fallback onl
 
 | Piece | Likely home |
 |-------|-------------|
-| Punch coordinator | `src/lib/mesh/reachability/` (+ thin Amp helpers in pp-cpp-amp if associate burst needs stack support) |
+| Punch coordinator | `src/reachability/` (+ thin Amp helpers in pp-cpp-amp if associate burst needs stack support) |
 | Observed addrs | Dial-back, UPnP (`NatTraversal`), ch0 ads via `MeshHost` |
 | Circuit upgrade | `CircuitTunnelCoordinator` + PeerLink election |
 | Consume | Existing `IsPeerDialable` / hop reach helpers (`AmpCircuitHopReach`) |
@@ -175,7 +175,7 @@ Preference remains: Amp seed/contact/R1 introducer first; signaling fallback onl
 | Preference order | H002 |
 | No app STUN / gather | H004, H007 |
 | Signaling punch fallback | H012 |
-| Circuit billing | H005, N024 |
+| Circuit billing | H005 |
 | Multi-hop (parallel) | H008, MULTI_HOP_CIRCUIT.md |
-| Amp underlay | D10, A017, NETWORKING.md |
+| Amp underlay | Amp UDP (libp2p retired) |
 | Session / ownership | A026, A027 |

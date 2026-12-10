@@ -19,11 +19,11 @@ Roe<MeshNodeHit> MeshNodeHitFromObject(const common::Object& object);
 common::Value MeshNodeHitsToJsonArray(const std::vector<MeshNodeHit>& hits);
 Roe<std::vector<MeshNodeHit>> MeshNodeHitsFromJsonArray(const common::Array& nodes);
 
-/** The KEM binding blob's version (pp-dude SIGNED_FORMATS § 2.3): its first byte. */
+/** The KEM binding blob's version (docs/DIRECTORY.md; pp-specs vectors/kem_binding_vectors.json): its first byte. */
 inline constexpr uint8_t kKemBindingVersion = 2;
 
 /**
- * The shape of a row's key field, in the receiver's order (SIGNED_FORMATS § 1.1) as far as a carrier can go: version,
+ * The shape of a row's key field, in the receiver's order (docs/DHT.md § 4.5a) as far as a carrier can go: version,
  * parse, algorithms. Nothing is verified (the account's signature is the app's to check), so an unknown critical
  * extension in the binding (step 5, after the signature) is not judged here: the bytes are kept for the app.
  */

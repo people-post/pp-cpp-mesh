@@ -64,7 +64,7 @@ size_t PendingOn(ParkHarness& bench, const std::string& relay) {
              : 0;
 }
 
-// pp-browser #577: the first relay tried never answered, and the circuit waited its whole bridge timeout (4 s)
+// The first relay tried never answered, and the circuit waited its whole bridge timeout (4 s)
 // before trying the second. Bridged to together, the second's answer is the circuit's.
 TEST(CircuitWalkTest, ASilentFirstRelayCostsNoBridgeTimeout) {
   auto bench = MakeBench();

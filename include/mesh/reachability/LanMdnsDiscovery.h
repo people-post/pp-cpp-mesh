@@ -19,7 +19,7 @@ namespace lan_mdns {
 class UdpMulticastSocket;
 }
 
-/** mDNS service type for LAN peer discovery (ns2). `_udp`: the service is Amp over ADP (UDP). */
+/** mDNS service type for LAN peer discovery. `_udp`: the service is Amp over ADP (UDP). */
 inline constexpr const char* kLanMdnsServiceType = "_pp-mesh._udp.local";
 
 struct LanMdnsDiscoveredPeer {
@@ -31,9 +31,9 @@ struct LanMdnsDiscoveredPeer {
 
 /**
  * The discovery thread's reads that bring nothing: a socket that keeps saying "readable" while every read comes
- * back empty or failed (an interface gone, a dead multicast membership) spun a whole core in a wait-read loop
- * (pp-browser #596). Each such read waits a little longer (50 ms, doubling to 1 s), and every eighth reopens the
- * socket; a packet ends the run. Pure: the thread waits and reopens as it says.
+ * back empty or failed (an interface gone, a dead multicast membership) spun a whole core in a wait-read loop. Each
+ * such read waits a little longer (50 ms, doubling to 1 s), and every eighth reopens the socket; a packet ends the
+ * run. Pure: the thread waits and reopens as it says.
  */
 class LanMdnsEmptyReads {
 public:
@@ -61,10 +61,9 @@ private:
 };
 
 /**
- * Minimal multicast DNS announcer/browser for contacts-only LAN discovery (ns2).
- * Announces the local PeerId (TXT `peer=`), its amp wire version (TXT `wire=`) and the Amp UDP listen port (SRV)
- * when listening; an announcement of another wire version, or one that says none, is not a browse result. Browse
- * results are filtered upstream.
+ * Minimal multicast DNS announcer/browser for contacts-only LAN discovery. Announces the local PeerId (TXT `peer=`),
+ * its amp wire version (TXT `wire=`) and the Amp UDP listen port (SRV) when listening; an announcement of another wire
+ * version, or one that says none, is not a browse result. Browse results are filtered upstream.
  */
 class LanMdnsDiscovery {
 public:

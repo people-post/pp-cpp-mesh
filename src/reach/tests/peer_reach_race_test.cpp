@@ -191,7 +191,7 @@ protected:
     return r;
   }
 
-  /** A peer at a public address the dial cannot reach: every handshake times out (#577: ~9 s). */
+  /** A peer at a public address the dial cannot reach: every handshake times out (~9 s). */
   void UndialablePeer() {
     dial_->endpoints[kPeer] = kPublicMa;
     dial_->dial_ms = 8900;
@@ -204,7 +204,7 @@ protected:
   std::unique_ptr<PeerReachCoordinator> reach_;
 };
 
-// pp-browser #577: the dial timed out at ~9 s, the pivot waited for the 12 s budget, then the circuit. Raced, the
+// The dial timed out at ~9 s, the pivot waited for the 12 s budget, then the circuit. Raced, the
 // circuit's own time is the reach's.
 TEST_F(PeerReachRaceTest, AnUndialablePeerIsReachedInTheCircuitsTime) {
   UndialablePeer();

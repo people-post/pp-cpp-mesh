@@ -95,7 +95,7 @@ struct MediaRelayClientCoordinator::Impl {
   std::atomic<uint64_t> next_id{1};
   /** Media frames dropped while the hop's data lane was not open (opening, or reopening after it ended). */
   std::atomic<uint64_t> lane_wait_drops{0};
-  /** SendFrame's frames onto the data lane: posted to the io lane, never waiting for its turn (pp-browser #816). */
+  /** SendFrame's frames onto the data lane: posted to the io lane, never waiting for its turn. */
   MediaLanePosters frame_poster;
   pp::amp::AmpRuntime::IoTickId io_tick_id = 0;
   /** PostIo(raw Impl*) — Invalidate on AbortInflight (Stop calls Abort). */
@@ -454,7 +454,7 @@ struct MediaRelayClientCoordinator::Impl {
     if (replaced) {
       NotifyClientObserversLocked(MediaRelayClientLoss::Replaced);
     }
-    // A client media session keeps its hop link hot (K008 "relay outer links"): one-way media
+    // A client media session keeps its hop link hot (a relay's outer links are kept hot): one-way media
     // (a publisher only sends, a viewer only receives) gives one end no RX, and a cold link is
     // evicted after 5 s of silence. Hot keepalives carry an echo. Never cleared on detach — the
     // same node is often our circuit relay, whose reservation needs the hot tier too. Marked on the
@@ -1083,7 +1083,7 @@ MediaRelayRoe<void> MediaRelayClientCoordinator::Subscribe(const uint32_t stream
   sub.setJsonUInt("stream_id", stream_id);
   sub.setJsonUInt("channel_id", channel_id);
   // Written on the io lane, outside `mu` (see SendFrame), posted: the caller (a call's owner, a viewer) never waits for
-  // the lane's turn (pp-browser #816). A write the channel refuses means it failed: the subscription is dropped there,
+  // the lane's turn. A write the channel refuses means it failed: the subscription is dropped there,
   // and the channel's loss reaches the caller as a transport loss.
   impl_->PostIo([impl = impl_.get(), key, channel, body = JsonToBody(common::DumpJson(sub))]() {
     if (!channel->Send(body)) {
@@ -1113,7 +1113,7 @@ MediaRelayRoe<void> MediaRelayClientCoordinator::Unsubscribe(const uint32_t stre
   unsub.set("op", "unsubscribe");
   unsub.setJsonUInt("stream_id", stream_id);
   unsub.setJsonUInt("channel_id", channel_id);
-  // Written on the io lane, outside `mu` (see SendFrame), posted: never waiting for its turn (pp-browser #816). Lost
+  // Written on the io lane, outside `mu` (see SendFrame), posted: never waiting for its turn. Lost
   // with the channel: the relay drops the subscription with the participant anyway.
   impl_->PostIo([channel, body = JsonToBody(common::DumpJson(unsub))]() { (void)channel->Send(body); });
   return {};
@@ -1124,7 +1124,7 @@ MediaRelayRoe<void> MediaRelayClientCoordinator::SendFrame(const MediaDataFrame&
   {
     std::lock_guard lock(impl_->mu);
     // The data lane only (best effort: a lost packet costs this frame only). Never the control channel: there a
-    // frame is resent and waits behind the ones before it, arriving later and later (V065).
+    // frame is resent and waits behind the ones before it, arriving later and later.
     channel = impl_->client_.data_channel;
     if (!channel && impl_->client_.channel) {
       // Attached to a remote hop, the lane opening or reopening: lost now, never late.
@@ -1140,7 +1140,7 @@ MediaRelayRoe<void> MediaRelayClientCoordinator::SendFrame(const MediaDataFrame&
     return Failure::Of(Err::NotAttached, "not attached");
   }
   // The channel session is io-affine: the enqueue runs on the io lane, posted from the sender (the engine's capture
-  // thread), never waiting for the lane's turn (pp-browser #816), or they race the mesh pump on the same mux (failed
+  // thread), never waiting for the lane's turn, or they race the mesh pump on the same mux (failed
   // writes, SIGSEGV). And not under `mu`: a failed write fails the channel synchronously, and its closed callback
   // (HandleClientTransportLost) takes `mu`. Order: io lock → mu, as the io tick.
   auto body = std::make_shared<std::vector<uint8_t>>(EncodeMediaDataFrame(frame));
@@ -1190,7 +1190,7 @@ bool MediaRelayClientCoordinator::IsLocalHopAttached() const {
 
 double MediaRelayClientCoordinator::PathPressure() const {
   return 0.0;
-} // not reported yet (V032)
+} // not reported yet
 
 MediaRelayClientHealth MediaRelayClientCoordinator::HealthSnapshot() const {
   MediaRelayClientHealth health;
@@ -1207,7 +1207,7 @@ MediaRelayClientHealth MediaRelayClientCoordinator::HealthSnapshot() const {
   if (relay_key.empty()) {
     return health; // detached, or on this device's own hop: no link to a relay
   }
-  // What the io lane published (no io lock off the lane: read after every task of the call's owner, pp-browser #816),
+  // What the io lane published (no io lock off the lane: read after every task of the call's owner),
   // and not under `mu` (IO callbacks take `mu` inside the lane).
   const auto link = runtime_.PublishedLinkByDialKey(relay_key);
   if (!link) {

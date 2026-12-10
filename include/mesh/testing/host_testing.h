@@ -11,15 +11,15 @@
 
 namespace pp::mesh::test {
 
-// What a probe or a bench does to a mesh host that no product does (pp-dude capability-repos CR031 step 9; v12): put a
-// stack it built under the host, and work its links by hand. Tests and probes only (pp_mesh_testing): a product
-// reaches a peer through MeshPort and the host methods. Each answers safely while Amp is down.
+// What a probe or a bench does to a mesh host that no product does (v12): put a stack it built under the host, and work
+// its links by hand. Tests and probes only (pp_mesh_testing): a product reaches a peer through MeshPort and the host
+// methods. Each answers safely while Amp is down.
 
 /** Who drives an attached stack's Amp turn loop. */
 enum class AttachDrive {
   /** The caller Ticks the host (VirtualClock / MemoryDatagramIo tests: the driver thread is not clock-safe). */
   Manual,
-  /** The host's own driver thread and executors, as a product's Start (wall-clock harnesses, pp-dude's call probe). */
+  /** The host's own driver thread and executors, as a product's Start (wall-clock harnesses, an app's call probe). */
   MeshPump,
 };
 

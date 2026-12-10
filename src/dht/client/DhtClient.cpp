@@ -245,7 +245,7 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
           }
           const uint32_t channel_id = *channel;
           // The peer's answer to the open: a peer that serves no DHT says so (OpenAck "no handler"), which is a
-          // refusal, not silence (T11).
+          // refusal, not silence.
           AmpAwaitChannelOpen(
               runtime_, peer_key, channel_id, deadline,
               [this, peer_key, channel_id, request_json, finish, session_holder,
@@ -369,7 +369,7 @@ void DhtClient::PublishSelfIfDue() {
   Walk(config_.local_peer_id, DhtLookup::Limits::WalkToClosest(table_.K()),
        [this, store_req, ttl](WalkOutcome outcome) {
          if (outcome.answered == 0) {
-           // Nobody heard us: soon, not at ttl / 2 — unless every peer refused (T11): then later each time.
+           // Nobody heard us: soon, not at ttl / 2 — unless every peer refused: then later each time.
            int64_t backoff = 0;
            if (outcome.asked > 0 && outcome.refused >= outcome.asked) {
              backoff = NextPublishBackoffSeconds(publish_backoff_seconds_.load(std::memory_order_acquire), ttl);
@@ -416,9 +416,8 @@ void DhtClient::WarmQueryPeersIfDue(const std::chrono::steady_clock::time_point 
     if (auto hit = store_.Get(peer_key); hit && !PeerRoutingRecordExpired(*hit, now_sec)) {
       continue;
     }
-    // pp-browser#382: each ask dials the query peers. One whose own record nobody has (a seed that
-    // serves without publishing itself) was asked about every minute — and its idle link died 20 s
-    // later, every time: back off after each miss.
+    // Each ask dials the query peers. One whose own record nobody has (a seed that serves without publishing itself)
+    // was asked about every minute — and its idle link died 20 s later, every time: back off after each miss.
     {
       std::lock_guard lock(warm_mutex_);
       if (auto it = warm_misses_.find(peer_key); it != warm_misses_.end() && now_ms < it->second.next_ms) {
@@ -660,7 +659,7 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
             auto parsed = PeerRoutingRecordFromObject(*obj);
             if (!parsed && parsed.error().GetCode() != PeerRoutingRecordErr::Malformed) {
               // A newer record or algorithm (update needed), or a v1 one (older): skipped, and not counted against
-              // the peer (V3) — a version, not misbehaviour.
+              // the peer — a version, not misbehaviour.
               std::lock_guard lock(stats_mutex_);
               ++(parsed.error().GetCode() == PeerRoutingRecordErr::Older ? records_older_ : records_update_needed_);
               continue;

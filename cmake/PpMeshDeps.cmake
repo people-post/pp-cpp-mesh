@@ -1,5 +1,5 @@
 # pp-cpp-common, pp-cpp-crypto, pp-cpp-mesh-types and pp-cpp-amp: release tags through FetchContent, or a local checkout
-# through PP_CPP_<NAME>_SOURCE_DIR. A consumer that already has the targets (pp-dude) keeps its own.
+# through PP_CPP_<NAME>_SOURCE_DIR. A consumer that already has the targets keeps its own.
 # There is no implicit sibling-checkout fallback: a stale ../<repo> must not build silently.
 
 include(FetchContent)
@@ -34,7 +34,7 @@ pp_mesh_dependency(pp-cpp-common pp_common
   https://github.com/people-post/pp-cpp-common.git v1.8.0)
 pp_mesh_dependency(pp-cpp-crypto pp_crypto
   https://github.com/people-post/pp-cpp-crypto.git v2.0.0)
-# The vocabulary (mesh/types/, pp_mesh_types): its own repo since v11.1 (pp-dude capability-repos CR031).
+# The vocabulary (mesh/types/, pp_mesh_types): its own repo since v11.1.
 pp_mesh_dependency(pp-cpp-mesh-types pp_mesh_types
   https://github.com/people-post/pp-cpp-mesh-types.git v2.0.0)
 pp_mesh_dependency(pp-cpp-amp pp_amp_link

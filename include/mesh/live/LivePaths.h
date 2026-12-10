@@ -66,12 +66,12 @@ const char* LivePathErrName(LivePathErr err);
 struct LivePathSpec {
   /** Its keys add aliases to the set's peer; mode, fresh_link, race_circuit, standby priority, relays as the reach's. */
   PeerReachRequest reach;
-  /** Never a direct or punched link (privacy T1): the reach is asked with exclude_direct, and a link that is not
-   *  relayed is refused. A set opened relay-only stays so for every path it takes. */
+  /** Never a direct or punched link (so the peer never learns our address): the reach is asked with exclude_direct,
+   *  and a link that is not relayed is refused. A set opened relay-only stays so for every path it takes. */
   bool relay_only = false;
 };
 
-/** What the caller (comms' call) says about a set: its tag, its role, and its windows. */
+/** What the caller (the call) says about a set: its tag, its role, and its windows. */
 struct LivePathSetOptions {
   /** The call's id: what `migrate` / `path_add` carry, and how the peer's new paths find this set. */
   std::string tag;
@@ -84,7 +84,7 @@ struct LivePathSetOptions {
   /** Every path relayed (LivePathSpec::relay_only, for the set's whole life: rebinds and upgrades included). */
   bool relay_only = false;
   /**
-   * k4: how long a set that lost its last path waits for a new one before it is gone. Unset: the service's limits'
+   * How long a set that lost its last path waits for a new one before it is gone. Unset: the service's limits'
    * (MeshLimits::reconnect_window, v12).
    */
   std::optional<std::chrono::milliseconds> reconnect_window;
@@ -100,7 +100,7 @@ enum class LivePathsGone : uint8_t {
   ClosedByPeer,
   /** A channel ended before it was ready (this side, or the link). */
   Closed,
-  /** K014: it was ready, lost its last path and no new one came within the reconnect window: a dropped call. */
+  /** It was ready, lost its last path and no new one came within the reconnect window: a dropped call. */
   ReconnectWindow,
 };
 const char* LivePathsGoneName(LivePathsGone why);
@@ -115,7 +115,7 @@ struct LiveMediaFrame {
 };
 
 /**
- * What a set tells its caller, on the Amp lane, never under the service's lock (B16): the caller may call the set or
+ * What a set tells its caller, on the Amp lane, never under the service's lock: the caller may call the set or
  * the service back from inside them (but not `LivePaths::Stop`).
  */
 struct LivePathEvents {
@@ -127,7 +127,7 @@ struct LivePathEvents {
   std::function<void(const LiveMediaFrame& frame)> on_media;
   /** Media is sent on another path now (a migration, failover, fall back or rebind): its kind and generation. */
   std::function<void(PeerLinkKind kind, uint32_t gen)> on_path_changed;
-  /** k4: the set lost its last path; it waits the reconnect window for a new one (a MigrateTo brings it back). */
+  /** The set lost its last path; it waits the reconnect window for a new one (a MigrateTo brings it back). */
   std::function<void()> on_path_lost;
   /** The set is gone, by itself (never for the caller's Close, nor for a failure a done callback reports). */
   std::function<void(LivePathsGone why)> on_paths_gone;
@@ -159,7 +159,7 @@ struct LivePathState {
   bool candidate = false;
   bool standby = false;
   PeerLinkKind standby_kind = PeerLinkKind::Unknown;
-  /** k4: no path; waiting the reconnect window. */
+  /** No path; waiting the reconnect window. */
   bool reconnecting = false;
   /** The previous path drains after a switch. */
   bool retiring = false;
@@ -192,20 +192,20 @@ public:
   void Accept(LivePathSetOptions options, LivePathEvents events);
   /**
    * Outbound: open the media channel on the active path's link. When is the caller's: after its session handshake
-   * (LiveLinkCoordinator opened media after `hello_ack`; an older peer drops a media channel that comes first). `done`
+   * (the call layer opened media after `hello_ack`; an older peer drops a media channel that comes first). `done`
    * once; ready follows. A failure closes the set (no `on_paths_gone`: `done` says it).
    */
   void OpenMedia(LivePathDone done);
 
   /**
-   * k6 (K003): reach the peer as `spec` says and keep that path as the set's warm standby (`path_add`: the migration's
+   * Reach the peer as `spec` says and keep that path as the set's warm standby (`path_add`: the migration's
    * handshake; TX stays where it is). One standby per set. `within` bounds the reach and the channel's open; the
    * handshake then has the migrate timeout.
    */
   void AddStandby(LivePathSpec spec, std::chrono::milliseconds within, LivePathDone done);
   /**
-   * k3 make-before-break: reach the peer as `spec` says and move media onto that path (`migrate`); the old path drains
-   * and is released (and kept as the standby: K002). `done` is OK once media flows there; else why the set stayed:
+   * Make-before-break: reach the peer as `spec` says and move media onto that path (`migrate`); the old path drains
+   * and is released (and kept as the standby). `done` is OK once media flows there; else why the set stayed:
    * AlreadyOnLink, InProgress, PeerRefused (the peer's glare win: its own migration goes ahead), Timeout, Closed, ….
    */
   void MigrateTo(LivePathSpec spec, std::chrono::milliseconds within, LivePathDone done);
@@ -214,9 +214,9 @@ public:
   /** The same as a standby, on `link`. */
   void AddStandby(pp::amp::LinkHandle link, LivePathDone done);
   /**
-   * k3: while the set rides a relay, move it onto a direct (or punched) link to the peer as soon as one is up (the
+   * While the set rides a relay, move it onto a direct (or punched) link to the peer as soon as one is up (the
    * glare winner drives), at most once per `backoff`, never back onto the direct link it left for the relay. Off by
-   * default (comms' pair policy decides); never for a relay-only set.
+   * default (the caller's pair policy decides); never for a relay-only set.
    */
   void SetAutoUpgrade(bool on,
                       std::chrono::milliseconds backoff = std::chrono::milliseconds(kLivePathAutoUpgradeBackoffMs));
@@ -225,7 +225,7 @@ public:
    * One media frame (MediaFrame.h, sealed by the caller) on the active path, from any thread: posted to the lane
    * (LaneFramePoster), never waiting for its turn. BadRequest for bytes that are no media frame; NotReady with no
    * path; Busy when the send queue is full. While the
-   * peer's media close waits for its control word (K014) a frame is dropped quietly (OK).
+   * peer's media close waits for its control word a frame is dropped quietly (OK).
    */
   LivePathRoe Send(std::vector<uint8_t> frame) const;
   /** A control message of the caller's (its session) on the active path's control channel; dropped with none. */
@@ -235,7 +235,7 @@ public:
   LivePathCounters Counters() const;
 
   /**
-   * Close every path of the set (its channels quietly; the peer reads a close without `bye` as a lost path, K014).
+   * Close every path of the set (its channels quietly; the peer reads a close without `bye` as a lost path).
    * `say_bye`: send the call's `bye` on the active path first (best effort, no ack), so the peer ends the call.
    */
   void Close(bool say_bye);
@@ -248,8 +248,8 @@ private:
 };
 
 /**
- * The mesh's live paths (pp-dude capability-repos CR031 step 8; README § A call's paths): a call's path MECHANICS, moved out
- * of comms' LiveLinkCoordinator. One path set per call (its tag), many sets at once. A set's paths — active, candidate
+ * The mesh's live paths (README § A call's paths): a call's path MECHANICS, moved out of the call layer's
+ * coordinator. One path set per call (its tag), many sets at once. A set's paths — active, candidate
  * (a migration in flight), retiring (draining after a switch), standby (warm) — are each a link with the call's control
  * and media channels on it, its kind (direct, punched, relayed), a generation and liveness stamps. The service opens
  * them through one port of `/pp/realtime/1.0.0` (LivePathPolicies: control and media by class), serves inbound ones,
@@ -259,7 +259,7 @@ private:
  * standby or move — stays the caller's: it opens a set, sends its session messages with SendControl and hears them in
  * `on_control`.
  *
- * The wire is LiveLinkCoordinator's (LivePathMessages.h): the same protocol id, classes, policies and path messages,
+ * The wire is the call layer's (LivePathMessages.h): the same protocol id, classes, policies and path messages,
  * so a peer on either works with the other.
  *
  * Threading (docs/THREADING.md): its state lives on the Amp lane behind one lock, taken after the lane's (the lane

@@ -346,7 +346,7 @@ struct PunchServer::Impl {
                    [complete](pp::amp::BurstDialResult r) { (*complete)(ToPunchBurst(std::move(r))); });
   }
 
-  /** pp_punch_served_total{role} (pp-dude docs/contracts/NODE_METRICS.md § Reachability). */
+  /** pp_punch_served_total{role}: an operator metric. */
   void CountServed(const char* role) {
     metrics.Counter("pp_punch_served_total", "Punch requests this node served, by role.", {{"role", role}}).Inc();
   }
@@ -359,7 +359,7 @@ struct PunchServer::Impl {
     }
     // While we introduce or burst, the opener's answer (a result) is already coming: a stray frame then changes
     // nothing. While we wait for its next frame, every frame is answered — the opener must not wait out its
-    // deadline on one we cannot use (projects/release-compatibility T10).
+    // deadline on one we cannot use (docs/ERRORS.md § Versions).
     if (*phase != "await_first" && *phase != "await_sync") {
       return;
     }
@@ -373,7 +373,7 @@ struct PunchServer::Impl {
       refuse(PunchRefusal::BadRequest, "punch: invalid json");
       return;
     }
-    // The version first, before the op (V4): a newer one is named, not misread.
+    // The version first, before the op: a newer one is named, not misread.
     if (auto newer = NewerWireVersion(*root, "v", kPunchWireVersion)) {
       refuse(PunchRefusal::BadVersion, "punch: unsupported version " + std::to_string(*newer));
       return;
@@ -397,7 +397,7 @@ struct PunchServer::Impl {
         return;
       }
       if (!AllowsDirect(disclosure.load(std::memory_order_acquire), offer->initiator_peer_id)) {
-        // projects/privacy T1: our candidates and burst would hand this initiator our IP.
+        // Our candidates and burst would hand this initiator our IP.
         AmpPunchLog().info << "punch target declined epoch=" << offer->epoch_id
                            << " (initiator outside the direct-connections audience)";
         CountServed("target_declined");
@@ -429,7 +429,7 @@ struct PunchServer::Impl {
       RunBurstAndReply(session, *sync, *punch_remote_peer_id);
       return;
     }
-    // An op we do not know (a newer peer's), or one this phase does not take: say so (T10).
+    // An op we do not know (a newer peer's), or one this phase does not take: say so.
     refuse(PunchRefusal::BadRequest, "punch: unexpected op '" + op + "' (" + *phase + ")");
   }
 

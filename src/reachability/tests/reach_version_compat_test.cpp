@@ -1,7 +1,6 @@
-// Release compatibility (pp-dude projects/release-compatibility T10, V4, U7) for the reach protocols: a v9.0.0
-// message (`v`:1) is served exactly as before; a newer `v` is refused `bad_version`, naming the versions served; an
-// unknown or wrong-phase punch op is answered, not ignored. Each server is spoken to by hand, as an older or a newer
-// peer would.
+// Release compatibility (docs/ERRORS.md § Versions) for the reach protocols: a v9.0.0 message (`v`:1) is served exactly
+// as before; a newer `v` is refused `bad_version`, naming the versions served; an unknown or wrong-phase punch op is
+// answered, not ignored. Each server is spoken to by hand, as an older or a newer peer would.
 
 #include "mesh/reachability/dial_back/client/DialBackClient.h"
 #include "mesh/reachability/dial_back/serve/DialBackServer.h"
@@ -52,7 +51,7 @@ protected:
   std::unique_ptr<test::AmpMeshHarness> h_;
 };
 
-// ---- punch (T10, V4) ----
+// ---- punch ----
 
 class PunchVersionCompatTest : public ReachVersionCompatTest {
 protected:
@@ -181,7 +180,7 @@ TEST(PunchWireTest, BadVersionRoundTripsByCode) {
   EXPECT_EQ(wire.getIf<int64_t>("v").value_or(0), kPunchWireVersion);
 }
 
-// ---- dial-back (V4: `v` first, and a `code`) ----
+// ---- dial-back (`v` first, and a `code`) ----
 
 class DialBackVersionCompatTest : public ReachVersionCompatTest {
 protected:

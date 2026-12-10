@@ -1,5 +1,5 @@
-// The mesh's live paths: a call's path mechanics (pp-dude capability-repos CR031 step 8), ported from comms'
-// LiveLinkCoordinator (LLC). Each part names the LLC lines it came from (comms ec7bbc24).
+// The mesh's live paths: a call's path mechanics, ported from the call layer's coordinator (the call itself stays
+// there).
 #include "mesh/live/LivePaths.h"
 #include "mesh/host/MeshHostInternal.h"
 #include "mesh/shared/ChannelEnds.h"
@@ -161,7 +161,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     explicit operator bool() const { return session != nullptr; }
   };
 
-  /** One path of a set (LLC:105-119): a link, the call's channels on it, its kind and generation, liveness stamps. */
+  /** One path of a set: a link, the call's channels on it, its kind and generation, liveness stamps. */
   struct Path {
     pp::amp::LinkHandle link{};
     PeerLinkKind kind = PeerLinkKind::Unknown;
@@ -169,14 +169,14 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     uint32_t gen = 0;
     Channel control;
     Channel media;
-    /** k4: last heartbeat / control / media received on it, and our last heartbeat on it. */
+    /** Last heartbeat / control / media received on it, and our last heartbeat on it. */
     PathTime last_rx;
     PathTime last_hb_tx;
   };
 
   using Phase = LivePathState::Phase;
 
-  /** One call's paths (LLC's Bundle, LLC:121-205, less the session: hello, keys and callbacks are the caller's). */
+  /** One call's paths (less the session: hello, keys and callbacks are the caller's). */
   struct Set {
     uint64_t id = 0;
     std::string peer_id;
@@ -199,12 +199,12 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     std::optional<Path> standby;
     bool peer_heartbeats = false;
     PathTime failed_over_at;
-    /** k4: set while the set has no path (lost the last one); a migration clears it. */
+    /** Set while the set has no path (lost the last one); a migration clears it. */
     PathTime reconnect_deadline;
     bool Reconnecting() const { return reconnect_deadline.has_value(); }
     /** Held `on_path_lost` while a quiet rebind runs: raised then unless a migration brings the set back first. */
     PathTime path_lost_notify_at;
-    /** K014: the peer closed the active media channel while its control is up: its word is awaited until then. */
+    /** The peer closed the active media channel while its control is up: its word is awaited until then. */
     PathTime bye_await_deadline;
 
     struct Migration {
@@ -212,7 +212,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
       bool initiator = false;
       int64_t deadline = 0;
       LivePathDone done;
-      /** k6 `path_add`: the new path becomes the standby; TX stays. */
+      /** `path_add`: the new path becomes the standby; TX stays. */
       bool standby_only = false;
     };
     std::optional<Migration> migration;
@@ -231,7 +231,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     std::unordered_map<uint8_t, LiveSeqWindow> rx_seq;
   };
 
-  /** An inbound control channel before its first message (LLC's `__pending_` bundles). */
+  /** An inbound control channel before its first message (a pending set). */
   struct Placeholder {
     std::shared_ptr<pp::amp::ChannelSession> session;
     pp::amp::LinkHandle link{};
@@ -278,11 +278,11 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
   const LivePaths::Options options;
   /** The timers (v12): the host's limits, or a Desktop's preset, with Options::limits' overrides. */
   const MeshLimits limits;
-  /** Send's frames onto their session: posted to the lane, never waiting for its turn (#816); audio apart (TC014). */
+  /** Send's frames onto their session: posted to the lane, never waiting for its turn; audio apart (TC014). */
   mutable MediaLanePosters frame_poster;
 
   mutable std::mutex mu;
-  /** Events and dones collected under `mu`, run once it is released (LLC's CallbackLock, B16). */
+  /** Events and dones collected under `mu`, run once it is released. */
   std::vector<std::function<void()>> deferred;
 
   /** Holds `mu`; on release runs what was deferred under it. */
@@ -410,7 +410,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     return true;
   }
 
-  /** The migration glare winner for `set` (LLC:259-274): offerer, then PeerId order. */
+  /** The migration glare winner for `set`: offerer, then PeerId order. */
   bool LocalWins(const Set& set) const {
     return LocalWinsLivePathGlare(set.options.offerer, set.options.remote_offerer.value_or(!set.options.offerer),
                                   runtime.LocalPeerId(), set.peer_id);
@@ -466,7 +466,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
   }
 
   /**
-   * A channel's close runs on the lane in a task of its own (LLC:713-720): a failed write closes a session inside
+   * A channel's close runs on the lane in a task of its own: a failed write closes a session inside
    * whatever sent on it, under this service's lock.
    */
   void PostClosed(const uint64_t token, const pp::amp::ChannelEnd end) {
@@ -477,7 +477,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     });
   }
 
-  // ---- inbound (LLC:1985-2041) -------------------------------------------------------------------------------------
+  // ---- inbound -----------------------------------------------------------------------------------------------------
 
   void OnInbound(pp::amp::PortChannel channel) {
     if (stopped.load(std::memory_order_acquire) || !channel.session) {
@@ -504,7 +504,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
       return;
     }
     Locked lock(*this);
-    // k3: the driver's media channel on an accepted candidate path completes the switch.
+    // The driver's media channel on an accepted candidate path completes the switch.
     for (auto& [_, set] : sets) {
       if (set->candidate && set->migration && !set->migration->initiator && !set->candidate->media &&
           set->candidate->link == channel.link) {
@@ -537,7 +537,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     MaybeReady(*target);
   }
 
-  /** The set's active path has control and media (inbound: accepted): it is ready (LLC:567-581). */
+  /** The set's active path has control and media (inbound: accepted): it is ready. */
   void MaybeReady(Set& set) {
     if (set.phase != Phase::Control || !set.active.control || !set.active.media || (set.inbound && !set.accepted)) {
       return;
@@ -592,7 +592,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     MaybeReady(*set);
   }
 
-  // ---- control and media frames (LLC:972-1100) ---------------------------------------------------------------------
+  // ---- control and media frames ------------------------------------------------------------------------------------
 
   void OnControlFrame(const uint64_t token, const std::vector<uint8_t>& body) {
     const std::string json(body.begin(), body.end());
@@ -624,12 +624,12 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
       return;
     }
     Set& set = *owner.set;
-    // k4: anything on a path's control channel proves the path alive.
+    // Anything on a path's control channel proves the path alive.
     owner.path->last_rx = NowMs();
     switch (message->type) {
       case LivePathMessageType::Heartbeat:
         set.peer_heartbeats = true;
-        // The peer's active-path heartbeat on our standby: it moved there — follow (LLC:1068-1072).
+        // The peer's active-path heartbeat on our standby: it moved there — follow.
         if (message->active && set.standby && owner.path == &*set.standby && set.phase == Phase::Ready &&
             !set.candidate && !set.retiring) {
           FailOverToStandby(set, "peer moved to this path");
@@ -694,7 +694,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     }
   }
 
-  // ---- closes (LLC:735-846) ----------------------------------------------------------------------------------------
+  // ---- closes ------------------------------------------------------------------------------------------------------
 
   void OnChannelClosed(const uint64_t token, const pp::amp::ChannelEnd& end) {
     const std::string why = ChannelEndName(end);
@@ -751,7 +751,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     return in;
   }
 
-  /** K014: a channel of a ready set's active path closed, not by this end (LLC:797-811). */
+  /** A channel of a ready set's active path closed, not by this end. */
   void OnActivePathClosed(Set& set, const Role role, const pp::amp::ChannelEnd& end) {
     const LiveActiveCloseAction action = DecideLiveActiveClose(ActiveCloseInput(set, role, EndedByPeer(end)));
     if (action == LiveActiveCloseAction::AwaitControl) {
@@ -764,7 +764,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     LoseActivePath(set, action, std::string("active path closed (") + ChannelEndName(end) + ")");
   }
 
-  /** The active path is gone: fall back, fail over, or wait for a new path (never the call's end; LLC:813-833). */
+  /** The active path is gone: fall back, fail over, or wait for a new path (never the call's end). */
   void LoseActivePath(Set& set, const LiveActiveCloseAction action, const std::string& why) {
     set.bye_await_deadline = {};
     switch (action) {
@@ -786,7 +786,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     }
   }
 
-  /** IO tick: the peer closed the active media channel and its control channel said nothing since (LLC:835-846). */
+  /** IO tick: the peer closed the active media channel and its control channel said nothing since. */
   void MaybeEndByeAwait(Set& set, const int64_t now) {
     if (!Reached(set.bye_await_deadline, now)) {
       return;
@@ -801,7 +801,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
 
   // ---- ends --------------------------------------------------------------------------------------------------------
 
-  /** Erase the set: its channels quietly; its pending dones answer `failure` (LLC:516-536). No event. */
+  /** Erase the set: its channels quietly; its pending dones answer `failure`. No event. */
   void Erase(const uint64_t id, const LivePathFailure& failure) {
     auto it = sets.find(id);
     if (it == sets.end()) {
@@ -840,7 +840,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     Erase(id, Fail(LivePathErr::Closed, "live paths: " + detail));
   }
 
-  /** K014: `bye` on the active path's control channel, ahead of its close (LLC:848-859). */
+  /** `bye` on the active path's control channel, ahead of its close. */
   void SayBye(Set& set) {
     if (set.phase != Phase::Ready || set.Reconnecting() || PathLinkMissing(set, set.active)) {
       return; // nothing live to say it on: the peer hears it from the call's own lane
@@ -861,7 +861,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     Erase(id, Fail(LivePathErr::Closed, "live paths: closed"));
   }
 
-  // ---- outbound open (LLC:2090-2221, through the port) -------------------------------------------------------------
+  // ---- outbound open -----------------------------------------------------------------------------------------------
 
   std::shared_ptr<LivePathSet> Open(const std::string& peer_id, const LivePathSpec& spec,
                                     LivePathSetOptions set_options, const std::chrono::milliseconds within,
@@ -1034,7 +1034,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     MaybeReady(*set);
   }
 
-  // ---- k3 make-before-break migration (LLC:1104-1372, 1620-1679) ---------------------------------------------------
+  // ---- make-before-break migration ---------------------------------------------------------------------------------
 
   /** Why a set cannot start a migration or standby add now (nullopt: it can). */
   std::optional<LivePathFailure> CannotMigrate(const Set& set, const bool standby_only) const {
@@ -1121,7 +1121,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     });
   }
 
-  /** The candidate's control channel is open: bind it and send `migrate` / `path_add` (LLC:1647-1663). */
+  /** The candidate's control channel is open: bind it and send `migrate` / `path_add`. */
   void CandidateControlOpen(Set& set, Channel control) {
     set.candidate->control = std::move(control);
     if (!SendOn(set.candidate->control, EncodeLivePathMigrate(set.options.tag, set.options.media_epoch,
@@ -1214,14 +1214,14 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
 
   /**
    * The candidate's link went away (a punched link lost the dual-dial election): it cannot be tried again, so the
-   * auto-upgrade backoff must not keep the driver off the link that won (LLC:1162-1170).
+   * auto-upgrade backoff must not keep the driver off the link that won.
    */
   void AbandonMigrationLinkLost(Set& set, const std::string& why) {
     set.next_auto_upgrade = {};
     AbandonMigration(set, LivePathErr::Closed, why);
   }
 
-  /** A candidate channel's open failed: as a lost link when its link went (LLC saw that at its next tick). */
+  /** A candidate channel's open failed: as a lost link when its link went. */
   void AbandonCandidateOpen(Set& set, const pp::amp::PortOpenFailure& failure, const char* what) {
     const std::string why = std::string(what) + " (" + failure.message + ")";
     if (failure.GetCode() == pp::amp::PortOpenErr::LinkGone || PathLinkMissing(set, *set.candidate)) {
@@ -1231,7 +1231,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     AbandonMigration(set, ErrOf(failure.GetCode()), why);
   }
 
-  /** Drop the candidate; the set stays on its active path (LLC:1172-1186). */
+  /** Drop the candidate; the set stays on its active path. */
   void AbandonMigration(Set& set, const LivePathErr err, const std::string& why) {
     Log().info << "live paths: migrate abandoned set=" << set.id << " reason=" << why;
     if (set.candidate) {
@@ -1255,7 +1255,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     }
   }
 
-  /** k6 (K003): the added path becomes the warm standby; TX stays (LLC:1198-1217). */
+  /** The added path becomes the warm standby; TX stays. */
   void AdoptCandidateAsStandby(Set& set) {
     LivePathDone done;
     if (set.migration) {
@@ -1276,7 +1276,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     }
   }
 
-  /** Candidate → active, active → retiring. TX follows at once; RX already takes every path (LLC:1219-1259). */
+  /** Candidate → active, active → retiring. TX follows at once; RX already takes every path. */
   void SwitchToCandidate(Set& set) {
     const bool drove = set.migration && set.migration->initiator;
     LivePathDone done;
@@ -1317,7 +1317,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     }
   }
 
-  /** Responder: a `migrate` / `path_add` on a new control channel, still a placeholder (LLC:1261-1320). */
+  /** Responder: a `migrate` / `path_add` on a new control channel, still a placeholder. */
   void HandleMigrate(const uint64_t token, const LivePathMessage& message, const bool standby_only) {
     auto held_it = placeholders.find(token);
     if (held_it == placeholders.end()) {
@@ -1387,7 +1387,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     Log().info << "live paths: migrate accept set=" << target->id << " path_gen=" << gen;
   }
 
-  /** Initiator: the responder's answer on the candidate's control channel; then the media (LLC:1322-1342). */
+  /** Initiator: the responder's answer on the candidate's control channel; then the media. */
   void HandleMigrateAck(Set& set, const Path* path, const LivePathMessage& message) {
     if (!set.candidate || path != &*set.candidate || !set.migration || !set.migration->initiator) {
       return;
@@ -1430,7 +1430,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     CompleteCandidate(*set);
   }
 
-  /** Responder: the driver releases the old path (LLC:1344-1357). */
+  /** Responder: the driver releases the old path. */
   void HandlePathRelease(Set& set, const Path* path, const LivePathMessage& message) {
     if (path != &set.active) {
       return;
@@ -1441,7 +1441,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     (void)SendOn(set.active.control, EncodeLivePathRelease(/*ack=*/true, message.path_gen));
   }
 
-  /** Initiator: the release is acknowledged (LLC:1359-1372). */
+  /** Initiator: the release is acknowledged. */
   void HandlePathReleaseAck(Set& set, const Path* path, const LivePathMessage& message) {
     if (path != &set.active || !set.retiring) {
       return;
@@ -1452,8 +1452,8 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
   }
 
   /**
-   * k4 (K002): the released path stays as the warm standby (channels bound, slow heartbeat) rather than closing. One
-   * standby; a relayed one is preferred: it survives NAT and network changes (LLC:1374-1398).
+   * The released path stays as the warm standby (channels bound, slow heartbeat) rather than closing. One
+   * standby; a relayed one is preferred: it survives NAT and network changes.
    */
   void KeepRetiringAsStandby(Set& set) {
     Path released = std::move(*set.retiring);
@@ -1477,7 +1477,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
 
   /**
    * The active path died right after a switch while the path the set left is still retiring: TX goes back onto it
-   * (a punched link lost to the dual-dial election a moment after the call moved onto it; LLC:1400-1418).
+   * (a punched link lost to the dual-dial election a moment after the call moved onto it).
    */
   void FallBackToRetiring(Set& set, const std::string& why) {
     Path dead = std::move(set.active);
@@ -1494,7 +1494,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     NotifyPathChanged(set);
   }
 
-  /** k4: TX onto the standby at once (its channels are bound; RX takes every path; LLC:1420-1445). */
+  /** TX onto the standby at once (its channels are bound; RX takes every path). */
   void FailOverToStandby(Set& set, const std::string& why) {
     set.failed_over_at = NowMs();
     Path old_active = std::move(set.active);
@@ -1516,8 +1516,8 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
   }
 
   /**
-   * k4: the set lost its last path. It stays ready on an empty active path for the reconnect window; a migration onto a
-   * new link brings it back (LLC:1447-1482).
+   * The set lost its last path. It stays ready on an empty active path for the reconnect window; a migration onto a
+   * new link brings it back.
    */
   void EnterPathLost(Set& set, const std::string& why) {
     if (set.Reconnecting()) {
@@ -1566,7 +1566,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
 
   /**
    * A Connected link to the peer other than `lost_link` and the direct link the set left: the lost path's kind first.
-   * A relay-only set takes relayed links only (LLC:1492-1508 could land it on a direct one: fixed here).
+   * A relay-only set takes relayed links only (a quiet rebind once could land it on a direct one).
    */
   std::optional<pp::amp::LinkHandle> QuietRebindTarget(const Set& set, const PeerLinkKind lost_kind,
                                                        const pp::amp::LinkHandle lost_link) const {
@@ -1589,7 +1589,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     return std::nullopt;
   }
 
-  /** k4 heartbeat on a path's control channel, at most every `every_ms` (LLC:1511-1518). */
+  /** Heartbeat on a path's control channel, at most every `every_ms`. */
   void MaybeHeartbeat(Path& path, const int64_t now, const int64_t every_ms, const bool active) {
     if (!path.control || (path.last_hb_tx && now - *path.last_hb_tx < every_ms) ||
         path.kind == silenced_kind_for_test.load(std::memory_order_relaxed)) {
@@ -1600,8 +1600,8 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
   }
 
   /**
-   * k3: a relayed set whose peer is now reachable over a direct link (a punch landed, or it dialed us) moves there — the
-   * glare winner starts it; never back onto the direct link it left (LLC:1549-1565).
+   * A relayed set whose peer is now reachable over a direct link (a punch landed, or it dialed us) moves there — the
+   * glare winner starts it; never back onto the direct link it left.
    */
   void MaybeAutoUpgrade(Set& set, const int64_t now) {
     if (!set.auto_upgrade || set.options.relay_only || set.active.kind != PeerLinkKind::Relayed || set.migration ||
@@ -1670,7 +1670,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     return in;
   }
 
-  /** k4: the active path lost or silent — onto the standby, or the set has no path left (LLC:1610-1618). */
+  /** The active path lost or silent — onto the standby, or the set has no path left. */
   void CheckActivePath(Set& set, const int64_t now) {
     const LiveFailoverInput in = FailoverInput(set, now);
     if (ShouldFailOverToStandby(in)) {
@@ -1680,7 +1680,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     }
   }
 
-  /** k3: the candidate's link and deadline (the channels open through the port). False: abandoned (LLC:1620-1645). */
+  /** The candidate's link and deadline (the channels open through the port). False: abandoned. */
   bool TickMigration(Set& set, const int64_t now) {
     if (!set.candidate || PathLinkMissing(set, *set.candidate)) {
       AbandonMigrationLinkLost(set, "candidate link lost");
@@ -1693,7 +1693,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     return true;
   }
 
-  /** k3 make-before-break: release (driver) or drop the path the set left (LLC:1681-1702). */
+  /** Make-before-break: release (driver) or drop the path the set left. */
   void TickRetiring(Set& set, const int64_t now) {
     LiveRetiringInput in;
     in.link_lost = PathLinkMissing(set, *set.retiring);
@@ -1715,7 +1715,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     }
   }
 
-  /** IO tick: every set's deadlines and (ready sets) paths (LLC:620-711). Runs again soon while anything is held. */
+  /** IO tick: every set's deadlines and (ready sets) paths. Runs again soon while anything is held. */
   std::chrono::milliseconds Tick() {
     Locked lock(*this);
     const int64_t now = NowMs();
@@ -1800,7 +1800,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
       }
       if (!set->active.media) {
         if (set->bye_await_deadline) {
-          return LivePathRoe(); // K014: the peer closed the media channel; its word may follow — dropped quietly
+          return LivePathRoe(); // the peer closed the media channel; its word may follow — dropped quietly
         }
         return Fail(LivePathErr::NotReady, "live paths: no path to send on");
       }
@@ -1809,8 +1809,8 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
       }
       session = set->active.media.session;
     }
-    // The session is the lane's: the enqueue runs there, posted from the sender's thread (#816), and not under this
-    // lock (a failed write closes the channel at once; LLC:2721-2731).
+    // The session is the lane's: the enqueue runs there, posted from the sender's thread, and not under this
+    // lock (a failed write closes the channel at once).
     auto framed = std::make_shared<std::vector<uint8_t>>(std::move(frame));
     const pp::amp::TrafficClass cls = MediaTrafficClass(header->channel_type);
     if (!frame_poster.Post(runtime, audio, [session, framed, cls] {
@@ -1863,7 +1863,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
       }
       link = set->active.link;
     }
-    // What the lane published: never under the io lock (#816), nor this lock (the lane takes it in link callbacks).
+    // What the lane published: never under the io lock, nor this lock (the lane takes it in link callbacks).
     const auto stats = runtime.PublishedConnectionStats(link);
     if (!stats) {
       return {};

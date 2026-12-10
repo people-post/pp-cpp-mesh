@@ -8,8 +8,7 @@
 namespace pp::mesh {
 
 /**
- * Per-inbound-stream attach handshake SM (N026 / MEDIA_RELAY_ATTACH.md).
- * HostSession stays a map object; this only sequences quote → accept → attach.
+ * Per-inbound-stream attach handshake SM. HostSession stays a map object; this only sequences quote → accept → attach.
  */
 struct MediaRelayAttachSm {
   MediaRelayAttachPhase phase = MediaRelayAttachPhase::Control;
@@ -17,7 +16,7 @@ struct MediaRelayAttachSm {
   std::string call_id;
   std::string accepted_quote_id;
   std::string session_token;
-  /** B009: the video levels agreed in the accepted quote; the participant carries them. */
+  /** The video levels agreed in the accepted quote; the participant carries them. */
   std::vector<uint8_t> video_levels;
 
   void SetPhase(MediaRelayAttachPhase next, MediaRelayAttachEvent ev);

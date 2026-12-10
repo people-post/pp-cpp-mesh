@@ -33,7 +33,7 @@ void DisclosureGatedPeerLinks::EnsureAssociation(const std::string& peer_key, Li
     return;
   }
   // Outside the audience: only over a link that is up, checked on the io lane where it is used (no wait for the lane's
-  // turn here, and a link that went meanwhile is never dialled again: pp-browser #816).
+  // turn here, and a link that went meanwhile is never dialled again).
   inner_.EnsureExistingAssociation(peer_key, kNotDisclosed, std::move(on_complete));
 }
 

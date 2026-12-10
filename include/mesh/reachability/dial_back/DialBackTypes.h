@@ -65,8 +65,8 @@ struct DialBackProbeResult {
   /** Target multiaddr the seed successfully dialed (inbound reachability chrome), if any. */
   std::string dialed;
   /**
-   * Seed's view of the client's Amp UDP endpoint on the probe association (B26 reflexive).
-   * Present even when dialing advertised LAN targets fails — required for cross-net IPv4 advertise.
+   * Seed's view of the client's Amp UDP endpoint on the probe association (reflexive). Present even when dialing
+   * advertised LAN targets fails — required for cross-net IPv4 advertise.
    */
   std::string observed;
   /** Not ok: why, by the answer's `code` (`Generic` when it has none); `Ok` when ok. */
@@ -74,7 +74,7 @@ struct DialBackProbeResult {
   std::string error;
 };
 
-/** Errors follow pp-dude docs/contracts/CODED_FAILURE.md — link failures are wrapped at this layer. */
+/** Errors follow docs/ERRORS.md — link failures are wrapped at this layer. */
 enum class DialBackErr : int32_t {
   Ok = 0,
   NotStarted,

@@ -72,14 +72,14 @@ public:
   }
 
   // The reads below are what the io lane published (the live reads on the lane): a call plans its paths with them from
-  // its owner, after every task, and must not wait for the lane's turn (pp-browser #816).
+  // its owner, after every task, and must not wait for the lane's turn.
   bool IsDialable(const std::string& peer_key) const override {
     if (amp_links_) {
       if (amp_links_->PublishedLinkSnapshot(peer_key).has_endpoint) {
         return true;
       }
       // L3.25b: successful punch may leave a Connected PeerLink under PeerId before/without
-      // a separate endpoint row — SoftMigrate should still treat that as direct-dialable.
+      // a separate endpoint row — soft migration should still treat that as direct-dialable.
       // A hop reached through a circuit is Connected too: by a link nested through it.
       if (amp_links_->PublishedIsConnected(peer_key)) {
         return true;

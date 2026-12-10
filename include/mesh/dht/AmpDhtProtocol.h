@@ -65,7 +65,7 @@ public:
 
   /**
    * Any thread. The lookup runs on the io lane, where the DHT's state is: off it, it is posted, never waiting for the
-   * lane's turn (pp-browser #816). `on_done` once (v11.4.1: never dropped): where the lookup finishes; NotStarted at
+   * lane's turn. `on_done` once (v11.4.1: never dropped): where the lookup finishes; NotStarted at
    * once on the caller while stopped; NotStarted at Stop, on the thread that stops, for a lookup still queued or in
    * flight then.
    */

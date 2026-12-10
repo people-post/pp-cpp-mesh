@@ -24,7 +24,7 @@ struct MediaRelayClientPhaseOutcome {
   MediaRelayClientPhase next = MediaRelayClientPhase::Idle;
 };
 
-/** Pure client-phase table (N026). Logging / SetPhase stay in MediaRelayRuntime. */
+/** Pure client-phase table. Logging / SetPhase stay with the caller. */
 MediaRelayClientPhaseOutcome DecideMediaRelayClientPhase(MediaRelayClientPhase phase, MediaRelayClientEvent ev);
 
 /** auth stub: non-empty and equals call_id (v1 dogfood). */

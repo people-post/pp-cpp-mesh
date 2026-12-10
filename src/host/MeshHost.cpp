@@ -49,7 +49,7 @@ Roe<void> MeshHost::Start(const MeshHostConfig& config) {
   last_error_.clear();
   amp_last_error_.clear();
 
-  // D10/A017: Amp is the only product underlay. mesh_enabled=false leaves mesh off.
+  // Amp is the only product underlay. mesh_enabled=false leaves mesh off.
   if (!config.mesh_enabled) {
     reachability_ = std::make_unique<ReachabilityEngine>();
     if (config.on_reachability_updated) {
@@ -68,7 +68,7 @@ Roe<void> MeshHost::Start(const MeshHostConfig& config) {
   bootstrap_peers_ = config.bootstrap_peers;
   advertise_multiaddrs_ = config.advertise_multiaddrs;
   reachability_ = std::make_unique<ReachabilityEngine>();
-  // B26: always refresh ch0 / punch candidates when dial-back or UPnP lands, then notify product.
+  // Always refresh ch0 / punch candidates when dial-back or UPnP lands, then notify product.
   // Runs on the io lane (the probe's): the link / punch updates belong there too, after it.
   reachability_->SetOnUpdated([this, product_cb = config.on_reachability_updated]() {
     MakeL4IoPost()([this]() { RefreshAdvertisedListenAddrs(); });
@@ -99,7 +99,7 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
     return peer_id.error();
   }
 
-  // Always dual-stack :: (call-path-resilience K010): the socket then serves IPv4 and IPv6 for the
+  // Always dual-stack (`::`): the socket then serves IPv4 and IPv6 for the
   // whole run, so moving from an IPv4-only network to IPv6-only cellular (NAT64) needs no rebind.
   // pp-cpp-amp clears IPV6_V6ONLY and maps IPv4 peers both ways; advertise / probe targets come
   // from the interfaces, not the bind family. IPv4 only when the OS has no IPv6 socket support.
@@ -169,7 +169,7 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   amp_listen_multiaddr_ = *listen;
   (*stack)->Runtime().SetLocalListenMultiaddrs({amp_listen_multiaddr_});
   // Every protocol this host serves registers a handler: refuse opens for anything else, so a peer
-  // asking for a service we do not run (e.g. broadcast admission on a plain relay / pp-node) fails
+  // asking for a service we do not run (e.g. broadcast admission on a plain relay or node) fails
   // at once instead of waiting out its request timeout.
   (*stack)->Runtime().SetRefuseUnhandledOpens(true);
   amp_ = std::move(*stack);
@@ -328,7 +328,7 @@ void MeshHost::EnsureAmpL4Coordinators() {
     // Every service needs a link per client: the table's fill is a pressure on
     // each (sampled once a second). The levels for the operator too:
     // pp_service_load{service} (1 open, 2 busy, 3 full, 4 draining) and the
-    // worst pressure behind it (pp-dude docs/contracts/NODE_METRICS.md).
+    // worst pressure behind it.
     struct Gauges {
       MetricGauge* level = nullptr;
       MetricGauge* pressure = nullptr;
@@ -343,8 +343,8 @@ void MeshHost::EnsureAmpL4Coordinators() {
                           labels),
           &metrics_.Gauge("pp_service_pressure", "The worst pressure behind the level (0..1)", labels)};
     }
-    // The pump's busy share and the socket's kernel drops: what saturates a node before any count does (pp-dude
-    // stress lab, 2026-11-06 — a node at 30 s of delay still counted itself open).
+    // The pump's busy share and the socket's kernel drops: what saturates a node before any count does (a stress
+    // lab, 2026-11-06 — a node at 30 s of delay still counted itself open).
     MetricGauge* io_busy =
         &metrics_.Gauge("pp_io_busy_fraction", "Share of the last second the mesh pump worked (0..1)");
     MetricGauge* udp_drops =
@@ -363,7 +363,7 @@ void MeshHost::EnsureAmpL4Coordinators() {
     if (serves_others_) {
       // A saturated pump takes no newcomer: its handshake (an ML-DSA signature and checks) is refused before it
       // starts, and the CPU stays with the links the node has — parked phones' keepalives and renewals. Clients
-      // that ignore "full" re-knocking every round saturated a node at the edge of losing them (pp-dude STRESS_LAB,
+      // that ignore "full" re-knocking every round saturated a node at the edge of losing them (a stress lab,
       // 2026-11-09). The same lines as a level, with their gap: closed from 0.95 busy, open again below 0.90.
       amp_->Runtime().SetInboundAdmission([this]() { return !pump_saturated_.load(std::memory_order_relaxed); });
     }
@@ -436,7 +436,7 @@ void MeshHost::StartAmpL4Hosting(const bool host_circuit, const bool host_media,
   if (amp_) {
     amp_->Runtime().EnableNestedCarrierAccept(true);
   }
-  // Always Start so SoftMigrate guests / circuit clients can dial; inbound hosting is gated.
+  // Always Start so soft migration guests / circuit clients can dial; inbound hosting is gated.
   if (amp_circuit_server_ && !amp_circuit_server_->IsStarted()) {
     amp_circuit_server_->Start();
   }
@@ -700,8 +700,8 @@ void MeshHost::ApplyAddressDisclosureToAmp() {
   amp_->Runtime().SetListenAddrDisclosure(std::move(disclosure));
   if (blocked_listener_amp_ != amp_.get()) {
     blocked_listener_amp_ = amp_.get();
-    // projects/privacy T3: a Blocked peer's link is dropped as soon as it connects (either direction).
-    // The drop is scheduled (never inline on the event stack); the listener dies with this Amp stack.
+    // A Blocked peer's link is dropped as soon as it connects (either direction). The drop is scheduled (never inline
+    // on the event stack); the listener dies with this Amp stack.
     auto& runtime = amp_->Runtime();
     (void)runtime.AddLinkEventListener([this, &runtime](const pp::amp::LinkEvent& event) {
       const AddressDisclosureGate* gate = address_disclosure_;
@@ -826,7 +826,7 @@ void MeshHost::OnLocalNetworkChanged(const LocalNetworkChange& change) {
   }
   if (reaction.probe_links) {
     amp_->Runtime().NotifyNetworkChanged();
-    EnsureUdpSocketAlive(UdpSocketCheckReason::NetworkChange); // #416: iOS can kill the socket on a path change
+    EnsureUdpSocketAlive(UdpSocketCheckReason::NetworkChange); // iOS can kill the socket on a path change
   }
   if (reaction.reprobe_reachability) {
     MakeL4IoAfter()(kReachabilityReprobeAfterNetworkChange, [this, gen]() { ReprobeAfterNetworkChange(gen, 5); });
@@ -1106,7 +1106,7 @@ MeshOperatorSnapshot MeshHost::OperatorSnapshot() {
   }
   snap.links = runtime.CountLinks();
   // Counted on the lane, which this does not wait for: the snapshot carries the last count, and asks for the next (a
-  // task the runtime runs only while it lives, as pp-node's metrics did). Step 4c moves this onto Amp v7.2's
+  // task the runtime runs only while it lives, as a node's metrics did), through Amp v7.2's
   // AmpRuntime::CountOpenChannelsByProtocol.
   runtime.PostToIo([&runtime, counts = lane_counts_]() {
     auto open = runtime.CountOpenChannelsByProtocol(); // on the lane: no wait

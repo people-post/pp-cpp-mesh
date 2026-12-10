@@ -13,17 +13,17 @@
 namespace pp::mesh {
 
 /**
- * Policies one per class, as comms' LiveLinkCoordinator opened a call's: control `CallMediaControlChannelPolicy`
- * (RealtimeControl: reliable, keeps a standby's link hot — K008) first, media `CallMediaChannelPolicy` (Realtime: best
+ * Policies one per class, as the call layer's coordinator opened a call's: control `CallMediaControlChannelPolicy`
+ * (RealtimeControl: reliable, keeps a standby's link hot) first, media `CallMediaChannelPolicy` (Realtime: best
  * effort). The class is on the wire; the answering port binds each inbound channel with its class's policy. A helper
  * for a product whose session is a call's shape; never a default (v12).
  */
 pp::amp::PortPolicies LivePathPolicies();
 
 /**
- * The protocol a session's paths carry (v11.5; pp-dude capability-repos CR031): the product's id and its policies by
- * class — one for `RealtimeControl` (the control channel; the path messages ride it) and one for `Realtime` (media),
- * which the live paths open by. No default (v12): the mesh names no product protocol, the caller names its own.
+ * The protocol a session's paths carry (v11.5): the product's id and its policies by class — one for `RealtimeControl`
+ * (the control channel; the path messages ride it) and one for `Realtime` (media), which the live paths open by. No
+ * default (v12): the mesh names no product protocol, the caller names its own.
  */
 struct LivePathProtocol {
   std::string protocol_id;

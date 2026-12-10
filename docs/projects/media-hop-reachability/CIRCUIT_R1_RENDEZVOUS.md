@@ -1,6 +1,6 @@
 # Circuit R1 rendezvous — dialer-authoritative hop meet
 
-> Moved from pp-dude `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-dude/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-dude [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-dude point at its `main`.
+> Moved here from the app it was written in, with the library; its decision ids (H001–H013) are unchanged.
 
 **Status:** Spec / ADR — **not implemented** (today: independent dialer search + answerer multi-reserve)  
 **Stack ADR:** [H011](DECISIONS.md#h011--circuit-r1-rendezvous-dialer-authoritative)  
@@ -8,7 +8,7 @@
 **Multi-hop (orthogonal):** [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md) / [H008](DECISIONS.md#h008--multi-hop-circuit-chains-planned)  
 **No addr gather:** [H007](DECISIONS.md#h007--no-app-layer-hop-candidate-exchange-as-product-path)
 
-> **2026-10-31:** the shared-surface guess below is superseded for calls by [H013](DECISIONS.md#h013--the-callee-advertises-where-it-is-parked): the callee's CallAccept names the relays it is parked on (`circuit_parked`), the dialer tries those first, and the same-relay not-reg retry applies only to them. Kept for history; the dialer is still the sole chooser.
+> **2026-10-31:** the shared-surface guess below is superseded for calls by [H013](DECISIONS.md#h013--the-callee-advertises-where-it-is-parked): the callee's call accept names the relays it is parked on (`circuit_parked`), the dialer tries those first, and the same-relay not-reg retry applies only to them. Kept for history; the dialer is still the sole chooser.
 
 ## Problem
 
@@ -43,8 +43,8 @@ That missing contract is this design.
 - Parallel `StartBridge` on first connect (forbidden — H010).
 - Answerer reverse `StartBridge` on first pass (H010).
 - App multiaddr gather / `call_hop_addrs` (H007 stays).
-- Multi-hop path choice beyond R1 (R1 broker owns upstream — H008/N024).
-- SoftMigrate **`media_relay` B** pick (V023/N020 — separate from circuit R1).
+- Multi-hop path choice beyond R1 (R1 broker owns upstream — H008).
+- Soft migration **`media_relay` B** pick (the call's, separate from circuit R1).
 
 ## Decision summary
 
@@ -116,7 +116,7 @@ sequenceDiagram
   D->>D: ensure_circuit_ready (warm+reserve surface)
   A->>A: on invite: ensure_circuit_ready (warm+reserve surface)
   Note over A: await_circuit_ready before Accept (≤12s)
-  A-->>D: CallAccept
+  A-->>D: call accept
   D->>R: StartBridge serial (H010) on ordered attempts
   R-->>A: ServeDial / nest when A reserved same R
   opt L3.1c miss
@@ -133,7 +133,7 @@ Answerer never picks “the” hop. Dialer may fail fast on not-reg and retry sa
 
 | Work | Where |
 |------|--------|
-| Extract `CircuitRendezvousSurface` (or reuse/rename collect path) | `CallMediaPlane` / small mesh helper |
+| Extract `CircuitRendezvousSurface` (or reuse/rename collect path) | the app's call media / small mesh helper |
 | Point dialer `CollectDialableCircuitRelayIds` and answerer reserve at **same** builder | `WireCircuitHopReach`, `ReserveOn*`, `EnsureBootstrapSeedParkedAsync` |
 | Reserve top-K + all Connected of surface | `ReserveOnBootstrapSeedsOnIo` → rename/generalize |
 | Unit: surface order stable; park list ⊇ dialer top-K under fixture | gtest |
@@ -167,7 +167,7 @@ Only if L3.1a still races under large surfaces or partial park.
 | `hard-w5` STACK | Product Invite→RX→Leave under dual-NAT; `AnnounceCircuitR1` after Invite | **Green** (2026-09-22) |
 | Regression | H010 unit budget tests; single-seed fleet still parks one | Unit suite green |
 
-**Teardown notes (L3.1d):** `AbortInflight` drops `on_finished` before TearDown (no Finish into destroyed plane/reach); `CallMediaPlane` async gen guards reserve cbs; `OutboundStarted` must not regress `DirectConnecting` when Accept raced ahead of Apply.
+**Teardown notes (L3.1d):** `AbortInflight` drops `on_finished` before TearDown (no Finish into destroyed plane/reach); the app's call media async gen guards reserve cbs; `OutboundStarted` must not regress `DirectConnecting` when Accept raced ahead of Apply.
 
 ## API sketch (consume / stack)
 
@@ -194,9 +194,9 @@ optional<string> LastGoodCircuitR1(peer);  // L3.1b
 |-----|----------------|
 | **H010** | Unchanged spend limit; rendezvous reduces wasted tries |
 | **H007** | Still no addr/candidate gather; L3.1c allows **one chosen PeerId** only |
-| **H008 / N024** | Consumer still picks one immediate R1; multi-hop path opaque behind R1 |
+| **H008** | Consumer still picks one immediate R1; multi-hop path opaque behind R1 |
 | **H005** | Circuit still last resort vs punch; R1 meet does not change billing modes |
-| **V023** | `media_relay` B pick stays call SoftMigrate; may equal R1 on brokered attach later |
+| **The call's hop pick** | `media_relay` B pick stays call soft migration; may equal R1 on brokered attach later |
 
 ## Failure modes
 
@@ -206,15 +206,15 @@ optional<string> LastGoodCircuitR1(peer);  // L3.1b
 | Park timeout | Accept await may proceed with ≥1 Connected (H010); dialer not-reg retry still applies |
 | Dialer picks R outside park | H010 advance / sticky retry; L3.1c late-reserve if enabled |
 | Announce lost / old peer | Fall back to park coverage + H010 only |
-| R1 dies mid-call | SoftMigrate / retry fresh envelope — out of first-connect rendezvous scope |
+| R1 dies mid-call | Soft migration / retry fresh envelope — out of first-connect rendezvous scope |
 
 ## Ownership
 
 | Layer | Owns |
 |-------|------|
 | **media-hop-reachability (this doc)** | Rendezvous contract, phasing, H011 |
-| **`src/lib/mesh/` + Amp circuit** | Reserve / ServeDial / StartBridge |
-| **`CallMediaPlane` / `AmpCircuitHopReach`** | Surface collect, dialer select, answerer park, sticky |
+| **the mesh (`src/`) + Amp circuit** | Reserve / ServeDial / StartBridge |
+| **The app's call media / `AmpCircuitHopReach`** | Surface collect, dialer select, answerer park, sticky |
 | **p2p-av-calls / CSM** | Kick/await ready only; optional L3.1c wire field codec |
 | **p2p-mesh** | Who is eligible on the surface (`BuildCircuitHopList`) |
 
@@ -235,4 +235,4 @@ optional<string> LastGoodCircuitR1(peer);  // L3.1b
 - [DECISIONS.md H010](DECISIONS.md#h010--circuit-startbridge-attempt-budget-not-exhaustive-search) — budget
 - [DECISIONS.md H011](DECISIONS.md#h011--circuit-r1-rendezvous-dialer-authoritative) — this ADR
 - [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md) — transitive path behind R1
-- [HARD_LAB.md](https://github.com/people-post/pp-dude/blob/main/packaging/pp-node/HARD_LAB.md) — dual-NAT gates
+- The app's hard lab — dual-NAT gates

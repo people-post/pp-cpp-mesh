@@ -145,7 +145,7 @@ TEST(MeshNodeHitCodecTest, KeysAreKeptFlaggedOrDroppedAndTheRowStays) {
   EXPECT_FALSE(dropped->keys_update_needed);
 }
 
-// N032: what a node says it runs travels with its row; a row without it (before N032) decodes as "not said".
+// What a node says it runs travels with its row; a row without it (an older row) decodes as "not said".
 TEST(MeshNodeHitCodecTest, WhatANodeSaysItRunsRoundTripsAndIsOptional) {
   MeshNodeHit hit;
   hit.account_id = "account:node-1";
@@ -169,7 +169,7 @@ TEST(MeshNodeHitCodecTest, WhatANodeSaysItRunsRoundTripsAndIsOptional) {
   EXPECT_TRUE(old->features.empty());
 }
 
-// The Account ID is the row's key (pp-dude multi-relay MR001): a row without one is refused.
+// The Account ID is the row's key: a row without one is refused.
 TEST(MeshNodeHitCodecTest, ARowWithoutAnAccountIdIsRefused) {
   MeshNodeHit hit;
   hit.entity_kind = "mesh_node";

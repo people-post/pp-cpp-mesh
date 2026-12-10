@@ -1,7 +1,7 @@
 # The directory row
 
 A directory row (`MeshNodeHit`) is one node's listing: its Account ID (the row's key), endpoints,
-capabilities, what it says it runs (N032), and the account's keys. Nodes serve their own rows over
+capabilities, what it says it runs, and the account's keys. Nodes serve their own rows over
 `/pp-mesh/directory/1.0.0` (`DirectoryServer`, the `nodes` of a list answer), `DirectoryClient`
 reads them, and the app's HTTP directory serves the same shape. The codec is
 `mesh/discovery/MeshNodeHitCodec.h`; `DirectoryHit` (people search, parsed by the app) carries the
@@ -9,8 +9,7 @@ same three key fields.
 
 ## The keys (since 10.0.0)
 
-Since the release-1 cutover (pp-dude `projects/release-compatibility/SIGNED_FORMATS.md`
-§ 2.2–2.3, RC020) the row carries the account's keys as a key card does:
+Since the release-1 cutover the row carries the account's keys as a key card does:
 
 | Field | Holds |
 |-------|-------|
@@ -21,8 +20,8 @@ Since the release-1 cutover (pp-dude `projects/release-compatibility/SIGNED_FORM
 `ext area` is pp-cpp-common's `ExtArea` (u64 BE length, then the entries) and `LenBytes` a u64 BE
 length, then the bytes. The binding's signature is the account's, over
 `"pp-browser:kem-binding" 00 ‖ u8 2 ‖ LenBytes(signing key) ‖ LenBytes(KEM key) ‖ ext area`
-(SIGNED_FORMATS § 2.3). v1's `kem_binding_signature_b64` (a bare signature) and `signature_alg`
-are gone; a row that still has them is read without them.
+(frozen in pp-specs `vectors/kem_binding_vectors.json`). v1's `kem_binding_signature_b64` (a bare
+signature) and `signature_alg` are gone; a row that still has them is read without them.
 
 ## What the mesh checks
 
@@ -48,10 +47,10 @@ signature, which is the app's; the mesh keeps the bytes.
 
 `MeshDirectoryCache` keeps the last good node list in a file (the app names it,
 `mesh_directory_nodes.json`): `{ "schema_version": 2, "nodes": [ … ] }`, each node a
-`MeshDirectoryNode` (PeerId, multiaddrs, capabilities, Account ID, N032 claims; no keys).
+`MeshDirectoryNode` (PeerId, multiaddrs, capabilities, Account ID, what it says it runs; no keys).
 `schema_version` 2 since 10.0.0: the node shape did not change, but a list saved before the
 cutover names nodes on the old signed formats, so a file of any other version is ignored (a
-clean start, RC017) and rewritten at the next good refresh.
+clean start) and rewritten at the next good refresh.
 
 Since 10.2.0 the file also says where the list came from: `"source"`, the directory's address as the app
 names it (`SetSource`). A list saved from another source is not loaded — a list one directory gave is never

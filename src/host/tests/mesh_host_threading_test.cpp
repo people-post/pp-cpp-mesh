@@ -71,9 +71,9 @@ TEST(MeshHostThreadingTest, AttachInstallsControlWithoutPump) {
   host.Stop(); // idempotent
 }
 
-// docs/THREADING.md: MeshPump is the runtime's only driver. pp-node's main loop used to
-// Tick beside it — two drivers, and the DHT's self-publish raced the io lane. A drive from another
-// thread is now refused (counted), and the io lane's work runs on the pump.
+// docs/THREADING.md: MeshPump is the runtime's only driver. A node's main loop used to Tick beside it — two drivers,
+// and the DHT's self-publish raced the io lane. A drive from another thread is now refused (counted), and the io lane's
+// work runs on the pump.
 TEST(MeshHostThreadingTest, MeshPumpIsTheOnlyDriver) {
   ASSERT_GE(sodium_init(), 0);
 

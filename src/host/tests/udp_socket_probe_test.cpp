@@ -19,7 +19,7 @@
 namespace pp::mesh {
 namespace {
 
-// iOS's dead socket after a suspend (#416): sends leave, nothing is ever received. A reopen heals it
+// iOS's dead socket after a suspend: sends leave, nothing is ever received. A reopen heals it
 // when `heals`; otherwise it is refused as by in-memory IO.
 class DeafDatagramIo final : public pp::adp::DatagramIo {
 public:

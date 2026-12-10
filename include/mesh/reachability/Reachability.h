@@ -28,7 +28,7 @@ struct ReachabilitySignals {
   std::string upnp_external_ip;
   int upnp_external_port = 0;
   std::string dial_back_dialed;
-  /** Seed-observed reflexive Amp multiaddr for this client (B26); may be set when dial_back_ok is false. */
+  /** Seed-observed reflexive Amp multiaddr for this client; may be set when dial_back_ok is false. */
   std::string dial_back_observed;
   std::string seed_dial_error;
   std::string dial_back_error;
@@ -65,7 +65,7 @@ bool IsVirtualLanIfaceName(const std::string& ifname);
 std::string IpHostFromMultiaddrPrefix(const std::string& multiaddr);
 
 /**
- * Build Amp dial-back probe targets (D8): global IPv6, public IPv4 + UPnP external + bound listen.
+ * Build Amp dial-back probe targets: global IPv6, public IPv4 + UPnP external + bound listen.
  * Preference: global `/ip6` before public `/ip4` before private listen.
  * `advertised_multiaddrs` (configured public ADP addrs): only public IPv4 / global IPv6 entries are used;
  * wildcard, loopback and private entries are ignored.
@@ -85,13 +85,12 @@ std::string BuildObservedHostProbeTarget(const std::string& observed_multiaddr, 
 /** UDP port from `/udp/<n>` in a multiaddr, if present. */
 std::optional<int> UdpPortFromMultiaddr(const std::string& multiaddr);
 
-/** True when listen IP is public — org pp-node seeds skip UPnP (N013). */
+/** True when listen IP is public — a seed on a public address skips UPnP. */
 bool ShouldSkipUpnpForListen(const std::string& bound_listen_multiaddr);
 
 /**
- * LAN private IPv4 ADP multiaddrs for Amp PreferLocal / invite advertise (D10).
- * Expands a (possibly wildcard) Amp listen MA across dialable LAN interface IPs.
- * If no LAN IPs, returns the input multiaddr when it already has a concrete host.
+ * LAN private IPv4 ADP multiaddrs for Amp PreferLocal / invite advertise. Expands a (possibly wildcard) Amp listen MA
+ * across dialable LAN interface IPs. If no LAN IPs, returns the input multiaddr when it already has a concrete host.
  */
 std::vector<std::string> BuildAmpLanAdvertisedAddrs(const std::string& amp_listen_multiaddr,
                                                     const std::string& local_peer_id);
@@ -108,7 +107,7 @@ std::vector<std::string> BuildAmpGlobalIpv6AdvertisedAddrs(const std::string& am
 std::vector<std::string> EnumerateDialableLanIpv4Hosts();
 
 /**
- * Stable dial/advertise preference (H002/N013): global `/ip6` > public `/ip4` > private `/ip4` >
+ * Stable dial/advertise preference (H002): global `/ip6` > public `/ip4` > private `/ip4` >
  * other. First entry is PreferredMultiaddr ingest order.
  */
 std::vector<std::string> RankAmpDialMultiaddrs(std::vector<std::string> multiaddrs);

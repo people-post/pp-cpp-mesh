@@ -11,7 +11,7 @@
 #include <string>
 #include <thread>
 
-// pp-browser #816, step 4: the Amp link port's calls that answer by callback (or not at all) never wait for a drive
+// The Amp link port's calls that answer by callback (or not at all) never wait for a drive
 // turn off the lane: they are posted. Registration is answered at once and posted. On the lane they run at once.
 
 namespace pp::mesh {
@@ -76,7 +76,7 @@ TEST(AmpLinkCallsOffLaneTest, CallsThatAnswerByCallbackNeverWaitForTheLane) {
   EXPECT_TRUE(*associated) << "in order: the registration before the association";
 }
 
-// ClearWarm undoes MarkWarm through the port (pp-cpp-comms reached past it to Amp's link manager for this).
+// ClearWarm undoes MarkWarm through the port (a consumer reached past it to Amp's link manager for this).
 TEST(AmpLinkCallsOffLaneTest, ClearWarmUndoesMarkWarm) {
   auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
@@ -191,8 +191,8 @@ TEST(AmpLinkCallsOffLaneTest, ASendRightAfterARegistrationReachesThePeer) {
   EXPECT_EQ(associated, std::optional<bool>(true));
 }
 
-// The address-disclosure gate (projects/privacy T1) dials a peer outside the audience never, and only uses a link that
-// is up: checked on the lane where it is used, so a gated send never waits for the lane's turn (pp-browser #816).
+// The address-disclosure gate dials a peer outside the audience never, and only uses a link that is up: checked on
+// the lane where it is used, so a gated send never waits for the lane's turn.
 TEST(AmpLinkCallsOffLaneTest, AGatedSendOutsideTheAudienceNeverWaitsAndNeverDials) {
   auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
@@ -248,7 +248,7 @@ TEST(AmpLinkCallsOffLaneTest, AGatedSendOutsideTheAudienceNeverWaitsAndNeverDial
   EXPECT_EQ(associated, std::optional<bool>(true)) << "over the link the peer opened";
 }
 
-// A call plans its paths with the dial registry's reads, from its owner after every task (pp-browser #816, step 5c):
+// A call plans its paths with the dial registry's reads, from its owner after every task:
 // published, they answer as the live reads and never wait for the lane's turn.
 TEST(AmpLinkCallsOffLaneTest, TheDialRegistrysReadsArePublishedAndNeverWait) {
   auto created = test::ChatHarness::Create();

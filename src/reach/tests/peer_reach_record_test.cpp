@@ -79,7 +79,7 @@ TEST(PeerReachRecordTest, ARefusalIsAShortRetry) {
   EXPECT_TRUE(record.MayDial("QmBusy", PeerReachRecord::kRetryRefusedMs, kNet));
 }
 
-// N032: a node that answered in another wire version stays out of dials for the longest retry, from the first time.
+// A node that answered in another wire version stays out of dials for the longest retry, from the first time.
 TEST(PeerReachRecordTest, AVersionMismatchIsTheLongestHoldDown) {
   PeerReachRecord record;
   record.OnLinkEvent(DialFailed("QmOld", LinkDropReason::VersionMismatch), 0, kNet);

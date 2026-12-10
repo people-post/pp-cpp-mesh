@@ -306,7 +306,7 @@ PeerReachCoordinator* MeshPort::Reach() {
   if (!amp) {
     return nullptr;
   }
-  // Built from the connectivity's own objects, as a product builds its reach (LabNode, comms' CallMediaPlane): they
+  // Built from the connectivity's own objects, as a product builds its reach (LabNode, an app's call media): they
   // stay until the detach that destroys this reach first (MeshConnectivity's edges).
   reach_ = std::make_unique<PeerReachCoordinator>(
       PeerReachPorts{connectivity->Dial(), connectivity->CircuitReach(), lane_,

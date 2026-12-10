@@ -28,7 +28,7 @@ inline constexpr std::size_t kCircuitMaxStartBridgeAttempts = 4;
 /**
  * StartBridges out at once per EnsureViaCircuit: the first two relays are bridged to together, and
  * the first to ack wins (the other is cancelled) — a silent first relay no longer costs a whole bridge
- * timeout before the second is tried (pp-browser #577). Costs a second bridge at a relay, briefly.
+ * timeout before the second is tried. Costs a second bridge at a relay, briefly.
  */
 inline constexpr std::size_t kCircuitParallelBridges = 2;
 /** Nested Establish after a successful bridge ack (clamped by remaining envelope). */
@@ -67,7 +67,7 @@ inline std::vector<std::string> OrderCircuitRelayAttempts(std::vector<std::strin
 }
 
 /**
- * The relays the target says it holds reservations on (a call's CallAccept, H013) go first, in its
+ * The relays the target says it holds reservations on (a call's accept, H013) go first, in its
  * order, then the rest as ranked. Advertised relays the dialer cannot dial are not added: a
  * StartBridge needs the relay's endpoint.
  */

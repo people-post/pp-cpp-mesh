@@ -95,7 +95,7 @@ private:
       (void)r.Counter("pp_punch_served_total", "Punch requests this node served, by role.", {{"role", role}});
     }
   }
-  /** pp_punch_attempts_total{kind, result} (pp-dude docs/contracts/NODE_METRICS.md § Reachability). */
+  /** pp_punch_attempts_total{kind, result}: an operator metric. */
   static void CountPunch(MetricsRegistry& metrics, const char* kind, PunchRoe& result) {
     const bool ok = result && result->ok;
     metrics

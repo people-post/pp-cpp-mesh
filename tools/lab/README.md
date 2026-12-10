@@ -1,8 +1,7 @@
 # The mesh's lab
 
-pp-cpp-mesh owns reach, punch and relay, so it checks them on real network shapes itself (pp-dude capability-repos
-CR031, NETWORK_LAYERS § *The mesh's own lab*). Before the mesh is tagged, the lab should be green (its nightly, or a
-run by hand).
+pp-cpp-mesh owns reach, punch and relay, so it checks them on real network shapes itself. Before the mesh is tagged,
+the lab should be green (its nightly, or a run by hand).
 
 - **`pp-mesh-lab-node`** (`LabNode.cpp`; build with `-DPP_MESH_BUILD_LAB=ON`): a `MeshHost` on a real UDP socket, wired
   as a product wires it (the mesh's connectivity, a `PeerReachCoordinator` with the bootstrap-seed park), serving an
@@ -43,7 +42,7 @@ run by hand).
   beside the nodes' logs.
 
   `tools/lab/run.sh <pp-mesh-lab-node> [--repeat N] [scenario …]` (needs Docker; logs and `summary.json` in `LAB_OUT`,
-  default `./lab-out`). **Nightly** on `main` (`.github/workflows/lab-nightly.yml`, as pp-dude's lab): every scenario three
+  default `./lab-out`). **Nightly** on `main` (`.github/workflows/lab-nightly.yml`): every scenario three
 times; a failing scenario opens or updates an issue labelled `lab-nightly`, and one that passes again closes it. Not on
 pull requests: run it by hand (`workflow_dispatch`, or `run.sh` locally) for a change to reach, punch, relay or the host.
 
@@ -58,6 +57,6 @@ pull requests: run it by hand (`workflow_dispatch`, or `run.sh` locally) for a c
   L1–L3 also open through the mesh's port (`port_echo`) and expect its channel on the same kind of link. L4 needs
   pp-cpp-amp v7.5 (its port takes a direct link over a relayed one under the key; v7.4 kept opening relayed).
 
-  L5 is the live paths' (v11.4, pp-dude capability-repos CR031 step 8): the move comms' calls make, on real NATs.
+  L5 is the live paths' (v11.4): the move an app's calls make, on real NATs.
 
   Next: L6 (CGNAT), L7 (L3 under loss).

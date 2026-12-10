@@ -46,17 +46,17 @@ struct MeshChatDeps;
 struct MeshCircuitDeps;
 
 /**
- * Amp-only mesh host (A017/D10): owns AmpStack + Amp L4 coordinators + reachability.
+ * Amp-only mesh host: owns AmpStack + Amp L4 coordinators + reachability.
  *
- * Product SoftMigrate uses Amp when coordinators are up; circuit NAT adopts bridged
- * ChannelSessions via AmpCircuitHopRegistry. Dial-back (D8) feeds Me→Network chrome.
+ * Product soft migration uses Amp when coordinators are up; circuit NAT adopts bridged ChannelSessions via
+ * AmpCircuitHopRegistry. Dial-back feeds an app's network status.
  */
 struct MeshHostConfig {
   /** ML-DSA identity for Amp PeerId (device keys; historically shared with Libp2pHost). */
   MeshIdentityConfig host;
   /**
    * The services this node serves others (v12: one set, as Serving() reports it): the circuit relay, the media relay,
-   * the DHT (taking part: answering lookups and storing records) and the directory twin (N029 nd4). Any of them asks
+   * the DHT (taking part: answering lookups and storing records) and the directory twin. Any of them asks
    * for role ServingNode.
    */
   MeshServing services{};
@@ -79,9 +79,9 @@ struct MeshHostConfig {
    */
   MeshCapacityConfig capacity{};
   RelayPricingConfig media_relay_pricing{};
-  /** Video levels the hosted media_relay carries per publisher (B009). */
+  /** Video levels the hosted media_relay carries per publisher. */
   MediaRelayVideoPolicy media_relay_video{};
-  /** Fire an Amp dial-back reachability probe after start (Node / pp-node). */
+  /** Fire an Amp dial-back reachability probe after start (a serving node). */
   bool start_reachability_probe = false;
   bool try_upnp_first = false;
   /** Optional probe-completion callback (worker thread). */
@@ -92,9 +92,8 @@ struct MeshHostConfig {
   std::vector<std::string> advertise_multiaddrs;
 
   /**
-   * Peer mesh on/off. When true, bind UDP + AmpStack (D10 hard-require).
-   * Requires `host.device_ml_dsa_*` so AMP PeerId matches identity.
-   * Failure fails `MeshHost::Start` (no TCP underlay fallback).
+   * Peer mesh on/off. When true, bind UDP + AmpStack (Amp is required). Requires `host.device_ml_dsa_*` so AMP PeerId
+   * matches identity. Failure fails `MeshHost::Start` (no TCP underlay fallback).
    */
   bool mesh_enabled = false;
   /** ADP UDP listen port; 0 = ephemeral. */
@@ -105,8 +104,8 @@ class MeshHost {
 public:
   /**
    * `executors`: where this mesh hands work off its I/O lane (empty: inline — manual-drive harnesses).
-   * `metrics`: where this mesh records its operator metrics (pp-dude docs/contracts/NODE_METRICS.md); it must
-   * outlive the host. pp-node and the product pass the process's registry; tests may pass their own.
+   * `metrics`: where this mesh records its operator metrics (docs/THREADING.md § Metrics); it must outlive the host.
+   * A node or an app passes the process's registry; tests may pass their own.
    */
   MeshHost(MeshExecutors executors, MetricsRegistry& metrics);
   ~MeshHost();
@@ -155,8 +154,8 @@ public:
   PeerLoadBook& PeerLoads() { return peer_loads_; }
   const PeerLoadBook& PeerLoads() const { return peer_loads_; }
   /**
-   * Who may learn this node's address (projects/privacy T1): applied to the services that would
-   * disclose it (punch target), now and whenever they are rebuilt. Null = everyone. Not owned.
+   * Who may learn this node's address: applied to the services that would disclose it (punch target), now and whenever
+   * they are rebuilt. Null = everyone. Not owned.
    */
   void SetAddressDisclosure(const AddressDisclosureGate* gate);
   void ConfigureAmpDht(AmpDhtProtocolConfig config);
@@ -168,7 +167,7 @@ public:
   void RefreshAmpDirectoryHosting(bool host_directory);
 
   /**
-   * The protocols the app serves on this mesh's links (pp-dude's chat, history, blobs, announce,
+   * The protocols the app serves on this mesh's links (an app's chat, history, blobs, announce,
    * broadcast and call media; a hosted ledger's RPC), advertised beside the mesh's own every time the
    * advertisement is rebuilt. Set before Start / AttachAmpStack; a later call re-advertises. Any
    * thread. The mesh does not serve them: the app binds their handlers.
@@ -182,14 +181,14 @@ public:
   /** Build deps and run Amp reachability probe (async). */
   void StartReachabilityProbe(bool try_upnp_first = false);
   /**
-   * k5: the device's network changed (any thread). Per `DecideLocalNetworkReaction`: Amp probes
+   * The device's network changed (any thread). Per `DecideLocalNetworkReaction`: Amp probes
    * every direct link and evicts the silent ones fast; reachability is probed again once that
    * settled, refreshing advertised and punch addresses. A newer change supersedes a pending re-probe.
    */
   void OnLocalNetworkChanged(const LocalNetworkChange& change);
   void RunReachabilityProbeBlocking(bool try_upnp_first = false);
   /**
-   * #416: is Amp's UDP socket alive? Amp checks it (AmpRuntime::CheckSocket, v7.4: a probe to its own port, a reopen
+   * Is Amp's UDP socket alive? Amp checks it (AmpRuntime::CheckSocket, v7.4: a probe to its own port, a reopen
    * on that port when nothing arrives, the links probed); after a reopen this host re-learns its reachability. Run on
    * every online network change; the product adds what the mesh cannot see (the app coming back to the foreground).
    * Amp also checks by itself when receives fail. Any thread; the outcome goes to SetOnUdpSocketCheck's observer. A
@@ -199,10 +198,9 @@ public:
   /** Told every EnsureUdpSocketAlive outcome, on the IO lane (must not block). Set before Start. */
   void SetOnUdpSocketCheck(std::function<void(const UdpSocketCheck&)> on_check);
 
-  // The host methods (pp-dude CR031 step 4b; more at v11.3, step 8, and v12, step 9): what a host reads and sets on
-  // its mesh — the pointers it once reached for (Amp(), AmpDht(), AmpDirectory(), the relay servers, Reachability())
-  // are the mesh's own since v12. Each answers safely while Amp is down: empty, false, or nothing done. Any thread
-  // unless said.
+  // The host methods (more at v11.3 and v12): what a host reads and sets on its mesh — the pointers it once reached
+  // for (Amp(), AmpDht(), AmpDirectory(), the relay servers, Reachability()) are the mesh's own since v12. Each answers
+  // safely while Amp is down: empty, false, or nothing done. Any thread unless said.
 
   /** This node's PeerId (empty while Amp is down). */
   std::string LocalPeerId() const;
@@ -216,8 +214,8 @@ public:
   /**
    * Publish Amp's link state from now on (v12; AmpRuntime::PublishLinkState): the link-state reads off the io lane —
    * MeshPort's and the guest's IsConnected, GetLinkSnapshot, IsReachable … — answer as the lane last published and
-   * never wait for its turn. For a host whose UI or transports read link state on their own threads (pp-dude's
-   * ProductMesh). Off by default (a host that reads none pays for none). Kept across Stop and Start: asked while Amp is
+   * never wait for its turn. For a host whose UI or transports read link state on their own threads (an app's).
+   * Off by default (a host that reads none pays for none). Kept across Stop and Start: asked while Amp is
    * down, it applies when Amp starts. Any thread.
    */
   void PublishLinkState();
@@ -225,12 +223,12 @@ public:
   using PeerRecordRoe = AmpDhtProtocol::FindPeerRoe;
   /**
    * Look `peer_id` up in the DHT and hand back its record (v12): the addresses it published, for a caller that reads them
-   * (pp-node's lab lookup, pp-dude's probe). Registers nothing — `MeshConnectivity::LookUpPeer` and a port's open do
+   * (a node's lab lookup, an app's probe). Registers nothing — `MeshConnectivity::LookUpPeer` and a port's open do
    * that. `done` once, never dropped: on the io lane; at once on the caller with NotStarted while Amp or the DHT is
    * down; NotStarted at the stop for a lookup still in flight then (AmpDhtProtocol::FindPeer's rule).
    */
   void FindPeerRecord(const std::string& peer_id, std::function<void(PeerRecordRoe)> done);
-  /** What this node advertises about itself in the capability offer (its version, its features; N032). */
+  /** What this node advertises about itself in the capability offer (its version, its features). */
   void SetAdvertisedNodeInfo(std::string node_version, std::vector<std::string> features = {});
   /** What `peer_id` advertised in its capability offer, once its link exchanged one. */
   std::optional<pp::amp::CapabilityPayload> RemoteCapability(const std::string& peer_id) const;
@@ -269,7 +267,7 @@ public:
   void ListDirectoryNodes(std::function<void(DirectoryNodesRoe)> done);
   /**
    * The DHT records this node holds now — its own and those it stored or found (v11.3): the candidate relays and hops
-   * a product reads (pp-cpp-comms' list_dht_nodes). Empty while Amp is down.
+   * an app reads (its list of DHT nodes). Empty while Amp is down.
    */
   std::vector<PeerRoutingRecord> DhtNodes() const;
   /** A Drive turn of the io lane that took longer than an observer's threshold (Amp's SlowTurn). */
@@ -291,7 +289,7 @@ public:
   /** One copy of what an operator reads (MeshOperatorSnapshot). Not from the io lane's own callbacks. */
   MeshOperatorSnapshot OperatorSnapshot();
   /**
-   * The guest view of this node's Amp (pp-cpp-amp's AmpGuest, v7.6; pp-dude CR031 step 6): what a library hosted on
+   * The guest view of this node's Amp (pp-cpp-amp's AmpGuest, v7.6): what a library hosted on
    * this mesh uses — ports, the lane, the clock, dial registration, counts — and a transport's link-state reads. None
    * while Amp is down. It and every port it made are good until Stop: stop the hosted library first.
    */
@@ -319,13 +317,13 @@ private:
   /** media_relay client side (outbound quote / attach, the attached session). */
   MediaRelayClientCoordinator* AmpMediaRelayClientCoord();
   AmpCircuitHopRegistry* AmpCircuitHops();
-  /** Amp dial-back for reachability chrome (D8); null when Amp is down. */
+  /** Amp dial-back for reachability chrome; null when Amp is down. */
   DialBackClient* AmpDialBack();
   /** Amp coordinated punch (H009 / L3.25a); null when Amp is down. */
   AmpPunchCoordinator* AmpPunch();
   /** Amp mesh DHT (n2); null when Amp is down. */
   AmpDhtProtocol* AmpDht();
-  /** Amp directory twin (N029 nd4); null when Amp is down. */
+  /** Amp directory twin; null when Amp is down. */
   AmpDirectoryProtocol* AmpDirectory();
 
   /** Who drives an attached stack's Amp turn loop (the testing header's AttachAmpStack). */
@@ -390,7 +388,7 @@ private:
   std::atomic<bool> stopping_{false};
   /** Set while MeshPump drives: L4 work goes to `executors_` (MakeL4WorkerPost). */
   std::atomic<bool> l4_on_workers_{false};
-  /** k5: the latest network change; a delayed re-probe for an older one stands down. */
+  /** The latest network change; a delayed re-probe for an older one stands down. */
   std::atomic<uint64_t> network_change_gen_{0};
   void ReprobeAfterNetworkChange(uint64_t gen, int attempts_left);
   /** Amp's socket check outcomes, on the io lane: after a reopen, re-learn reachability; then the host's observer. */
@@ -399,7 +397,7 @@ private:
   /** Amp clock of the last check a receive error asked for (io lane); INT64_MIN: none. */
   std::function<void(const UdpSocketCheck&)> on_udp_socket_check_;
   std::unique_ptr<pp::amp::AmpStack> amp_;
-  /** The runtime's one driver (Amp's AmpDriver, CR031 3e; was this host's own pump thread). After amp_: goes first. */
+  /** The runtime's one driver (Amp's AmpDriver; was this host's own pump thread). After amp_: goes first. */
   std::unique_ptr<pp::amp::AmpDriver> driver_;
   std::unique_ptr<AmpCircuitHopRegistry> amp_circuit_hops_;
   std::unique_ptr<CircuitRelayServer> amp_circuit_server_;

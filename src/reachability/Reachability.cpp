@@ -142,7 +142,7 @@ bool IsPublicIpv4(const std::string& dotted_quad) {
 
 bool IsLikelyUndialableLanIpv4(const std::string& dotted_quad) {
   // libvirt virbr0 default NAT network — UP/NO-CARRIER on many Linux desktops; phones cannot
-  // route to it. Dogfood: Samsung mDNS kept overwriting CallSfuAttach /ip4/192.168.1.x with this.
+  // route to it. Dogfood: Samsung mDNS kept overwriting a call's relay attach address /ip4/192.168.1.x with this.
   std::array<int, 4> octets{};
   if (!ParseIpv4Octets(dotted_quad, octets)) {
     return false;
@@ -429,7 +429,7 @@ bool SameIpv4Slash24(const std::string& a, const std::string& b) {
 
 int AmpDialMultiaddrRankWithContext(const std::string& multiaddr, const AmpDialLocalContext& ctx) {
   const std::string host = IpHostFromMultiaddrPrefix(multiaddr);
-  // B28: equal-rank global addrs need candidate probing (happy eyeballs), not an env prefix pin.
+  // Equal-rank global addrs need candidate probing (happy eyeballs), not an env prefix pin.
   if (multiaddr.rfind("/ip4/", 0) == 0 && IsPrivateIpv4(host)) {
     for (const std::string& local : ctx.lan_ipv4_hosts) {
       if (SameIpv4Slash24(host, local)) {

@@ -58,15 +58,14 @@ struct MediaRelayAttached {
   std::string quote_id;
   /** Granted uplink from the quote (feeds the caller's adaptation). */
   int64_t a_up_bps = 0;
-  /** B009: the video levels the relay carries for this participant (publish exactly these). */
+  /** The video levels the relay carries for this participant (publish exactly these). */
   std::vector<uint8_t> video_levels;
 };
 
 /**
  * Attach to a remote `media_relay` hop as a client: make the hop's service dialable (register the
- * hint; service reach when not dialable — media-client-layers L008), quote, gate the quote,
- * AcceptAndAttach. Stateless and feature-neutral: what to do with the attached session
- * (start media, subscribe, fan-out) and how to recover from loss stay with the caller (L009).
+ * hint; service reach when not dialable), quote, gate the quote, AcceptAndAttach. Stateless and feature-neutral: what
+ * to do with the attached session (start media, subscribe, fan-out) and how to recover from loss stay with the caller.
  *
  * Threading: continues on the mesh's `work` executor after service reach (off the IO strand) and completes
  * on whatever thread the relay client completes on — callers hop to their own thread.
@@ -77,7 +76,7 @@ void AttachToMediaRelayAsync(const MediaRelayAttachPorts& ports, MediaRelayAttac
 
 /**
  * Quote only — the same reach steps as `AttachToMediaRelayAsync` (register the hint, service reach
- * when not dialable), then a quote, no AcceptAndAttach. A reachability / capacity probe (V050: an
+ * when not dialable), then a quote, no AcceptAndAttach. A reachability / capacity probe (an
  * invitee checks the planned hop while ringing). Completes on whatever thread the relay client does.
  */
 void QuoteMediaRelayAsync(const MediaRelayAttachPorts& ports, MediaRelayAttachRequest request,

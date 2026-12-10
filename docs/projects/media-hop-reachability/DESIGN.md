@@ -1,19 +1,19 @@
 # Media hop reachability — design
 
-> Moved from pp-dude `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-dude/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-dude [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-dude point at its `main`.
+> Moved here from the app it was written in, with the library; its decision ids (H001–H013) are unchanged.
 
 **Authoritative specification** for dial-by-PeerId inside the **Amp mesh** stack.  
 **Execution order:** [PHASES.md](PHASES.md). **What's landed:** [CURRENT_STATE.md](CURRENT_STATE.md). **Rationale:** [DECISIONS.md](DECISIONS.md).
 
-**Related:** [p2p-mesh](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DESIGN.md) (relay **policy**), [RELAY_SCOPE.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md) (scope), [NETWORKING.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/NETWORKING.md), [CALLS.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/CALLS.md), [MESH.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/MESH.md)
+**Related:** relay **policy** and scope stay with the app
 
 ---
 
 ## Overview
 
-Peers (and SoftMigrate) must **dial a media hop by PeerId** under real NATs. That dialability story lives in **Amp + `src/lib/mesh/`** (`MeshHost`, reachability, circuit) — not in call signaling or a second NAT toolkit.
+Peers (and soft migration) must **dial a media hop by PeerId** under real NATs. That dialability story lives in **Amp + the mesh (`src/`)** (`MeshHost`, reachability, circuit) — not in call signaling or a second NAT toolkit.
 
-SoftMigrate **selects** hops and opens `media_relay`; reachability is a **stack precondition**. Hop relays stay **blind**; app E2E call keys remain in the call layer.
+Soft migration **selects** hops and opens `media_relay`; reachability is a **stack precondition**. Hop relays stay **blind**; app E2E call keys remain in the call layer.
 
 ```mermaid
 flowchart TB
@@ -44,17 +44,17 @@ flowchart TB
 ## Goals
 
 1. **Dial a media hop by PeerId** using Amp mesh reachability (publish, punch, circuit).
-2. Preserve **blind** hop semantics + app E2E call keys (see [p2p-av-calls](https://github.com/people-post/pp-dude/blob/main/projects/p2p-av-calls/DECISIONS.md)).
+2. Preserve **blind** hop semantics + app E2E call keys (the app's calls).
 3. One peer stack — app layers **consume** dialability; they do not reimplement NAT traversal.
 
 ## Non-goals
 
 - App protocols that mimic ICE (`call_hop_addrs`, STUN-over-signaling).
 - WebRTC for hop dial.
-- Open public hop market (mesh policy — [p2p-mesh](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DESIGN.md)).
-- Relay scope, bridge score, pricing, or settle (mesh — [RELAY_SCOPE.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md)).
-- Putting SoftMigrate / pricing inside Amp or the punch coordinator.
-- Reviving libp2p Host/TCP DCUtR as the product punch path (A017).
+- Open public hop market (the app's mesh policy).
+- Relay scope, bridge score, pricing, or settle (the app's mesh policy).
+- Putting soft migration / pricing inside Amp or the punch coordinator.
+- Reviving libp2p Host/TCP DCUtR as the product punch path.
 
 ---
 
@@ -63,9 +63,9 @@ flowchart TB
 | Layer | Owns |
 |-------|------|
 | **This project (stack)** | Discovery, listen/observed addrs, reachability probes, peer address book, **Amp Coordinated Punch**, circuit evolution, `IsPeerDialable` |
-| **[p2p-mesh](https://github.com/people-post/pp-dude/tree/main/projects/p2p-mesh)** | Who may be a hop (contacts ∪ seed), relay scope, budgets, incentives, settle; who may act as punch introducer (policy) |
-| **[p2p-av-calls](https://github.com/people-post/pp-dude/tree/main/projects/p2p-av-calls)** | SoftMigrate / attach **consume** “is dialable?” |
-| **HTTP Brief** | Message inbox durability (not hop dial) |
+| **The app's mesh policy** | Who may be a hop (contacts ∪ seed), relay scope, budgets, incentives, settle; who may act as punch introducer (policy) |
+| **The app's calls** | Soft migration / attach **consume** “is dialable?” |
+| **The relay's HTTP API** | Message inbox durability (not hop dial) |
 
 Do **not** expand this project to cover scope routing or incentives — that splits ownership locked in H001.
 
@@ -77,10 +77,10 @@ Do **not** expand this project to cover scope routing or incentives — that spl
 |------------------|---------------------|
 | Listen + observed multiaddrs | Hop **eligibility** (contacts ∪ seed) |
 | Persist / refresh peer addr book | Quote / budgets / settle |
-| Circuit / **Amp Coordinated Punch** | Who picks SoftMigrate initiator |
+| Circuit / **Amp Coordinated Punch** | Who picks soft migration initiator |
 | `Connect(peer_id)` success/fail | `media_relay` framing |
 
-SoftMigrate often fails with **PeerId known, multiaddr empty** because addrs live only in contacts/bootstrap — the host must own a full dialability story for arbitrary hop PeerIds.
+Soft migration often fails with **PeerId known, multiaddr empty** because addrs live only in contacts/bootstrap — the host must own a full dialability story for arbitrary hop PeerIds.
 
 ---
 
@@ -110,9 +110,9 @@ Evolve custom circuit toward **PeerId-first** dial when a relay already has the 
 | **R1 rendezvous** | Dialer picks immediate R1; answerer parks shared surface | Spec — [CIRCUIT_R1_RENDEZVOUS.md](CIRCUIT_R1_RENDEZVOUS.md) / H011 |
 | **Multi-hop v2** | Transitive paths via `bridge_path`, nested subcontract | Planned — [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md) |
 
-**Preference order:** stack address book + Reachable ads → **Amp Coordinated Punch** → circuit → SoftMigrate failure (H002). Circuit may enable dial to hop PeerId; prefer contact then seed bridges. When several relays are dialable, **dialer chooses R1** and answerer **covers** that choice set (H011) — not bilateral hop voting.
+**Preference order:** stack address book + Reachable ads → **Amp Coordinated Punch** → circuit → soft migration failure (H002). Circuit may enable dial to hop PeerId; prefer contact then seed bridges. When several relays are dialable, **dialer chooses R1** and answerer **covers** that choice set (H011) — not bilateral hop voting.
 
-**Billing note:** Direct attach (A pays hop B) vs brokered attach (A pays immediate relay R1 only when R1 orchestrates path) — see H005 and mesh N024. Successful punch favors **direct attach**.
+**Billing note:** Direct attach (A pays hop B) vs brokered attach (A pays immediate relay R1 only when R1 orchestrates path) — see H005. Successful punch favors **direct attach**.
 
 Punch and multi-hop are **parallel** tracks: punch for punchable NATs; multi-hop for unpunchable partitions.
 
@@ -127,7 +127,7 @@ Policy stays in mesh (`MeshHopPolicy`, scope escalation); dialability comes from
 bool IsPeerDialable(PeerId);
 optional<Multiaddr> PreferredDialAddr(PeerId);  // may be empty if circuit-only path
 
-// SoftMigrate loop:
+// Soft migration loop:
 for hop in RankMediaHops(...):
   if !IsPeerDialable(hop) continue;
   RegisterEndpoint / Connect + RequestQuote...
@@ -153,7 +153,7 @@ Stack-held addrs are shared with peers that dial, punch via introducer, or excha
 
 ## Failure UX
 
-SoftMigrate: skip undialable hops; aggregated error if none work. Do not invent ICE Retry UI for Amp dial — reuse connect-failed / hop-needed copy under V026.
+Soft migration: skip undialable hops; aggregated error if none work. Do not invent ICE Retry UI for Amp dial — reuse connect-failed / hop-needed copy.
 
 ---
 
@@ -165,7 +165,7 @@ With multiple dialable relays, nested call-media needs both ends on the **same**
 
 When single-hop cannot reach target B, immediate relay R1 may subcontract upstream R2 within a hop cap. Consumer A still scores and pays **R1 only**.
 
-Full protocol and session model: [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md). Bridge score integration: [RELAY_SCOPE.md](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/RELAY_SCOPE.md).
+Full protocol and session model: [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md). Bridge score integration: the app's relay scope.
 
 ---
 
@@ -177,9 +177,9 @@ Full protocol and session model: [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md). B
 | Advertised listen set (L2) | Shipped | ch0 + dial-back / UPnP-derived addrs |
 | Circuit PeerId dial (L3) | Shipped | Single-hop; H010 StartBridge budget |
 | Circuit R1 rendezvous (L3.1) | Shipped | H011 — shared surface + dialer-authoritative pick (`CircuitRendezvousCoordinator`) |
-| Amp Coordinated Punch (L3.25) | Shipped (a–c) | H009, [HOLE_PUNCH.md](HOLE_PUNCH.md) (`PunchIntroducerWalk`); upgrade-from-circuit unused — call-path-resilience k3 |
-| Multi-hop circuit (L3.5) | Planned | H008, N024 — parallel to punch |
-| SoftMigrate consume only (L4) | In progress | Drop reliance on empty contact ma as only signal |
+| Amp Coordinated Punch (L3.25) | Shipped (a–c) | H009, [HOLE_PUNCH.md](HOLE_PUNCH.md) (`PunchIntroducerWalk`); upgrade-from-circuit unused — the call migrates make-before-break |
+| Multi-hop circuit (L3.5) | Planned | H008 — parallel to punch |
+| Soft migration consume only (L4) | In progress | Drop reliance on empty contact ma as only signal |
 | Directory / DHT dial assist (L5) | Planned | Still closed-set for media hops |
 
 Detail and checkboxes: [PHASES.md](PHASES.md), [CURRENT_STATE.md](CURRENT_STATE.md).
@@ -195,11 +195,11 @@ Detail and checkboxes: [PHASES.md](PHASES.md), [CURRENT_STATE.md](CURRENT_STATE.
 | Contacts as cache only | H003 |
 | No WebRTC / app STUN | H004 |
 | Circuit + billing modes | H005 |
-| Mobile never hosts | H006 (updated — default Client; N025 call-scoped listen) |
+| Mobile never hosts | H006 (updated — default Client; call-scoped listen) |
 | No `call_hop_addrs` product path | H007 |
 | Multi-hop circuit chains | H008 |
 | Amp Coordinated Punch | H009 |
 | Circuit StartBridge attempt budget | H010 |
 | Circuit R1 rendezvous (dialer-authoritative) | H011 |
 
-Mesh cross-refs: N014 (contact-first), N022 (mesh investment), N024 (brokered relay). Call cross-ref: V026. Amp: D10, A017, A026, A027.
+Mesh cross-refs: contact-first, mesh investment, brokered relay (the app's). Amp: A026, A027.
