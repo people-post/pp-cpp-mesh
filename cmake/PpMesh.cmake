@@ -22,6 +22,11 @@ function(pp_mesh_apply_warnings target)
   endif()
 endfunction()
 
+# The mesh's own code reaches its internal headers (internal/, not installed): its libraries, tests and lab.
+function(pp_mesh_use_internal_headers target)
+  target_include_directories(${target} PRIVATE "${PP_MESH_SOURCE_ROOT}/internal")
+endfunction()
+
 # pp_mesh_add_library(<name> SOURCES … [DEPS …] [LIBS …]): pp_mesh_<name>, the library of the folder
 # this is called from; SOURCES are relative to it. DEPS name other folder libraries (without the
 # pp_mesh_ prefix) — they are the allowed include edges (scripts/check_layers.sh); LIBS are external.
@@ -32,6 +37,9 @@ function(pp_mesh_add_library name)
   target_include_directories(${target} PUBLIC
     $<BUILD_INTERFACE:${PP_MESH_SOURCE_ROOT}/include>
     $<INSTALL_INTERFACE:include>)
+  # The mesh's internal headers (internal/mesh/…: the chat port, the host's pointers): its own code's, never installed
+  # and never on a consumer's include path (v12).
+  pp_mesh_use_internal_headers(${target})
   set(_deps "")
   foreach(dep IN LISTS ARG_DEPS)
     list(APPEND _deps pp_mesh_${dep})
@@ -64,6 +72,7 @@ function(pp_mesh_add_tests lib)
   endif()
   add_executable(${lib}_test ${_sources})
   target_link_libraries(${lib}_test PRIVATE GTest::gtest GTest::gtest_main ${lib} ${ARG_LINK_LIBS})
+  pp_mesh_use_internal_headers(${lib}_test)
   pp_mesh_apply_warnings(${lib}_test)
   include(GoogleTest)
   gtest_discover_tests(${lib}_test DISCOVERY_TIMEOUT 60)

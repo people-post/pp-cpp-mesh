@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common/Lifetime.h"
-#include "mesh/host/MeshPorts.h"
+#include "mesh/host/ChatPeerLinks.h"
 #include "mesh/l4/circuit/CircuitRelayRefusals.h"
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"

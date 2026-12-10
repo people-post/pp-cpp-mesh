@@ -1,4 +1,5 @@
 #include "mesh/types/AddressDisclosure.h"
+#include "mesh/host/MeshHostInternal.h"
 #include "amp/L1/Clock.h"
 #include "amp/L1/LossyDatagramIo.h"
 #include "amp/L1/MemoryDatagramIo.h"
@@ -70,29 +71,29 @@ TEST(MeshHostAmpTest, AttachAmpStackParallelNoMeshHost) {
   ASSERT_TRUE(static_cast<bool>(ma));
 
   MeshHost host{MeshExecutors{}, MetricsRegistry::Global()}; // manual drive: L4 work inline
-  ASSERT_TRUE(static_cast<bool>(host.AttachAmpStack(std::move(stack), *ma)));
-  ASSERT_NE(host.Amp(), nullptr);
-  EXPECT_TRUE(host.Amp()->IsStarted());
+  ASSERT_TRUE(static_cast<bool>(MeshHostInternal::AttachAmpStack(host, std::move(stack), *ma)));
+  ASSERT_NE(MeshHostInternal::Amp(host), nullptr);
+  EXPECT_TRUE(MeshHostInternal::Amp(host)->IsStarted());
   EXPECT_EQ(host.AmpListenMultiaddr(), *ma);
-  EXPECT_EQ(host.Amp()->Runtime().LocalCapability().listen_multiaddrs, std::vector<std::string>{*ma});
-  ASSERT_NE(host.AmpCircuitClient(), nullptr);
-  ASSERT_NE(host.AmpCircuitServer(), nullptr);
-  ASSERT_NE(host.AmpMediaRelayServer(), nullptr);
-  ASSERT_NE(host.AmpMediaRelayClientCoord(), nullptr);
-  EXPECT_TRUE(host.AmpCircuitClient()->IsStarted());
-  EXPECT_TRUE(host.AmpCircuitServer()->IsStarted());
-  EXPECT_TRUE(host.AmpMediaRelayServer()->IsStarted());
-  EXPECT_TRUE(host.AmpMediaRelayClientCoord()->IsStarted());
-  ASSERT_NE(host.AmpCircuitHops(), nullptr);
+  EXPECT_EQ(MeshHostInternal::Amp(host)->Runtime().LocalCapability().listen_multiaddrs, std::vector<std::string>{*ma});
+  ASSERT_NE(MeshHostInternal::AmpCircuitClient(host), nullptr);
+  ASSERT_NE(MeshHostInternal::AmpCircuitServer(host), nullptr);
+  ASSERT_NE(MeshHostInternal::AmpMediaRelayServer(host), nullptr);
+  ASSERT_NE(MeshHostInternal::AmpMediaRelayClientCoord(host), nullptr);
+  EXPECT_TRUE(MeshHostInternal::AmpCircuitClient(host)->IsStarted());
+  EXPECT_TRUE(MeshHostInternal::AmpCircuitServer(host)->IsStarted());
+  EXPECT_TRUE(MeshHostInternal::AmpMediaRelayServer(host)->IsStarted());
+  EXPECT_TRUE(MeshHostInternal::AmpMediaRelayClientCoord(host)->IsStarted());
+  ASSERT_NE(MeshHostInternal::AmpCircuitHops(host), nullptr);
 
   host.Tick();
   host.Stop();
-  EXPECT_EQ(host.Amp(), nullptr);
-  EXPECT_EQ(host.AmpCircuitClient(), nullptr);
-  EXPECT_EQ(host.AmpCircuitServer(), nullptr);
-  EXPECT_EQ(host.AmpMediaRelayServer(), nullptr);
-  EXPECT_EQ(host.AmpMediaRelayClientCoord(), nullptr);
-  EXPECT_EQ(host.AmpCircuitHops(), nullptr);
+  EXPECT_EQ(MeshHostInternal::Amp(host), nullptr);
+  EXPECT_EQ(MeshHostInternal::AmpCircuitClient(host), nullptr);
+  EXPECT_EQ(MeshHostInternal::AmpCircuitServer(host), nullptr);
+  EXPECT_EQ(MeshHostInternal::AmpMediaRelayServer(host), nullptr);
+  EXPECT_EQ(MeshHostInternal::AmpMediaRelayClientCoord(host), nullptr);
+  EXPECT_EQ(MeshHostInternal::AmpCircuitHops(host), nullptr);
   EXPECT_TRUE(host.AmpListenMultiaddr().empty());
 }
 
@@ -111,24 +112,24 @@ TEST(MeshHostAmpTest, AmpL4CoordinatorsShareIoTickWithoutOverwrite) {
   ASSERT_TRUE(static_cast<bool>(ma));
 
   MeshHost host{MeshExecutors{}, MetricsRegistry::Global()}; // manual drive: L4 work inline
-  ASSERT_TRUE(static_cast<bool>(host.AttachAmpStack(std::move(stack), *ma)));
-  ASSERT_NE(host.AmpCircuitClient(), nullptr);
-  ASSERT_NE(host.AmpMediaRelayServer(), nullptr);
+  ASSERT_TRUE(static_cast<bool>(MeshHostInternal::AttachAmpStack(host, std::move(stack), *ma)));
+  ASSERT_NE(MeshHostInternal::AmpCircuitClient(host), nullptr);
+  ASSERT_NE(MeshHostInternal::AmpMediaRelayServer(host), nullptr);
 
-  host.AmpCircuitClient()->Start();
-  host.AmpMediaRelayServer()->Start();
-  EXPECT_TRUE(host.AmpCircuitClient()->IsStarted());
-  EXPECT_TRUE(host.AmpMediaRelayServer()->IsStarted());
+  MeshHostInternal::AmpCircuitClient(host)->Start();
+  MeshHostInternal::AmpMediaRelayServer(host)->Start();
+  EXPECT_TRUE(MeshHostInternal::AmpCircuitClient(host)->IsStarted());
+  EXPECT_TRUE(MeshHostInternal::AmpMediaRelayServer(host)->IsStarted());
 
   // Both deadline ticks must remain registered (AddIoTick multiplex).
   host.Tick();
-  EXPECT_TRUE(host.AmpCircuitClient()->IsStarted());
-  EXPECT_TRUE(host.AmpMediaRelayServer()->IsStarted());
+  EXPECT_TRUE(MeshHostInternal::AmpCircuitClient(host)->IsStarted());
+  EXPECT_TRUE(MeshHostInternal::AmpMediaRelayServer(host)->IsStarted());
 
-  host.AmpCircuitClient()->Stop();
+  MeshHostInternal::AmpCircuitClient(host)->Stop();
   host.Tick();
-  EXPECT_FALSE(host.AmpCircuitClient()->IsStarted());
-  EXPECT_TRUE(host.AmpMediaRelayServer()->IsStarted());
+  EXPECT_FALSE(MeshHostInternal::AmpCircuitClient(host)->IsStarted());
+  EXPECT_TRUE(MeshHostInternal::AmpMediaRelayServer(host)->IsStarted());
 
   host.Stop();
 }
@@ -150,9 +151,9 @@ TEST(MeshHostAmpTest, ConnectivityWiresOnAmpWithoutTheMediaRelayClient) {
   ASSERT_TRUE(static_cast<bool>(ma));
 
   MeshHost host{MeshExecutors{}, MetricsRegistry::Global()}; // manual drive: L4 work inline
-  ASSERT_TRUE(static_cast<bool>(host.AttachAmpStack(std::move(stack), *ma)));
-  ASSERT_NE(host.AmpMediaRelayClientCoord(), nullptr);
-  host.AmpMediaRelayClientCoord()->Stop();
+  ASSERT_TRUE(static_cast<bool>(MeshHostInternal::AttachAmpStack(host, std::move(stack), *ma)));
+  ASSERT_NE(MeshHostInternal::AmpMediaRelayClientCoord(host), nullptr);
+  MeshHostInternal::AmpMediaRelayClientCoord(host)->Stop();
   {
     MeshConnectivity connectivity;
     MeshMediaRelay media_relay(connectivity);
@@ -202,11 +203,11 @@ struct SilentPeerFixture {
     auto ma_a = pp::amp::FormatAdpMultiaddr(addr_a, peer_a);
     auto ma_b = pp::amp::FormatAdpMultiaddr(addr_b, peer_b);
     ASSERT_TRUE(ma_a && ma_b);
-    ASSERT_TRUE(static_cast<bool>(host.AttachAmpStack(std::move(stack_a), *ma_a)));
+    ASSERT_TRUE(static_cast<bool>(MeshHostInternal::AttachAmpStack(host, std::move(stack_a), *ma_a)));
     if (after_attach) {
       after_attach();
     }
-    auto& links = host.Amp()->Runtime();
+    auto& links = MeshHostInternal::Amp(host)->Runtime();
     links.AddLinkEventListener([this](const pp::amp::LinkEvent& event) { events.push_back(event); });
     ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint("b", *ma_b)));
     bool connected = false;
@@ -251,7 +252,7 @@ TEST(MeshHostAmpTest, NetworkChangeEvictsADeadLinkFast) {
   f.host.OnLocalNetworkChanged(LocalNetworkChange{true, true, true});
   f.Run(30, 100); // 3 s
   EXPECT_TRUE(f.Dropped(pp::amp::LinkDropReason::NetworkChanged));
-  EXPECT_FALSE(f.host.Amp()->Runtime().SnapshotByDialKey("b").handle.valid());
+  EXPECT_FALSE(MeshHostInternal::Amp(f.host)->Runtime().SnapshotByDialKey("b").handle.valid());
   EXPECT_EQ(drops.Value(), 1u);
   // The link's reliable handshake was acked: round trips reached the histogram (M2 amp stats).
   const auto rtt =
@@ -260,7 +261,7 @@ TEST(MeshHostAmpTest, NetworkChangeEvictsADeadLinkFast) {
                      {0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5})
           .Read();
   EXPECT_GT(rtt.count, 0u);
-  EXPECT_GT(f.host.Amp()->Runtime().DatagramStats().tx_datagrams, 0u);
+  EXPECT_GT(MeshHostInternal::Amp(f.host)->Runtime().DatagramStats().tx_datagrams, 0u);
   f.host.Stop();
 }
 
@@ -320,7 +321,7 @@ TEST(MeshHostAmpTest, VerifyingASilentLinkMarksThePeerDownFirst) {
     return;
   }
   f.Run(5, 10);
-  auto chat = f.host.ChatDeps();
+  auto chat = MeshHostInternal::ChatDeps(f.host);
   ASSERT_TRUE(chat.has_value());
   ASSERT_TRUE(chat->links.IsConnected(f.peer_b)) << "B went silent, but its hot link still reads Connected";
 
@@ -366,8 +367,8 @@ TEST(MeshHostAmpTest, Ch0CapabilityKeepsOurAddressesFromAPeerOutsideTheAudience)
   gate.Publish(contacts_only);
   MeshHost host{MeshExecutors{}, MetricsRegistry::Global()}; // manual drive: L4 work inline
   host.SetAddressDisclosure(&gate);
-  ASSERT_TRUE(static_cast<bool>(host.AttachAmpStack(std::move(stack_a), *ma_a)));
-  auto& links = host.Amp()->Runtime();
+  ASSERT_TRUE(static_cast<bool>(MeshHostInternal::AttachAmpStack(host, std::move(stack_a), *ma_a)));
+  auto& links = MeshHostInternal::Amp(host)->Runtime();
   ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint("b", *ma_b)));
   bool connected = false;
   links.EnsureAssociation("b", [&](pp::amp::LinkRoe r) { connected = static_cast<bool>(r); });
@@ -407,8 +408,8 @@ TEST(MeshHostAmpTest, Ch0CapabilityAdvertisesTheAppsProtocolsBesideTheMeshs) {
   const std::string app_protocol = "/test-app/rpc/1.0.0";
   MeshHost host{MeshExecutors{}, MetricsRegistry::Global()}; // manual drive: L4 work inline
   host.SetAppProtocols({app_protocol});
-  ASSERT_TRUE(static_cast<bool>(host.AttachAmpStack(std::move(stack_a), *ma_a)));
-  auto& links = host.Amp()->Runtime();
+  ASSERT_TRUE(static_cast<bool>(MeshHostInternal::AttachAmpStack(host, std::move(stack_a), *ma_a)));
+  auto& links = MeshHostInternal::Amp(host)->Runtime();
   ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint("b", *ma_b)));
   links.EnsureAssociation("b", [](pp::amp::LinkRoe) {});
   std::optional<pp::amp::CapabilityPayload> on_b; // what B holds of A's offer
@@ -454,8 +455,8 @@ TEST(MeshHostAmpTest, ABlockedPeersLinkIsDroppedOnConnect) {
   gate.Publish(policy);
   MeshHost host{MeshExecutors{}, MetricsRegistry::Global()}; // manual drive: L4 work inline
   host.SetAddressDisclosure(&gate);
-  ASSERT_TRUE(static_cast<bool>(host.AttachAmpStack(std::move(stack_a), *ma_a)));
-  auto& links = host.Amp()->Runtime();
+  ASSERT_TRUE(static_cast<bool>(MeshHostInternal::AttachAmpStack(host, std::move(stack_a), *ma_a)));
+  auto& links = MeshHostInternal::Amp(host)->Runtime();
   std::vector<pp::amp::LinkEvent> events;
   links.AddLinkEventListener([&events](const pp::amp::LinkEvent& event) { events.push_back(event); });
   ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint("b", *ma_b)));
@@ -487,7 +488,7 @@ TEST(MeshHostAmpTest, GoingOfflineLeavesLinksAlone) {
   f.host.OnLocalNetworkChanged(LocalNetworkChange{true, false, true});
   f.Run(30, 100);
   EXPECT_FALSE(f.Dropped(pp::amp::LinkDropReason::NetworkChanged));
-  EXPECT_TRUE(f.host.Amp()->Runtime().SnapshotByDialKey("b").handle.valid());
+  EXPECT_TRUE(MeshHostInternal::Amp(f.host)->Runtime().SnapshotByDialKey("b").handle.valid());
   f.host.Stop();
 }
 

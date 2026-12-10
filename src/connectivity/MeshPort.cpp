@@ -1,4 +1,5 @@
 #include "mesh/connectivity/MeshPort.h"
+#include "mesh/host/MeshHostInternal.h"
 
 #include "amp/link/AmpRuntime.h"
 #include "mesh/connectivity/MeshConnectivity.h"
@@ -197,7 +198,7 @@ bool MeshPort::Detached() const {
 int64_t MeshPort::NowMs() const {
   // Under the lock: the mesh is alive until a detach clears it (a clock read, calling nothing back).
   std::lock_guard lock(mu_);
-  return mesh_ && mesh_->Amp() ? mesh_->Amp()->Runtime().NowMs() : 0;
+  return mesh_ && MeshHostInternal::Amp(*mesh_) ? MeshHostInternal::Amp(*mesh_)->Runtime().NowMs() : 0;
 }
 
 void MeshPort::Forget(const AttemptPtr& attempt) {
@@ -246,8 +247,8 @@ void MeshPort::Begin(const AttemptPtr& attempt, const std::chrono::milliseconds 
   bool wired = false;
   {
     std::lock_guard lock(mu_);
-    if (!detached_ && lane_ && mesh_ && mesh_->Amp()) {
-      attempt->deadline_ms = mesh_->Amp()->Runtime().NowMs() + std::max<int64_t>(within.count(), 0);
+    if (!detached_ && lane_ && mesh_ && MeshHostInternal::Amp(*mesh_)) {
+      attempt->deadline_ms = MeshHostInternal::Amp(*mesh_)->Runtime().NowMs() + std::max<int64_t>(within.count(), 0);
       pending_.insert(attempt);
       wired = true;
     }
@@ -303,7 +304,7 @@ PeerReachCoordinator* MeshPort::Reach() {
     connectivity = connectivity_;
     mesh = mesh_;
   }
-  pp::amp::AmpStack* amp = mesh->Amp();
+  pp::amp::AmpStack* amp = MeshHostInternal::Amp(*mesh);
   if (!amp) {
     return nullptr;
   }
@@ -490,10 +491,10 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
 PeerLinkKind MeshPort::KindOf(const std::string& peer_id, const pp::amp::LinkHandle link) const {
   // Under the lock, as NowMs: the mesh is alive until a detach clears it (a read of the published link state).
   std::lock_guard lock(mu_);
-  if (!mesh_ || !mesh_->Amp()) {
+  if (!mesh_ || !MeshHostInternal::Amp(*mesh_)) {
     return PeerLinkKind::Unknown;
   }
-  for (const auto& snap : mesh_->Amp()->Runtime().LinksOfPeer(peer_id)) {
+  for (const auto& snap : MeshHostInternal::Amp(*mesh_)->Runtime().LinksOfPeer(peer_id)) {
     if (snap.handle == link) {
       if (snap.transport == pp::amp::TransportClass::Carrier) {
         return PeerLinkKind::Relayed;
@@ -506,10 +507,10 @@ PeerLinkKind MeshPort::KindOf(const std::string& peer_id, const pp::amp::LinkHan
 
 std::optional<pp::amp::LinkHandle> MeshPort::RelayedLinkOf(const std::string& peer_id) const {
   std::lock_guard lock(mu_);
-  if (!mesh_ || !mesh_->Amp()) {
+  if (!mesh_ || !MeshHostInternal::Amp(*mesh_)) {
     return std::nullopt;
   }
-  for (const auto& snap : mesh_->Amp()->Runtime().LinksOfPeer(peer_id)) {
+  for (const auto& snap : MeshHostInternal::Amp(*mesh_)->Runtime().LinksOfPeer(peer_id)) {
     if (snap.transport == pp::amp::TransportClass::Carrier) {
       return snap.handle;
     }

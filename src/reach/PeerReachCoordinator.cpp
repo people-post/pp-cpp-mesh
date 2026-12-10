@@ -70,8 +70,8 @@ Failure NoDialRegistry() {
 
 } // namespace
 
-PeerReachCoordinator::Failure PeerReachCoordinator::WrapLinkFailure(const IChatPeerLinks::Failure& link) {
-  using LinkErr = IChatPeerLinks::Err;
+PeerReachCoordinator::Failure PeerReachCoordinator::WrapLinkFailure(const DialFailure& link) {
+  using LinkErr = DialErr;
   Err code = Err::Generic;
   switch (link.GetCode()) {
     case LinkErr::EndpointNotRegistered:
@@ -737,7 +737,7 @@ bool PeerReachCoordinator::MaybeDialOnOurLan(const AttemptPtr& a) {
   a->lan_dial_done = true;
   a->lan_dial_inflight = true;
   log().info << "same-LAN dial before the seed park peer=" << a->Primary();
-  dial->EnsureAssociation(a->Primary(), [this, alive = alive_, lane = Lane(), a](IChatPeerLinks::LinkRoe assoc) {
+  dial->EnsureAssociation(a->Primary(), [this, alive = alive_, lane = Lane(), a](DialRoe assoc) {
     if (!alive->load(std::memory_order_acquire) || !a->lan_dial_inflight) {
       return; // abandoned at kLanDialMs: the park went on without it
     }
@@ -811,7 +811,7 @@ bool PeerReachCoordinator::MaybeStartAssociation(const AttemptPtr& a) {
   log().info << "EnsureAssociation start peer=" << a->Primary() << " attempt=" << a->assoc_attempts
              << " mode=" << (a->IsAwait() ? "await" : "reach");
   // V049 / B31: both modes dial (simultaneous open); Amp A026 elects one PeerLink.
-  dial->EnsureAssociation(a->Primary(), [this, alive = alive_, lane = Lane(), a](IChatPeerLinks::LinkRoe assoc) {
+  dial->EnsureAssociation(a->Primary(), [this, alive = alive_, lane = Lane(), a](DialRoe assoc) {
     if (!alive->load(std::memory_order_acquire)) {
       return;
     }
@@ -831,8 +831,8 @@ bool PeerReachCoordinator::MaybeStartAssociation(const AttemptPtr& a) {
   return true;
 }
 
-void PeerReachCoordinator::OnAssociationDone(const AttemptPtr& a, IChatPeerLinks::LinkRoe assoc,
-                                             const bool connected_now, const bool direct_now) {
+void PeerReachCoordinator::OnAssociationDone(const AttemptPtr& a, DialRoe assoc, const bool connected_now,
+                                             const bool direct_now) {
   if (a->settled.load(std::memory_order_acquire)) {
     return;
   }

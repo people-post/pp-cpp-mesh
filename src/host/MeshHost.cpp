@@ -1,4 +1,5 @@
 #include "mesh/reachability/ReachabilityNetIf.h"
+#include "mesh/host/ChatPeerLinks.h"
 #include "mesh/reachability/AmpObservedAddrs.h"
 #include "mesh/host/MeshHost.h"
 

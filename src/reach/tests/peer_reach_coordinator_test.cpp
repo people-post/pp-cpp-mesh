@@ -1,4 +1,5 @@
 #include "mesh/reach/PeerReachCoordinator.h"
+#include "mesh/host/ChatPeerLinks.h"
 
 #include "mesh/reach/MeshReachPorts.h"
 #include "common/ThreadExecutor.h"

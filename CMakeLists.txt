@@ -34,9 +34,13 @@ if(PP_MESH_BUILD_TESTS)
 endif()
 
 add_subdirectory(src)
+if(PP_MESH_BUILD_TESTS)
+  add_subdirectory(tests/public_headers)
+endif()
 if(PP_MESH_BUILD_LAB)
   add_subdirectory(tools/lab)
 endif()
 
 include(GNUInstallDirs)
+# The installed headers: include/ alone. The mesh's internal headers (internal/) are its own code's, never installed.
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

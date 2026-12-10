@@ -1,4 +1,5 @@
 #include "mesh/reach/AmpCircuitHopReach.h"
+#include "mesh/host/ChatPeerLinks.h"
 #include "mesh/l4/circuit/CircuitRelayTypes.h"
 #include "mesh/l4/circuit/CircuitHopAttemptBudget.h"
 

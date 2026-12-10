@@ -1,0 +1,45 @@
+#pragma once
+
+// Internal to the mesh (v12; not installed): its own code's reach into a MeshHost — the objects the host composes, the
+// chat port, and attaching a stack a test or probe built. A consumer uses the host methods, MeshConnectivity's
+// MeshPort and the guest view (MeshHost::AmpGuest); tests and probes attach a stack through mesh/testing/host_testing.h.
+
+#include "amp/link/AmpStack.h"
+#include "common/Error.h"
+#include "mesh/host/ChatPeerLinks.h"
+#include "mesh/host/MeshHost.h"
+
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace pp::mesh {
+
+class MeshHostInternal {
+public:
+  static pp::amp::AmpStack* Amp(MeshHost& host) { return host.Amp(); }
+  static const pp::amp::AmpStack* Amp(const MeshHost& host) { return host.Amp(); }
+  static ReachabilityEngine& Reachability(MeshHost& host) { return host.Reachability(); }
+  static std::optional<MeshChatDeps> ChatDeps(MeshHost& host) { return host.ChatDeps(); }
+  static std::optional<MeshCircuitDeps> CircuitDeps(MeshHost& host) { return host.CircuitDeps(); }
+  static CircuitRelayServer* AmpCircuitServer(MeshHost& host) { return host.AmpCircuitServer(); }
+  static CircuitClientCoordinator* AmpCircuitClient(MeshHost& host) { return host.AmpCircuitClient(); }
+  static MediaRelayServer* AmpMediaRelayServer(MeshHost& host) { return host.AmpMediaRelayServer(); }
+  static MediaRelayClientCoordinator* AmpMediaRelayClientCoord(MeshHost& host) {
+    return host.AmpMediaRelayClientCoord();
+  }
+  static AmpCircuitHopRegistry* AmpCircuitHops(MeshHost& host) { return host.AmpCircuitHops(); }
+  static DialBackClient* AmpDialBack(MeshHost& host) { return host.AmpDialBack(); }
+  static AmpPunchCoordinator* AmpPunch(MeshHost& host) { return host.AmpPunch(); }
+  static AmpDhtProtocol* AmpDht(MeshHost& host) { return host.AmpDht(); }
+  static AmpDirectoryProtocol* AmpDirectory(MeshHost& host) { return host.AmpDirectory(); }
+
+  /** Run `host` on a stack the caller built; `own_driver`: its own driver thread and executors (a product's Start). */
+  static Roe<void> AttachAmpStack(MeshHost& host, std::unique_ptr<pp::amp::AmpStack> stack,
+                                  std::string listen_multiaddr = {}, const bool own_driver = false) {
+    return host.AttachAmpStack(std::move(stack), std::move(listen_multiaddr),
+                               own_driver ? MeshHost::AttachDrive::MeshPump : MeshHost::AttachDrive::Manual);
+  }
+};
+
+} // namespace pp::mesh

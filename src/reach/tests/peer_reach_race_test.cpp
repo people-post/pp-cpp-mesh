@@ -1,6 +1,7 @@
 // PeerReachRequest::race_circuit on a bench: the reach, its dial and its circuit on one ManualExecutor lane, so
 // every timing below is virtual milliseconds (docs/PEER_REACH.md § 5, PeerReach).
 #include "mesh/reach/PeerReachCoordinator.h"
+#include "mesh/host/ChatPeerLinks.h"
 
 #include "mesh/reach/MeshReachPorts.h"
 #include "common/ManualExecutor.h"

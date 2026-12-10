@@ -23,6 +23,8 @@
 #include <vector>
 namespace pp::mesh {
 
+class PeerSessionDialRegistry; // internal (mesh/reach/PeerSessionDialRegistry.h)
+
 class MeshPort;
 
 /**

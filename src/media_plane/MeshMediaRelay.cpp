@@ -1,4 +1,5 @@
 #include "mesh/media_plane/MeshMediaRelay.h"
+#include "mesh/host/MeshHostInternal.h"
 
 #include "mesh/l4/media_relay/client/AmpMediaRelayClient.h"
 
@@ -22,12 +23,13 @@ void MeshMediaRelay::Wire() {
       return;
     }
     MeshIoContext io;
-    if (auto chat = m->ChatDeps()) {
+    if (auto chat = MeshHostInternal::ChatDeps(*m)) {
       // Exclusive Amp Drive: io_pump is empty; MeshPump (or a harness Tick loop) progresses Amp.
       io = chat->io;
     }
-    media_relay_client_ = std::make_unique<AmpMediaRelayClient>(*m->AmpMediaRelayClientCoord(), io.io_pump,
-                                                                m->Amp()->LocalPeerId(), io.post_io, io.post_after);
+    media_relay_client_ =
+        std::make_unique<AmpMediaRelayClient>(*MeshHostInternal::AmpMediaRelayClientCoord(*m), io.io_pump,
+                                              MeshHostInternal::Amp(*m)->LocalPeerId(), io.post_io, io.post_after);
     log().info << "media-relay transport=amp";
   });
 }
@@ -53,7 +55,8 @@ void MeshMediaRelay::Clear() {
 
 bool MeshMediaRelay::AmpRelayAvailable() const {
   MeshHost* m = connectivity_.Mesh();
-  return m && m->Amp() && m->AmpMediaRelayClientCoord() && m->AmpMediaRelayClientCoord()->IsStarted();
+  return m && MeshHostInternal::Amp(*m) && MeshHostInternal::AmpMediaRelayClientCoord(*m) &&
+         MeshHostInternal::AmpMediaRelayClientCoord(*m)->IsStarted();
 }
 
 MediaRelayAttachPorts MeshMediaRelay::RelayAttachPorts() const {

@@ -1,4 +1,5 @@
 #include "amp/L1/Clock.h"
+#include "mesh/host/MeshHostInternal.h"
 #include "amp/L1/MemoryDatagramIo.h"
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/link/AdpMultiaddr.h"
@@ -23,8 +24,8 @@
 #include <utility>
 #include <vector>
 
-// The host methods (pp-dude CR031 step 4b): what a host reads and sets on MeshHost instead of through the pointers
-// that leave at v12. Each answers safely while Amp is down.
+// The host methods (pp-dude CR031 step 4b): what a host reads and sets on MeshHost — the pointers are the mesh's own
+// since v12. Each answers safely while Amp is down.
 
 namespace pp::mesh {
 namespace {
@@ -85,7 +86,8 @@ struct TwoHosts {
     ma_b = *mb;
     stack_a->Runtime().SetAcceptInbound(true);
     stack_b->Runtime().SetAcceptInbound(true); // b takes a's dial (Start does this; a bare attach does not)
-    return a.AttachAmpStack(std::move(stack_a), ma_a) && b.AttachAmpStack(std::move(stack_b), ma_b);
+    return MeshHostInternal::AttachAmpStack(a, std::move(stack_a), ma_a) &&
+           MeshHostInternal::AttachAmpStack(b, std::move(stack_b), ma_b);
   }
 
   void RunUntil(const std::function<bool()>& done, const int rounds = 2000) {
@@ -152,7 +154,8 @@ TEST(MeshHostMethodsTest, AConnectedPeerShowsInTheMethodsAndTheSnapshot) {
 
   ASSERT_TRUE(h.a.RegisterEndpoint("b", h.ma_b).isOk());
   auto connected = std::make_shared<bool>(false);
-  h.a.Amp()->Runtime().EnsureAssociation("b", [connected](pp::amp::LinkRoe r) { *connected = r.isOk(); });
+  MeshHostInternal::Amp(h.a)->Runtime().EnsureAssociation("b",
+                                                          [connected](pp::amp::LinkRoe r) { *connected = r.isOk(); });
   h.RunUntil([&] { return *connected && h.a.RemoteCapability(h.peer_b).has_value(); });
   ASSERT_TRUE(*connected);
   EXPECT_GT(*ups, 0) << "told of the link";
@@ -304,7 +307,7 @@ TEST(MeshHostMethodsTest, SlowTurnObserversFanOutAndSurviveARestart) {
     auto stack = MakeStack(
         clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, pp::adp::IpEndpoint::V4(10, 0, 0, 1, 1000)), &peer_id);
     ASSERT_NE(stack, nullptr);
-    ASSERT_TRUE(host.AttachAmpStack(std::move(stack)).isOk());
+    ASSERT_TRUE(MeshHostInternal::AttachAmpStack(host, std::move(stack)).isOk());
   };
   const auto slow_turn = [&]() {
     host.IoLane()->Post([]() { std::this_thread::sleep_for(std::chrono::milliseconds(30)); });
@@ -368,7 +371,7 @@ TEST(MeshHostMethodsTest, TheLanesTurnBudgetFollowsTheRoleAndItsTuning) {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     EXPECT_EQ(ran->load(), 6);
-    const uint64_t over = host.Amp()->Runtime().TurnsOverBudget();
+    const uint64_t over = MeshHostInternal::Amp(host)->Runtime().TurnsOverBudget();
     host.Stop();
     return over;
   };
@@ -536,14 +539,14 @@ TEST(MeshHostMethodsTest, PublishLinkStateIsKeptAcrossAStart) {
   h.a.PublishLinkState();
   ASSERT_TRUE(h.Attach());
   const auto published = [&h]() {
-    pp::amp::AmpStack* amp = h.a.Amp();
+    pp::amp::AmpStack* amp = MeshHostInternal::Amp(h.a);
     const auto view = amp ? amp->Runtime().LinkState() : nullptr;
     return view && view->generation > 0;
   };
   h.RunUntil(published, 20);
   EXPECT_TRUE(published()) << "the lane published on its first turns";
   const auto not_asked = [&h]() {
-    const auto view = h.b.Amp()->Runtime().LinkState();
+    const auto view = MeshHostInternal::Amp(h.b)->Runtime().LinkState();
     return view && view->generation > 0;
   };
   EXPECT_FALSE(not_asked()) << "a host that never asked publishes nothing";

@@ -1,4 +1,5 @@
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
+#include "mesh/host/ChatPeerLinks.h"
 #include "mesh/l4/media_relay/client/MediaRelayClientCoordinator.h"
 #include "mesh/l4/media_relay/serve/MediaRelayServer.h"
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"

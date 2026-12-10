@@ -1,4 +1,5 @@
 #include "amp/L1/Clock.h"
+#include "mesh/host/MeshHostInternal.h"
 #include "amp/L1/MemoryDatagramIo.h"
 #include "amp/L1/OsUdpDatagramIo.h"
 #include "amp/link/AdpMultiaddr.h"
@@ -71,7 +72,7 @@ protected:
     ASSERT_TRUE(static_cast<bool>(stack));
     auto ma = pp::amp::FormatAdpMultiaddr(io->LocalEndpoint(), *peer_id);
     ASSERT_TRUE(static_cast<bool>(ma));
-    ASSERT_TRUE(static_cast<bool>(host_.AttachAmpStack(std::move(*stack), *ma)));
+    ASSERT_TRUE(static_cast<bool>(MeshHostInternal::AttachAmpStack(host_, std::move(*stack), *ma)));
   }
 
   /** Drives the host (manual drive) for `ms` of Amp time, or until the probe answered. */

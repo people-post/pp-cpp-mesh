@@ -6,7 +6,6 @@
 #include "amp/link/AdpMultiaddr.h"
 #include "amp/link/AmpRuntime.h"
 #include "amp/link/AmpStack.h"
-#include "mesh/host/MeshPorts.h"
 #include "mesh/testing/mesh_harness_support.h"
 
 #include <chrono>
@@ -40,11 +39,6 @@ struct AmpMeshHarness {
   std::string peer_id_b;
   std::string ma_a;
   std::string ma_b;
-  std::unique_ptr<pp::mesh::IChatPeerLinks> chat_links_a;
-  std::unique_ptr<pp::mesh::IChatPeerLinks> chat_links_b;
-
-  pp::mesh::IChatPeerLinks& chat_a() { return *chat_links_a; }
-  pp::mesh::IChatPeerLinks& chat_b() { return *chat_links_b; }
 
   /** AmpRuntime::PostToIo / PostAfter binders for L4 transport harnesses. */
   std::function<void(std::function<void()>)> MakePostIoA() {

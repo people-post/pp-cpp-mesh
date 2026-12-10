@@ -1,4 +1,5 @@
 #include "mesh/connectivity/MeshConnectivity.h"
+#include "mesh/host/MeshHostInternal.h"
 #include "mesh/connectivity/MeshPort.h"
 
 #include "amp/L3/ChannelPolicy.h"
@@ -647,7 +648,7 @@ TEST_F(MeshPortTest, ALookupPendingWhenTheWiringIsInvalidatedAnswersFalseOnce) {
   Node a;
   ASSERT_TRUE(quiet.Start());
   ASSERT_TRUE(a.Start());
-  quiet.host.Amp()->Runtime().SetAcceptInbound(false);
+  MeshHostInternal::Amp(quiet.host)->Runtime().SetAcceptInbound(false);
   ASSERT_TRUE(a.host.RegisterEndpoint(quiet.host.LocalPeerId(), quiet.LoopbackMultiaddr()));
   AmpDhtProtocolConfig config;
   config.local_peer_id = a.host.LocalPeerId();

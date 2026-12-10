@@ -40,6 +40,11 @@
 #include <vector>
 namespace pp::mesh {
 
+// The mesh-internal chat port (mesh/host/ChatPeerLinks.h): the host holds one, its reach uses it.
+class IChatPeerLinks;
+struct MeshChatDeps;
+struct MeshCircuitDeps;
+
 /**
  * Amp-only mesh host (A017/D10): owns AmpStack + Amp L4 coordinators + reachability.
  *
@@ -123,21 +128,8 @@ public:
   void SetStopping(bool stopping) { stopping_.store(stopping, std::memory_order_release); }
   bool IsStopping() const { return stopping_.load(std::memory_order_acquire); }
 
-  ReachabilityEngine& Reachability();
-
-  /** Feature-layer chat port bundle (null when Amp is down). */
-  std::optional<MeshChatDeps> ChatDeps();
-  /** Circuit + hop registry + links for feature reach helpers. */
-  std::optional<MeshCircuitDeps> CircuitDeps();
-
-  /**
-   * Low-level Amp access — mesh tests and AttachAmpStack only.
-   * Feature code must use ChatDeps() / CircuitDeps() instead.
-   */
   /** Bumped by every local network change: facts gathered before it describe another network. */
   uint64_t NetworkChangeGeneration() const { return network_change_gen_.load(std::memory_order_acquire); }
-  pp::amp::AmpStack* Amp();
-  const pp::amp::AmpStack* Amp() const;
   const std::string& AmpListenMultiaddr() const { return amp_listen_multiaddr_; }
   /**
    * Ranked dialable Amp listen MAs for ch0 / DHT / invite (global /ip6 before private /ip4).
@@ -147,15 +139,6 @@ public:
   /** Set when Amp was requested but failed (Start returns error; for diagnostics). */
   const std::string& AmpLastError() const { return amp_last_error_; }
 
-  /** circuit serving side (bridge / reserve for others); gated by host_circuit_relay. */
-  CircuitRelayServer* AmpCircuitServer();
-  /** circuit client side (our bridges and reservations on relays). */
-  CircuitClientCoordinator* AmpCircuitClient();
-  /** media_relay serving side (inbound quote / attach, hosted sessions); gated by host_media_relay. */
-  MediaRelayServer* AmpMediaRelayServer();
-  /** media_relay client side (outbound quote / attach, the attached session). */
-  MediaRelayClientCoordinator* AmpMediaRelayClientCoord();
-  AmpCircuitHopRegistry* AmpCircuitHops();
   /**
    * This node's service levels (docs/PEER_REACH.md § Service load): its servers
    * set the pressures they see, a tick adds the link table's, and an operator
@@ -166,20 +149,11 @@ public:
    * it. */
   PeerLoadBook& PeerLoads() { return peer_loads_; }
   const PeerLoadBook& PeerLoads() const { return peer_loads_; }
-  /** Amp dial-back for reachability chrome (D8); null when Amp is down. */
-  DialBackClient* AmpDialBack();
-  /** Amp coordinated punch (H009 / L3.25a); null when Amp is down. */
-  AmpPunchCoordinator* AmpPunch();
   /**
    * Who may learn this node's address (projects/privacy T1): applied to the services that would
    * disclose it (punch target), now and whenever they are rebuilt. Null = everyone. Not owned.
    */
   void SetAddressDisclosure(const AddressDisclosureGate* gate);
-  /** Amp mesh DHT (n2); null when Amp is down. */
-  AmpDhtProtocol* AmpDht();
-  /** Amp directory twin (N029 nd4); null when Amp is down. */
-  AmpDirectoryProtocol* AmpDirectory();
-
   void ConfigureAmpDht(AmpDhtProtocolConfig config);
   /** Hot refresh: advertisement + participate flag without restart. */
   void RefreshAmpDhtHosting(bool host_dht);
@@ -195,16 +169,6 @@ public:
    * thread. The mesh does not serve them: the app binds their handlers.
    */
   void SetAppProtocols(std::vector<std::string> protocol_ids);
-
-  /** Who drives the attached stack's Amp turn loop. */
-  enum class AttachDrive {
-    /** Caller Ticks (VirtualClock / MemoryDatagramIo tests — MeshPump is not clock-safe). */
-    Manual,
-    /** Own MeshPump and hand L4 work to the host's executors like product Start (wall-clock harnesses, e.g. pp-call-probe). */
-    MeshPump,
-  };
-  Roe<void> AttachAmpStack(std::unique_ptr<pp::amp::AmpStack> stack, std::string listen_multiaddr = {},
-                           AttachDrive drive = AttachDrive::Manual);
 
   const std::string& LastError() const { return last_error_; }
 
@@ -230,10 +194,10 @@ public:
   /** Told every EnsureUdpSocketAlive outcome, on the IO lane (must not block). Set before Start. */
   void SetOnUdpSocketCheck(std::function<void(const UdpSocketCheck&)> on_check);
 
-  // The host methods (pp-dude CR031 step 4b; more at v11.3, step 8): what pp-node, pp-cpp-core, pp-cpp-comms and
-  // pp-dude read and set through the pointers above (Amp(), AmpDht(), AmpDirectory(), the relay servers,
-  // Reachability()), which leave at v12. Each answers safely while Amp is down: empty, false, or nothing done. Any
-  // thread unless said.
+  // The host methods (pp-dude CR031 step 4b; more at v11.3, step 8, and v12, step 9): what a host reads and sets on
+  // its mesh — the pointers it once reached for (Amp(), AmpDht(), AmpDirectory(), the relay servers, Reachability())
+  // are the mesh's own since v12. Each answers safely while Amp is down: empty, false, or nothing done. Any thread
+  // unless said.
 
   /** This node's PeerId (empty while Amp is down). */
   std::string LocalPeerId() const;
@@ -321,12 +285,53 @@ public:
   MeshOperatorSnapshot OperatorSnapshot();
   /**
    * The guest view of this node's Amp (pp-cpp-amp's AmpGuest, v7.6; pp-dude CR031 step 6): what a library hosted on
-   * this mesh uses — ports, the lane, the clock, dial registration, counts — instead of Amp(), which leaves at v12. None
+   * this mesh uses — ports, the lane, the clock, dial registration, counts — and a transport's link-state reads. None
    * while Amp is down. It and every port it made are good until Stop: stop the hosted library first.
    */
   std::optional<pp::amp::AmpGuest> AmpGuest();
 
 private:
+  // The mesh's own reach into its host (v12): the objects a host composes, for the mesh's other folders, its lab and
+  // its tests through MeshHostInternal (internal/mesh/host/MeshHostInternal.h, not installed). A consumer uses the host
+  // methods above, MeshConnectivity's MeshPort and the guest view.
+  friend class MeshHostInternal;
+
+  ReachabilityEngine& Reachability();
+  /** The chat port bundle (none while Amp is down). */
+  std::optional<MeshChatDeps> ChatDeps();
+  /** Circuit + hop registry + links for the reach. */
+  std::optional<MeshCircuitDeps> CircuitDeps();
+  pp::amp::AmpStack* Amp();
+  const pp::amp::AmpStack* Amp() const;
+  /** circuit serving side (bridge / reserve for others); gated by host_circuit_relay. */
+  CircuitRelayServer* AmpCircuitServer();
+  /** circuit client side (our bridges and reservations on relays). */
+  CircuitClientCoordinator* AmpCircuitClient();
+  /** media_relay serving side (inbound quote / attach, hosted sessions); gated by host_media_relay. */
+  MediaRelayServer* AmpMediaRelayServer();
+  /** media_relay client side (outbound quote / attach, the attached session). */
+  MediaRelayClientCoordinator* AmpMediaRelayClientCoord();
+  AmpCircuitHopRegistry* AmpCircuitHops();
+  /** Amp dial-back for reachability chrome (D8); null when Amp is down. */
+  DialBackClient* AmpDialBack();
+  /** Amp coordinated punch (H009 / L3.25a); null when Amp is down. */
+  AmpPunchCoordinator* AmpPunch();
+  /** Amp mesh DHT (n2); null when Amp is down. */
+  AmpDhtProtocol* AmpDht();
+  /** Amp directory twin (N029 nd4); null when Amp is down. */
+  AmpDirectoryProtocol* AmpDirectory();
+
+  /** Who drives an attached stack's Amp turn loop (the testing header's AttachAmpStack). */
+  enum class AttachDrive {
+    /** Caller Ticks (VirtualClock / MemoryDatagramIo tests — MeshPump is not clock-safe). */
+    Manual,
+    /** Own MeshPump and hand L4 work to the host's executors like product Start (wall-clock harnesses, e.g. pp-call-probe). */
+    MeshPump,
+  };
+  /** Run on a stack the caller built: tests and probes (mesh/testing/host_testing.h). */
+  Roe<void> AttachAmpStack(std::unique_ptr<pp::amp::AmpStack> stack, std::string listen_multiaddr = {},
+                           AttachDrive drive = AttachDrive::Manual);
+
   /** AddSlowTurnObserver's observers, shared with the one reporter Amp holds (a report may run past a Remove). */
   struct SlowTurnObservers {
     std::mutex mu;

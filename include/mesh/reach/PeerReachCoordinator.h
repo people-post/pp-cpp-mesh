@@ -40,7 +40,7 @@ const char* PeerLinkKindName(PeerLinkKind kind);
  *
  * Await is only valid when the peer is known to Reach; this class does not negotiate roles.
  *
- * Two narrower modes (v11.6), what the product's transports do today on the chat port, so they keep their behaviour on
+ * Two narrower modes (v12), what the product's transports do today on the chat port, so they keep their behaviour on
  * `MeshPort` (pp-dude capability-repos CR031 step 9):
  *
  * - **ExistingLinkOnly**: a link that is up, or nothing — never dial, punch or build a circuit. Settles at once on a
@@ -62,7 +62,7 @@ enum class PeerReachMode : uint8_t {
 };
 
 /**
- * Which key an open goes by once its peer is reached (v11.6; `MeshPort`'s opens — the reach itself always settles on
+ * Which key an open goes by once its peer is reached (v12; `MeshPort`'s opens — the reach itself always settles on
  * the peer's link).
  *
  * - **PeerId**: the peer's PeerId (the port's `peer_id`), as before.
@@ -201,7 +201,7 @@ public:
   using Done = std::function<void(ReachRoe)>;
 
   /** A direct dial's failure, as the reach's. */
-  static Failure WrapLinkFailure(const IChatPeerLinks::Failure& link);
+  static Failure WrapLinkFailure(const DialFailure& link);
   /** The circuit / punch step's failure, as the reach's. */
   static Failure WrapCircuitFailure(const CircuitReachFailure& circuit);
 
@@ -287,7 +287,7 @@ private:
   bool MaybeStartAssociation(const AttemptPtr& a);
   /** ExistingLinkOnly and DialOnly (no path of their own): settle on a Connected link, else fail or dial once. */
   void StartNarrow(const AttemptPtr& a);
-  void OnAssociationDone(const AttemptPtr& a, IChatPeerLinks::LinkRoe assoc, bool connected_now, bool direct_now);
+  void OnAssociationDone(const AttemptPtr& a, DialRoe assoc, bool connected_now, bool direct_now);
   /** What a circuit / punch step does (KickCircuit). */
   enum class CircuitStep : uint8_t {
     /** A circuit, then a punch when it misses (a reach after its dial). */

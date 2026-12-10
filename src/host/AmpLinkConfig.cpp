@@ -6,17 +6,22 @@
 
 namespace pp::mesh {
 
-pp::amp::PeerLinkConfig MakeProductAmpLinkConfig(const AmpLinkTable table, const size_t server_links) {
+namespace {
+
+/** The link table and the keepalives (a server's table when `server`), Amp's budgets off: MakeMeshLinkConfig's base. */
+pp::amp::PeerLinkConfig BaseLinkConfig(const bool server, const size_t server_links) {
   pp::amp::PeerLinkConfig config;
   config.peer_id_from_identity = pp::amp::PeerIdFromIdentityKey;
   config.keepalive_hot_interval = kProductHotKeepaliveInterval;
   config.keepalive_warm_interval = kProductWarmKeepaliveInterval;
-  if (table == AmpLinkTable::Server) {
+  if (server) {
     config.max_links = server_links > 0 ? server_links : kServerMaxLinks;
     config.max_pending_inbound = std::min(kServerMaxPendingInbound, std::max<size_t>(1, config.max_links / 2));
   }
   return config;
 }
+
+} // namespace
 
 const char* MeshRoleName(const MeshRole role) {
   switch (role) {
@@ -71,8 +76,7 @@ MeshRoleBudgets EffectiveBudgets(const MeshRole role, const MeshTuning& tuning) 
 }
 
 pp::amp::PeerLinkConfig MakeMeshLinkConfig(const MeshRole role, const size_t server_links, const MeshTuning& tuning) {
-  pp::amp::PeerLinkConfig config = MakeProductAmpLinkConfig(
-      role == MeshRole::ServingNode ? AmpLinkTable::Server : AmpLinkTable::Device, server_links);
+  pp::amp::PeerLinkConfig config = BaseLinkConfig(role == MeshRole::ServingNode, server_links);
   const MeshRoleBudgets budgets = EffectiveBudgets(role, tuning);
   config.budgets.pre_session.per_source = budgets.per_source;
   config.budgets.pre_session.max_sources = budgets.max_sources;
@@ -82,10 +86,6 @@ pp::amp::PeerLinkConfig MakeMeshLinkConfig(const MeshRole role, const size_t ser
   config.budgets.opens.window_ms = 1000;
   config.budgets.min_rekey_interval = budgets.min_rekey_interval;
   return config;
-}
-
-size_t AcceptedConnectionsFor(const pp::amp::PeerLinkConfig& config) {
-  return std::max(kAmpDefaultAcceptedConnections, config.max_links + config.max_pending_inbound);
 }
 
 } // namespace pp::mesh

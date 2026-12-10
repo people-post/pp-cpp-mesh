@@ -1,11 +1,11 @@
-#include "mesh/host/MeshPorts.h"
 
 #include "amp/L1/MemoryDatagramIo.h"
+#include "mesh/host/ChatPeerLinks.h"
 #include "amp/L1/Types.h"
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/link/AdpMultiaddr.h"
 #include "mesh/host/AmpLinkErr.h"
-#include "mesh/testing/mesh_test_harness.h"
+#include "mesh/testing/chat_harness.h"
 
 #include <gtest/gtest.h>
 
@@ -21,12 +21,12 @@ namespace {
 class MeshPortsTest : public ::testing::Test {
 protected:
   void SetUp() override {
-    auto created = AmpMeshHarness::Create();
+    auto created = ChatHarness::Create();
     ASSERT_TRUE(static_cast<bool>(created));
     harness_ = std::move(*created);
   }
 
-  std::unique_ptr<AmpMeshHarness> harness_;
+  std::unique_ptr<ChatHarness> harness_;
 };
 
 TEST_F(MeshPortsTest, ChatPortPreservesEndpointNotRegisteredCode) {

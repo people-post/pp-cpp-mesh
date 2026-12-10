@@ -1,4 +1,6 @@
 #include "mesh/reach/CircuitRendezvousCoordinator.h"
+#include "mesh/host/ChatPeerLinks.h"
+#include "mesh/host/MeshHostInternal.h"
 
 #include "mesh/types/MeshHopDial.h"
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
@@ -128,8 +130,8 @@ std::vector<MeshHopCandidate> CircuitRendezvousCoordinator::RendezvousCandidates
   // B41: the merged surface can contain this node's own PeerId (and the target's); reserving on
   // ourselves burns a 7-15 s dial budget per attempt.
   std::string self_peer_id;
-  if (MeshHost* m = mesh(); m && m->Amp()) {
-    self_peer_id = m->Amp()->LocalPeerId();
+  if (MeshHost* m = mesh(); m && MeshHostInternal::Amp(*m)) {
+    self_peer_id = MeshHostInternal::Amp(*m)->LocalPeerId();
   }
   std::erase_if(hops, [&](const MeshHopCandidate& hop) {
     return hop.peer_id.empty() || hop.peer_id == exclude_peer_id ||
@@ -141,9 +143,9 @@ std::vector<MeshHopCandidate> CircuitRendezvousCoordinator::RendezvousCandidates
 std::vector<std::string> CircuitRendezvousCoordinator::DialableRelayIds(const std::string& exclude_peer_id) const {
   std::vector<std::string> relay_ids;
   MeshHost* m = mesh();
-  auto chat = m ? m->ChatDeps() : std::nullopt;
+  auto chat = m ? MeshHostInternal::ChatDeps(*m) : std::nullopt;
   IChatPeerLinks* links = chat ? &chat->links : nullptr;
-  AmpCircuitHopRegistry* amp_hops = m ? m->AmpCircuitHops() : nullptr;
+  AmpCircuitHopRegistry* amp_hops = m ? MeshHostInternal::AmpCircuitHops(*m) : nullptr;
   if (!links && !amp_hops) {
     return relay_ids;
   }
@@ -194,7 +196,7 @@ CircuitRendezvousCoordinator::ParkCount CircuitRendezvousCoordinator::CountParkO
     const std::unordered_set<std::string>* verifying) const {
   ParkCount count;
   MeshHost* m = mesh();
-  auto chat = m ? m->ChatDeps() : std::nullopt;
+  auto chat = m ? MeshHostInternal::ChatDeps(*m) : std::nullopt;
   if (!chat) {
     return count;
   }
@@ -237,7 +239,8 @@ bool CircuitRendezvousCoordinator::ParkCountsOn(const std::string& relay) const 
   }
   if (load == ServiceLoad::Full) {
     MeshHost* m = mesh();
-    return m && m->AmpCircuitClient() && m->AmpCircuitClient()->HoldsReservation(relay);
+    return m && MeshHostInternal::AmpCircuitClient(*m) &&
+           MeshHostInternal::AmpCircuitClient(*m)->HoldsReservation(relay);
   }
   return true;
 }
@@ -264,7 +267,7 @@ std::vector<std::string> CircuitRendezvousCoordinator::BootstrapSeedPeerIds() co
 
 void CircuitRendezvousCoordinator::WarmBootstrapSeedSessions() {
   MeshHost* m = mesh();
-  if (!m || !m->ChatDeps()) {
+  if (!m || !MeshHostInternal::ChatDeps(*m)) {
     return;
   }
   // EnsureAssociation / RegisterEndpoint run on Amp IO (dogfood 085210 Coordinator vs MeshPump).
@@ -273,7 +276,7 @@ void CircuitRendezvousCoordinator::WarmBootstrapSeedSessions() {
 
 void CircuitRendezvousCoordinator::WarmBootstrapSeedSessionsOnIo() {
   MeshHost* m = mesh();
-  auto chat = m ? m->ChatDeps() : std::nullopt;
+  auto chat = m ? MeshHostInternal::ChatDeps(*m) : std::nullopt;
   if (!chat) {
     return;
   }
@@ -316,11 +319,11 @@ void CircuitRendezvousCoordinator::WarmBootstrapSeedSessionsOnIo() {
 
 void CircuitRendezvousCoordinator::ReserveOnBootstrapSeeds() {
   MeshHost* m = mesh();
-  if (!m || !m->AmpCircuitClient() || !m->AmpCircuitClient()->IsStarted()) {
+  if (!m || !MeshHostInternal::AmpCircuitClient(*m) || !MeshHostInternal::AmpCircuitClient(*m)->IsStarted()) {
     log().warning << "circuit reserve skipped: amp circuit tunnel not started";
     return;
   }
-  if (!m->ChatDeps()) {
+  if (!MeshHostInternal::ChatDeps(*m)) {
     log().warning << "circuit reserve skipped: no chat deps";
     return;
   }
@@ -362,8 +365,8 @@ std::vector<MeshHopCandidate> CircuitRendezvousCoordinator::OrderedParkSurface(I
 
 void CircuitRendezvousCoordinator::ReserveOnBootstrapSeedsOnIo() {
   MeshHost* m = mesh();
-  auto chat = m ? m->ChatDeps() : std::nullopt;
-  if (!chat || !m->AmpCircuitClient() || !m->AmpCircuitClient()->IsStarted()) {
+  auto chat = m ? MeshHostInternal::ChatDeps(*m) : std::nullopt;
+  if (!chat || !MeshHostInternal::AmpCircuitClient(*m) || !MeshHostInternal::AmpCircuitClient(*m)->IsStarted()) {
     log().warning << "circuit reserve on-io skipped: tunnel not started";
     return;
   }
@@ -375,7 +378,7 @@ void CircuitRendezvousCoordinator::ReserveOnBootstrapSeedsOnIo() {
       // Full or draining (docs/PEER_REACH.md § Service load): not parked on for
       // this round. A reservation already held on a draining relay is renewed
       // meanwhile — it still serves until this device parks elsewhere.
-      if (m->AmpCircuitClient()->HoldsReservation(hop.peer_id)) {
+      if (MeshHostInternal::AmpCircuitClient(*m)->HoldsReservation(hop.peer_id)) {
         StartReserveOnRelay(hop.peer_id, "circuit reserve (draining)");
       }
       log().info << "circuit rendezvous skip peer=" << hop.peer_id
@@ -435,7 +438,7 @@ void CircuitRendezvousCoordinator::OrderColdWalk(std::vector<ReachCandidate>& vi
 
 void CircuitRendezvousCoordinator::ReserveColdSurface(const std::shared_ptr<ColdPark>& park) {
   MeshHost* m = mesh();
-  auto chat = m ? m->ChatDeps() : std::nullopt;
+  auto chat = m ? MeshHostInternal::ChatDeps(*m) : std::nullopt;
   if (!chat) {
     return;
   }
@@ -546,8 +549,8 @@ void CircuitRendezvousCoordinator::OnSeedDialMissed(IChatPeerLinks& links, const
 
 void CircuitRendezvousCoordinator::StartReserveOnRelay(const std::string& relay, const char* label) {
   MeshHost* m = mesh();
-  auto chat = m ? m->ChatDeps() : std::nullopt;
-  if (!chat || !m->AmpCircuitClient() || !m->AmpCircuitClient()->IsStarted()) {
+  auto chat = m ? MeshHostInternal::ChatDeps(*m) : std::nullopt;
+  if (!chat || !MeshHostInternal::AmpCircuitClient(*m) || !MeshHostInternal::AmpCircuitClient(*m)->IsStarted()) {
     return;
   }
   if (ReachableOnlyViaCarrier(chat->links, relay)) {
@@ -555,7 +558,7 @@ void CircuitRendezvousCoordinator::StartReserveOnRelay(const std::string& relay,
     return;
   }
   const std::string what = label;
-  const auto id = m->AmpCircuitClient()->StartReserve(
+  const auto id = MeshHostInternal::AmpCircuitClient(*m)->StartReserve(
       relay, deferred_.Bind([this, relay, what](CircuitClientCoordinator::BridgeRoe result) {
         const ServiceLoad load = ParkLoad(relay); // the reply's level, noted by the circuit client
         if (!result) {
@@ -587,7 +590,8 @@ void CircuitRendezvousCoordinator::PreferLateReserve(const std::string& relay_pe
   }
   NoteChosenRelay(relay_peer_id);
   MeshHost* m = mesh();
-  if (!m || !m->AmpCircuitClient() || !m->AmpCircuitClient()->IsStarted() || !m->ChatDeps()) {
+  if (!m || !MeshHostInternal::AmpCircuitClient(*m) || !MeshHostInternal::AmpCircuitClient(*m)->IsStarted() ||
+      !MeshHostInternal::ChatDeps(*m)) {
     log().warning << "circuit late-reserve skipped: tunnel not started peer=" << relay_peer_id;
     return;
   }
@@ -596,8 +600,9 @@ void CircuitRendezvousCoordinator::PreferLateReserve(const std::string& relay_pe
 
 void CircuitRendezvousCoordinator::PreferLateReserveOnIo(const std::string& relay_peer_id) {
   MeshHost* m = mesh();
-  auto chat = m ? m->ChatDeps() : std::nullopt;
-  if (!chat || relay_peer_id.empty() || !m->AmpCircuitClient() || !m->AmpCircuitClient()->IsStarted()) {
+  auto chat = m ? MeshHostInternal::ChatDeps(*m) : std::nullopt;
+  if (!chat || relay_peer_id.empty() || !MeshHostInternal::AmpCircuitClient(*m) ||
+      !MeshHostInternal::AmpCircuitClient(*m)->IsStarted()) {
     return;
   }
   // Ensure the chosen R1 has a dialable MA when the surface knows one.
@@ -633,12 +638,12 @@ void CircuitRendezvousCoordinator::EnsureBootstrapSeedParkedAsync(std::function<
   ReserveOnBootstrapSeeds();
   MeshHost* m = mesh();
   auto lane = m ? m->IoLane() : nullptr;
-  if (!m || !m->ChatDeps() || !lane) {
+  if (!m || !MeshHostInternal::ChatDeps(*m) || !lane) {
     on_done(false);
     return;
   }
   auto park = std::make_shared<SeedPark>();
-  park->runtime = &m->Amp()->Runtime();
+  park->runtime = &MeshHostInternal::Amp(*m)->Runtime();
   park->lane = lane;
   park->on_done = std::move(on_done);
   park->deadline_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 12000);
@@ -693,7 +698,7 @@ void CircuitRendezvousCoordinator::AbandonSeedPark(const std::shared_ptr<SeedPar
 void CircuitRendezvousCoordinator::VerifyParkSeedsOnIo(const std::shared_ptr<SeedPark>& park) {
   park->verify_started = true;
   MeshHost* m = mesh();
-  auto chat = m ? m->ChatDeps() : std::nullopt;
+  auto chat = m ? MeshHostInternal::ChatDeps(*m) : std::nullopt;
   if (!chat) {
     return;
   }
@@ -783,10 +788,11 @@ void CircuitRendezvousCoordinator::FinishSeedPark(const std::shared_ptr<SeedPark
 void CircuitRendezvousCoordinator::InstallReparkListener() {
   RemoveReparkListener();
   MeshHost* m = mesh();
-  if (!m || !m->Amp() || !m->AmpCircuitClient() || !m->AmpCircuitClient()->IsStarted()) {
+  if (!m || !MeshHostInternal::Amp(*m) || !MeshHostInternal::AmpCircuitClient(*m) ||
+      !MeshHostInternal::AmpCircuitClient(*m)->IsStarted()) {
     return;
   }
-  repark_listener_id_ = m->Amp()->Runtime().AddPeerConnectedListener(
+  repark_listener_id_ = MeshHostInternal::Amp(*m)->Runtime().AddPeerConnectedListener(
       deferred_.Bind([this](const std::string& peer_id) { OnRendezvousPeerReconnected(peer_id); }));
   log().info << "circuit rendezvous re-park listener armed";
 }
@@ -795,15 +801,16 @@ void CircuitRendezvousCoordinator::RemoveReparkListener() {
   if (repark_listener_id_ == 0) {
     return;
   }
-  if (MeshHost* m = mesh(); m && m->Amp()) {
-    m->Amp()->Runtime().RemovePeerConnectedListener(repark_listener_id_);
+  if (MeshHost* m = mesh(); m && MeshHostInternal::Amp(*m)) {
+    MeshHostInternal::Amp(*m)->Runtime().RemovePeerConnectedListener(repark_listener_id_);
   }
   repark_listener_id_ = 0;
 }
 
 void CircuitRendezvousCoordinator::OnRendezvousPeerReconnected(const std::string& peer_id) {
   MeshHost* m = mesh();
-  if (peer_id.empty() || !m || !m->AmpCircuitClient() || !m->AmpCircuitClient()->IsStarted()) {
+  if (peer_id.empty() || !m || !MeshHostInternal::AmpCircuitClient(*m) ||
+      !MeshHostInternal::AmpCircuitClient(*m)->IsStarted()) {
     return;
   }
   const auto surface = RendezvousCandidates();
@@ -817,7 +824,7 @@ void CircuitRendezvousCoordinator::OnRendezvousPeerReconnected(const std::string
 
 void CircuitRendezvousCoordinator::PostIoOrRun(std::function<void()> task) const {
   MeshHost* m = mesh();
-  auto chat = m ? m->ChatDeps() : std::nullopt;
+  auto chat = m ? MeshHostInternal::ChatDeps(*m) : std::nullopt;
   if (chat && chat->io.post_io) {
     chat->io.post_io(std::move(task));
   } else {

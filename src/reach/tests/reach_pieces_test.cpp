@@ -1,4 +1,5 @@
 #include "mesh/reach/AmpCircuitHopReach.h"
+#include "mesh/host/ChatPeerLinks.h"
 #include "mesh/reach/CircuitRendezvousCoordinator.h"
 #include "mesh/reach/PeerReachCoordinator.h"
 #include "mesh/reach/PunchIntroducerWalk.h"

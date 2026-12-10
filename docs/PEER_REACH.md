@@ -191,7 +191,8 @@ Rules built on it:
   down, or it refused — up but busy). Other rendezvous relays are never waited on or redialed: one
   may be the very peer being reached (a contact that relays), and dialing it is the dual-NAT dial
   the park exists to prevent (hard lab `B-HARD-CALL-NAT-COLD-DIRTY` caught a surface-wide park).
-  The park runs on a bench too: `mesh::test::ParkHarness` (`mesh/testing/park_harness.h`) puts a
+  The park runs on a bench too: `mesh::test::ParkHarness` (`mesh/testing/park_harness.h`, internal to the mesh since
+  v12) puts a
   phone's MeshHost and the product's `CircuitRendezvousCoordinator` with relays that answer, answer
   slowly (`DelayedDatagramIo`: every exchange `rtt_ms` longer) or never do, on one in-memory hub and
   one virtual clock; `src/reach/tests/park_test.cpp` checks the stagger (an unreachable first seed,

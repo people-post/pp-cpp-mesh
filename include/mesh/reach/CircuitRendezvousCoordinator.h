@@ -18,6 +18,8 @@
 #include <vector>
 namespace pp::mesh {
 
+class IChatPeerLinks; // the mesh-internal chat port (mesh/host/ChatPeerLinks.h)
+
 struct CircuitRendezvousDeps {
   std::function<MeshHost*()> mesh;
   /** Rendezvous surface (contacts ∪ directory ∪ DHT ∪ seeds); self / target are filtered here. */

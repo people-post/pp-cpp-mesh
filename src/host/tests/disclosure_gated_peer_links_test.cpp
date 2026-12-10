@@ -1,6 +1,7 @@
 #include "mesh/host/DisclosureGatedPeerLinks.h"
+#include "mesh/host/ChatPeerLinks.h"
 
-#include "mesh/testing/mesh_test_harness.h"
+#include "mesh/testing/chat_harness.h"
 
 #include <gtest/gtest.h>
 
@@ -11,7 +12,7 @@ namespace {
 
 using Links = IChatPeerLinks;
 
-std::optional<bool> Associate(test::AmpMeshHarness& harness, Links& links, const std::string& key,
+std::optional<bool> Associate(test::ChatHarness& harness, Links& links, const std::string& key,
                               std::optional<Links::Failure>* failure = nullptr) {
   std::optional<bool> done;
   links.EnsureAssociation(key, [&](Links::LinkRoe result) {
@@ -27,7 +28,7 @@ std::optional<bool> Associate(test::AmpMeshHarness& harness, Links& links, const
 // projects/privacy T1: people-facing transports never dial a peer outside the audience — it learns
 // our address only from a link that already exists (P003).
 TEST(DisclosureGatedPeerLinksTest, DialsOnlyTheAudienceOrOverAnExistingLink) {
-  auto created = test::AmpMeshHarness::Create();
+  auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   harness.runtime_a->SetAcceptInbound(true);
@@ -60,7 +61,7 @@ TEST(DisclosureGatedPeerLinksTest, DialsOnlyTheAudienceOrOverAnExistingLink) {
 }
 
 TEST(DisclosureGatedPeerLinksTest, AllowedPeerDialsAsBefore) {
-  auto created = test::AmpMeshHarness::Create();
+  auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   harness.runtime_b->SetAcceptInbound(true);
@@ -80,7 +81,7 @@ TEST(DisclosureGatedPeerLinksTest, AllowedPeerDialsAsBefore) {
 }
 
 /** A few link walks on both sides (each a housekeeping interval apart): what changed is published. */
-void Walks(test::AmpMeshHarness& harness) {
+void Walks(test::ChatHarness& harness) {
   for (int i = 0; i < 4; ++i) {
     harness.PumpUntil([] { return false; }, 20);
     harness.clock->Advance(pp::amp::kDefaultHousekeepingInterval.count());
@@ -90,7 +91,7 @@ void Walks(test::AmpMeshHarness& harness) {
 // pp-browser #816: the UI reads link state from what the lane published, never under the io lock, and through the
 // gate it gets the same answers the direct reads give.
 TEST(DisclosureGatedPeerLinksTest, ThePublishedReadsAnswerAsTheDirectOnesThroughTheGate) {
-  auto created = test::AmpMeshHarness::Create();
+  auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   harness.runtime_a->SetAcceptInbound(true);

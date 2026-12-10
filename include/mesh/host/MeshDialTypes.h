@@ -8,13 +8,12 @@
 namespace pp::mesh {
 
 /**
- * Why a dial (an association) failed, as the mesh says it (v11.6): Amp's `LinkErr`, code for code — the same names in
+ * Why a dial (an association) failed, as the mesh says it (v12): Amp's `LinkErr`, code for code — the same names in
  * the same order, so the same values; MeshPorts.cpp asserts each against Amp's and maps them by name
  * (mesh/host/AmpLinkErr.h), so an Amp code without a counterpart here fails the build (docs/ERRORS.md).
  *
- * The mesh's own name for what `IChatPeerLinks::Err` was: the dial registry (`IDialRegistry`) speaks it, and a
- * consumer spells it without the chat port, which becomes internal at v12. `IChatPeerLinks::Err`, `Failure`, `LinkRoe`
- * and `LinkCb` are these types (aliases), so either spelling names the same thing.
+ * The mesh's own name for what the chat port's `IChatPeerLinks::Err` was (v12): the dial registry (`IDialRegistry`)
+ * speaks it, and a consumer spells it — the chat port is internal to the mesh since v12.
  */
 enum class DialErr : int32_t {
   Ok = 0,

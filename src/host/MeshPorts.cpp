@@ -1,4 +1,5 @@
 #include "mesh/host/MeshPorts.h"
+#include "mesh/host/ChatPeerLinks.h"
 
 #include "amp/link/AdpMultiaddr.h"
 #include "amp/link/AmpRuntime.h"

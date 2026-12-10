@@ -1,7 +1,7 @@
 #include "amp/L3/ChannelPolicy.h"
+#include "mesh/host/ChatPeerLinks.h"
 #include "mesh/host/DisclosureGatedPeerLinks.h"
-#include "mesh/host/MeshPorts.h"
-#include "mesh/testing/mesh_test_harness.h"
+#include "mesh/testing/chat_harness.h"
 
 #include <gtest/gtest.h>
 
@@ -50,7 +50,7 @@ bool ReturnsAtOnce(Fn&& call) {
 }
 
 TEST(AmpLinkCallsOffLaneTest, CallsThatAnswerByCallbackNeverWaitForTheLane) {
-  auto created = test::AmpMeshHarness::Create();
+  auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   Links& links = harness.chat_a();
@@ -78,7 +78,7 @@ TEST(AmpLinkCallsOffLaneTest, CallsThatAnswerByCallbackNeverWaitForTheLane) {
 
 // ClearWarm undoes MarkWarm through the port (pp-cpp-comms reached past it to Amp's link manager for this).
 TEST(AmpLinkCallsOffLaneTest, ClearWarmUndoesMarkWarm) {
-  auto created = test::AmpMeshHarness::Create();
+  auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   Links& links = harness.chat_a();
@@ -98,7 +98,7 @@ TEST(AmpLinkCallsOffLaneTest, ClearWarmUndoesMarkWarm) {
 }
 
 TEST(AmpLinkCallsOffLaneTest, ARegistrationIsRefusedAtOnceOrInTheBookAfterATurn) {
-  auto created = test::AmpMeshHarness::Create();
+  auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   Links& links = harness.chat_a();
@@ -114,7 +114,7 @@ TEST(AmpLinkCallsOffLaneTest, ARegistrationIsRefusedAtOnceOrInTheBookAfterATurn)
 }
 
 TEST(AmpLinkCallsOffLaneTest, OnTheLaneTheyRunAtOnce) {
-  auto created = test::AmpMeshHarness::Create();
+  auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   Links& links = harness.chat_a();
@@ -129,7 +129,7 @@ TEST(AmpLinkCallsOffLaneTest, OnTheLaneTheyRunAtOnce) {
 }
 
 TEST(AmpLinkCallsOffLaneTest, ThePublishedReachabilityIsGatedAsTheDirectOne) {
-  auto created = test::AmpMeshHarness::Create();
+  auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   harness.runtime_a->SetAcceptInbound(true);
@@ -157,7 +157,7 @@ TEST(AmpLinkCallsOffLaneTest, ThePublishedReachabilityIsGatedAsTheDirectOne) {
 // A host that does not publish (or before the lane's first publish): the published reads are the live ones, so the
 // send path is never told "unreachable" for want of a view.
 TEST(AmpLinkCallsOffLaneTest, WhileNothingIsPublishedThePublishedReadsAreTheLiveOnes) {
-  auto created = test::AmpMeshHarness::Create();
+  auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   harness.runtime_b->SetAcceptInbound(true);
@@ -176,7 +176,7 @@ TEST(AmpLinkCallsOffLaneTest, WhileNothingIsPublishedThePublishedReadsAreTheLive
 // The send right after a registration (a contact's addresses changed, then a message): it sees the endpoint, and what
 // it posts (open a channel) runs after the registration, so it dials.
 TEST(AmpLinkCallsOffLaneTest, ASendRightAfterARegistrationReachesThePeer) {
-  auto created = test::AmpMeshHarness::Create();
+  auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   harness.runtime_b->SetAcceptInbound(true);
@@ -194,7 +194,7 @@ TEST(AmpLinkCallsOffLaneTest, ASendRightAfterARegistrationReachesThePeer) {
 // The address-disclosure gate (projects/privacy T1) dials a peer outside the audience never, and only uses a link that
 // is up: checked on the lane where it is used, so a gated send never waits for the lane's turn (pp-browser #816).
 TEST(AmpLinkCallsOffLaneTest, AGatedSendOutsideTheAudienceNeverWaitsAndNeverDials) {
-  auto created = test::AmpMeshHarness::Create();
+  auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   harness.runtime_a->SetAcceptInbound(true);
@@ -251,7 +251,7 @@ TEST(AmpLinkCallsOffLaneTest, AGatedSendOutsideTheAudienceNeverWaitsAndNeverDial
 // A call plans its paths with the dial registry's reads, from its owner after every task (pp-browser #816, step 5c):
 // published, they answer as the live reads and never wait for the lane's turn.
 TEST(AmpLinkCallsOffLaneTest, TheDialRegistrysReadsArePublishedAndNeverWait) {
-  auto created = test::AmpMeshHarness::Create();
+  auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
   harness.runtime_b->SetAcceptInbound(true);

@@ -13,9 +13,10 @@ Module codes stay in the process (never stored or sent); callers use their names
 ## The tree
 
 ```text
-pp::amp::PeerLinkManager::Err          (pp-cpp-amp; docs/ADR_LINK_PLANE.md)
-  └─ IChatPeerLinks::Err               adapter: Amp's codes, by name  host/MeshPorts.h, host/AmpLinkErr.h
-       ├─ IDialRegistry                 adapter: IChatPeerLinks codes  reach/MeshReachPorts.h
+pp::amp::LinkErr                       (pp-cpp-amp; docs/HOST_API.md)
+  └─ DialErr                           adapter: Amp's codes, by name  host/MeshDialTypes.h, host/AmpLinkErr.h
+       │                                (the internal chat port's IChatPeerLinks::Err is it)
+       ├─ IDialRegistry                 adapter: DialErr               reach/MeshReachPorts.h
        ├─ CircuitClientCoordinator::Err owning: the circuit tunnel     l4/circuit/client
        │    └─ CircuitReachErr          owning: circuit reach (ICircuitHopReach / AmpCircuitHopReach)
        ├─ PunchErr                      owning: one punch              reachability/punch/PunchLinkOps.h
@@ -26,10 +27,10 @@ pp::amp::PeerLinkManager::Err          (pp-cpp-amp; docs/ADR_LINK_PLANE.md)
        └─ PeerReachCoordinator::Err     owning: reach a peer (dial, circuit, punch)
 ```
 
-## IChatPeerLinks::Err — Amp's link codes
+## DialErr — Amp's link codes
 
-The mesh port's codes are Amp's `PeerLinkManager::Err` (pp-cpp-amp v6.1.0), name for name and value for value;
-`MeshPorts.h` keeps Amp's link headers out of feature code, so it is its own enum, not an alias.
+The mesh's dial codes (`DialErr`, `mesh/host/MeshDialTypes.h`; v12, was the chat port's `IChatPeerLinks::Err`) are
+Amp's `LinkErr`, name for name and value for value — its own enum, not an alias.
 `ToMeshLinkErr` (`host/AmpLinkErr.h`) maps them by name, and every port result goes through it (no cast):
 
 | Value | Code | Meaning |

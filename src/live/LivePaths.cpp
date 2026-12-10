@@ -1,6 +1,7 @@
 // The mesh's live paths: a call's path mechanics (pp-dude capability-repos CR031 step 8), ported from comms'
 // LiveLinkCoordinator (LLC). Each part names the LLC lines it came from (comms ec7bbc24).
 #include "mesh/live/LivePaths.h"
+#include "mesh/host/MeshHostInternal.h"
 #include "mesh/shared/ChannelEnds.h"
 
 #include "amp/L3/ChannelSession.h"
@@ -2055,7 +2056,7 @@ std::shared_ptr<LivePaths> LivePaths::Create(pp::amp::AmpRuntime& runtime, std::
 
 std::shared_ptr<LivePaths> LivePaths::Create(MeshConnectivity& connectivity, Options options) {
   MeshHost* mesh = connectivity.Mesh();
-  if (!mesh || !mesh->Amp()) {
+  if (!mesh || !MeshHostInternal::Amp(*mesh)) {
     return nullptr;
   }
   if (!IsLivePathProtocol(options.protocol)) {
@@ -2065,7 +2066,7 @@ std::shared_ptr<LivePaths> LivePaths::Create(MeshConnectivity& connectivity, Opt
   if (!port) {
     return nullptr;
   }
-  return Create(mesh->Amp()->Runtime(), std::move(port), options);
+  return Create(MeshHostInternal::Amp(*mesh)->Runtime(), std::move(port), options);
 }
 
 std::shared_ptr<LivePaths> LivePaths::Create(MeshConnectivity& connectivity) {

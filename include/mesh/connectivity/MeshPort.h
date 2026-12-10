@@ -112,7 +112,7 @@ public:
    * none: Unreachable). `done` as the other opens', with the link's kind. An Await open does not answer NoAddress at
    * once for a peer with no address: the peer is the one reaching.
    *
-   * The narrow modes (v11.6; PeerReachMode), what a transport on the chat port did, so it keeps its behaviour here:
+   * The narrow modes (v12; PeerReachMode), what a transport on the chat port did, so it keeps its behaviour here:
    * - **ExistingLinkOnly**: on a link that is up under the key, or NoAddress at once — never a dial, a lookup, a punch
    *   or a circuit (a peer outside the address-disclosure audience: reaching it would disclose this node's address).
    * - **DialOnly**: the key's registered addresses only — one dial (Amp's), no DHT lookup, park, punch or circuit; no
@@ -134,7 +134,7 @@ public:
   /** Detached (by a rewire or a stop): every open answers LinkGone. */
   bool Detached() const;
 
-  // What a transport reads before it opens (v11.6), from any thread: Amp's link-state reads (the guest's), which off
+  // What a transport reads before it opens (v12), from any thread: Amp's link-state reads (the guest's), which off
   // the lane answer as the lane last published while the host publishes link state (MeshHost::PublishLinkState), and
   // never wait for the lane's turn then. False, empty or a blank snapshot once detached.
 

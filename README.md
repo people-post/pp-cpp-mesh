@@ -39,7 +39,15 @@ its history; pp-browser and its headless node `pp-node` are its first consumers.
 | `connectivity/` | `pp_mesh_connectivity` | `MeshConnectivity`: dial registry, listen book |
 | `media_plane/` | `pp_mesh_media_plane` | `MeshMediaRelay`, `MediaRelayAttach` |
 | `live/` | `pp_mesh_live` | `LivePaths`: a call's paths — migration, standby, liveness — on the mesh's port ([§ A call's paths](#a-calls-paths-the-live-paths)) |
-| `testing/` | `pp_mesh_testing` | In-memory Amp harnesses, for these tests and consumers' (not in `pp_mesh`) |
+| `testing/` | `pp_mesh_testing` | In-memory Amp harnesses and a probe's verbs (`host_testing.h`), for these tests and consumers' (not in `pp_mesh`) |
+
+**Installed and internal** (v12, CR031 step 9): `include/mesh/` is what a consumer gets (installed, on `pp_mesh`'s
+public include path); `internal/mesh/` (the same folders) is the mesh's own — the chat port (`IChatPeerLinks`,
+`MeshChatDeps`, `NewAmpChatPeerLinks`, `DisclosureGatedPeerLinks`), the dial registry over it, the circuit hop reach,
+`MeshHostInternal` (the host's composed objects: Amp, the DHT, the relays, the punch …), the park bench and the
+chat-port harness — on the libraries', tests' and lab's private include path only, never installed. The build compiles
+every installed header alone on a consumer's include path (`tests/public_headers`), and `scripts/check_layers.sh`
+fails an installed header that includes an internal one.
 
 Each folder under `src/` has its own `CMakeLists.txt` defining its library, and its unit tests in a
 `tests/` beside its sources (`src/<folder>/tests/*_test.cpp` → `pp_mesh_<folder>_test`). A library's
@@ -55,8 +63,9 @@ nothing Amp v8 removed. The harnesses (`AmpMeshHarness`, `AmpMeshTripleHarness`)
 ## The host methods
 
 A host (pp-node, pp-cpp-core's node services, pp-cpp-comms, pp-dude) reads and sets a mesh through `MeshHost`'s host
-methods (pp-dude capability-repos CR031, step 4b; more at v11.3, step 8), not through the pointers it also hands out
-(`Amp()`, `AmpDht()`, `AmpDirectory()`, the relay servers, `Reachability()`), which leave at v12:
+methods (pp-dude capability-repos CR031, step 4b; more at v11.3, step 8, and v12, step 9). The objects the host
+composes (Amp, the DHT, the directory, the relays, the punch, reachability) and the chat port are the mesh's own since
+v12 (`internal/`):
 
 - **Identity and peers:** `LocalPeerId`, `RegisterEndpoint`, `SetAdvertisedNodeInfo`, `RemoteCapability`,
   `AddLinkEventListener` / `RemoveLinkEventListener`, `WireVersions`.
@@ -73,7 +82,6 @@ methods (pp-dude capability-repos CR031, step 4b; more at v11.3, step 8), not th
   driver thread after the turn. Kept across `Stop` and `Start`: one added while Amp is down applies when it starts.
 - **Operators:** `OperatorSnapshot` (`MeshOperatorSnapshot`: links, open channels by protocol, datagrams, budgets,
   relay and DHT stats, reachability, the pump's busy share), `DhtOpsStatusJson`, `ReachabilityOpsStatusJson`.
-- **The chat port** (`IChatPeerLinks`) gains `ClearWarm`, beside `MarkWarm`.
 - **The protocol port, a protocol to a peer** (`MeshConnectivity::Port(protocol_id, policy)` → `MeshPort`, step 4c-4;
   Amp's `ProtocolPort` is the other half, a protocol on a link): `Serve`, `StopServing`, `Open(peer_id, within,
   handlers, done)`, `Warm` / `ClearWarm`. An open reaches the peer first (dial, punch or relay, with the bootstrap-seed

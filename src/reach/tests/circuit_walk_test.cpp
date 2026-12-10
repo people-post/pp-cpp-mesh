@@ -1,6 +1,7 @@
 // The dial side of the rendezvous on a bench (mesh::test::ParkHarness): a caller's circuit reach bridges to a parked
 // phone through relays that answer or never do, two at a time (docs/PEER_REACH.md § 5, Circuit dial).
 #include "mesh/l4/circuit/CircuitHopAttemptBudget.h"
+#include "mesh/host/MeshHostInternal.h"
 #include "mesh/l4/circuit/serve/CircuitRelayServer.h"
 #include "mesh/testing/park_harness.h"
 
@@ -51,12 +52,16 @@ CircuitRun ParkThenReach(ParkHarness& bench, const std::vector<std::string>& liv
 
 size_t BridgesOn(ParkHarness& bench, const std::string& relay) {
   MeshHost* host = bench.RelayHost(relay);
-  return host && host->AmpCircuitServer() ? host->AmpCircuitServer()->RuntimeStats().active_bridges : 0;
+  return host && MeshHostInternal::AmpCircuitServer(*host)
+             ? MeshHostInternal::AmpCircuitServer(*host)->RuntimeStats().active_bridges
+             : 0;
 }
 
 size_t PendingOn(ParkHarness& bench, const std::string& relay) {
   MeshHost* host = bench.RelayHost(relay);
-  return host && host->AmpCircuitServer() ? host->AmpCircuitServer()->RuntimeStats().pending_tunnels : 0;
+  return host && MeshHostInternal::AmpCircuitServer(*host)
+             ? MeshHostInternal::AmpCircuitServer(*host)->RuntimeStats().pending_tunnels
+             : 0;
 }
 
 // pp-browser #577: the first relay tried never answered, and the circuit waited its whole bridge timeout (4 s)
@@ -73,7 +78,7 @@ TEST(CircuitWalkTest, ASilentFirstRelayCostsNoBridgeTimeout) {
   ASSERT_TRUE(*run.result) << run.result->error().message;
   EXPECT_LT(run.took_ms, 2000) << "the silent relay held the circuit up";
   EXPECT_EQ(bench->CallerReach().LastGoodRelayPeerKey(), *live);
-  EXPECT_TRUE(bench->Caller().ChatDeps()->links.IsConnected(bench->PhonePeerId()));
+  EXPECT_TRUE(MeshHostInternal::ChatDeps(bench->Caller())->links.IsConnected(bench->PhonePeerId()));
 }
 
 // Two relays that both answer: one circuit, through the first to ack; the other bridge is cancelled, and nothing
@@ -95,8 +100,9 @@ TEST(CircuitWalkTest, TwoLiveRelaysMakeOneCircuitAndTheOtherIsCancelled) {
   EXPECT_EQ(BridgesOn(*bench, winner), 1u);
   EXPECT_EQ(BridgesOn(*bench, loser), 0u) << "the cancelled bridge still spliced at its relay";
   EXPECT_EQ(PendingOn(*bench, loser), 0u);
-  EXPECT_EQ(bench->Caller().AmpCircuitClient()->TunnelCount(), 1u) << "the caller holds the winner only";
-  EXPECT_TRUE(bench->Caller().ChatDeps()->links.IsConnected(bench->PhonePeerId()));
+  EXPECT_EQ(MeshHostInternal::AmpCircuitClient(bench->Caller())->TunnelCount(), 1u)
+      << "the caller holds the winner only";
+  EXPECT_TRUE(MeshHostInternal::ChatDeps(bench->Caller())->links.IsConnected(bench->PhonePeerId()));
 }
 
 // Both relays bridged to first never answer: the walk goes on down the list, as one at a time did — the pair cost
@@ -129,7 +135,7 @@ TEST(CircuitWalkTest, NoRelayAnswersAndTheWalkEndsInItsEnvelope) {
   EXPECT_FALSE(*run.result);
   EXPECT_LE(run.took_ms, kCircuitReachEnvelopeMs + 1000);
   bench->RunUntil([] { return false; }, 1000);
-  EXPECT_EQ(bench->Caller().AmpCircuitClient()->TunnelCount(), 0u);
+  EXPECT_EQ(MeshHostInternal::AmpCircuitClient(bench->Caller())->TunnelCount(), 0u);
 }
 
 } // namespace

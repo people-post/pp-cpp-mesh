@@ -24,6 +24,7 @@
 // Out: {"event":"ready","peer_id":...,"listen":[...]}, then one answer per command (`"event"` names it; `"ok"`).
 
 #include "amp/L3/ChannelPolicy.h"
+#include "mesh/host/MeshHostInternal.h"
 #include "amp/link/AmpRuntime.h"
 #include "amp/link/ProtocolPort.h"
 #include "common/Value.h"
@@ -136,7 +137,7 @@ public:
     }
 
     // Serve the echo protocol: each frame goes back on the channel it came on.
-    port_ = host_.Amp()->Runtime().Port(kEchoProtocol, pp::amp::BulkChannelPolicy());
+    port_ = pp::mesh::MeshHostInternal::Amp(host_)->Runtime().Port(kEchoProtocol, pp::amp::BulkChannelPolicy());
     port_->Serve([held = held_](pp::amp::PortChannel channel) {
       std::weak_ptr<pp::amp::ChannelSession> weak = channel.session;
       channel.session->SetFrameHandler([weak](pp::Roe<std::vector<uint8_t>> body) {
@@ -182,9 +183,10 @@ public:
         (void)dial->RegisterEndpoint(PeerIdOf(hop), hop);
       }
     }
-    reach_ = std::make_unique<pp::mesh::PeerReachCoordinator>(pp::mesh::PeerReachPorts{
-        connectivity_.Dial(), connectivity_.CircuitReach(), connectivity_.Lane(),
-        [this]() { return host_.AdvertisedListenMultiaddrs(); }, [this]() { return host_.Amp()->Runtime().NowMs(); }});
+    reach_ = std::make_unique<pp::mesh::PeerReachCoordinator>(
+        pp::mesh::PeerReachPorts{connectivity_.Dial(), connectivity_.CircuitReach(), connectivity_.Lane(),
+                                 [this]() { return host_.AdvertisedListenMultiaddrs(); },
+                                 [this]() { return pp::mesh::MeshHostInternal::Amp(host_)->Runtime().NowMs(); }});
     // As comms' calls do (CallMediaPlane): a reach parks on a bootstrap seed before its circuit, and dials a same-LAN
     // peer's private address first (H010).
     reach_->SetSeedParkAwait(
@@ -416,7 +418,8 @@ private:
     o.set("ok", received >= count);
     o.set("sent", static_cast<int64_t>(count));
     o.set("received", static_cast<int64_t>(received));
-    o.set("relayed", host_.Amp()->Runtime().SnapshotByPeerId(peer).transport == pp::amp::TransportClass::Carrier);
+    o.set("relayed", pp::mesh::MeshHostInternal::Amp(host_)->Runtime().SnapshotByPeerId(peer).transport ==
+                         pp::amp::TransportClass::Carrier);
     Emit(o);
     host_.RunOnLane([&session]() {
       session->Close();
@@ -454,7 +457,7 @@ private:
   std::string LinkKindOf(const std::string& peer, const pp::amp::LinkHandle link) {
     std::string kind = "gone";
     host_.RunOnLane([&]() {
-      for (const auto& snap : host_.Amp()->Runtime().LinksOfPeer(peer)) {
+      for (const auto& snap : pp::mesh::MeshHostInternal::Amp(host_)->Runtime().LinksOfPeer(peer)) {
         if (snap.handle == link) {
           kind = snap.transport == pp::amp::TransportClass::Carrier ? "relayed"
                  : snap.path_kind == pp::amp::LinkPathKind::Punched ? "punched"
@@ -618,7 +621,7 @@ private:
     int64_t direct = 0;
     int64_t relayed = 0;
     host_.RunOnLane([&]() {
-      for (const auto& snap : host_.Amp()->Runtime().LinksOfPeer(peer)) {
+      for (const auto& snap : pp::mesh::MeshHostInternal::Amp(host_)->Runtime().LinksOfPeer(peer)) {
         ++(snap.transport == pp::amp::TransportClass::Carrier ? relayed : direct);
       }
     });

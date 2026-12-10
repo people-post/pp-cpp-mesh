@@ -1,7 +1,7 @@
 #pragma once
 
 #include "mesh/types/AddressDisclosure.h"
-#include "mesh/host/MeshPorts.h"
+#include "mesh/host/ChatPeerLinks.h"
 
 #include <memory>
 #include <string>
