@@ -1857,6 +1857,19 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     return state;
   }
 
+  std::optional<pp::amp::LinkSendBudget> SendBudget(const uint64_t id) const {
+    pp::amp::LinkHandle link{};
+    {
+      std::lock_guard lock(mu);
+      const Set* set = FindSet(id);
+      if (!set || stopped.load(std::memory_order_acquire) || !set->active.link.valid()) {
+        return std::nullopt;
+      }
+      link = set->active.link;
+    }
+    return runtime.SendBudget(link); // published: never under the io lock, nor this lock
+  }
+
   LivePathCounters Counters(const uint64_t id) const {
     pp::amp::LinkHandle link{};
     {
@@ -2047,6 +2060,11 @@ void LivePathSet::SendControl(std::vector<uint8_t> message) {
 LivePathState LivePathSet::State() const {
   auto impl = service_.lock();
   return impl ? impl->State(id_) : LivePathState{};
+}
+
+std::optional<pp::amp::LinkSendBudget> LivePathSet::SendBudget() const {
+  auto impl = service_.lock();
+  return impl ? impl->SendBudget(id_) : std::nullopt;
 }
 
 LivePathCounters LivePathSet::Counters() const {

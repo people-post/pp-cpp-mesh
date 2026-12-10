@@ -1192,6 +1192,21 @@ double MediaRelayClientCoordinator::PathPressure() const {
   return 0.0;
 } // not reported yet
 
+std::optional<pp::amp::LinkSendBudget> MediaRelayClientCoordinator::SendBudget() const {
+  std::string relay_key;
+  {
+    std::lock_guard lock(impl_->mu);
+    if (impl_->client_.channel) {
+      relay_key = impl_->client_.hop_peer_key;
+    }
+  }
+  if (relay_key.empty()) {
+    return std::nullopt; // detached, or on this device's own hop
+  }
+  const auto link = runtime_.PublishedLinkByDialKey(relay_key); // not under `mu` (the lane takes it)
+  return link ? runtime_.SendBudget(*link) : std::nullopt;
+}
+
 MediaRelayClientHealth MediaRelayClientCoordinator::HealthSnapshot() const {
   MediaRelayClientHealth health;
   std::string relay_key;

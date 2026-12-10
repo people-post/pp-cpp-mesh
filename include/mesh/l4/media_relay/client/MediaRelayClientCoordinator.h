@@ -77,6 +77,11 @@ public:
   bool IsLocalHopAttached() const;
   double PathPressure() const;
   MediaRelayClientHealth HealthSnapshot() const;
+  /**
+   * What this client may send to its hop now (Amp's SendBudget on the link to it; pp-specs traffic-classes TC006): a
+   * call's or a show's adaptation takes its budget from it. Any thread. nullopt: not attached to a remote hop.
+   */
+  std::optional<pp::amp::LinkSendBudget> SendBudget() const;
 
 private:
   struct Impl;

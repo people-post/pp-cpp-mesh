@@ -406,6 +406,10 @@ TEST_F(MediaRelayServerClientTest, MediaTakesTheDataLaneBothWays) {
 
   harness_->PumpUntil([&] { return client_->HealthSnapshot().data_lane; }, 800);
   ASSERT_TRUE(client_->HealthSnapshot().data_lane) << "the client never opened its data lane";
+  // What its media may take on the link to the hop (pp-specs traffic-classes TC006): clear, so no limit.
+  const auto budget = client_->SendBudget();
+  ASSERT_TRUE(budget.has_value());
+  EXPECT_FALSE(budget->congested);
   harness_->PumpUntil([&] { return hop_->RuntimeStats().data_lane_participants == 1; }, 800);
   EXPECT_EQ(hop_->RuntimeStats().data_lane_participants, 1u) << "the hop never bound it to the participant";
 
@@ -441,6 +445,7 @@ TEST_F(MediaRelayServerClientTest, MediaTakesTheDataLaneBothWays) {
   hop_client_->Detach();
   harness_->PumpUntil([&] { return hop_->RuntimeStats().data_lane_participants == 0; }, 800);
   EXPECT_EQ(hop_->RuntimeStats().data_lane_participants, 0u);
+  EXPECT_FALSE(client_->SendBudget().has_value()) << "detached: no hop to send to";
 }
 
 // Frame v4 through the hop: a sealed frame with a capture time and extensions reaches the subscriber as it was sent,
