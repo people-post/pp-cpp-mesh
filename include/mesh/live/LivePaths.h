@@ -233,6 +233,12 @@ public:
 
   LivePathState State() const;
   LivePathCounters Counters() const;
+  /**
+   * What the call may send on its active path now (Amp's SendBudget; pp-specs traffic-classes TC006, "one controller
+   * per bitrate"): the call's adaptation takes its audio and video budget from it. Any thread (the lane's published
+   * stats). nullopt: no active path.
+   */
+  std::optional<pp::amp::LinkSendBudget> SendBudget() const;
 
   /**
    * Close every path of the set (its channels quietly; the peer reads a close without `bye` as a lost path).

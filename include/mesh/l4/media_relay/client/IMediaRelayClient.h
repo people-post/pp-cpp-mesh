@@ -1,5 +1,6 @@
 #pragma once
 
+#include "amp/L3/TrafficClass.h"
 #include "mesh/l4/media_relay/MediaRelayErr.h"
 
 #include "mesh/l4/media_relay/MediaRelayTypes.h"
@@ -8,6 +9,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 namespace pp::mesh {
 
@@ -101,6 +103,8 @@ public:
   virtual bool IsLocalHopAttached() const = 0;
   /** Hop drop pressure 0..1; the relay does not report one yet, so 0. */
   virtual double PathPressure() const { return 0.0; }
+  /** What this client may send to its hop now (MediaRelayClientCoordinator::SendBudget); default: none known. */
+  virtual std::optional<pp::amp::LinkSendBudget> SendBudget() const { return std::nullopt; }
   /** The session's health; default empty. */
   virtual MediaRelayClientHealth HealthSnapshot() const { return {}; }
 };

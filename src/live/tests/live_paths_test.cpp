@@ -362,6 +362,20 @@ TEST_F(LivePathsTest, AudioAndVideoFramesGoAsTheirClasses) {
   EXPECT_TRUE(harness_->runtime_a->TransferBudget(TrafficClass::Background).paused) << "a call is live";
 }
 
+// pp-specs traffic-classes TC006: the call reads what it may send on its active path (Amp's SendBudget): a clear path
+// has no limit and no congestion; a set closed has no budget.
+TEST_F(LivePathsTest, AReadyCallReadsItsPathsSendBudget) {
+  auto call = ReadyCall("call-budget");
+  harness_->PumpUntil([&] { return call.set->SendBudget().has_value(); });
+  const auto budget = call.set->SendBudget();
+  ASSERT_TRUE(budget.has_value());
+  EXPECT_FALSE(budget->congested);
+  EXPECT_EQ(budget->bytes_per_s, 0u) << "clear: no limit known";
+  call.set->Close(false);
+  harness_->PumpBoth();
+  EXPECT_FALSE(call.set->SendBudget().has_value());
+}
+
 // Media rides best effort; one lost datagram costs one frame, not the rest.
 TEST_F(LivePathsTest, OneLostDatagramCostsOneFrame) {
   auto call = ReadyCall("call-loss");

@@ -174,7 +174,9 @@ stamps.
   — and the glare winner moves the set; never back onto the direct link it left for the relay). The glare winner is the
   call's offerer, then the PeerId order: the caller says which side offered (`LivePathSetOptions::offerer`).
 - **Send** `Send(frame)` a media frame (sealed by the caller) on the active path from any thread (MediaLanePosters:
-  audio apart from video, and first); `SendControl(message)` the caller's own control messages. `State()`, `Counters()`. `Close(say_bye)`.
+  audio apart from video, and first); `SendControl(message)` the caller's own control messages. `State()`, `Counters()`,
+  `SendBudget()` (what the active path may carry now: Amp's congestion controller's, for the call's adaptation).
+  `Close(say_bye)`.
 - **Keep it alive** as the call layer did: heartbeats (500 ms active, 10 s standby), silence (1.5 s to fail over, 3 s lost),
   failover to the standby, fall back to the retiring path, quiet rebind onto another link to the peer (the glare winner
   drives; the loss is told only if it has not landed within 1 s), the reconnect window (a per-set parameter, 30 s by
