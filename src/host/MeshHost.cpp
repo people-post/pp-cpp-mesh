@@ -178,6 +178,7 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   // The role's lane turn budget (a device's 10 ms; a serving node none), and the host's slow-turn observers.
   amp_->Runtime().SetTurnBudget(limits_.turn_budget);
   ApplySlowTurnReporter();
+  ApplyLinkStatePublishing();
   WatchSocketChecks();
   ApplyAddressDisclosureToAmp();
   InstallMeshLinkEventLog(amp_->Runtime());
@@ -573,6 +574,7 @@ Roe<void> MeshHost::AttachAmpStack(std::unique_ptr<pp::amp::AmpStack> stack, std
   prefer_mesh_pump_ = drive == AttachDrive::MeshPump;
   amp_ = std::move(stack);
   ApplySlowTurnReporter(); // a harness's stack keeps its own turn budget (no role here)
+  ApplyLinkStatePublishing();
   WatchSocketChecks();
   ApplyAddressDisclosureToAmp();
   amp_->Start();
@@ -1001,6 +1003,36 @@ bool MeshHost::SetDirectoryNodesProvider(AmpDirectoryNodesProvider provider) {
   }
   amp_directory_->SetNodesProvider(std::move(provider));
   return true;
+}
+
+Roe<void> MeshHost::RegisterEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) {
+  if (!amp_) {
+    return Error("mesh host: Amp is down");
+  }
+  return amp_->Runtime().RegisterEndpoints(peer_key, multiaddrs);
+}
+
+void MeshHost::PublishLinkState() {
+  publish_link_state_.store(true, std::memory_order_release);
+  ApplyLinkStatePublishing();
+}
+
+void MeshHost::ApplyLinkStatePublishing() {
+  if (amp_ && publish_link_state_.load(std::memory_order_acquire)) {
+    amp_->Runtime().PublishLinkState(); // idempotent; its first views come on the lane's next turn
+  }
+}
+
+void MeshHost::FindPeerRecord(const std::string& peer_id, std::function<void(PeerRecordRoe)> done) {
+  if (!done) {
+    return;
+  }
+  if (!amp_ || !amp_dht_ || !amp_dht_->IsStarted()) {
+    done(PeerRecordRoe::error(
+        AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::NotStarted, "mesh host: the DHT is down")));
+    return;
+  }
+  amp_dht_->FindPeer(peer_id, std::move(done));
 }
 
 void MeshHost::ListDirectoryNodes(std::function<void(DirectoryNodesRoe)> done) {

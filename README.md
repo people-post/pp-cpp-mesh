@@ -90,6 +90,24 @@ methods (pp-dude capability-repos CR031, step 4b; more at v11.3, step 8), not th
     holds — the prefetch a product did before an invite — while `MeshHopPolicy::dht_peer_lookup` allows (on by
     default). `MeshConnectivity::LookUpPeer(peer_id, done)` is the same step for a caller with no port; `done` is told
     once — false when no address was learned, also when the wiring is invalidated or the mesh stops first (v11.4.1).
+- **v12** (CR031 step 9): `RegisterEndpoints(peer_key, multiaddrs)` (best first); `PublishLinkState()` — Amp
+  publishes its link state, so link-state reads off the io lane (a port's, the guest's) never wait for its turn; kept
+  across Stop and Start; `FindPeerRecord(peer_id, done)` — a DHT lookup that hands back the record (`PeerRecordRoe`),
+  registering nothing; `done` once (NotStarted at once while the DHT is down).
+  - **`MeshPort` answers every open with the link's kind** (`MeshPortChannel`; the `PortOpenCb` open is gone), and
+    reads what a transport checks before it opens — `IsConnected`, `IsReachable`, `HasEndpoint`, `PreferredMultiaddr`,
+    `LinkSnapshot`, `Reaches(key, mode)`, `Guest()` — from any thread (the published state while it is published).
+  - **The transports' reach modes** (`PeerReachRequest::mode`): `ExistingLinkOnly` — on a link that is up, or
+    NoAddress at once, never a dial (a peer outside the address-disclosure audience); `DialOnly` — the key's registered
+    addresses, one dial, no DHT lookup, park, punch or circuit. And `PeerReachRequest::open_key` =
+    `FirstAliasThatReaches`: the open goes by the first alias in `keys` that reaches (an account-ID key registered
+    beside the PeerId), else by the PeerId. What comms' transports did on the chat port, so their behaviour holds on
+    `MeshPort`.
+  - **The dial registry's own types** (`mesh/host/MeshDialTypes.h`): `DialErr` (Amp's `LinkErr`, code for code),
+    `DialFailure`, `DialRoe`, `DialCb` — what `IDialRegistry::EnsureAssociation` speaks.
+  - **A probe's verbs** in a testing header (`mesh/testing/host_testing.h`, `pp_mesh_testing`): `AttachAmpStack`,
+    `EnsureAssociation`, `AbortInflightDial`, `MarkHot`, `SetPunchLocalCandidateAddrs` — what pp-dude's call probe
+    and benches do that no product does.
 - **A call's paths** (`LivePaths`, v11.4, step 8): the path mechanics a call needs, on one port of
   `/pp/realtime/1.0.0` — [§ A call's paths](#a-calls-paths-the-live-paths).
 - **The guest view** (`AmpGuest()`, step 6): pp-cpp-amp's `AmpGuest` of this node's Amp — ports, the lane, the clock,

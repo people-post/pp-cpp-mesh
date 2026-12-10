@@ -4,6 +4,7 @@
 #include "amp/L3/ChannelSession.h"
 #include "amp/link/AmpRuntime.h"
 #include "amp/link/LinkIdentity.h"
+#include "mesh/host/MeshDialTypes.h"
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"
 #include "common/CodedFailure.h"
@@ -67,36 +68,15 @@ struct MeshIoContext {
 class IChatPeerLinks {
 public:
   /**
-   * Amp's `LinkErr`, code for code: the same names in the same order, so the same values.
-   * MeshPorts.cpp asserts each value against Amp's and maps them by name (mesh/host/AmpLinkErr.h), so an
-   * Amp code without a counterpart here fails the build (docs/ERRORS.md).
+   * Amp's `LinkErr`, code for code (mesh/host/MeshDialTypes.h). Since v11.6 the mesh's own `DialErr` and its kin under
+   * their old names here: `DialErr`, `DialFailure`, `DialRoe` and `DialCb` are what to spell outside the mesh (this
+   * port becomes internal at v12).
    */
-  enum class Err : int32_t {
-    Ok = 0,
-    EndpointNotRegistered,
-    DialInBackoff,
-    TooManyConcurrentDials,
-    MaxLinksReached,
-    AssociationNotReady,
-    LinkNotFound,
-    NestedCarrierIncomplete,
-    DialTimeout,
-    HandshakeFailed,
-    TransportFailed,
-    DualDialLost,
-    ChannelOpenFailed,
-    /**
-     * The peer speaks another wire or MSH version (Amp N032 / U5): it answered, and no dial reaches it until
-     * one side updates — not a network failure. `message` says which version and who must update.
-     */
-    VersionMismatch,
-    Generic,
-  };
-
-  using Failure = CodedFailure<Err>;
-  using LinkRoe = CodedRoe<void, Err>;
+  using Err = DialErr;
+  using Failure = DialFailure;
+  using LinkRoe = DialRoe;
   using ChannelRoe = CodedRoe<uint32_t, Err>;
-  using LinkCb = std::function<void(LinkRoe)>;
+  using LinkCb = DialCb;
   using ChannelCb = std::function<void(ChannelRoe)>;
   using ProtocolHandler =
       std::function<void(pp::amp::LinkHandle handle, const std::string& remote_peer_id, uint32_t channel_id)>;

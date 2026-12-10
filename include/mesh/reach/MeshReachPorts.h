@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mesh/l4/circuit/CircuitBridgeTarget.h"
+#include "mesh/host/MeshDialTypes.h"
 #include "mesh/host/MeshPorts.h"
 #include "mesh/l4/shared/L4ProtocolIds.h"
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
@@ -53,11 +54,15 @@ public:
   virtual bool IsConnectedRelayed(const std::string& peer_key) const {
     return IsConnected(peer_key) && !IsConnectedDirect(peer_key);
   }
-  /** Kick ADP dial/handshake (the link port's codes, as they are); optional for fakes. */
-  virtual void EnsureAssociation(const std::string& peer_key, IChatPeerLinks::LinkCb on_done) {
+  /**
+   * Kick ADP dial/handshake (Amp's codes, as the mesh's DialErr); optional for fakes. The types are the mesh's own
+   * (v11.6, mesh/host/MeshDialTypes.h): `DialCb` is the type `IChatPeerLinks::LinkCb` names, so an override spelled
+   * either way overrides this.
+   */
+  virtual void EnsureAssociation(const std::string& peer_key, DialCb on_done) {
     (void)peer_key;
     if (on_done) {
-      on_done(IChatPeerLinks::Failure::Of(IChatPeerLinks::Err::Generic, "ensure association not available"));
+      on_done(DialFailure::Of(DialErr::Generic, "ensure association not available"));
     }
   }
   virtual std::optional<std::string> PreferredMultiaddr(const std::string& peer_key) const = 0;
@@ -272,17 +277,16 @@ public:
     return link.base.phase == pp::amp::PeerLinkPhase::Connected && link.path_kind == pp::amp::LinkPathKind::Punched;
   }
 
-  void EnsureAssociation(const std::string& peer_key, IChatPeerLinks::LinkCb on_done) override {
+  void EnsureAssociation(const std::string& peer_key, DialCb on_done) override {
     auto run = [this, peer_key, on_done = std::move(on_done)]() mutable {
       if (!amp_links_) {
         if (on_done) {
-          on_done(IChatPeerLinks::Failure::Of(IChatPeerLinks::Err::Generic, "dial registry not available"));
+          on_done(DialFailure::Of(DialErr::Generic, "dial registry not available"));
         }
         return;
       }
       // An adapter: the link's codes, as they are.
-      amp_links_->EnsureAssociation(
-          peer_key, on_done ? std::move(on_done) : IChatPeerLinks::LinkCb([](IChatPeerLinks::LinkRoe) {}));
+      amp_links_->EnsureAssociation(peer_key, on_done ? std::move(on_done) : DialCb([](DialRoe) {}));
     };
     PostAmpIo(std::move(run));
   }

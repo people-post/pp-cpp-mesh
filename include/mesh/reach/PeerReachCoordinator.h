@@ -39,10 +39,41 @@ const char* PeerLinkKindName(PeerLinkKind kind);
  *   circuit of our own, and wait longer for the peer's link to land.
  *
  * Await is only valid when the peer is known to Reach; this class does not negotiate roles.
+ *
+ * Two narrower modes (v11.6), what the product's transports do today on the chat port, so they keep their behaviour on
+ * `MeshPort` (pp-dude capability-repos CR031 step 9):
+ *
+ * - **ExistingLinkOnly**: a link that is up, or nothing — never dial, punch or build a circuit. Settles at once on a
+ *   Connected link under any of the keys (reused); else fails NoEndpoint. A peer outside the address-disclosure
+ *   audience is opened this way (comms' DisclosureGatedPeerLinks: reaching it would disclose this node's address).
+ * - **DialOnly**: the registered addresses only — one direct dial of `keys[0]` (Amp's EnsureAssociation: its dial book's
+ *   candidates), no same-LAN or seed park, no circuit, no punch. Settles at once on a Connected link under any key;
+ *   else fails with the dial's code (no address: NoEndpoint). What the chat, history, blob, account-card and relay
+ *   transports do.
+ *
+ * Both ignore the request's knobs for building a path (exclude_direct, fresh_link, allow_punch, the standby priority,
+ * the advertised relays, the await hold, race_circuit).
  */
 enum class PeerReachMode : uint8_t {
   Reach = 0,
   Await,
+  ExistingLinkOnly,
+  DialOnly,
+};
+
+/**
+ * Which key an open goes by once its peer is reached (v11.6; `MeshPort`'s opens — the reach itself always settles on
+ * the peer's link).
+ *
+ * - **PeerId**: the peer's PeerId (the port's `peer_id`), as before.
+ * - **FirstAliasThatReaches**: the first of the request's aliases (`keys` other than the PeerId, in order) that reaches —
+ *   Connected, or with an address registered, or reachable; under ExistingLinkOnly, Connected only — else the PeerId.
+ *   comms' account-ID keys, registered beside the PeerId (its direct chat's `ReachableKey`): a DialOnly open then dials
+ *   the alias's addresses, as the transport did.
+ */
+enum class PeerOpenKey : uint8_t {
+  PeerId = 0,
+  FirstAliasThatReaches,
 };
 
 struct PeerReachRequest {
@@ -52,6 +83,8 @@ struct PeerReachRequest {
    */
   std::vector<std::string> keys;
   PeerReachMode mode = PeerReachMode::Reach;
+  /** The key a port's open goes by (MeshPort; the reach ignores it). */
+  PeerOpenKey open_key = PeerOpenKey::PeerId;
   /** Previous direct link was unusable (e.g. one-way media) — insist on a relayed link. */
   bool exclude_direct = false;
   /** Previous "connected" link was stale — drop it and redial (B39). */
@@ -252,6 +285,8 @@ private:
   bool MaybeDialOnOurLan(const AttemptPtr& a);
   void OnLanDialDone(const AttemptPtr& a, bool ok, bool connected_now, bool direct_now);
   bool MaybeStartAssociation(const AttemptPtr& a);
+  /** ExistingLinkOnly and DialOnly (no path of their own): settle on a Connected link, else fail or dial once. */
+  void StartNarrow(const AttemptPtr& a);
   void OnAssociationDone(const AttemptPtr& a, IChatPeerLinks::LinkRoe assoc, bool connected_now, bool direct_now);
   /** What a circuit / punch step does (KickCircuit). */
   enum class CircuitStep : uint8_t {

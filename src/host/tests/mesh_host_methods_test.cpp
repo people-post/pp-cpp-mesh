@@ -7,6 +7,7 @@
 #include "crypto/PeerId.h"
 #include "common/Logger.h"
 #include "mesh/host/MeshHost.h"
+#include "mesh/testing/host_testing.h"
 #include "mesh/testing/mesh_harness_support.h"
 
 #include <gtest/gtest.h>
@@ -499,6 +500,149 @@ TEST(MeshHostMethodsTest, ARoleOverriddenByServingIsLoggedOnce) {
   EXPECT_NE(phone.front().find("role phone overridden"), std::string::npos) << phone.front();
   EXPECT_TRUE(start(MeshRole::ServingNode, true).empty()) << "asked for what it runs as";
   EXPECT_TRUE(start(MeshRole::Phone, false).empty()) << "serves nobody: runs as asked";
+}
+
+// The v12 host methods: RegisterEndpoints, PublishLinkState and the DHT's record (FindPeerRecord) answer safely while
+// Amp is down — the lookup NotStarted at once.
+TEST(MeshHostMethodsTest, TheV12MethodsAnswerSafelyWhileAmpIsDown) {
+  MeshHost host{MeshExecutors{}, MetricsRegistry::Global()};
+  EXPECT_FALSE(host.RegisterEndpoints("b", {"/ip4/10.0.0.2/udp/1000/adp/2/p2p/QmB"}).isOk());
+  host.PublishLinkState(); // kept for when Amp starts
+  std::optional<MeshHost::PeerRecordRoe> found;
+  host.FindPeerRecord("QmB", [&found](MeshHost::PeerRecordRoe r) { found = std::move(r); });
+  ASSERT_TRUE(found.has_value()) << "answered at once";
+  ASSERT_FALSE(*found);
+  EXPECT_EQ(found->error().GetCode(), AmpDhtProtocol::Err::NotStarted);
+}
+
+// RegisterEndpoints: several addresses best first, the first the Preferred.
+TEST(MeshHostMethodsTest, RegisterEndpointsKeepsTheOrderGiven) {
+  TwoHosts h;
+  ASSERT_TRUE(h.Attach());
+  const std::string other = "/ip4/10.9.9.9/udp/9/adp/2/p2p/" + h.peer_b;
+  ASSERT_TRUE(h.a.RegisterEndpoints("b-by-list", {h.ma_b, other}).isOk());
+  const auto guest = h.a.AmpGuest();
+  ASSERT_TRUE(guest.has_value());
+  EXPECT_TRUE(guest->GetLinkSnapshot("b-by-list").has_endpoint);
+  EXPECT_EQ(guest->GetLinkSnapshot("b-by-list").multiaddr, h.ma_b) << "the first is the Preferred";
+  EXPECT_FALSE(h.a.RegisterEndpoints("b-by-list", {}).isOk()) << "an empty list";
+  h.a.Stop();
+  h.b.Stop();
+}
+
+// PublishLinkState asked before Amp starts applies when it does, and again after a stop and a new start.
+TEST(MeshHostMethodsTest, PublishLinkStateIsKeptAcrossAStart) {
+  TwoHosts h;
+  h.a.PublishLinkState();
+  ASSERT_TRUE(h.Attach());
+  const auto published = [&h]() {
+    pp::amp::AmpStack* amp = h.a.Amp();
+    const auto view = amp ? amp->Runtime().LinkState() : nullptr;
+    return view && view->generation > 0;
+  };
+  h.RunUntil(published, 20);
+  EXPECT_TRUE(published()) << "the lane published on its first turns";
+  const auto not_asked = [&h]() {
+    const auto view = h.b.Amp()->Runtime().LinkState();
+    return view && view->generation > 0;
+  };
+  EXPECT_FALSE(not_asked()) << "a host that never asked publishes nothing";
+  h.a.Stop();
+  h.b.Stop();
+}
+
+// FindPeerRecord hands back the record a lookup found (B published at A; A looks B up).
+TEST(MeshHostMethodsTest, FindPeerRecordAnswersTheRecord) {
+  TwoHosts h;
+  ASSERT_TRUE(h.Attach());
+  const auto configure = [](MeshHost& host, const std::string& peer_id, const std::string& ma,
+                            const pp::amp::MshIdentity& identity, std::vector<std::string> query) {
+    AmpDhtProtocolConfig config;
+    config.local_peer_id = peer_id;
+    config.listen_multiaddrs = {ma};
+    config.current_listen_multiaddrs = [ma]() { return std::vector<std::string>{ma}; };
+    config.device_signing_secret = identity.ml_dsa_secret_key;
+    config.device_signing_public = identity.ml_dsa_public_key;
+    config.query_peer_keys = std::move(query);
+    config.participate = true;
+    host.ConfigureAmpDht(std::move(config));
+  };
+  configure(h.a, h.peer_a, h.ma_a, h.id_a, {});
+  ASSERT_TRUE(h.b.RegisterEndpoint("a", h.ma_a).isOk());
+  configure(h.b, h.peer_b, h.ma_b, h.id_b, {"a"});
+  const auto holds_b = [&]() {
+    for (const PeerRoutingRecord& record : h.a.DhtNodes()) {
+      if (record.peer_id == h.peer_b && !record.multiaddrs.empty()) {
+        return true;
+      }
+    }
+    return false;
+  };
+  h.RunUntil(holds_b);
+  ASSERT_TRUE(holds_b()) << "B published its record at A";
+  std::optional<MeshHost::PeerRecordRoe> found;
+  h.a.FindPeerRecord(h.peer_b, [&found](MeshHost::PeerRecordRoe r) { found = std::move(r); });
+  h.RunUntil([&]() { return found.has_value(); });
+  ASSERT_TRUE(found.has_value());
+  ASSERT_TRUE(*found) << found->error().message;
+  EXPECT_EQ((*found)->peer_id, h.peer_b);
+  ASSERT_FALSE((*found)->record.multiaddrs.empty());
+  EXPECT_EQ((*found)->record.multiaddrs.front(), h.ma_b);
+  h.a.Stop();
+  h.b.Stop();
+}
+
+// The probe's verbs (mesh/testing/host_testing.h): a stack attached through the testing header, an association by
+// hand, the hot tier, an aborted dial and the punch's candidate addresses.
+TEST(MeshHostTestingTest, AProbeWorksItsLinksByHand) {
+  MeshHost down{MeshExecutors{}, MetricsRegistry::Global()};
+  std::optional<pp::amp::LinkRoe> refused;
+  test::EnsureAssociation(down, "b", [&refused](pp::amp::LinkRoe r) { refused = std::move(r); });
+  ASSERT_TRUE(refused.has_value()) << "Amp down: answered at once";
+  EXPECT_FALSE(*refused);
+  EXPECT_FALSE(test::SetPunchLocalCandidateAddrs(down, {"/ip4/203.0.113.1/udp/1/adp/2"}));
+  test::MarkHot(down, "b");           // nothing to do
+  test::AbortInflightDial(down, "b"); // nothing to do
+
+  TwoHosts h;
+  const auto addr_a = pp::adp::IpEndpoint::V4(10, 0, 0, 1, 1000);
+  const auto addr_b = pp::adp::IpEndpoint::V4(10, 0, 0, 2, 1000);
+  auto stack_a = MakeStack(h.clock, std::make_shared<pp::adp::MemoryDatagramIo>(h.hub, addr_a), &h.peer_a);
+  auto stack_b = MakeStack(h.clock, std::make_shared<pp::adp::MemoryDatagramIo>(h.hub, addr_b), &h.peer_b);
+  ASSERT_TRUE(stack_a && stack_b);
+  stack_b->Runtime().SetAcceptInbound(true);
+  h.ma_a = *pp::amp::FormatAdpMultiaddr(addr_a, h.peer_a);
+  h.ma_b = *pp::amp::FormatAdpMultiaddr(addr_b, h.peer_b);
+  ASSERT_TRUE(test::AttachAmpStack(h.a, std::move(stack_a), h.ma_a));
+  ASSERT_TRUE(test::AttachAmpStack(h.b, std::move(stack_b), h.ma_b));
+  EXPECT_TRUE(test::SetPunchLocalCandidateAddrs(h.a, {h.ma_a}));
+
+  ASSERT_TRUE(h.a.RegisterEndpoint("b", h.ma_b).isOk());
+  std::optional<pp::amp::LinkRoe> associated;
+  test::EnsureAssociation(h.a, "b", [&associated](pp::amp::LinkRoe r) { associated = std::move(r); });
+  h.RunUntil([&]() { return associated.has_value(); });
+  ASSERT_TRUE(associated.has_value());
+  ASSERT_TRUE(*associated) << associated->error().message;
+  test::MarkHot(h.a, "b");
+  EXPECT_EQ(h.a.AmpGuest()->SnapshotByDialKey("b").keepalive_tier, pp::amp::KeepaliveTier::Hot);
+
+  // A dial to an address nothing answers (a peer that is not there), aborted: told at once, not at its timeout.
+  std::string silent_peer;
+  ASSERT_NE(MakeStack(h.clock,
+                      std::make_shared<pp::adp::MemoryDatagramIo>(h.hub, pp::adp::IpEndpoint::V4(10, 0, 0, 77, 1000)),
+                      &silent_peer),
+            nullptr);
+  ASSERT_TRUE(h.a.RegisterEndpoint("silent", "/ip4/10.0.0.78/udp/1000/adp/2/p2p/" + silent_peer).isOk());
+  std::optional<pp::amp::LinkRoe> aborted;
+  test::EnsureAssociation(h.a, "silent", [&aborted](pp::amp::LinkRoe r) { aborted = std::move(r); });
+  h.a.Tick();
+  EXPECT_FALSE(aborted.has_value()) << "still dialing";
+  test::AbortInflightDial(h.a, "silent");
+  h.RunUntil([&]() { return aborted.has_value(); }, 20);
+  ASSERT_TRUE(aborted.has_value()) << "told when aborted";
+  EXPECT_FALSE(*aborted);
+  h.a.Stop();
+  h.b.Stop();
 }
 
 } // namespace

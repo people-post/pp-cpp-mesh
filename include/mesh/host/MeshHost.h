@@ -239,6 +239,28 @@ public:
   std::string LocalPeerId() const;
   /** Where `peer_key` (a dial key or PeerId) is reached. An error while Amp is down. */
   Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr);
+  /**
+   * Where `peer_key` is reached: several addresses, best first (v12; Amp's RegisterEndpoints — the dial book tries them
+   * in order, the first is the Preferred). An error while Amp is down, or for an empty or unusable list.
+   */
+  Roe<void> RegisterEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs);
+  /**
+   * Publish Amp's link state from now on (v12; AmpRuntime::PublishLinkState): the link-state reads off the io lane —
+   * MeshPort's and the guest's IsConnected, GetLinkSnapshot, IsReachable … — answer as the lane last published and
+   * never wait for its turn. For a host whose UI or transports read link state on their own threads (pp-dude's
+   * ProductMesh). Off by default (a host that reads none pays for none). Kept across Stop and Start: asked while Amp is
+   * down, it applies when Amp starts. Any thread.
+   */
+  void PublishLinkState();
+  /** What a DHT lookup answers: the peer's record (its addresses, signed), or why not (AmpDhtProtocol's FindPeerRoe). */
+  using PeerRecordRoe = AmpDhtProtocol::FindPeerRoe;
+  /**
+   * Look `peer_id` up in the DHT and hand back its record (v12): the addresses it published, for a caller that reads them
+   * (pp-node's lab lookup, pp-dude's probe). Registers nothing — `MeshConnectivity::LookUpPeer` and a port's open do
+   * that. `done` once, never dropped: on the io lane; at once on the caller with NotStarted while Amp or the DHT is
+   * down; NotStarted at the stop for a lookup still in flight then (AmpDhtProtocol::FindPeer's rule).
+   */
+  void FindPeerRecord(const std::string& peer_id, std::function<void(PeerRecordRoe)> done);
   /** What this node advertises about itself in the capability offer (its version, its features; N032). */
   void SetAdvertisedNodeInfo(std::string node_version, std::vector<std::string> features = {});
   /** What `peer_id` advertised in its capability offer, once its link exchanged one. */
@@ -314,6 +336,9 @@ private:
   std::shared_ptr<SlowTurnObservers> slow_turns_ = std::make_shared<SlowTurnObservers>();
   /** Set Amp's one slow-turn reporter from the observers (none: unset). Amp up; not from the lane's tasks. */
   void ApplySlowTurnReporter();
+  /** PublishLinkState was asked: kept across Stop and Start (ApplyLinkStatePublishing turns it on in each Amp). */
+  std::atomic<bool> publish_link_state_{false};
+  void ApplyLinkStatePublishing();
 
   /** The io lane's last open-channel count (OperatorSnapshot posts the next). */
   struct LaneCounts {

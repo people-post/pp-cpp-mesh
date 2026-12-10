@@ -7,4 +7,5 @@ pp_mesh_add_folder_library(testing
     delayed_datagram_io.cpp
     park_harness.cpp
     raw_json_exchange.cpp
+    host_testing.cpp
   DEPS host shared reach live)
