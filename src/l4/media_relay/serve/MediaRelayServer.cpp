@@ -324,7 +324,9 @@ struct MediaRelayServer::Impl {
       }
       if (channel) {
         // From the bytes as they came: with nothing queued ahead the mux encodes straight from them, no copy per member.
-        (void)channel->Send(std::span<const uint8_t>(body));
+        // A remote participant's frame is forwarded traffic; this node's own is audio or video (traffic-classes TC001).
+        (void)channel->Send(std::span<const uint8_t>(body),
+                            from_remote ? pp::amp::TrafficClass::Forwarded : MediaTrafficClass(frame.channel_type));
         if (from_remote) {
           relayed_bytes.fetch_add(body.size(), std::memory_order_relaxed);
         }

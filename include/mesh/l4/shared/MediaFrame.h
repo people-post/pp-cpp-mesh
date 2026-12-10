@@ -2,6 +2,8 @@
 
 #include "common/Error.h"
 
+#include "amp/L3/TrafficClass.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -72,6 +74,11 @@ enum class MediaChannelType : uint8_t {
   /** A non-keyframe older than one a subscriber already has is dropped (video). */
   LatestLossy = 1,
 };
+
+/** A frame's traffic class (pp-specs traffic-classes TC001) by its channel type: Forward is audio, LatestLossy video. */
+inline pp::amp::TrafficClass MediaTrafficClass(const MediaChannelType type) {
+  return type == MediaChannelType::Forward ? pp::amp::TrafficClass::Audio : pp::amp::TrafficClass::LiveVideo;
+}
 
 /** The class a sender stamps on a channel's frames: audio Forward, video LatestLossy. */
 MediaChannelType MediaChannelTypeFor(uint16_t channel_id);

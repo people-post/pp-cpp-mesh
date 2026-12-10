@@ -1812,8 +1812,10 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     // The session is the lane's: the enqueue runs there, posted from the sender's thread (#816), and not under this
     // lock (a failed write closes the channel at once; LLC:2721-2731).
     auto framed = std::make_shared<std::vector<uint8_t>>(std::move(frame));
-    if (!frame_poster.Post(runtime, audio,
-                           [session, framed] { return static_cast<bool>(session->Send(std::move(*framed))); })) {
+    const pp::amp::TrafficClass cls = MediaTrafficClass(header->channel_type);
+    if (!frame_poster.Post(runtime, audio, [session, framed, cls] {
+          return static_cast<bool>(session->Send(std::move(*framed), cls));
+        })) {
       return Fail(LivePathErr::Busy, "live paths: send queue full");
     }
     return LivePathRoe();

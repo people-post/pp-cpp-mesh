@@ -1145,7 +1145,9 @@ MediaRelayRoe<void> MediaRelayClientCoordinator::SendFrame(const MediaDataFrame&
   // (HandleClientTransportLost) takes `mu`. Order: io lock → mu, as the io tick.
   auto body = std::make_shared<std::vector<uint8_t>>(EncodeMediaDataFrame(frame));
   if (!impl_->frame_poster.Post(runtime_, frame.channel_type == MediaChannelType::Forward,
-                                [channel, body] { return static_cast<bool>(channel->Send(std::move(*body))); })) {
+                                [channel, body, cls = MediaTrafficClass(frame.channel_type)] {
+                                  return static_cast<bool>(channel->Send(std::move(*body), cls));
+                                })) {
     return Failure::Of(Err::NotAttached, "send queue full");
   }
   return {};
