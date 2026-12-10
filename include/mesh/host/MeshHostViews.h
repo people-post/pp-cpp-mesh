@@ -1,6 +1,7 @@
 #pragma once
 
 #include "amp/L1/Types.h"
+#include "amp/L3/TrafficClass.h"
 #include "amp/link/Types.h"
 #include "mesh/dht/AmpDhtProtocol.h"
 #include "mesh/host/AmpLinkConfig.h"
@@ -54,6 +55,8 @@ struct MeshOperatorSnapshot {
   std::unordered_map<std::string, size_t> open_channels_by_protocol;
   pp::adp::EndpointStats datagrams;
   pp::amp::PeerLinkBudgetStats budgets;
+  /** What the links sent, by traffic class (Amp's TrafficByClass; pp-specs traffic-classes TC012). */
+  pp::amp::TrafficStats traffic;
   /** Relays holding a reservation for this node. */
   std::optional<size_t> parked_relays;
   std::optional<CircuitRelayRuntimeStats> circuit_relay;

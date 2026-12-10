@@ -1119,6 +1119,7 @@ MeshOperatorSnapshot MeshHost::OperatorSnapshot() {
   }
   snap.datagrams = runtime.DatagramStats();
   snap.budgets = runtime.BudgetStats();
+  snap.traffic = runtime.TrafficByClass();
   if (amp_circuit_client_) {
     snap.parked_relays = amp_circuit_client_->ParkedRelayCount();
   }
