@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace pp::mesh {
@@ -54,6 +55,12 @@ struct CircuitBridgeTarget {
   std::string target_protocol;
   /** A call's standby circuit; None for a primary one. */
   CircuitStandbyPriority standby_priority = CircuitStandbyPriority::None;
+  /**
+   * Carriers per tier (pp-specs traffic-classes TC008): the tier (1 or 3) of a nested link this carrier joins, sent as
+   * the request's optional `tier` — the relay forwards it as that tier, and learns nothing else about it (TC007). 0:
+   * a nested link's first carrier (tier 2), or not a carrier.
+   */
+  uint8_t carrier_tier = 0;
 };
 
 } // namespace pp::mesh

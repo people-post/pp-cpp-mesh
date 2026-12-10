@@ -605,23 +605,27 @@ struct CircuitRelayServer::Impl {
     metrics.setup_seconds.Observe(std::chrono::duration<double>(Clock::now() - tunnel.created).count());
     tunnel.bridge = std::make_shared<pp::amp::ChannelBridge>();
     const CircuitTunnelId id = tunnel.id;
-    tunnel.bridge->Attach(tunnel.near_session, tunnel.far_session, {}, [this, id]() {
-      PostIo([this, id]() {
-        std::lock_guard lock(mu);
-        if (auto* tunnel = Find(id)) {
-          const auto decision = DecideCircuitTunnelClose(CircuitTunnelCloseContext{
-              .phase = tunnel->phase,
-              .local_cancel = tunnel->local_cancel,
-              .remote_terminal = true,
-              .finished = tunnel->finished,
+    // Relayed for two others: each leg's bytes in that leg's class, after this node's own (TC008).
+    tunnel.bridge->Attach(
+        tunnel.near_session, tunnel.far_session, {},
+        [this, id]() {
+          PostIo([this, id]() {
+            std::lock_guard lock(mu);
+            if (auto* tunnel = Find(id)) {
+              const auto decision = DecideCircuitTunnelClose(CircuitTunnelCloseContext{
+                  .phase = tunnel->phase,
+                  .local_cancel = tunnel->local_cancel,
+                  .remote_terminal = true,
+                  .finished = tunnel->finished,
+              });
+              if (decision == CircuitTunnelCloseDecision::Ignore) {
+                return;
+              }
+              TearDown(*tunnel, tunnel->local_cancel, "circuit-relay tunnel closed");
+            }
           });
-          if (decision == CircuitTunnelCloseDecision::Ignore) {
-            return;
-          }
-          TearDown(*tunnel, tunnel->local_cancel, "circuit-relay tunnel closed");
-        }
-      });
-    });
+        },
+        pp::amp::TrafficOrigin::Forwarded);
   }
 
   void ContinueServeAfterTargetOpen(Tunnel& tunnel, const pp::amp::LinkHandle target_link, const uint32_t channel_id) {
@@ -632,11 +636,17 @@ struct CircuitRelayServer::Impl {
       TearDown(tunnel, false, "relay target stream timed out"); // the target's link went (or is not connected)
       return;
     }
+    if (const auto cls = CircuitCarrierTierClass(tunnel.target.carrier_tier)) {
+      (void)tunnel.far_session->SetTrafficClass(*cls);
+    }
 
     common::Object response;
     response.set("v", int64_t{kCircuitWireVersion});
     response.set("ok", true);
     response.set("resolved_multiaddr", tunnel.resolved_multiaddr);
+    if (tunnel.target.target_protocol == pp::amp::kAmpCircuitCarrierProtocolId) {
+      response.set("tiers", true); // this relay forwards a nested link's carriers by tier (pp-cpp-mesh v13.1)
+    }
     if (ServiceLoadMonitor* monitor = load.load(std::memory_order_acquire)) {
       SetLoadFields(response, monitor->Level(MeshService::Relay), monitor);
     }
@@ -913,6 +923,11 @@ struct CircuitRelayServer::Impl {
       tunnel->target.target_multiaddr = root.getString("target_multiaddr").value_or("");
       tunnel->target.target_protocol = root.getString("target_protocol").value_or("");
       tunnel->target.standby_priority = admit.standby_priority;
+      if (tunnel->target.target_protocol == pp::amp::kAmpCircuitCarrierProtocolId) {
+        // A nested link's carrier for a tier (TC008): forwarded as that tier; anything else is the first carrier's.
+        const int64_t tier = root.getNonNegInt("tier").value_or(0);
+        tunnel->target.carrier_tier = CircuitCarrierTierClass(tier) ? static_cast<uint8_t>(tier) : 0;
+      }
       if (tunnel->target.target_protocol.empty()) {
         tunnel->target.target_protocol = kCircuitRelayProtocolId;
       }
@@ -922,6 +937,9 @@ struct CircuitRelayServer::Impl {
       // dead for the rest of the call (hard lab CGNAT + 1 % loss; dogfooding, 2026-09-24). Match
       // the far leg's policy.
       (void)near_session->SetPolicy(CircuitTargetChannelPolicy(tunnel->target.target_protocol));
+      if (const auto cls = CircuitCarrierTierClass(tunnel->target.carrier_tier)) {
+        (void)near_session->SetTrafficClass(*cls);
+      }
       const int64_t timeout_ms = CircuitRequestTimeoutMs(root.getNonNegInt("timeout_ms"),
                                                          kCircuitDefaultBridgeTimeoutMs, kCircuitMaxBridgeTimeoutMs);
       tunnel->deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);

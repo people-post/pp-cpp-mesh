@@ -116,6 +116,12 @@ private:
                     const std::shared_ptr<pp::amp::ChannelSession>& session, IChatPeerLinks::LinkRoe nested,
                     bool timed_out);
   void NoteRelayChosen(const std::string& relay_key);
+  /**
+   * Carriers per tier (pp-specs traffic-classes TC008): the nested link to `target` is up over `relay`, which forwards
+   * by tier; open a tier-1 and a tier-3 bridge to the same target and hand each to the link (it owns them). Skipped
+   * when the target is known to take none. A bridge that fails costs nothing: its tier stays on the first carrier.
+   */
+  void AddTierCarriers(const std::string& target, const std::string& relay);
   /** Drop a bridge the walk will not use: close its session when it acked, cancel its tunnel. */
   void ReleaseBridge(CircuitTunnelId id, const std::shared_ptr<pp::amp::ChannelSession>& session);
   /** The walk's answer, once; the bridges still out are cancelled. */

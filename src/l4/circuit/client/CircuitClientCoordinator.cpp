@@ -334,6 +334,7 @@ struct CircuitClientCoordinator::Impl {
     // it, no ChannelBridge here).
     tunnel.phase = CircuitTunnelPhase::Bridging;
     ok.resolved_multiaddr = tunnel.resolved_multiaddr;
+    ok.relay_takes_tiers = root->getIf<bool>("tiers").value_or(false);
     Finish(tunnel, std::move(ok));
     return true;
   }
@@ -407,6 +408,9 @@ struct CircuitClientCoordinator::Impl {
       request.set("target_protocol", tunnel.target.target_protocol);
       if (const char* standby = CircuitStandbyPriorityWire(tunnel.target.standby_priority)) {
         request.set("standby_priority", std::string(standby));
+      }
+      if (tunnel.target.carrier_tier != 0) {
+        request.set("tier", int64_t{tunnel.target.carrier_tier});
       }
     }
     return common::DumpJson(request);

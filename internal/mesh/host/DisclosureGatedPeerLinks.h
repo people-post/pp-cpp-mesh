@@ -26,6 +26,13 @@ public:
                    ChannelCb on_complete) override;
   void EstablishNestedOverCarrier(const std::string& peer_key, std::shared_ptr<pp::amp::ChannelSession> carrier,
                                   bool initiator, LinkCb on_complete) override;
+  void AddNestedCarrier(const std::string& peer_key, pp::amp::TrafficTier tier,
+                        std::shared_ptr<pp::amp::ChannelSession> carrier) override {
+    inner_.AddNestedCarrier(peer_key, tier, std::move(carrier)); // through the relay, as the link it joins
+  }
+  std::optional<bool> NestedPeerTakesCarrierTiers(const std::string& peer_key) override {
+    return inner_.NestedPeerTakesCarrierTiers(peer_key);
+  }
   void EnsureExistingAssociation(const std::string& peer_key, std::string refused, LinkCb on_complete) override;
   void OpenChannelOnExistingLink(const std::string& peer_key, const std::string& protocol_id,
                                  pp::amp::ChannelPolicy policy, std::string refused, ChannelCb on_complete) override;

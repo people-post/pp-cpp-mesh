@@ -49,6 +49,13 @@ public:
                                   bool initiator, LinkCb on_complete) override {
     inner_.EstablishNestedOverCarrier(peer_key, std::move(carrier), initiator, std::move(on_complete));
   }
+  void AddNestedCarrier(const std::string& peer_key, const pp::amp::TrafficTier tier,
+                        std::shared_ptr<pp::amp::ChannelSession> carrier) override {
+    inner_.AddNestedCarrier(peer_key, tier, std::move(carrier));
+  }
+  std::optional<bool> NestedPeerTakesCarrierTiers(const std::string& peer_key) override {
+    return inner_.NestedPeerTakesCarrierTiers(peer_key);
+  }
   void SetProtocolHandler(const std::string& protocol_id, ProtocolHandler handler) override {
     inner_.SetProtocolHandler(protocol_id, std::move(handler));
   }

@@ -97,11 +97,34 @@ TEST(CircuitWalkTest, TwoLiveRelaysMakeOneCircuitAndTheOtherIsCancelled) {
   const std::string winner = bench->CallerReach().LastGoodRelayPeerKey();
   ASSERT_TRUE(winner == *first || winner == *second) << winner;
   const std::string loser = winner == *first ? *second : *first;
-  EXPECT_EQ(BridgesOn(*bench, winner), 1u);
+  EXPECT_EQ(BridgesOn(*bench, winner), 3u) << "the circuit and its tier-1 and tier-3 carriers";
   EXPECT_EQ(BridgesOn(*bench, loser), 0u) << "the cancelled bridge still spliced at its relay";
   EXPECT_EQ(PendingOn(*bench, loser), 0u);
   EXPECT_EQ(MeshHostInternal::AmpCircuitClient(bench->Caller())->TunnelCount(), 1u)
       << "the caller holds the winner only";
+  EXPECT_TRUE(MeshHostInternal::ChatDeps(bench->Caller())->links.IsConnected(bench->PhonePeerId()));
+}
+
+// Carriers per tier (pp-specs traffic-classes TC008): over a relay that forwards by tier, the nested link adds a
+// tier-1 and a tier-3 carrier, each a bridge of its own, and they join — a carrier that never joined would be closed
+// after its last Join (about 6 s) — so the relay forwards each tier as such. The caller keeps no record of them: the
+// link owns them.
+TEST(CircuitWalkTest, ACircuitCarriesTiersOneAndThreeOnBridgesOfTheirOwn) {
+  auto bench = MakeBench();
+  ASSERT_NE(bench, nullptr);
+  auto relay = bench->AddRelay(RelayKind::Answers);
+  ASSERT_TRUE(relay);
+
+  const CircuitRun run = ParkThenReach(*bench, {*relay});
+  ASSERT_TRUE(run.result.has_value()) << "no answer";
+  ASSERT_TRUE(*run.result) << run.result->error().message;
+  bench->RunUntil([&] { return BridgesOn(*bench, *relay) == 3u; }, 3000);
+  EXPECT_EQ(BridgesOn(*bench, *relay), 3u);
+  // Kept in use, as a call keeps it (an idle circuit is let go in a few seconds), past the Joins' give-up.
+  MeshHostInternal::ChatDeps(bench->Caller())->links.MarkWarm(bench->PhonePeerId());
+  bench->RunUntil([] { return false; }, 10'000);
+  EXPECT_EQ(BridgesOn(*bench, *relay), 3u) << "the tier carriers joined and stay";
+  EXPECT_EQ(MeshHostInternal::AmpCircuitClient(bench->Caller())->TunnelCount(), 1u) << "their records went";
   EXPECT_TRUE(MeshHostInternal::ChatDeps(bench->Caller())->links.IsConnected(bench->PhonePeerId()));
 }
 

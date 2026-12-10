@@ -86,6 +86,24 @@ public:
   virtual void EstablishNestedOverCarrier(const std::string& peer_key, std::shared_ptr<pp::amp::ChannelSession> carrier,
                                           bool initiator, LinkCb on_complete) = 0;
   /**
+   * Carriers per tier (pp-cpp-amp v9.2): `carrier`, another bridge to the nested link's peer through the same hop, goes
+   * to the nested link under `peer_key` for `tier` (Immediate or Leftover). The link owns it from here and closes it
+   * when done; it is closed at once when the link cannot take it. Default (fakes): closed.
+   */
+  virtual void AddNestedCarrier(const std::string& peer_key, pp::amp::TrafficTier tier,
+                                std::shared_ptr<pp::amp::ChannelSession> carrier) {
+    (void)peer_key;
+    (void)tier;
+    if (carrier) {
+      carrier->Close();
+    }
+  }
+  /** Whether the nested link's peer takes carriers per tier; nullopt: no such link, or its offer has not come yet. */
+  virtual std::optional<bool> NestedPeerTakesCarrierTiers(const std::string& peer_key) {
+    (void)peer_key;
+    return false;
+  }
+  /**
    * EnsureAssociation / OpenChannel over a link that is up now, never a new dial: refused EndpointNotRegistered with
    * `refused` when none is. The check and the use are one step on the io lane, so a link that went meanwhile is never
    * dialled again (DisclosureGatedPeerLinks: a peer outside the audience never learns our address from us), and the

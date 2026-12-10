@@ -43,6 +43,8 @@ Failure Aborted() {
 struct AmpCircuitHopReach::WalkBridge {
   std::string relay;
   CircuitTunnelId id;
+  /** Its relay's ack said it forwards a nested link's carriers by tier. */
+  bool relay_takes_tiers = false;
   /** Answered, timed out or cancelled: whatever comes later is ignored. */
   std::shared_ptr<std::atomic<bool>> settled = std::make_shared<std::atomic<bool>>(false);
 };
@@ -621,6 +623,7 @@ void AmpCircuitHopReach::OnBridgeFinished(const WalkPtr& walk, const BridgePtr& 
     ReleaseBridge(bridge->id, session);
     return;
   }
+  bridge->relay_takes_tiers = result->relay_takes_tiers;
   NestOverBridge(walk, bridge, result->session);
 }
 
@@ -738,8 +741,37 @@ void AmpCircuitHopReach::OnNestedDone(const WalkPtr& walk, const WalkBridge& bri
   }
   (void)hops_.Install(walk->target_peer_id, bridge.relay, pp::amp::kAmpCircuitCarrierProtocolId, session, bridge.id);
   NoteRelayChosen(bridge.relay);
-  AmpReachLog().info << "EnsureViaCircuit nested ok relay=" << bridge.relay << " target=" << walk->target_peer_id;
+  AmpReachLog().info << "EnsureViaCircuit nested ok relay=" << bridge.relay << " target=" << walk->target_peer_id
+                     << " tiers=" << bridge.relay_takes_tiers;
+  if (bridge.relay_takes_tiers) {
+    AddTierCarriers(walk->target_peer_id, bridge.relay);
+  }
   FinishWalk(walk, CircuitReachRoe());
+}
+
+void AmpCircuitHopReach::AddTierCarriers(const std::string& target, const std::string& relay) {
+  if (links_.NestedPeerTakesCarrierTiers(target) == std::optional<bool>(false)) {
+    return; // an older peer (unknown yet: tried — the link holds the carrier until the peer's offer says)
+  }
+  for (const auto tier : {pp::amp::TrafficTier::Immediate, pp::amp::TrafficTier::Leftover}) {
+    CircuitBridgeTarget bridge_target;
+    bridge_target.target_peer_id = target;
+    bridge_target.target_protocol = pp::amp::kAmpCircuitCarrierProtocolId;
+    bridge_target.carrier_tier = static_cast<uint8_t>(tier);
+    auto id = std::make_shared<CircuitTunnelId>();
+    *id = circuit_.StartBridge(
+        relay, bridge_target, {}, {},
+        [this, target, tier, id](CircuitClientCoordinator::BridgeRoe result) {
+          if (!result || !result->session) {
+            AmpReachLog().info << "EnsureViaCircuit tier carrier miss target=" << target
+                               << " tier=" << static_cast<int>(tier);
+            return; // the tier stays on the first carrier
+          }
+          links_.AddNestedCarrier(target, tier, result->session); // the link's now; the record goes
+          circuit_.CancelTunnel(*id);
+        },
+        static_cast<int>(kCircuitDefaultBridgeTimeoutMs));
+  }
 }
 
 void AmpCircuitHopReach::ReleaseBridge(const CircuitTunnelId id,

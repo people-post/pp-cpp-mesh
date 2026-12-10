@@ -255,6 +255,19 @@ public:
     });
   }
 
+  void AddNestedCarrier(const std::string& peer_key, const pp::amp::TrafficTier tier,
+                        std::shared_ptr<pp::amp::ChannelSession> carrier) override {
+    OnLane("add a tier carrier", [&runtime = runtime_, peer_key, tier, carrier = std::move(carrier)] {
+      if (carrier && !runtime.AddNestedCarrier(peer_key, tier, carrier)) {
+        carrier->Close(); // no nested link to take it: the hop's bridge ends here
+      }
+    });
+  }
+
+  std::optional<bool> NestedPeerTakesCarrierTiers(const std::string& peer_key) override {
+    return runtime_.WithIoLock([&] { return runtime_.NestedPeerTakesCarrierTiers(peer_key); });
+  }
+
   void EnsureExistingAssociation(const std::string& peer_key, std::string refused, LinkCb on_complete) override {
     OnLane("ensure an existing association", [&runtime = runtime_, peer_key, refused = std::move(refused),
                                               on_complete = std::move(on_complete)] {
