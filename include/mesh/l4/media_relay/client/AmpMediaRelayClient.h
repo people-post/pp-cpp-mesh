@@ -16,12 +16,11 @@ namespace pp::mesh {
  */
 class AmpMediaRelayClient final : public IMediaRelayClient {
 public:
-  using IoPump = std::function<void()>;
   using IoPost = std::function<void(std::function<void()>)>;
   using IoAfter = std::function<void(std::chrono::milliseconds, std::function<void()>)>;
 
-  AmpMediaRelayClient(MediaRelayClientCoordinator& coordinator, IoPump io_pump, std::string local_peer_id,
-                      IoPost post_io = {}, IoAfter post_after = {});
+  AmpMediaRelayClient(MediaRelayClientCoordinator& coordinator, std::string local_peer_id, IoPost post_io = {},
+                      IoAfter post_after = {});
 
   Roe<std::string> LocalPeerIdBase58() const override;
   bool IsStarted() const override;
@@ -56,7 +55,6 @@ public:
 
 private:
   MediaRelayClientCoordinator& coordinator_;
-  IoPump io_pump_;
   IoPost post_io_;
   IoAfter post_after_;
   std::string local_peer_id_;

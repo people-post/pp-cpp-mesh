@@ -24,12 +24,11 @@ public:
   using Err = DirectoryClient::Err;
   using Failure = DirectoryClient::Failure;
   using ListRoe = DirectoryClient::ListRoe;
-  using IoPump = DirectoryClient::IoPump;
   using WorkerPost = DirectoryServer::WorkerPost;
 
   static Failure WrapLinkFailure(const pp::amp::LinkFailure& child) { return DirectoryClient::WrapLinkFailure(child); }
 
-  AmpDirectoryProtocol(pp::amp::AmpRuntime& runtime, IoPump io_pump = {}, WorkerPost post_worker = {});
+  explicit AmpDirectoryProtocol(pp::amp::AmpRuntime& runtime, WorkerPost post_worker = {});
 
   AmpDirectoryProtocol(const AmpDirectoryProtocol&) = delete;
   AmpDirectoryProtocol& operator=(const AmpDirectoryProtocol&) = delete;

@@ -14,20 +14,19 @@ namespace pp::mesh {
  * Client side of Amp dial-back (`/pp-mesh/reach/1.0.0`, D8): ask a seed to dial our advertised
  * ADP listen multiaddrs, for reachability chrome.
  *
- * Prefer ProbeAsync (A022-style). Sync Probe parks until done; with MeshPump running leave IoPump
- * empty so waiters do not Tick. Channel-open / deadline polls use AmpRuntime::PostToIo / PostAfter.
+ * Prefer ProbeAsync (A022-style). Sync forms block their thread until the answer while the host's driver runs the lane: never on the lane, never on a
+ * manually driven harness (its tests take the *Async form and pump).
  */
 class DialBackClient {
 public:
   using Err = DialBackErr;
   using Failure = DialBackFailure;
   using ProbeRoe = CodedRoe<DialBackProbeResult, Err>;
-  using IoPump = std::function<void()>;
 
   /** Map immediate link-manager failure → dial-back Err (never inspect ADP/PeerLink codes). */
   static Failure WrapLinkFailure(const pp::amp::LinkFailure& child) { return WrapDialBackLinkFailure(child); }
 
-  explicit DialBackClient(pp::amp::AmpRuntime& runtime, IoPump io_pump = {});
+  explicit DialBackClient(pp::amp::AmpRuntime& runtime);
 
   DialBackClient(const DialBackClient&) = delete;
   DialBackClient& operator=(const DialBackClient&) = delete;
@@ -49,7 +48,6 @@ public:
 
 private:
   pp::amp::AmpRuntime& runtime_;
-  IoPump io_pump_;
   bool started_ = false;
 };
 

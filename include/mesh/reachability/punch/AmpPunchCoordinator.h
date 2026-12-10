@@ -24,14 +24,12 @@ public:
   using Err = PunchErr;
   using Failure = PunchFailure;
   using PunchRoe = PunchClientCoordinator::PunchRoe;
-  using IoPump = PunchClientCoordinator::IoPump;
 
   static Failure WrapLinkFailure(const pp::amp::LinkFailure& child) { return WrapPunchLinkFailure(child); }
 
   /** `metrics`: where it records (its MeshHost's registry). */
-  explicit AmpPunchCoordinator(pp::amp::AmpRuntime& runtime, IoPump io_pump = {},
-                               MetricsRegistry& metrics = MetricsRegistry::Global())
-      : metrics_(metrics), server_(runtime, metrics), client_(runtime, io_pump) {
+  explicit AmpPunchCoordinator(pp::amp::AmpRuntime& runtime, MetricsRegistry& metrics = MetricsRegistry::Global())
+      : metrics_(metrics), server_(runtime, metrics), client_(runtime) {
     RegisterPunchMetrics();
   }
 

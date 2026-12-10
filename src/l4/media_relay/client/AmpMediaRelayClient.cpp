@@ -1,7 +1,7 @@
 #include "mesh/l4/media_relay/client/AmpMediaRelayClient.h"
 
 #include "common/SettledWait.h"
-#include "mesh/shared/AmpParkUntil.h"
+#include "mesh/shared/AmpUntilSettled.h"
 
 #include <atomic>
 #include <chrono>
@@ -19,10 +19,9 @@ Failure TimedOut(const char* what, const std::string& hop_peer_key) {
 
 } // namespace
 
-AmpMediaRelayClient::AmpMediaRelayClient(MediaRelayClientCoordinator& coordinator, IoPump io_pump,
-                                         std::string local_peer_id, IoPost post_io, IoAfter post_after)
+AmpMediaRelayClient::AmpMediaRelayClient(MediaRelayClientCoordinator& coordinator, std::string local_peer_id,
+                                         IoPost post_io, IoAfter post_after)
     : coordinator_(coordinator),
-      io_pump_(std::move(io_pump)),
       post_io_(std::move(post_io)),
       post_after_(std::move(post_after)),
       local_peer_id_(std::move(local_peer_id)) {}
@@ -67,8 +66,8 @@ void AmpMediaRelayClient::RequestQuoteAsync(const std::string& hop_peer_key, con
     return; // refused: the coordinator posts why
   }
   AmpScheduleUntilSettled(
-      post_io_, io_pump_, settled, deadline,
-      [finish_once, hop_peer_key]() { (*finish_once)(TimedOut("quote", hop_peer_key)); }, post_after_);
+      post_io_, settled, deadline, [finish_once, hop_peer_key]() { (*finish_once)(TimedOut("quote", hop_peer_key)); },
+      post_after_);
 }
 
 MediaRelayRoe<MediaRelayQuote> AmpMediaRelayClient::RequestQuote(const std::string& hop_peer_key,
@@ -80,8 +79,9 @@ MediaRelayRoe<MediaRelayQuote> AmpMediaRelayClient::RequestQuote(const std::stri
       timeout_ms);
   const int wait_ms = (timeout_ms > 0 ? timeout_ms : 8000) + 2000;
   const auto deadline = Clock::now() + std::chrono::milliseconds(wait_ms);
-  AmpParkUntil([&] { return wait.IsSettled(); }, deadline, io_pump_);
-  return wait.Wait(std::chrono::milliseconds(1), TimedOut("quote", hop_peer_key));
+  // Blocks this thread until the answer: the driver runs the lane meanwhile (never the lane's own thread).
+  return wait.Wait(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()),
+                   TimedOut("quote", hop_peer_key));
 }
 
 void AmpMediaRelayClient::AcceptAndAttachAsync(const std::string& hop_peer_key, const std::string& quote_id,
@@ -115,8 +115,8 @@ void AmpMediaRelayClient::AcceptAndAttachAsync(const std::string& hop_peer_key, 
     return; // refused: the coordinator posts why
   }
   AmpScheduleUntilSettled(
-      post_io_, io_pump_, settled, deadline,
-      [finish_once, hop_peer_key]() { (*finish_once)(TimedOut("attach", hop_peer_key)); }, post_after_);
+      post_io_, settled, deadline, [finish_once, hop_peer_key]() { (*finish_once)(TimedOut("attach", hop_peer_key)); },
+      post_after_);
 }
 
 MediaRelayRoe<MediaRelayAttachResult> AmpMediaRelayClient::AcceptAndAttach(
@@ -128,8 +128,9 @@ MediaRelayRoe<MediaRelayAttachResult> AmpMediaRelayClient::AcceptAndAttach(
       [wait](MediaRelayRoe<MediaRelayAttachResult> result) { wait.Finish(std::move(result)); }, timeout_ms);
   const int wait_ms = (timeout_ms > 0 ? timeout_ms : 8000) + 2000;
   const auto deadline = Clock::now() + std::chrono::milliseconds(wait_ms);
-  AmpParkUntil([&] { return wait.IsSettled(); }, deadline, io_pump_);
-  return wait.Wait(std::chrono::milliseconds(1), TimedOut("attach", hop_peer_key));
+  // Blocks this thread until the answer: the driver runs the lane meanwhile (never the lane's own thread).
+  return wait.Wait(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()),
+                   TimedOut("attach", hop_peer_key));
 }
 
 void AmpMediaRelayClient::StartClientFrameReader() {

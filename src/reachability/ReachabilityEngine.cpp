@@ -6,7 +6,7 @@
 #include "mesh/reachability/dial_back/client/DialBackClient.h"
 #include "mesh/reachability/NatTraversal.h"
 #include "mesh/reachability/ReachabilityNetIf.h"
-#include "mesh/shared/AmpParkUntil.h"
+#include "mesh/shared/AmpUntilSettled.h"
 #include "common/ValueJson.h"
 
 #include <algorithm>
@@ -148,14 +148,9 @@ void ReachabilityEngine::StartProbe(AmpReachabilityProbeDeps deps) {
 }
 
 void ReachabilityEngine::RunProbeBlocking(AmpReachabilityProbeDeps deps) {
-  auto io_pump = deps.io_pump;
   StartProbe(std::move(deps));
   while (probing_.load()) {
-    if (io_pump) {
-      io_pump(); // the caller drives Amp: the lane runs here
-    } else {
-      std::this_thread::sleep_for(std::chrono::milliseconds(50)); // MeshPump drives the lane
-    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50)); // the host's driver runs the lane
   }
 }
 
@@ -307,10 +302,9 @@ void ReachabilityEngine::ProbeSeed(AmpReachabilityProbeDeps deps, ReachabilitySn
         8000);
   });
 
-  // Product: MeshPump + PostAfter — never park a thread on the seed dial.
-  // Harness without post_after/post_io: AmpParkUntil + Tick until seed settles.
+  // An Amp-clock timer (PostAfter) on the seed dial — never a parked thread.
   AmpScheduleUntilSettled(
-      deps.post_io, deps.io_pump, seed_settled, seed_deadline,
+      deps.post_io, seed_settled, seed_deadline,
       [result, seed_settled, finish_once]() mutable {
         if (seed_settled->exchange(true, std::memory_order_acq_rel)) {
           return;

@@ -24,11 +24,10 @@ void MeshMediaRelay::Wire() {
     }
     MeshIoContext io;
     if (auto chat = MeshHostInternal::ChatDeps(*m)) {
-      // Exclusive Amp Drive: io_pump is empty; MeshPump (or a harness Tick loop) progresses Amp.
       io = chat->io;
     }
     media_relay_client_ =
-        std::make_unique<AmpMediaRelayClient>(*MeshHostInternal::AmpMediaRelayClientCoord(*m), io.io_pump,
+        std::make_unique<AmpMediaRelayClient>(*MeshHostInternal::AmpMediaRelayClientCoord(*m),
                                               MeshHostInternal::Amp(*m)->LocalPeerId(), io.post_io, io.post_after);
     log().info << "media-relay transport=amp";
   });

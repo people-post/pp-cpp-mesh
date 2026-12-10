@@ -50,11 +50,9 @@ protected:
     circuit_r_->SetServeInbound(true);
     circuit_a_->Start();
 
-    // Exclusive Drive: AmpParkUntil calls PumpAll only (no nested Tick from punch SM).
-    auto pump = [this]() { harness_->PumpAll(); };
-    punch_a_ = std::make_unique<AmpPunchCoordinator>(*harness_->runtime_a, pump);
-    punch_r_ = std::make_unique<AmpPunchCoordinator>(*harness_->runtime_r, pump);
-    punch_b_ = std::make_unique<AmpPunchCoordinator>(*harness_->runtime_b, pump);
+    punch_a_ = std::make_unique<AmpPunchCoordinator>(*harness_->runtime_a);
+    punch_r_ = std::make_unique<AmpPunchCoordinator>(*harness_->runtime_r);
+    punch_b_ = std::make_unique<AmpPunchCoordinator>(*harness_->runtime_b);
     punch_a_->SetLocalCandidateAddrs({harness_->ma_a});
     punch_r_->SetLocalCandidateAddrs({harness_->ma_r});
     punch_b_->SetLocalCandidateAddrs({harness_->ma_b});
@@ -193,7 +191,9 @@ TEST_F(AmpPunchCircuitUpgradeTest, UpgradeViaRelayIntroducerThenDemoteCircuit) {
   ASSERT_TRUE(nested.handle.valid());
   ASSERT_TRUE(nested.base.carrier_backed);
 
-  auto punched = punch_a_->TryUpgradePunch("relay", harness_->peer_id_b, {harness_->ma_a}, 3000);
+  auto punched = test::WhilePumping(
+      [&] { return punch_a_->TryUpgradePunch("relay", harness_->peer_id_b, {harness_->ma_a}, 3000); },
+      [this] { harness_->PumpAll(); });
   ASSERT_TRUE(static_cast<bool>(punched)) << punched.error().message;
   EXPECT_TRUE(punched->ok) << punched->error;
   EXPECT_FALSE(punched->winner_multiaddr.empty());

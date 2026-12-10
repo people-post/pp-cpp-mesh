@@ -175,7 +175,7 @@ pp::Roe<void> ParkHarness::AddCaller() {
     return pp::Error("park harness: the caller has no circuit client");
   }
   caller_reach_ = std::make_unique<AmpCircuitHopReach>(
-      circuit->tunnel, circuit->hops, circuit->links, chat->io.io_pump,
+      circuit->tunnel, circuit->hops, circuit->links,
       [this](const std::string& exclude) {
         std::vector<std::string> ids;
         for (const Relay& relay : relays_) {

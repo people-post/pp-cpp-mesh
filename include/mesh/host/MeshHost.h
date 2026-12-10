@@ -374,8 +374,6 @@ private:
   AmpReachabilityProbeDeps MakeReachabilityDeps(bool try_upnp_first) const;
   void StartOwnedThreads();
   void StopOwnedThreads();
-  /** Empty under MeshPump; AttachAmpStack harnesses return Tick for sync AmpParkUntil. */
-  std::function<void()> MakeL4IoPump() const;
   std::function<void(std::function<void()>)> MakeL4IoPost() const;
   /** AmpRuntime::PostAfter — Amp-clock delayed work (deadlines). */
   std::function<void(std::chrono::milliseconds, std::function<void()>)> MakeL4IoAfter() const;
@@ -440,8 +438,6 @@ private:
   bool host_directory_ = false;
   mutable std::mutex app_protocols_mu_;
   std::vector<std::string> app_protocols_;
-  /** True for product Start (MeshPump); false for AttachAmpStack harnesses. */
-  bool prefer_mesh_pump_ = false;
   std::unique_ptr<IChatPeerLinks> chat_links_;
   std::shared_ptr<pp::adp::Clock> amp_clock_;
   std::string amp_listen_multiaddr_;

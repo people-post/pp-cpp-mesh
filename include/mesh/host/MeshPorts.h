@@ -41,8 +41,6 @@ MeshPeerLinkSnapshot ToMeshPeerLinkSnapshot(const pp::amp::PeerLinkSnapshot& sna
 using MeshWorkerPost = std::function<void(std::function<void()>)>;
 
 struct MeshIoContext {
-  /** Always empty under exclusive Amp Drive (MeshPump / harness Tick). AmpParkUntil only. */
-  std::function<void()> io_pump;
   MeshWorkerPost post_worker;
   /** AmpRuntime::PostToIo — L4 SM / channel-open polls. */
   MeshWorkerPost post_io;

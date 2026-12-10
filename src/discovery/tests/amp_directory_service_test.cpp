@@ -23,8 +23,8 @@ TEST(AmpDirectoryProtocolTest, ListMeshNodesReturnsSeedSnapshot) {
 
   auto pump = [&]() { harness->PumpBoth(); };
 
-  AmpDirectoryProtocol seed(*harness->runtime_b, pump);
-  AmpDirectoryProtocol client(*harness->runtime_a, pump);
+  AmpDirectoryProtocol seed(*harness->runtime_b);
+  AmpDirectoryProtocol client(*harness->runtime_a);
 
   AmpDirectoryProtocolConfig seed_cfg;
   seed_cfg.local_peer_id = harness->peer_id_b;
@@ -63,7 +63,7 @@ TEST(AmpDirectoryProtocolTest, ListMeshNodesReturnsSeedSnapshot) {
   seed.Start();
   client.Start();
 
-  auto listed = client.ListMeshNodes();
+  auto listed = test::WhilePumping([&] { return client.ListMeshNodes(); }, pump);
   ASSERT_TRUE(static_cast<bool>(listed)) << listed.error().message;
   ASSERT_EQ(listed->size(), 1u);
   EXPECT_EQ(listed->front().account_id, "account:seed");
@@ -77,7 +77,7 @@ TEST(AmpDirectoryProtocolTest, ListMeshNodesReturnsSeedSnapshot) {
   EXPECT_FALSE(listed->front().keys_update_needed);
 
   AmpDirectoryClient adapter(client);
-  auto via_client = adapter.ListMeshNodes();
+  auto via_client = test::WhilePumping([&] { return adapter.ListMeshNodes(); }, pump);
   ASSERT_TRUE(static_cast<bool>(via_client)) << via_client.error().message;
   EXPECT_EQ(via_client->size(), 1u);
   EXPECT_FALSE(static_cast<bool>(adapter.SearchPeople("x")));
@@ -103,8 +103,8 @@ TEST(AmpDirectoryProtocolTest, AListAsksOnlyTheChosenQueryPeers) {
   ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
   ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("client", harness->ma_a)));
   auto pump = [&]() { harness->PumpBoth(); };
-  AmpDirectoryProtocol seed(*harness->runtime_b, pump);
-  AmpDirectoryProtocol client(*harness->runtime_a, pump);
+  AmpDirectoryProtocol seed(*harness->runtime_b);
+  AmpDirectoryProtocol client(*harness->runtime_a);
   AmpDirectoryProtocolConfig seed_cfg;
   seed_cfg.local_peer_id = harness->peer_id_b;
   seed.Configure(seed_cfg);
@@ -126,13 +126,13 @@ TEST(AmpDirectoryProtocolTest, AListAsksOnlyTheChosenQueryPeers) {
   seed.Start();
   client.Start();
 
-  auto listed = client.ListMeshNodes();
+  auto listed = test::WhilePumping([&] { return client.ListMeshNodes(); }, pump);
   ASSERT_TRUE(static_cast<bool>(listed)) << listed.error().message;
   EXPECT_EQ(offered, client_cfg.query_peer_keys);
   ASSERT_EQ(listed->size(), 1u);
 
   gone = true;
-  auto none = client.ListMeshNodes();
+  auto none = test::WhilePumping([&] { return client.ListMeshNodes(); }, pump);
   ASSERT_FALSE(static_cast<bool>(none));
   EXPECT_EQ(none.error().GetCode(), DirectoryClient::Err::NotFound);
 

@@ -19,8 +19,7 @@ TEST(ReachabilityEngineProbeTest, ItUsesTheLinkToTheSeedThatIsAlreadyUp) {
   ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_b, h->ma_b)));
 
   DialBackServer seed(*h->runtime_b);
-  auto pump = [&]() { h->PumpBoth(); };
-  DialBackClient dial_back(*h->runtime_a, pump);
+  DialBackClient dial_back(*h->runtime_a);
   seed.Start();
   dial_back.Start();
 
@@ -37,8 +36,9 @@ TEST(ReachabilityEngineProbeTest, ItUsesTheLinkToTheSeedThatIsAlreadyUp) {
   deps.amp_listen_multiaddr = h->ma_a;
   deps.local_peer_id = h->peer_id_a;
   deps.bootstrap_peers = {h->ma_b};
-  deps.io_pump = pump;
-  engine.RunProbeBlocking(deps);
+  engine.StartProbe(deps); // the harness drives the lane here until the probe is done
+  h->PumpUntil([&] { return !engine.IsProbing(); }, 20000);
+  ASSERT_FALSE(engine.IsProbing());
 
   EXPECT_TRUE(engine.Snapshot().signals.seed_dial_ok) << engine.Snapshot().signals.seed_dial_error;
   EXPECT_FALSE(h->runtime_a->GetLinkSnapshot("reachability:seed").has_endpoint) << "no second key for the seed";

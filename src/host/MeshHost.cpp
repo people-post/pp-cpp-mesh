@@ -186,7 +186,6 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   InstallMeshLinkMetrics(amp_->Runtime(), metrics_);
   chat_links_ = NewAmpChatPeerLinks(amp_->Runtime());
   ApplyAmpAdvertisement(config);
-  prefer_mesh_pump_ = true;
   EnsureAmpL4Coordinators();
   host_dht_ = services.dht;
   host_directory_ = services.directory;
@@ -286,17 +285,6 @@ std::function<void(std::function<void()>)> MeshHost::MakeL4WorkerPost(std::share
 
 std::shared_ptr<pp::SerialExecutor> MeshHost::IoLane() const {
   return amp_ ? amp_->Runtime().IoExecutor() : nullptr;
-}
-
-std::function<void()> MeshHost::MakeL4IoPump() const {
-  // Exclusive Amp Drive: MeshPump product path never Ticks from L4 — AmpParkUntil sleeps
-  // while the driver (AmpDriver) Drives. AttachAmpStack harnesses have no MeshPump; sync Try*
-  // AmpParkUntil on the harness thread (sole driver) must Tick here. Never invoke this
-  // from PostToIo / mux (nested Drive is refused).
-  if (prefer_mesh_pump_) {
-    return {};
-  }
-  return [self = const_cast<MeshHost*>(this)]() { self->Tick(); };
 }
 
 std::function<void(std::function<void()>)> MeshHost::MakeL4IoPost() const {
@@ -418,16 +406,15 @@ void MeshHost::EnsureAmpL4Coordinators() {
           return std::chrono::seconds(1);
         });
   }
-  auto io_pump = MakeL4IoPump();
   auto post_worker = MakeL4WorkerPost(executors_.work);
   if (!amp_dial_back_server_) {
     amp_dial_back_server_ = std::make_unique<DialBackServer>(amp_->Runtime());
   }
   if (!amp_dial_back_) {
-    amp_dial_back_ = std::make_unique<DialBackClient>(amp_->Runtime(), io_pump);
+    amp_dial_back_ = std::make_unique<DialBackClient>(amp_->Runtime());
   }
   if (!amp_punch_) {
-    amp_punch_ = std::make_unique<AmpPunchCoordinator>(amp_->Runtime(), io_pump, metrics_);
+    amp_punch_ = std::make_unique<AmpPunchCoordinator>(amp_->Runtime(), metrics_);
     amp_punch_->SetAddressDisclosure(address_disclosure_);
   }
   if (!amp_dht_) {
@@ -439,7 +426,7 @@ void MeshHost::EnsureAmpL4Coordinators() {
     });
   }
   if (!amp_directory_) {
-    amp_directory_ = std::make_unique<AmpDirectoryProtocol>(amp_->Runtime(), io_pump, post_worker);
+    amp_directory_ = std::make_unique<AmpDirectoryProtocol>(amp_->Runtime(), post_worker);
   }
 }
 
@@ -500,7 +487,6 @@ void MeshHost::StartAmpL4Hosting(const bool host_circuit, const bool host_media,
 }
 
 void MeshHost::StopAmp() {
-  prefer_mesh_pump_ = false;
   if (amp_) {
     amp_->Runtime().EnableNestedCarrierAccept(false);
   }
@@ -571,8 +557,6 @@ Roe<void> MeshHost::AttachAmpStack(std::unique_ptr<pp::amp::AmpStack> stack, std
     return Error("mesh host: null AmpStack");
   }
   StopAmp();
-  // Set before EnsureAmpL4Coordinators: L4 captures MakeL4IoPump (empty under MeshPump).
-  prefer_mesh_pump_ = drive == AttachDrive::MeshPump;
   amp_ = std::move(stack);
   ApplySlowTurnReporter(); // a harness's stack keeps its own turn budget (no role here)
   ApplyLinkStatePublishing();
@@ -819,7 +803,6 @@ AmpReachabilityProbeDeps MeshHost::MakeReachabilityDeps(bool try_upnp_first) con
   deps.local_peer_id = amp_->LocalPeerId();
   deps.bootstrap_peers = bootstrap_peers_;
   deps.advertised_multiaddrs = advertise_multiaddrs_;
-  deps.io_pump = MakeL4IoPump();
   deps.post_worker = MakeL4WorkerPost(executors_.blocking); // UPnP discovery blocks (~2 s)
   deps.post_io = MakeL4IoPost();
   deps.post_after = MakeL4IoAfter();
@@ -1172,7 +1155,6 @@ std::optional<MeshChatDeps> MeshHost::ChatDeps() {
     return std::nullopt;
   }
   MeshIoContext io;
-  io.io_pump = MakeL4IoPump();
   io.post_worker = MakeL4WorkerPost(executors_.work);
   io.post_io = MakeL4IoPost();
   io.post_after = MakeL4IoAfter();

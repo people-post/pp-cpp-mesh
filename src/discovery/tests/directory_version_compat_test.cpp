@@ -42,8 +42,7 @@ protected:
 };
 
 TEST_F(DirectoryVersionCompatTest, AV9RequestIsServedAndAMismatchNamesOurVersions) {
-  auto pump = [this]() { h_->PumpBoth(); };
-  AmpDirectoryProtocol seed(*h_->runtime_b, pump);
+  AmpDirectoryProtocol seed(*h_->runtime_b);
   AmpDirectoryProtocolConfig seed_cfg;
   seed_cfg.local_peer_id = h_->peer_id_b;
   seed.Configure(seed_cfg);
@@ -84,20 +83,20 @@ TEST_F(DirectoryVersionCompatTest, ASeedsBadVersionIsAVersionMismatch) {
         sessions.push_back(*holder);
       });
   auto pump = [this]() { h_->PumpBoth(); };
-  AmpDirectoryProtocol client(*h_->runtime_a, pump);
+  AmpDirectoryProtocol client(*h_->runtime_a);
   AmpDirectoryProtocolConfig client_cfg;
   client_cfg.local_peer_id = h_->peer_id_a;
   client_cfg.query_peer_keys = {"seed"};
   client.Configure(client_cfg);
   client.Start();
 
-  auto listed = client.ListMeshNodes();
+  auto listed = test::WhilePumping([&] { return client.ListMeshNodes(); }, pump);
   ASSERT_FALSE(static_cast<bool>(listed));
   EXPECT_EQ(listed.error().GetCode(), DirectoryClient::Err::VersionMismatch) << listed.error().message;
   EXPECT_NE(listed.error().message.find("it reads 2"), std::string::npos) << listed.error().message;
 
   code = "rate_limited"; // any other refusal stays a protocol error
-  auto limited = client.ListMeshNodes();
+  auto limited = test::WhilePumping([&] { return client.ListMeshNodes(); }, pump);
   ASSERT_FALSE(static_cast<bool>(limited));
   EXPECT_EQ(limited.error().GetCode(), DirectoryClient::Err::ProtocolError);
 

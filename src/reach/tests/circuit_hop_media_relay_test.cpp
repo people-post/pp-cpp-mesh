@@ -48,9 +48,8 @@ protected:
     hop_client_ = std::make_unique<MediaRelayClientCoordinator>(*harness_->runtime_b, hop_.get());
     client_ = std::make_unique<MediaRelayClientCoordinator>(*harness_->runtime_a);
     reach_ = std::make_unique<AmpCircuitHopReach>(
-        *circuit_a_, *hops_, *links_a_, [this]() { harness_->PumpAll(); },
-        [](const std::string&) { return std::vector<std::string>{"relay"}; }, AmpCircuitHopReach::TryPunchAsync{},
-        AmpCircuitHopReach::TryPunchViaIntroducerAsync{},
+        *circuit_a_, *hops_, *links_a_, [](const std::string&) { return std::vector<std::string>{"relay"}; },
+        AmpCircuitHopReach::TryPunchAsync{}, AmpCircuitHopReach::TryPunchViaIntroducerAsync{},
         [rt = harness_->runtime_a](std::function<void()> task) { rt->PostToIo(std::move(task)); },
         [rt = harness_->runtime_a](std::chrono::milliseconds delay, std::function<void()> task) {
           (void)rt->PostAfter(delay, std::move(task));

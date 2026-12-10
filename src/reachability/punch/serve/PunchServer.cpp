@@ -156,12 +156,12 @@ struct PunchServer::Impl {
         return;
       }
     }
-    // Do not call IoPump/Tick here — next exclusive Drive flushes outbound.
+    // Never Tick here: the next drive flushes outbound.
   }
 
   /**
    * Introducer side of ACP: open punch channel to target, offer, then sync both ends.
-   * Fully async — no AmpParkUntil. Continuations run on the IO strand via callbacks / PostStrand.
+   * Fully async: continuations run on the IO strand via callbacks / PostStrand.
    */
   void RunIntroducerConnect(const std::shared_ptr<pp::amp::ChannelSession>& initiator_session,
                             const std::string& initiator_peer_id, PunchConnectRequest req) {

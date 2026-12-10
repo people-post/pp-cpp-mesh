@@ -54,7 +54,7 @@ struct PunchExpiryStageFixture {
   }
 };
 
-/** Shared IoPump for AmpParkUntil: exclusive Drive via harness PumpAll (no nested Tick from SM). */
+/** The harness drive a test pumps while a sync punch blocks (test::WhilePumping). */
 std::function<void()> MakeTriplePunchPump(pp::mesh::test::AmpMeshTripleHarness& harness) {
   return [&harness]() { harness.PumpAll(); };
 }
@@ -65,7 +65,9 @@ TEST(AmpPunchCoordinatorTest, NotStartedReturnsCodedFailure) {
   auto harness = std::move(*created);
 
   AmpPunchCoordinator punch(*harness->runtime_a);
-  auto punched = punch.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 1000);
+  auto punched =
+      test::WhilePumping([&] { return punch.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 1000); },
+                         [&] { harness->PumpBoth(); });
   ASSERT_FALSE(static_cast<bool>(punched));
   EXPECT_EQ(punched.error().GetCode(), AmpPunchCoordinator::Err::NotStarted);
 }
@@ -75,10 +77,11 @@ TEST(AmpPunchCoordinatorTest, StartedRequiresIntroducerEndpoint) {
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto harness = std::move(*created);
 
-  auto pump = [&]() { harness->PumpBoth(); };
-  AmpPunchCoordinator punch(*harness->runtime_a, pump);
+  AmpPunchCoordinator punch(*harness->runtime_a);
   punch.Start();
-  auto punched = punch.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 1000);
+  auto punched =
+      test::WhilePumping([&] { return punch.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 1000); },
+                         [&] { harness->PumpBoth(); });
   ASSERT_FALSE(static_cast<bool>(punched));
   EXPECT_EQ(punched.error().GetCode(), AmpPunchCoordinator::Err::EndpointNotRegistered);
   punch.Stop();
@@ -108,9 +111,9 @@ TEST(AmpPunchCoordinatorTest, SeedIntroducerColdPunchConnectsAToB) {
       harness->PumpAll();
     }
   };
-  AmpPunchCoordinator punch_a(*harness->runtime_a, pump_bridge);
-  AmpPunchCoordinator punch_i(*harness->runtime_r, pump_bridge);
-  AmpPunchCoordinator punch_b(*harness->runtime_b, pump_bridge);
+  AmpPunchCoordinator punch_a(*harness->runtime_a);
+  AmpPunchCoordinator punch_i(*harness->runtime_r);
+  AmpPunchCoordinator punch_b(*harness->runtime_b);
   shared_pump = MakeTriplePunchPump(*harness);
   punch_a.SetLocalCandidateAddrs({harness->ma_a});
   punch_i.SetLocalCandidateAddrs({harness->ma_r});
@@ -134,7 +137,8 @@ TEST(AmpPunchCoordinatorTest, SeedIntroducerColdPunchConnectsAToB) {
   ASSERT_FALSE(harness->runtime_a->SnapshotByPeerId(harness->peer_id_b).handle.valid() &&
                harness->runtime_a->LinksOfPeer(harness->peer_id_b).size() > 0);
 
-  auto punched = punch_a.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 3000);
+  auto punched = test::WhilePumping(
+      [&] { return punch_a.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 3000); }, pump_bridge);
   ASSERT_TRUE(static_cast<bool>(punched)) << punched.error().message;
   EXPECT_TRUE(punched->ok) << punched->error;
   EXPECT_FALSE(punched->winner_multiaddr.empty());
@@ -170,9 +174,9 @@ TEST(AmpPunchCoordinatorTest, TargetDeclinesAnInitiatorOutsideItsAudience) {
   PunchExpiryStageFixture f;
   ASSERT_TRUE(PunchExpiryStageFixture::Create(&f));
   auto& harness = *f.harness;
-  AmpPunchCoordinator punch_a(*harness.runtime_a, MakeTriplePunchPump(harness));
-  AmpPunchCoordinator punch_i(*harness.runtime_r, MakeTriplePunchPump(harness));
-  AmpPunchCoordinator punch_b(*harness.runtime_b, MakeTriplePunchPump(harness));
+  AmpPunchCoordinator punch_a(*harness.runtime_a);
+  AmpPunchCoordinator punch_i(*harness.runtime_r);
+  AmpPunchCoordinator punch_b(*harness.runtime_b);
   punch_a.SetLocalCandidateAddrs({harness.ma_a});
   punch_i.SetLocalCandidateAddrs({harness.ma_r});
   punch_b.SetLocalCandidateAddrs({harness.ma_b});
@@ -186,7 +190,9 @@ TEST(AmpPunchCoordinatorTest, TargetDeclinesAnInitiatorOutsideItsAudience) {
   punch_b.Start();
   ASSERT_TRUE(f.AssocAAndBToIntroducer());
 
-  auto declined = punch_a.TryColdPunch("introducer", harness.peer_id_b, {harness.ma_a}, 3000);
+  auto declined =
+      test::WhilePumping([&] { return punch_a.TryColdPunch("introducer", harness.peer_id_b, {harness.ma_a}, 3000); },
+                         MakeTriplePunchPump(harness));
   ASSERT_FALSE(declined) << "B answered a stranger's punch";
   EXPECT_EQ(declined.error().GetCode(), AmpPunchCoordinator::Err::Declined)
       << "the introducer passes B's decline on, by its code: " << declined.error().message;
@@ -195,7 +201,9 @@ TEST(AmpPunchCoordinatorTest, TargetDeclinesAnInitiatorOutsideItsAudience) {
   AddressDisclosurePolicy with_a = strangers_only;
   with_a.contacts.insert(harness.peer_id_a);
   b_audience.Publish(with_a);
-  auto punched = punch_a.TryColdPunch("introducer", harness.peer_id_b, {harness.ma_a}, 3000);
+  auto punched =
+      test::WhilePumping([&] { return punch_a.TryColdPunch("introducer", harness.peer_id_b, {harness.ma_a}, 3000); },
+                         MakeTriplePunchPump(harness));
   ASSERT_TRUE(static_cast<bool>(punched)) << punched.error().message;
   EXPECT_TRUE(punched->ok) << punched->error;
 
@@ -226,9 +234,9 @@ TEST(AmpPunchCoordinatorTest, ContactIntroducerColdPunchConnectsAToB) {
       harness->PumpAll();
     }
   };
-  AmpPunchCoordinator punch_a(*harness->runtime_a, pump_bridge);
-  AmpPunchCoordinator punch_i(*harness->runtime_r, pump_bridge);
-  AmpPunchCoordinator punch_b(*harness->runtime_b, pump_bridge);
+  AmpPunchCoordinator punch_a(*harness->runtime_a);
+  AmpPunchCoordinator punch_i(*harness->runtime_r);
+  AmpPunchCoordinator punch_b(*harness->runtime_b);
   shared_pump = MakeTriplePunchPump(*harness);
   punch_a.SetLocalCandidateAddrs({harness->ma_a});
   punch_i.SetLocalCandidateAddrs({harness->ma_r});
@@ -256,7 +264,8 @@ TEST(AmpPunchCoordinatorTest, ContactIntroducerColdPunchConnectsAToB) {
   ASSERT_TRUE(intro.has_value());
   EXPECT_EQ(*intro, harness->peer_id_r);
 
-  auto punched = punch_a.TryColdPunch(*intro, harness->peer_id_b, {harness->ma_a}, 3000);
+  auto punched = test::WhilePumping(
+      [&] { return punch_a.TryColdPunch(*intro, harness->peer_id_b, {harness->ma_a}, 3000); }, pump_bridge);
   ASSERT_TRUE(static_cast<bool>(punched)) << punched.error().message;
   EXPECT_TRUE(punched->ok) << punched->error;
   EXPECT_TRUE(harness->runtime_a->GetLinkSnapshot(harness->peer_id_b).has_endpoint);
@@ -292,9 +301,9 @@ TEST(AmpPunchCoordinatorTest, DualDialRaceElectsSingleConnectedSession) {
       harness->PumpAll();
     }
   };
-  AmpPunchCoordinator punch_a(*harness->runtime_a, pump_bridge);
-  AmpPunchCoordinator punch_i(*harness->runtime_r, pump_bridge);
-  AmpPunchCoordinator punch_b(*harness->runtime_b, pump_bridge);
+  AmpPunchCoordinator punch_a(*harness->runtime_a);
+  AmpPunchCoordinator punch_i(*harness->runtime_r);
+  AmpPunchCoordinator punch_b(*harness->runtime_b);
   shared_pump = MakeTriplePunchPump(*harness);
   punch_a.SetLocalCandidateAddrs({harness->ma_a});
   punch_i.SetLocalCandidateAddrs({harness->ma_r});
@@ -311,7 +320,8 @@ TEST(AmpPunchCoordinatorTest, DualDialRaceElectsSingleConnectedSession) {
   ASSERT_TRUE(a_ready);
   ASSERT_TRUE(b_ready);
 
-  auto punched = punch_a.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 3000);
+  auto punched = test::WhilePumping(
+      [&] { return punch_a.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 3000); }, pump_bridge);
   ASSERT_TRUE(static_cast<bool>(punched)) << punched.error().message;
   EXPECT_TRUE(punched->ok) << punched->error;
 
@@ -371,18 +381,9 @@ TEST(AmpPunchCoordinatorTest, Stage2_PunchCoordinatorsStartWithBlackholeAddrs) {
   ASSERT_TRUE(PunchExpiryStageFixture::Create(&fx));
   ASSERT_TRUE(fx.AssocAAndBToIntroducer());
 
-  std::function<void()> shared_pump;
-  auto pump_bridge = [&]() {
-    if (shared_pump) {
-      shared_pump();
-    } else {
-      fx.PumpAll();
-    }
-  };
-  AmpPunchCoordinator punch_a(*fx.harness->runtime_a, pump_bridge);
-  AmpPunchCoordinator punch_i(*fx.harness->runtime_r, pump_bridge);
-  AmpPunchCoordinator punch_b(*fx.harness->runtime_b, pump_bridge);
-  shared_pump = MakeTriplePunchPump(*fx.harness);
+  AmpPunchCoordinator punch_a(*fx.harness->runtime_a);
+  AmpPunchCoordinator punch_i(*fx.harness->runtime_r);
+  AmpPunchCoordinator punch_b(*fx.harness->runtime_b);
   punch_a.SetLocalCandidateAddrs({fx.blackhole_a});
   punch_i.SetLocalCandidateAddrs({fx.harness->ma_r});
   punch_b.SetLocalCandidateAddrs({fx.blackhole_b});
@@ -406,8 +407,7 @@ TEST(AmpPunchCoordinatorTest, Stage3_OpenPunchChannelToIntroducer) {
   ASSERT_TRUE(PunchExpiryStageFixture::Create(&fx));
   ASSERT_TRUE(fx.AssocAAndBToIntroducer());
 
-  auto pump = [&]() { fx.PumpAll(); };
-  AmpPunchCoordinator punch_i(*fx.harness->runtime_r, pump);
+  AmpPunchCoordinator punch_i(*fx.harness->runtime_r);
   punch_i.Start();
 
   SettledWait<uint32_t, Error> wait;
@@ -432,8 +432,7 @@ TEST(AmpPunchCoordinatorTest, Stage4_IntroducerOpensPunchChannelToTarget) {
   ASSERT_TRUE(PunchExpiryStageFixture::Create(&fx));
   ASSERT_TRUE(fx.AssocAAndBToIntroducer());
 
-  auto pump = [&]() { fx.PumpAll(); };
-  AmpPunchCoordinator punch_b(*fx.harness->runtime_b, pump);
+  AmpPunchCoordinator punch_b(*fx.harness->runtime_b);
   punch_b.SetLocalCandidateAddrs({fx.blackhole_b});
   punch_b.Start();
 
@@ -550,9 +549,9 @@ BlackholePunchOutcome RunBlackholeCandidatePunch(const bool a_b_reachable) {
       harness->PumpAll();
     }
   };
-  AmpPunchCoordinator punch_a(*harness->runtime_a, pump_bridge);
-  AmpPunchCoordinator punch_i(*harness->runtime_r, pump_bridge);
-  AmpPunchCoordinator punch_b(*harness->runtime_b, pump_bridge);
+  AmpPunchCoordinator punch_a(*harness->runtime_a);
+  AmpPunchCoordinator punch_i(*harness->runtime_r);
+  AmpPunchCoordinator punch_b(*harness->runtime_b);
   shared_pump = MakeTriplePunchPump(*harness);
   punch_a.SetLocalCandidateAddrs({blackhole_a});
   punch_i.SetLocalCandidateAddrs({harness->ma_r});
@@ -573,7 +572,9 @@ BlackholePunchOutcome RunBlackholeCandidatePunch(const bool a_b_reachable) {
     harness->io_b->SetUnreachable(harness->addr_a, true);
   }
 
-  out.punched = punch_a.TryColdPunch("introducer", harness->peer_id_b, {blackhole_a}, a_b_reachable ? 2000 : 200);
+  out.punched = test::WhilePumping(
+      [&] { return punch_a.TryColdPunch("introducer", harness->peer_id_b, {blackhole_a}, a_b_reachable ? 2000 : 200); },
+      pump_bridge);
   out.a_connected_to_b = harness->runtime_a->LinksOfPeer(harness->peer_id_b).size() > 0;
   punch_a.Stop();
   punch_i.Stop();

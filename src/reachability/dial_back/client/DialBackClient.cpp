@@ -6,7 +6,6 @@
 #include "common/ValueJson.h"
 #include "mesh/l4/shared/WireVersion.h"
 #include "mesh/shared/AmpChannelOpen.h"
-#include "mesh/shared/AmpParkUntil.h"
 
 #include <atomic>
 #include <chrono>
@@ -30,8 +29,7 @@ std::chrono::milliseconds RemainingTimeout(const Clock::time_point deadline) {
 
 } // namespace
 
-DialBackClient::DialBackClient(pp::amp::AmpRuntime& runtime, IoPump io_pump)
-    : runtime_(runtime), io_pump_(std::move(io_pump)) {}
+DialBackClient::DialBackClient(pp::amp::AmpRuntime& runtime) : runtime_(runtime) {}
 
 void DialBackClient::ProbeAsync(const std::string& seed_peer_key, const std::vector<std::string>& target_multiaddrs,
                                 std::function<void(ProbeRoe)> on_done, int timeout_ms) {
@@ -170,8 +168,9 @@ DialBackClient::ProbeRoe DialBackClient::Probe(const std::string& seed_peer_key,
 
   const int wait_ms = (timeout_ms > 0 ? timeout_ms : 8000) + 2000;
   const auto deadline = Clock::now() + std::chrono::milliseconds(wait_ms);
-  AmpParkUntil([&] { return wait.IsSettled(); }, deadline, io_pump_);
-  return wait.Wait(std::chrono::milliseconds(1), Failure::Of(Err::Timeout, "dial-back probe timed out"));
+  // Blocks this thread until the answer: the driver runs the lane meanwhile (never the lane's own thread).
+  return wait.Wait(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()),
+                   Failure::Of(Err::Timeout, "dial-back probe timed out"));
 }
 
 } // namespace pp::mesh

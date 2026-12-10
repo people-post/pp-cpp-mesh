@@ -38,11 +38,10 @@ public:
   using Failure = CodedFailure<Err>;
   using ListRoe = CodedRoe<std::vector<MeshNodeHit>, Err>;
   using RpcRoe = CodedRoe<common::Object, Err>;
-  using IoPump = std::function<void()>;
 
   static Failure WrapLinkFailure(const pp::amp::LinkFailure& child);
 
-  explicit DirectoryClient(pp::amp::AmpRuntime& runtime, IoPump io_pump = {});
+  explicit DirectoryClient(pp::amp::AmpRuntime& runtime);
 
   DirectoryClient(const DirectoryClient&) = delete;
   DirectoryClient& operator=(const DirectoryClient&) = delete;
@@ -62,7 +61,6 @@ private:
   void Rpc(const std::string& peer_key, common::Object request, std::function<void(RpcRoe)> on_response);
 
   pp::amp::AmpRuntime& runtime_;
-  IoPump io_pump_;
   AmpDirectoryProtocolConfig config_;
   std::atomic<bool> stopped_{true};
 };

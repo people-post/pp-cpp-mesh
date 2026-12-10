@@ -26,7 +26,6 @@ struct AmpReachabilityProbeDeps {
   std::string local_peer_id;
   /** ADP multiaddrs preferred; TCP bootstrap entries are skipped. */
   std::vector<std::string> bootstrap_peers;
-  std::function<void()> io_pump;
   std::function<void(std::function<void()>)> post_worker;
   /** AmpRuntime::PostToIo — prefer ProbeAsync + callbacks over parking a thread. */
   std::function<void(std::function<void()>)> post_io;

@@ -153,7 +153,6 @@ void MeshConnectivity::Wire() {
     DetachPorts(); // the circuit reach and the registry's links are replaced below
     MeshIoContext io;
     if (auto chat = m ? MeshHostInternal::ChatDeps(*m) : std::nullopt) {
-      // Exclusive Amp Drive: io_pump is empty; MeshPump (or a harness Tick loop) progresses Amp.
       io = chat->io;
     }
     objects_.Invalidate(); // rewire replaces the objects earlier ports point at
@@ -359,7 +358,7 @@ void MeshConnectivity::WireCircuitHopReach(MeshHost* m, const MeshIoContext& io)
     return;
   }
   auto reach = std::make_unique<AmpCircuitHopReach>(
-      circuit->tunnel, circuit->hops, circuit->links, io.io_pump,
+      circuit->tunnel, circuit->hops, circuit->links,
       // Reach's dial surface and punch step are this object's reachability pieces (owned here, stable).
       [rendezvous = &rendezvous_](const std::string& exclude) { return rendezvous->DialableRelayIds(exclude); },
       [punch = &punch_](const std::string& target_peer_id, PunchIntroducerWalk::Done on_done) {
