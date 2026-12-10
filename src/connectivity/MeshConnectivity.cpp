@@ -42,11 +42,28 @@ void AnswerNotKnown(std::function<void(bool)>& done) {
   done(false);
 }
 
+/** A punch, registration or reach its wiring outlived. */
+void AnswerPunchStopped(std::function<void(Roe<void>)>& done) {
+  done(Error("amp punch unavailable: the mesh stopped"));
+}
+
+void AnswerNotRegistered(std::function<void(const std::string&)>& done) {
+  done(std::string());
+}
+
+void AnswerReachStopped(CircuitReachDone& done) {
+  done(CircuitReachFailure::Of(CircuitReachErr::Unavailable, "the mesh stopped"));
+}
+
 } // namespace
 
 MeshConnectivity::MeshConnectivity() {
   redirectLogger("MeshConnectivity");
-  lookups_.Open(); // never closed: an unwired lookup answers false by itself
+  // Never closed: unwired, a call answers by itself.
+  lookups_.Open();
+  punches_.Open();
+  registrations_.Open();
+  reaches_.Open();
 }
 
 MeshConnectivity::~MeshConnectivity() {
@@ -144,8 +161,8 @@ void MeshConnectivity::Wire() {
   if (auto old = StateLane(); old && old != lane) {
     old->RunAndWait([this]() { // rewired onto another mesh unreset
       deferred_.Invalidate();
-      DetachPorts();                      // their reach lives on the old lane
-      lookups_.AnswerAll(AnswerNotKnown); // so did their lookups
+      DetachPorts();   // their reach lives on the old lane
+      AnswerPending(); // so did their callbacks
     });
   }
   SetStateLane(lane);
@@ -266,29 +283,28 @@ void MeshConnectivity::PublishLocalView(MeshLocalView view) {
 
 void MeshConnectivity::SignalingPunchBurstAsync(std::vector<std::string> peer_addrs, const int window_ms,
                                                 std::function<void(Roe<void>)> on_done) {
-  Post([this, peer_addrs = std::move(peer_addrs), window_ms, on_done = std::move(on_done)]() mutable {
+  auto pending = punches_.Hold(std::move(on_done), AnswerPunchStopped);
+  if (!pending) {
+    return; // the registry never closes; answered at once if it did
+  }
+  Post([this, peer_addrs = std::move(peer_addrs), window_ms, pending]() mutable {
     MeshHost* m = wired_ ? mesh() : nullptr;
     AmpPunchCoordinator* punch = m ? MeshHostInternal::AmpPunch(*m) : nullptr;
     if (!punch || !punch->IsStarted()) {
-      if (on_done) {
-        on_done(Error("amp punch unavailable"));
-      }
+      (void)pending->Answer(Roe<void>(Error("amp punch unavailable")));
       return;
     }
     punch->TrySignalingPunchBurstAsync(
         peer_addrs,
-        [on_done = std::move(on_done)](AmpPunchCoordinator::PunchRoe punched) {
-          if (!on_done) {
-            return;
-          }
+        [pending](AmpPunchCoordinator::PunchRoe punched) {
           if (punched && punched->ok) {
-            on_done({});
+            (void)pending->Answer(Roe<void>());
             return;
           }
           const std::string err = !punched
                                       ? punched.error().message
                                       : (punched->error.empty() ? std::string("punch burst failed") : punched->error);
-          on_done(Error(err));
+          (void)pending->Answer(Roe<void>(Error(err)));
         },
         window_ms);
   });
@@ -460,8 +476,8 @@ void MeshConnectivity::InvalidateAsyncOps() {
       amp->SetOnRelayChosen({});
     }
     deferred_.Invalidate();
-    objects_.Invalidate();              // mesh stop: in-flight attaches/probes must not reach the objects after reset
-    lookups_.AnswerAll(AnswerNotKnown); // their answers were bound to what was just invalidated
+    objects_.Invalidate(); // mesh stop: in-flight attaches/probes must not reach the objects after reset
+    AnswerPending();       // their answers were bound to what was just invalidated
   });
 }
 
@@ -484,7 +500,7 @@ void MeshConnectivity::ResetAfterMeshStop() {
     work_.reset();
   });
   SetStateLane(nullptr);
-  lookups_.AnswerAll(AnswerNotKnown); // posted to the stopped mesh's lane: they would never run now
+  AnswerPending(); // posted to the stopped mesh's lane: they would never run now
 }
 
 void MeshConnectivity::Clear() {
@@ -501,7 +517,7 @@ void MeshConnectivity::Clear() {
     PublishListenBook();
   });
   SetStateLane(nullptr);
-  lookups_.AnswerAll(AnswerNotKnown); // posted to the lane just left: they would never run now
+  AnswerPending(); // posted to the lane just left: they would never run now
   SetHopPolicy({});
 }
 
@@ -509,12 +525,14 @@ void MeshConnectivity::Clear() {
 
 void MeshConnectivity::RegisterPeerListenMultiaddrs(const std::string& key, const std::vector<std::string>& multiaddrs,
                                                     std::function<void(const std::string& peer_id)> on_registered) {
-  Post([this, key, multiaddrs, on_registered = std::move(on_registered)]() {
+  auto pending = registrations_.Hold(std::move(on_registered), AnswerNotRegistered);
+  if (!pending) {
+    return; // the registry never closes; answered at once if it did
+  }
+  Post([this, key, multiaddrs, pending]() {
     const std::string peer_id = RegisterPeerListenMultiaddrsOnLane(key, multiaddrs);
     PublishListenBook();
-    if (on_registered) {
-      on_registered(peer_id);
-    }
+    (void)pending->Answer(peer_id);
   });
 }
 
@@ -665,9 +683,17 @@ void MeshConnectivity::TryEnsurePeerReachableAsync(const std::string& peer_key, 
     on_done(CircuitReachFailure::Of(CircuitReachErr::Unavailable, "Amp circuit reach required"));
   } else if (peer_key.empty()) {
     on_done(CircuitReachFailure::Of(CircuitReachErr::BadRequest, "missing peer"));
-  } else {
-    circuit_hop_reach_->TryEnsurePeerReachableAsync(peer_key, std::move(on_done));
+  } else if (auto pending = reaches_.Hold(std::move(on_done), AnswerReachStopped)) {
+    circuit_hop_reach_->TryEnsurePeerReachableAsync(
+        peer_key, [pending](CircuitReachRoe reached) { (void)pending->Answer(std::move(reached)); });
   }
+}
+
+void MeshConnectivity::AnswerPending() {
+  lookups_.AnswerAll(AnswerNotKnown);
+  punches_.AnswerAll(AnswerPunchStopped);
+  registrations_.AnswerAll(AnswerNotRegistered);
+  reaches_.AnswerAll(AnswerReachStopped);
 }
 
 } // namespace pp::mesh

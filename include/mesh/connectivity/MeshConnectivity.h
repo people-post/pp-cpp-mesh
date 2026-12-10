@@ -142,7 +142,8 @@ public:
   std::shared_ptr<const MeshLocalView> LocalView() const;
   /**
    * H012 signaling punch: burst toward `peer_addrs` for `window_ms`. Runs on the owner (reads the
-   * mesh there, only while wired); `on_done` on whichever thread the punch completes.
+   * mesh there, only while wired); `on_done` once, on whichever thread the punch completes — or with an error inside
+   * the edge that invalidates the wiring while it is pending (v12.0.1: never dropped).
    */
   void SignalingPunchBurstAsync(std::vector<std::string> peer_addrs, int window_ms,
                                 std::function<void(Roe<void>)> on_done);
@@ -207,8 +208,8 @@ public:
   // --- peer listen book ---------------------------------------------------------------------
   /**
    * Rank, merge and register a peer's listen multiaddrs under `key` (account id or PeerId), on the
-   * owner. `on_registered` (on the owner) gets the PeerId of the best dialable addr (empty when none
-   * was dialable).
+   * owner. `on_registered` once (on the owner) gets the PeerId of the best dialable addr (empty when none
+   * was dialable, or inside the edge that invalidates the wiring while it is pending: v12.0.1, never dropped).
    */
   void RegisterPeerListenMultiaddrs(const std::string& key, const std::vector<std::string>& multiaddrs,
                                     std::function<void(const std::string& peer_id)> on_registered = {});
@@ -232,6 +233,10 @@ public:
   // --- reach --------------------------------------------------------------------------------
   CircuitReachRoe TryEnsureCircuitHopReachable(const std::string& hop_peer_id);
   CircuitReachRoe TryEnsurePeerReachable(const std::string& peer_key);
+  /**
+   * `on_done` once: on the reach's thread, at once on the caller when the mesh cannot reach (stopping, no circuit reach,
+   * no peer), or Unavailable inside the edge that invalidates the wiring while it is pending (v12.0.1: never dropped).
+   */
   void TryEnsurePeerReachableAsync(const std::string& peer_key, CircuitReachDone on_done);
   /** Rendezvous relays: dial surface for reach, parking so this node is reachable (stable object). */
   CircuitRendezvousCoordinator& Rendezvous() { return rendezvous_; }
@@ -265,6 +270,8 @@ private:
   /** Refresh the local view periodically while wired (the mesh's addrs change without notice). */
   void ArmLocalViewRefresh();
   void PublishListenBook();
+  /** Answer every callback still pending with its "the wiring went" answer (edges only). */
+  void AnswerPending();
   void WireDialRegistry(MeshHost* m, const MeshIoContext& io);
   void WireCircuitHopReach(MeshHost* m, const MeshIoContext& io);
   /** Feed the record from `m`'s Amp link events (once per Amp stack). */
@@ -307,8 +314,14 @@ private:
   std::vector<std::weak_ptr<MeshPort>> ports_;
   pp::Lifetime deferred_;
   pp::Lifetime objects_;
-  /** LookUpPeer's callbacks not answered yet: the edges that invalidate the wiring answer them false. */
-  PendingDones<std::function<void(bool)>> lookups_;
+  /**
+   * The callbacks Post()ed work answers, not answered yet: a wiring's edge (InvalidateAsyncOps, ResetAfterMeshStop,
+   * Clear, a rewire) answers each still pending (AnswerPending), so none is dropped with its post (v12.0.1).
+   */
+  PendingDones<std::function<void(bool)>> lookups_;                     // false: no address learned
+  PendingDones<std::function<void(Roe<void>)>> punches_;                // an error: the mesh stopped
+  PendingDones<std::function<void(const std::string&)>> registrations_; // "": nothing dialable registered
+  PendingDones<CircuitReachDone> reaches_;                              // Unavailable: the mesh stopped
   /** Everything Post()ed: the destructor drops what is queued and waits for one running. */
   pp::Lifetime self_;
 };
