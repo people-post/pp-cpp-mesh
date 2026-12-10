@@ -10,6 +10,7 @@
 #include "mesh/l4/shared/MediaFrame.h"
 #include "mesh/l4/shared/ProductChannelPolicies.h"
 #include "mesh/testing/live_paths_harness.h"
+#include "mesh/types/MediaChannel.h"
 #include "mesh/testing/mesh_test_harness.h"
 
 #include <gtest/gtest.h>
@@ -342,6 +343,23 @@ TEST_F(LivePathsTest, AnAliasMoveKeepsTheSetAlive) {
   ASSERT_TRUE(call.set->Send(LiveTestFrame(0, 1)));
   harness_->PumpUntil([&] { return answer.log->Frames() > 0; });
   EXPECT_GT(answer.log->Frames(), 0u);
+}
+
+// pp-specs traffic-classes TC001/TC014: a call's audio and video share one media channel, and each frame goes as its
+// own class, so the runtime's counts tell them apart and background transfers know a call is live.
+TEST_F(LivePathsTest, AudioAndVideoFramesGoAsTheirClasses) {
+  auto call = ReadyCall("call-traffic");
+  const auto before = harness_->runtime_a->TrafficByClass();
+  ASSERT_TRUE(call.set->Send(LiveTestFrame(kMediaChannelAudio, 1)));
+  ASSERT_TRUE(call.set->Send(LiveTestFrame(VideoChannel(kDefaultVideoLevel), 1)));
+  ASSERT_TRUE(call.set->Send(LiveTestFrame(VideoChannel(kDefaultVideoLevel), 2)));
+  auto answer = b_->Get("call-traffic");
+  harness_->PumpUntil([&] { return answer.log->Frames() >= 3; });
+  const auto after = harness_->runtime_a->TrafficByClass();
+  using pp::amp::TrafficClass;
+  EXPECT_EQ(after.Of(TrafficClass::Audio).frames - before.Of(TrafficClass::Audio).frames, 1u);
+  EXPECT_GE(after.Of(TrafficClass::LiveVideo).frames - before.Of(TrafficClass::LiveVideo).frames, 2u);
+  EXPECT_TRUE(harness_->runtime_a->TransferBudget(TrafficClass::Background).paused) << "a call is live";
 }
 
 // LLC AudioSurvivesSingleDatagramLoss (B19): media rides best effort; one lost datagram costs one frame, not the rest.

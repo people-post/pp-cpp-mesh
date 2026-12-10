@@ -70,8 +70,9 @@ control too), and no separate serial lane the library must require of its host.
 **The live paths** (`LivePaths`, v11.4) keep their state on the I/O lane behind one lock of their own, taken inside the
 lane's (the lane calls in holding the io lock) and never around a call out: events and dones are collected under it and
 run once it is released (comms' B16 rule, kept). The app's threads may call a set at any time: `Send`, `State` and
-`Counters` take only that lock (a frame then goes to the lane through `LaneFramePoster`), every other call posts to the
-lane. `Create`, `Serve` and `Stop` are lifecycle edges.
+`Counters` take only that lock (a frame then goes to the lane through `MediaLanePosters`: audio and video wait apart,
+each with its own cap, and audio frames run as tier-1 posts, before the turn's others — pp-specs traffic-classes
+TC014), every other call posts to the lane. `Create`, `Serve` and `Stop` are lifecycle edges.
 
 ## Lifecycle edges stay synchronous
 

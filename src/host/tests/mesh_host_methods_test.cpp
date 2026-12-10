@@ -167,6 +167,7 @@ TEST(MeshHostMethodsTest, AConnectedPeerShowsInTheMethodsAndTheSnapshot) {
   EXPECT_EQ(first.local_peer_id, h.peer_a);
   EXPECT_EQ(first.links, 1u);
   EXPECT_GT(first.datagrams.rx_datagrams, 0u);
+  EXPECT_GT(first.traffic.Of(pp::amp::TrafficClass::Control).frames, 0u) << "the capability offer, by class";
   h.RunUntil([] { return false; }, 2);
   const MeshOperatorSnapshot second = h.a.OperatorSnapshot();
   EXPECT_FALSE(second.open_channels_by_protocol.empty()) << "the capability channel, counted on the lane";

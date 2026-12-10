@@ -278,8 +278,8 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
   const LivePaths::Options options;
   /** The timers (v12): the host's limits, or a Desktop's preset, with Options::limits' overrides. */
   const MeshLimits limits;
-  /** Send's frames onto their session: posted to the lane, never waiting for its turn (#816). */
-  mutable LaneFramePoster frame_poster;
+  /** Send's frames onto their session: posted to the lane, never waiting for its turn (#816); audio apart (TC014). */
+  mutable MediaLanePosters frame_poster;
 
   mutable std::mutex mu;
   /** Events and dones collected under `mu`, run once it is released (LLC's CallbackLock, B16). */
@@ -1783,9 +1783,11 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
   // ---- the rest of a set's calls -----------------------------------------------------------------------------------
 
   LivePathRoe Send(const uint64_t id, std::vector<uint8_t> frame) {
-    if (!DecodeMediaDataFrameHeader(std::span<const uint8_t>(frame.data(), frame.size()))) {
+    const auto header = DecodeMediaDataFrameHeader(std::span<const uint8_t>(frame.data(), frame.size()));
+    if (!header) {
       return Fail(LivePathErr::BadRequest, "live paths: not a media frame");
     }
+    const bool audio = header->channel_type == MediaChannelType::Forward;
     std::shared_ptr<pp::amp::ChannelSession> session;
     {
       std::lock_guard lock(mu);
@@ -1810,8 +1812,10 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     // The session is the lane's: the enqueue runs there, posted from the sender's thread (#816), and not under this
     // lock (a failed write closes the channel at once; LLC:2721-2731).
     auto framed = std::make_shared<std::vector<uint8_t>>(std::move(frame));
-    if (!frame_poster.Post(runtime,
-                           [session, framed] { return static_cast<bool>(session->Send(std::move(*framed))); })) {
+    const pp::amp::TrafficClass cls = MediaTrafficClass(header->channel_type);
+    if (!frame_poster.Post(runtime, audio, [session, framed, cls] {
+          return static_cast<bool>(session->Send(std::move(*framed), cls));
+        })) {
       return Fail(LivePathErr::Busy, "live paths: send queue full");
     }
     return LivePathRoe();
