@@ -1,4 +1,5 @@
 #include "mesh/testing/park_harness.h"
+#include "mesh/host/MeshHostInternal.h"
 
 #include "amp/link/AdpMultiaddr.h"
 #include "amp/link/AmpStack.h"
@@ -96,13 +97,13 @@ pp::Roe<std::unique_ptr<MeshHost>> ParkHarness::MakeHost(const pp::adp::IpEndpoi
   if (!stack) {
     return stack.error();
   }
-  (*stack)->GetEndpoint().SetAcceptEnabled(true); // a relay takes inbound associations (the phone's too: harmless)
+  (*stack)->Runtime().SetAcceptInbound(true); // a relay takes inbound associations (the phone's too: harmless)
   auto ma = pp::amp::FormatAdpMultiaddr(addr, *id);
   if (!ma) {
     return ma.error();
   }
   auto host = std::make_unique<MeshHost>(MeshExecutors{}, MetricsRegistry::Global()); // manual drive
-  if (auto attached = host->AttachAmpStack(std::move(*stack), *ma); !attached) {
+  if (auto attached = MeshHostInternal::AttachAmpStack(*host, std::move(*stack), *ma); !attached) {
     return attached.error();
   }
   *peer_id = *id;
@@ -120,7 +121,7 @@ pp::Roe<std::string> ParkHarness::AddRelay(const RelayKind kind, const bool seed
       return host.error();
     }
     relay.host = std::move(*host);
-    if (auto* server = relay.host->AmpCircuitServer()) {
+    if (auto* server = MeshHostInternal::AmpCircuitServer(*relay.host)) {
       server->SetServeInbound(true); // a relay node (AttachAmpStack hosts no relay services on its own)
     }
   } else {
@@ -168,18 +169,18 @@ pp::Roe<void> ParkHarness::AddCaller() {
     return caller.error();
   }
   caller_ = std::move(*caller);
-  auto circuit = caller_->CircuitDeps();
-  auto chat = caller_->ChatDeps();
+  auto circuit = MeshHostInternal::CircuitDeps(*caller_);
+  auto chat = MeshHostInternal::ChatDeps(*caller_);
   if (!circuit || !chat) {
     return pp::Error("park harness: the caller has no circuit client");
   }
   caller_reach_ = std::make_unique<AmpCircuitHopReach>(
-      circuit->tunnel, circuit->hops, circuit->links, chat->io.io_pump,
+      circuit->tunnel, circuit->hops, circuit->links,
       [this](const std::string& exclude) {
         std::vector<std::string> ids;
         for (const Relay& relay : relays_) {
           if (relay.peer_id != exclude) {
-            (void)caller_->ChatDeps()->links.RegisterEndpoint(relay.peer_id, relay.multiaddr);
+            (void)MeshHostInternal::ChatDeps(*caller_)->links.RegisterEndpoint(relay.peer_id, relay.multiaddr);
             ids.push_back(relay.peer_id);
           }
         }
@@ -230,7 +231,7 @@ bool ParkHarness::RunUntil(const std::function<bool()>& done, const int64_t max_
 }
 
 std::vector<std::string> ParkHarness::Parked() {
-  auto* client = phone_->AmpCircuitClient();
+  auto* client = MeshHostInternal::AmpCircuitClient(*phone_);
   return client ? client->ParkedRelays() : std::vector<std::string>{};
 }
 

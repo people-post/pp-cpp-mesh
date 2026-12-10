@@ -9,7 +9,9 @@
 # folder's tests/ follow its library's edges, plus the test harness (testing).
 #
 # Quoted includes name this library (mesh/) or its dependencies (common/ = pp-cpp-common,
-# crypto/ = pp-cpp-crypto, amp/ = pp-cpp-amp) — never an application header.
+# crypto/ = pp-cpp-crypto, amp/ = pp-cpp-amp) — never an application header. internal/mesh/ holds the
+# mesh's internal headers (not installed): the same folders and edges as include/mesh/. An installed
+# header (include/mesh/) never includes one (tests/public_headers compiles each alone to check).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -50,7 +52,7 @@ def lib_of(rel):
 
 EXTERNAL = ("common/", "crypto/", "amp/")
 fail = 0
-for base in (root / "include" / "mesh", root / "src"):
+for base in (root / "include" / "mesh", root / "internal" / "mesh", root / "src"):
     for path in sorted(base.rglob("*")):
         if path.suffix not in (".h", ".cpp"):
             continue
@@ -67,6 +69,9 @@ for base in (root / "include" / "mesh", root / "src"):
                 continue
             inc = m.group(1)
             if inc.startswith("mesh/"):
+                if base == root / "include" / "mesh" and (root / "internal" / inc).exists():
+                    print(f"FAIL: {path.relative_to(root)}:{n}: an installed header includes the internal {inc}")
+                    fail = 1
                 dst = lib_of(inc[len("mesh/"):])
                 if dst not in allowed[src] and not (is_test and dst == "testing"):
                     print(f"FAIL: {path.relative_to(root)}:{n}: {src} -> {dst} is not a DEPS edge")

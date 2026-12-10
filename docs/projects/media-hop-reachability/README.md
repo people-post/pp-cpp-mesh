@@ -1,6 +1,6 @@
 # Media hop reachability
 
-> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-dude/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
+> Moved from pp-dude `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-dude/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-dude [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-dude point at its `main`.
 
 **Status:** L1–L3 shipped in Amp mesh; L3.25 punch + L3.5 multi-hop planned (parallel); L4 SoftMigrate consume in progress  
 **Owner:** Hongwei + agents  

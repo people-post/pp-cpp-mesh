@@ -2,7 +2,7 @@
 
 Status: design agreed 2026-10-21 (decisions D1–D5 as recommended below). Step 6 of
 docs/PEER_REACH.md § 7. Progress: § 7 (build order).
-Wire and record format: pp-browser `docs/contracts/MESH_DHT.md` (the contract; the record v2 is
+Wire and record format: pp-dude `docs/contracts/MESH_DHT.md` (the contract; the record v2 is
 § 4.5b here until the contract follows); this document
 says how to make the mesh do what it describes, what changes in it, and what to decide first.
 
@@ -29,7 +29,7 @@ already knows — when those are down or do not hold it, the DHT adds nothing.
 For: **PeerId → signed routing record** when contacts, the directory and the seeds do not have
 it — (a) the org's infrastructure is down or unreachable (partition escape); (b) more peers than
 a few seeds should hold; (c) a source of relay candidates beyond the org, offered only to
-consumers that take Public hops (pp-browser now scopes DHT hops Public).
+consumers that take Public hops (pp-dude now scopes DHT hops Public).
 
 Not for (unchanged from the contract): content or blob routing, pubsub, a relay market, names /
 people search (the directory's job), third-party record storage.
@@ -110,7 +110,7 @@ that every peer asked *refused* — each answered `bad_version` (it does not rea
 serves no DHT (the channel open refused: no handler) — is not cured in 10 s: it backs off, 10 s
 then twice as long each time, at most `ttl / 2` (`DhtClient::NextPublishBackoffSeconds`); a
 publish someone heard resets it. `publish_backoff_seconds` in the status shows it
-(pp-browser projects/release-compatibility T11).
+(pp-dude projects/release-compatibility T11).
 
 ### 4.5a Versions
 
@@ -119,7 +119,7 @@ Every request carries `version` 1 and the server checks it first, before the op 
 "supported_versions":[1]}` and the client reads it as `VersionMismatch` (update needed), not a
 protocol error (U7). The wire stays at 1; the record inside it is v2 (§ 4.5b).
 
-A record is read in the receiver's order of pp-browser SIGNED_FORMATS § 1.1
+A record is read in the receiver's order of pp-dude SIGNED_FORMATS § 1.1
 (`PeerRoutingRecordFromObject`, then the signature, then `PeerRoutingRecordHasUnknownCritical`;
 `ReadPeerRoutingRecord` does all of it for a record checked on its own), each refusal a
 `PeerRoutingRecordErr`:
@@ -139,7 +139,7 @@ others are versions, not misbehaviour (V3). A record's `bad_version` names `reco
 
 ### 4.5b The record (v2)
 
-Since the release-1 cutover (pp-cpp-mesh 10.0.0; pp-browser SIGNED_FORMATS § 2.10, RC020) a
+Since the release-1 cutover (pp-cpp-mesh 10.0.0; pp-dude SIGNED_FORMATS § 2.10, RC020) a
 `PeerRoutingRecord` is v2, and v2 is its floor: a v1 record is not read (pre-release cutover,
 no reader for older forms).
 
@@ -199,7 +199,7 @@ most 3 refreshes an hour in total. No other background traffic.
 ### 4.7 What the consumers see
 
 Unchanged API: `FindPeer(peer_id, cb)` → a record or `NotFound`, now found beyond the seeds. The
-pp-browser triggers (prefetch when a contact has no fresh endpoint; partition escape) stay; DHT
+pp-dude triggers (prefetch when a contact has no fresh endpoint; partition escape) stay; DHT
 hops reach media ranking as Public candidates.
 
 ## 5. Tests and the lab
@@ -228,7 +228,7 @@ the server fills `closer_peers` (never the asker) and admits accepted `store` se
 admits participants that answer and pings a full bucket's oldest when it has been quiet 15 min;
 `FindPeer` is the iterative `DhtLookup` with the negative cache; publishing walks to the k closest
 behind the gate and follows address changes; stale buckets are refreshed; `reach_held_down`
-(the reach record, wired by pp-browser) keeps held-down peers out of walks, stores and the table
+(the reach record, wired by pp-dude) keeps held-down peers out of walks, stores and the table
 (swept every 30 s); the soft reputation counts only malformed or wrongly signed answers (an
 expired record is skipped, not held against its server).
 
@@ -238,7 +238,7 @@ expired record is skipped, not held against its server).
 4. Publish to the k closest; the publish gate; refresh.
 5. Soft reputation narrowed to misbehaviour; liveness from the reach record.
 6. The lab; contract update (MESH_DHT.md: `closer_peers ≤ k_closer`, admission, publish target,
-   `public_key_b64` in the record, `participant` in answers) — done. pp-browser
+   `public_key_b64` in the record, `participant` in answers) — done. pp-dude
    `pp_local_test.sh --suite dht` (N-DHT): a seed and 12 Nodes on an internal network, each in its
    own /24, k = 3 (`PP_NODE_DHT_K`); once the tables fill the seed stops, and every Node finds
    every other Node's record (about 110 of 132 by lookup); then N-DHT-CALL: a product-stack caller,

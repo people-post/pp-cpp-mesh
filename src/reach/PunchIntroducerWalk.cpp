@@ -1,4 +1,6 @@
 #include "mesh/reach/PunchIntroducerWalk.h"
+#include "mesh/host/ChatPeerLinks.h"
+#include "mesh/host/MeshHostInternal.h"
 
 #include "mesh/reach/PeerReachSelect.h"
 #include "mesh/reachability/punch/AmpPunchCoordinator.h"
@@ -62,8 +64,8 @@ void PunchIntroducerWalk::SetSignalingPunch(SignalingPunchFn punch) {
 
 void PunchIntroducerWalk::TryColdPunchAsync(const std::string& target_peer_id, Done on_done) {
   MeshHost* m = mesh();
-  auto circuit = m ? m->CircuitDeps() : std::nullopt;
-  auto* punch = m ? m->AmpPunch() : nullptr;
+  auto circuit = m ? MeshHostInternal::CircuitDeps(*m) : std::nullopt;
+  auto* punch = m ? MeshHostInternal::AmpPunch(*m) : nullptr;
   if (!circuit || !punch || !punch->IsStarted()) {
     on_done(Failure::Of(Err::Unavailable, "amp punch unavailable"));
     return;
@@ -136,7 +138,7 @@ void PunchIntroducerWalk::TryColdPunchAsync(const std::string& target_peer_id, D
 void PunchIntroducerWalk::TryUpgradePunchAsync(const std::string& introducer_peer_key,
                                                const std::string& target_peer_id, Done on_done) {
   MeshHost* m = mesh();
-  auto* punch = m ? m->AmpPunch() : nullptr;
+  auto* punch = m ? MeshHostInternal::AmpPunch(*m) : nullptr;
   if (!punch || !punch->IsStarted()) {
     on_done(Failure::Of(Err::Unavailable, "amp punch unavailable"));
     return;

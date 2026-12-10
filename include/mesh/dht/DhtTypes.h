@@ -16,7 +16,7 @@ inline constexpr const char* kDhtProtocolId = "/pp-mesh/dht/1.0.0";
 inline constexpr int kDhtWireVersion = 1;
 /**
  * The `version` a `PeerRoutingRecord` carries, outside (JSON `version`, read first) and inside (the byte after the
- * domain in its signed bytes): 2 since the release-1 cutover (pp-browser SIGNED_FORMATS § 2.10, RC020), the floor and
+ * domain in its signed bytes): 2 since the release-1 cutover (pp-dude SIGNED_FORMATS § 2.10, RC020), the floor and
  * the only version this build reads. A newer one is "update needed", an older one (or none) "made by an older build";
  * neither is ever counted as misbehaviour (`PeerRoutingRecordSupportOf`). The DHT wire's own `version` stays 1.
  */
@@ -121,7 +121,7 @@ struct AmpDhtProtocolConfig {
   std::vector<uint8_t> device_signing_secret;
   std::vector<uint8_t> device_signing_public;
   MeshDhtConfig tunables{};
-  /** Registered PeerLinkManager endpoint keys for bootstrap/query targets. */
+  /** Amp dial keys (AmpRuntime::RegisterEndpoint) for bootstrap/query targets. */
   std::vector<std::string> query_peer_keys;
   bool participate = false;
   /** Published in signed record when participate (from Node mesh capabilities). */

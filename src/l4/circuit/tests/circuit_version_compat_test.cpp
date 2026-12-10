@@ -1,4 +1,4 @@
-// Release compatibility (pp-browser projects/release-compatibility V4) for /pp-mesh/circuit/1.0.0: a v9.0.0 request
+// Release compatibility (pp-dude projects/release-compatibility V4) for /pp-mesh/circuit/1.0.0: a v9.0.0 request
 // (`v`:1) is served exactly as before; a newer `v` is refused `bad_version` before admission, naming the versions
 // served; the dialer reads that as VersionMismatch, not as a plain refusal.
 
@@ -27,7 +27,7 @@ protected:
     auto created = test::AmpMeshTripleHarness::Create();
     ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
     h_ = std::move(*created);
-    ASSERT_TRUE(static_cast<bool>(h_->mgr_a().RegisterEndpoint("relay", h_->ma_r)));
+    ASSERT_TRUE(static_cast<bool>(h_->runtime_a->RegisterEndpoint("relay", h_->ma_r)));
     relay_ = std::make_unique<CircuitRelayServer>(*h_->runtime_r);
     relay_->Start();
   }
@@ -39,7 +39,7 @@ protected:
 
   test::RawJsonReplies Exchange(const std::string& request) {
     return test::RawJsonExchange(
-        h_->mgr_a(), [this] { h_->PumpAll(); }, "relay", kCircuitRelayProtocolId, {request}, 1, 2000,
+        *h_->runtime_a, [this] { h_->PumpAll(); }, "relay", kCircuitRelayProtocolId, {request}, 1, 2000,
         pp::amp::CircuitTunnelChannelPolicy());
   }
 

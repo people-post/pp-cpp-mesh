@@ -1,7 +1,7 @@
 # Error codes
 
 Every failure a pp-cpp-mesh port reports carries a stable code — callers branch on codes, never on
-`message`, which is developer detail (logs, support). The rules are pp-browser's
+`message`, which is developer detail (logs, support). The rules are pp-dude's
 `docs/contracts/CODED_FAILURE.md`: each **owning** layer has its own `Err` enum
 (`CodedFailure<Err>` / `CodedRoe<T, Err>`, pp-cpp-common `common/CodedFailure.h`), wraps only its
 **immediate** child's code, and appends the child's message (`detail::AppendFrom`); an **adapter**
@@ -13,9 +13,10 @@ Module codes stay in the process (never stored or sent); callers use their names
 ## The tree
 
 ```text
-pp::amp::PeerLinkManager::Err          (pp-cpp-amp; docs/ADR_LINK_PLANE.md)
-  └─ IChatPeerLinks::Err               adapter: Amp's codes, by name  host/MeshPorts.h, host/AmpLinkErr.h
-       ├─ IDialRegistry                 adapter: IChatPeerLinks codes  reach/MeshReachPorts.h
+pp::amp::LinkErr                       (pp-cpp-amp; docs/HOST_API.md)
+  └─ DialErr                           adapter: Amp's codes, by name  host/MeshDialTypes.h, host/AmpLinkErr.h
+       │                                (the internal chat port's IChatPeerLinks::Err is it)
+       ├─ IDialRegistry                 adapter: DialErr               reach/MeshReachPorts.h
        ├─ CircuitClientCoordinator::Err owning: the circuit tunnel     l4/circuit/client
        │    └─ CircuitReachErr          owning: circuit reach (ICircuitHopReach / AmpCircuitHopReach)
        ├─ PunchErr                      owning: one punch              reachability/punch/PunchLinkOps.h
@@ -26,10 +27,10 @@ pp::amp::PeerLinkManager::Err          (pp-cpp-amp; docs/ADR_LINK_PLANE.md)
        └─ PeerReachCoordinator::Err     owning: reach a peer (dial, circuit, punch)
 ```
 
-## IChatPeerLinks::Err — Amp's link codes
+## DialErr — Amp's link codes
 
-The mesh port's codes are Amp's `PeerLinkManager::Err` (pp-cpp-amp v6.1.0), name for name and value for value;
-`MeshPorts.h` keeps Amp's link headers out of feature code, so it is its own enum, not an alias.
+The mesh's dial codes (`DialErr`, `mesh/host/MeshDialTypes.h`; v12, was the chat port's `IChatPeerLinks::Err`) are
+Amp's `LinkErr`, name for name and value for value — its own enum, not an alias.
 `ToMeshLinkErr` (`host/AmpLinkErr.h`) maps them by name, and every port result goes through it (no cast):
 
 | Value | Code | Meaning |
@@ -57,7 +58,7 @@ What keeps the two in step: `MeshPorts.cpp` asserts each code's value equal to A
 code; `Generic` last in both, so neither has a code between them that the other lacks), and `ToMeshLinkErr`
 names every Amp code in a `switch` without `default`, where a missing case is an error on every compiler — a code
 Amp adds does not build until the port has it. `MeshLinkErrTest.EveryAmpCodeCrossesAsItself` walks every Amp
-value through the map. pp-browser's `docs/contracts/AMP-LINK-ERRORS.md` lists the same table.
+value through the map. pp-dude's `docs/contracts/AMP-LINK-ERRORS.md` lists the same table.
 
 A link `VersionMismatch` is "update needed", not a network failure, in every layer that wraps link codes: it is
 each owning layer's `VersionMismatch` — `DhtClient` (a refusal: a publish every peer refuses backs off),

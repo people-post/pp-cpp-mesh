@@ -1,12 +1,12 @@
 #include "mesh/reach/AmpCircuitHopReach.h"
+#include "mesh/host/ChatPeerLinks.h"
 #include "mesh/l4/circuit/CircuitRelayTypes.h"
 #include "mesh/l4/circuit/CircuitHopAttemptBudget.h"
 
-#include "amp/link/PeerLink.h"
 #include "amp/link/Types.h"
 #include "mesh/types/MeshHopDial.h"
 #include "mesh/l4/shared/L4ProtocolIds.h"
-#include "mesh/shared/AmpParkUntil.h"
+#include "mesh/shared/AmpUntilSettled.h"
 #include "common/SettledWait.h"
 #include "common/Logger.h"
 
@@ -121,13 +121,12 @@ CircuitReachFailure AmpCircuitHopReach::WrapPunchFailure(const PunchIntroducerWa
 }
 
 AmpCircuitHopReach::AmpCircuitHopReach(CircuitClientCoordinator& circuit, AmpCircuitHopRegistry& hops,
-                                       IChatPeerLinks& links, IoPump io_pump, CollectRelays collect_relays,
-                                       TryPunchAsync try_punch, TryPunchViaIntroducerAsync try_punch_via_introducer,
-                                       IoPost post_io, IoAfter post_after)
+                                       IChatPeerLinks& links, CollectRelays collect_relays, TryPunchAsync try_punch,
+                                       TryPunchViaIntroducerAsync try_punch_via_introducer, IoPost post_io,
+                                       IoAfter post_after)
     : circuit_(circuit),
       hops_(hops),
       links_(links),
-      io_pump_(std::move(io_pump)),
       post_io_(std::move(post_io)),
       post_after_(std::move(post_after)),
       collect_relays_(std::move(collect_relays)),
@@ -450,8 +449,8 @@ int64_t AmpCircuitHopReach::NowMs() const {
 
 void AmpCircuitHopReach::AfterMs(const int64_t delay_ms, const std::shared_ptr<std::atomic<bool>>& settled,
                                  std::function<void()> on_timeout) {
-  AmpScheduleUntilSettled(post_io_, io_pump_, settled, Clock::now() + std::chrono::milliseconds(delay_ms),
-                          std::move(on_timeout), post_after_);
+  AmpScheduleUntilSettled(post_io_, settled, Clock::now() + std::chrono::milliseconds(delay_ms), std::move(on_timeout),
+                          post_after_);
 }
 
 bool AmpCircuitHopReach::RelayUsable(BridgeWalk& walk, const std::string& relay_key) {
@@ -826,8 +825,9 @@ CircuitReachRoe AmpCircuitHopReach::TryEnsureHopReachable(const std::string& hop
   SettledWait<void, Failure> wait;
   TryEnsureHopReachableAsync(hop_peer_id, [wait](CircuitReachRoe value) { wait.Finish(std::move(value)); });
   const auto deadline = Clock::now() + std::chrono::milliseconds(30000);
-  AmpParkUntil([&] { return wait.IsSettled(); }, deadline, io_pump_);
-  return wait.Wait(std::chrono::milliseconds(1), Failure::Of(Err::Timeout, "circuit hop reach timed out"));
+  // Blocks this thread until the answer: the driver runs the lane meanwhile (never the lane's own thread).
+  return wait.Wait(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()),
+                   Failure::Of(Err::Timeout, "circuit hop reach timed out"));
 }
 
 CircuitReachRoe AmpCircuitHopReach::TryEnsurePeerReachable(const std::string& peer_key) {
@@ -838,8 +838,9 @@ CircuitReachRoe AmpCircuitHopReach::TryEnsurePeerReachable(const std::string& pe
   SettledWait<void, Failure> wait;
   TryEnsurePeerReachableAsync(peer_key, [wait](CircuitReachRoe value) { wait.Finish(std::move(value)); });
   const auto deadline = Clock::now() + std::chrono::milliseconds(30000);
-  AmpParkUntil([&] { return wait.IsSettled(); }, deadline, io_pump_);
-  return wait.Wait(std::chrono::milliseconds(1), Failure::Of(Err::Timeout, "call-media circuit reach timed out"));
+  // Blocks this thread until the answer: the driver runs the lane meanwhile (never the lane's own thread).
+  return wait.Wait(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()),
+                   Failure::Of(Err::Timeout, "call-media circuit reach timed out"));
 }
 
 void AmpCircuitHopReach::TryUpgradeToDirectAsync(const std::string& peer_key, CircuitReachDone on_done) {

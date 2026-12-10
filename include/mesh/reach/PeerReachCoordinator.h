@@ -39,10 +39,17 @@ const char* PeerLinkKindName(PeerLinkKind kind);
  *   circuit of our own, and wait longer for the peer's link to land.
  *
  * Await is only valid when the peer is known to Reach; this class does not negotiate roles.
+ *
+ * - **ExistingLinkOnly** (v12): a link that is up, or nothing — never dial, punch or build a circuit. Settles at once on
+ *   a Connected link under any of the keys (reused); else fails NoEndpoint. The address-disclosure gate: a peer
+ *   outside the audience is opened only on an existing link, never reached (reaching it would disclose this node's
+ *   address). It ignores the knobs for building a path (exclude_direct, fresh_link, allow_punch, the standby priority,
+ *   the advertised relays, the await hold, race_circuit).
  */
 enum class PeerReachMode : uint8_t {
   Reach = 0,
   Await,
+  ExistingLinkOnly,
 };
 
 struct PeerReachRequest {
@@ -78,7 +85,7 @@ struct PeerReachRequest {
   /**
    * Reach: build the relay circuit at once, beside the direct dial, instead of after the dial budget
    * (12 s), and settle on whichever link connects first — for a pair whose relay is the anchor anyway
-   * (a call with a mobile end, pp-browser K013): a peer the dial cannot reach then costs the circuit's
+   * (a call with a mobile end, pp-dude K013): a peer the dial cannot reach then costs the circuit's
    * time, not 12 s and then the circuit. The dial goes on (redials within its budget) while the
    * circuit builds; a direct link that lands first settles the reach Direct, as without the race. The
    * racing circuit does not punch: the punch, the last resort, waits until the dial is done. Only a
@@ -168,7 +175,7 @@ public:
   using Done = std::function<void(ReachRoe)>;
 
   /** A direct dial's failure, as the reach's. */
-  static Failure WrapLinkFailure(const IChatPeerLinks::Failure& link);
+  static Failure WrapLinkFailure(const DialFailure& link);
   /** The circuit / punch step's failure, as the reach's. */
   static Failure WrapCircuitFailure(const CircuitReachFailure& circuit);
 
@@ -252,7 +259,9 @@ private:
   bool MaybeDialOnOurLan(const AttemptPtr& a);
   void OnLanDialDone(const AttemptPtr& a, bool ok, bool connected_now, bool direct_now);
   bool MaybeStartAssociation(const AttemptPtr& a);
-  void OnAssociationDone(const AttemptPtr& a, IChatPeerLinks::LinkRoe assoc, bool connected_now, bool direct_now);
+  /** ExistingLinkOnly: settle on a Connected link, else fail (no path of its own). */
+  void StartExistingLinkOnly(const AttemptPtr& a);
+  void OnAssociationDone(const AttemptPtr& a, DialRoe assoc, bool connected_now, bool direct_now);
   /** What a circuit / punch step does (KickCircuit). */
   enum class CircuitStep : uint8_t {
     /** A circuit, then a punch when it misses (a reach after its dial). */

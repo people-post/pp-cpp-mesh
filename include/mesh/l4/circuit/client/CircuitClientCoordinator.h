@@ -32,7 +32,7 @@ struct CircuitTunnelBridgeResult {
  * target (`StartBridge`), or park on a relay so it can bridge to us without dialing into our NAT
  * (`StartReserve`). MeshHost Starts one whenever Amp is up. SoftMigrate NAT adopts the bridged
  * ChannelSession via AmpCircuitHopRegistry ([A020] / D9 step 5c).
- * No IoPump / nested Pump; OpenChannel + PostToIo callbacks only.
+ * No nested Pump; OpenChannel + PostToIo callbacks only.
  */
 class CircuitClientCoordinator {
 public:

@@ -1,4 +1,5 @@
 #include "mesh/reachability/ReachabilityNetIf.h"
+#include "mesh/host/ChatPeerLinks.h"
 #include "mesh/reachability/AmpObservedAddrs.h"
 #include "mesh/host/MeshHost.h"
 
@@ -19,10 +20,9 @@
 #include <utility>
 
 #include "amp/L1/Clock.h"
-#include "amp/L1/Endpoint.h"
 #include "amp/L1/OsUdpDatagramIo.h"
 #include "amp/L1/Types.h"
-#include "amp/L2/Types.h"
+#include "amp/link/Types.h"
 #include "amp/link/AdpMultiaddr.h"
 #include "crypto/PeerId.h"
 #include "common/Logger.h"
@@ -104,32 +104,29 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   // pp-cpp-amp clears IPV6_V6ONLY and maps IPv4 peers both ways; advertise / probe targets come
   // from the interfaces, not the bind family. IPv4 only when the OS has no IPv6 socket support.
   // A host others connect to (seed / relay / DHT / directory) needs a link per client, and buffers for its bursts.
-  const MeshRole role = config.host_circuit_relay || config.host_media_relay || config.host_dht || config.host_directory
-                            ? MeshRole::ServingNode
-                            : config.role;
-  if (role != config.role) {
-    // The role asked for is not the one it runs as: say so once, with why (a ServingNode's table and budgets).
-    std::string hosts;
+  // The role is said, never inferred (v12): serving others asks for a ServingNode's table, budgets and buffers.
+  const MeshRole role = config.role;
+  const MeshServing& services = config.services;
+  if (role != MeshRole::ServingNode &&
+      (services.circuit_relay || services.media_relay || services.dht || services.directory)) {
+    std::string served;
     for (const auto& [on, name] :
-         {std::pair{config.host_circuit_relay, "circuit_relay"}, std::pair{config.host_media_relay, "media_relay"},
-          std::pair{config.host_dht, "dht"}, std::pair{config.host_directory, "directory"}}) {
+         {std::pair{services.circuit_relay, "circuit_relay"}, std::pair{services.media_relay, "media_relay"},
+          std::pair{services.dht, "dht"}, std::pair{services.directory, "directory"}}) {
       if (on) {
-        hosts += (hosts.empty() ? "" : ", ") + std::string(name);
+        served += (served.empty() ? "" : ", ") + std::string(name);
       }
     }
-    // A desktop that helps others (pp-dude's node role) is expected to: told, not warned. A phone serving others is
-    // the surprise worth a warning.
-    auto& line = config.role == MeshRole::Phone ? MeshHostLog().warning : MeshHostLog().info;
-    line << "role " << MeshRoleName(config.role) << " overridden: runs as " << MeshRoleName(role)
-         << " because it hosts " << hosts << " (a host serving others gets a serving node's link table and budgets)";
+    return Error("mesh host: role " + std::string(MeshRoleName(role)) + " serves " + served +
+                 ": a host serving others is a serving_node (set MeshHostConfig::role)");
   }
   const bool serves_others = role == MeshRole::ServingNode;
   serves_others_ = serves_others;
   role_ = role;
-  // The role's preset with the configuration's overrides (MeshTuning), checked before the socket is bound: a bad value
+  // The role's preset with the configuration's overrides (MeshLimits), checked before the socket is bound: a bad value
   // fails the start instead of running with it.
-  limits_ = EffectiveBudgets(role, config.tuning);
-  pp::amp::PeerLinkConfig link_config = MakeMeshLinkConfig(role, config.capacity.links, config.tuning);
+  limits_ = EffectiveLimits(role, config.limits);
+  pp::amp::PeerLinkConfig link_config = MakeMeshLinkConfig(limits_);
   if (auto valid = pp::amp::ValidatePeerLinkConfig(link_config); !valid) {
     return valid.error();
   }
@@ -177,19 +174,19 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   (*stack)->Runtime().SetRefuseUnhandledOpens(true);
   amp_ = std::move(*stack);
   // The role's lane turn budget (a device's 10 ms; a serving node none), and the host's slow-turn observers.
-  amp_->Runtime().SetTurnBudget(limits_.turn_budget);
+  amp_->Runtime().SetTurnBudget(limits_.turn_budget.value_or(std::chrono::microseconds(0)));
   ApplySlowTurnReporter();
+  ApplyLinkStatePublishing();
   WatchSocketChecks();
   ApplyAddressDisclosureToAmp();
   InstallMeshLinkEventLog(amp_->Runtime());
   InstallMeshLinkMetrics(amp_->Runtime(), metrics_);
   chat_links_ = NewAmpChatPeerLinks(amp_->Runtime());
   ApplyAmpAdvertisement(config);
-  prefer_mesh_pump_ = true;
   EnsureAmpL4Coordinators();
-  host_dht_ = config.host_dht;
-  host_directory_ = config.host_directory;
-  StartAmpL4Hosting(config.host_circuit_relay, config.host_media_relay, config.host_dht, config.host_directory);
+  host_dht_ = services.dht;
+  host_directory_ = services.directory;
+  StartAmpL4Hosting(services.circuit_relay, services.media_relay, services.dht, services.directory);
   if (amp_media_relay_server_) {
     amp_media_relay_server_->SetVideoPolicy(config.media_relay_video);
     amp_media_relay_server_->SetMaxSessions(config.capacity.group_calls);
@@ -287,17 +284,6 @@ std::shared_ptr<pp::SerialExecutor> MeshHost::IoLane() const {
   return amp_ ? amp_->Runtime().IoExecutor() : nullptr;
 }
 
-std::function<void()> MeshHost::MakeL4IoPump() const {
-  // Exclusive Amp Drive: MeshPump product path never Ticks from L4 — AmpParkUntil sleeps
-  // while MeshPumpThread Drives. AttachAmpStack harnesses have no MeshPump; sync Try*
-  // AmpParkUntil on the harness thread (sole driver) must Tick here. Never invoke this
-  // from PostToIo / mux (nested Drive is refused).
-  if (prefer_mesh_pump_) {
-    return {};
-  }
-  return [self = const_cast<MeshHost*>(this)]() { self->Tick(); };
-}
-
 std::function<void(std::function<void()>)> MeshHost::MakeL4IoPost() const {
   return [self = const_cast<MeshHost*>(this)](std::function<void()> task) {
     if (self->amp_ && task) {
@@ -342,7 +328,7 @@ void MeshHost::EnsureAmpL4Coordinators() {
     // Every service needs a link per client: the table's fill is a pressure on
     // each (sampled once a second). The levels for the operator too:
     // pp_service_load{service} (1 open, 2 busy, 3 full, 4 draining) and the
-    // worst pressure behind it (pp-browser docs/contracts/NODE_METRICS.md).
+    // worst pressure behind it (pp-dude docs/contracts/NODE_METRICS.md).
     struct Gauges {
       MetricGauge* level = nullptr;
       MetricGauge* pressure = nullptr;
@@ -357,7 +343,7 @@ void MeshHost::EnsureAmpL4Coordinators() {
                           labels),
           &metrics_.Gauge("pp_service_pressure", "The worst pressure behind the level (0..1)", labels)};
     }
-    // The pump's busy share and the socket's kernel drops: what saturates a node before any count does (pp-browser
+    // The pump's busy share and the socket's kernel drops: what saturates a node before any count does (pp-dude
     // stress lab, 2026-11-06 — a node at 30 s of delay still counted itself open).
     MetricGauge* io_busy =
         &metrics_.Gauge("pp_io_busy_fraction", "Share of the last second the mesh pump worked (0..1)");
@@ -377,7 +363,7 @@ void MeshHost::EnsureAmpL4Coordinators() {
     if (serves_others_) {
       // A saturated pump takes no newcomer: its handshake (an ML-DSA signature and checks) is refused before it
       // starts, and the CPU stays with the links the node has — parked phones' keepalives and renewals. Clients
-      // that ignore "full" re-knocking every round saturated a node at the edge of losing them (pp-browser STRESS_LAB,
+      // that ignore "full" re-knocking every round saturated a node at the edge of losing them (pp-dude STRESS_LAB,
       // 2026-11-09). The same lines as a level, with their gap: closed from 0.95 busy, open again below 0.90.
       amp_->Runtime().SetInboundAdmission([this]() { return !pump_saturated_.load(std::memory_order_relaxed); });
     }
@@ -417,16 +403,15 @@ void MeshHost::EnsureAmpL4Coordinators() {
           return std::chrono::seconds(1);
         });
   }
-  auto io_pump = MakeL4IoPump();
   auto post_worker = MakeL4WorkerPost(executors_.work);
   if (!amp_dial_back_server_) {
     amp_dial_back_server_ = std::make_unique<DialBackServer>(amp_->Runtime());
   }
   if (!amp_dial_back_) {
-    amp_dial_back_ = std::make_unique<DialBackClient>(amp_->Runtime(), io_pump);
+    amp_dial_back_ = std::make_unique<DialBackClient>(amp_->Runtime());
   }
   if (!amp_punch_) {
-    amp_punch_ = std::make_unique<AmpPunchCoordinator>(amp_->Runtime(), io_pump, metrics_);
+    amp_punch_ = std::make_unique<AmpPunchCoordinator>(amp_->Runtime(), metrics_);
     amp_punch_->SetAddressDisclosure(address_disclosure_);
   }
   if (!amp_dht_) {
@@ -438,7 +423,7 @@ void MeshHost::EnsureAmpL4Coordinators() {
     });
   }
   if (!amp_directory_) {
-    amp_directory_ = std::make_unique<AmpDirectoryProtocol>(amp_->Runtime(), io_pump, post_worker);
+    amp_directory_ = std::make_unique<AmpDirectoryProtocol>(amp_->Runtime(), post_worker);
   }
 }
 
@@ -492,14 +477,13 @@ void MeshHost::StartAmpL4Hosting(const bool host_circuit, const bool host_media,
   own_load_.SetServed(MeshService::Park, host_circuit);
   own_load_.SetServed(MeshService::Relay, host_circuit);
   own_load_.SetServed(MeshService::MediaRelay, host_media);
-  ApplyAmpAdvertisement(MeshHostConfig{.host_circuit_relay = host_circuit,
-                                       .host_media_relay = host_media,
-                                       .host_dht = host_dht,
-                                       .host_directory = host_directory});
+  MeshHostConfig hosting;
+  hosting.services = MeshServing{
+      .circuit_relay = host_circuit, .media_relay = host_media, .dht = host_dht, .directory = host_directory};
+  ApplyAmpAdvertisement(hosting);
 }
 
 void MeshHost::StopAmp() {
-  prefer_mesh_pump_ = false;
   if (amp_) {
     amp_->Runtime().EnableNestedCarrierAccept(false);
   }
@@ -570,10 +554,9 @@ Roe<void> MeshHost::AttachAmpStack(std::unique_ptr<pp::amp::AmpStack> stack, std
     return Error("mesh host: null AmpStack");
   }
   StopAmp();
-  // Set before EnsureAmpL4Coordinators: L4 captures MakeL4IoPump (empty under MeshPump).
-  prefer_mesh_pump_ = drive == AttachDrive::MeshPump;
   amp_ = std::move(stack);
   ApplySlowTurnReporter(); // a harness's stack keeps its own turn budget (no role here)
+  ApplyLinkStatePublishing();
   WatchSocketChecks();
   ApplyAddressDisclosureToAmp();
   amp_->Start();
@@ -605,16 +588,16 @@ void MeshHost::ApplyAmpAdvertisement(const MeshHostConfig& config) {
   std::vector<std::string> protocols = AppProtocols();
   protocols.push_back(kDialBackProtocolId);
   protocols.push_back(kAmpPunchProtocolId);
-  if (config.host_circuit_relay) {
+  if (config.services.circuit_relay) {
     protocols.push_back(kCircuitRelayProtocolId);
   }
-  if (config.host_media_relay) {
+  if (config.services.media_relay) {
     protocols.push_back(kMediaRelayProtocolId);
   }
-  if (config.host_dht) {
+  if (config.services.dht) {
     protocols.push_back(kDhtProtocolId);
   }
-  if (config.host_directory) {
+  if (config.services.directory) {
     protocols.push_back(kDirectoryProtocolId);
   }
   amp_->Runtime().SetAdvertisedProtocols(std::move(protocols));
@@ -648,21 +631,6 @@ void MeshHost::Tick() {
     // drive from another thread is too. The DHT's self-publish is an io tick, inside the drive.
     amp_->Runtime().Drive();
   }
-}
-
-MeshPumpThread::Turn MeshHost::PumpTick() {
-  MeshPumpThread::Turn turn;
-  if (!amp_) {
-    turn.next_due = MeshPumpThread::kMaxIdleWait;
-    return turn;
-  }
-  // Sole Drive entry under the pump (Tick is the same drive for manual hosts).
-  const pp::amp::DriveResult drive = amp_->Runtime().Drive();
-  turn.received = drive.received;
-  turn.worked = drive.worked;
-  turn.more = drive.received >= pp::adp::kDefaultPumpBudget;
-  turn.next_due = drive.next_due;
-  return turn;
 }
 
 void MeshHost::RunOnLane(const std::function<void()>& task) {
@@ -725,7 +693,7 @@ void MeshHost::ApplyAddressDisclosureToAmp() {
     return;
   }
   // ch0 capability: our listen multiaddrs go only to peers that may learn our address (privacy Y2).
-  pp::amp::PeerLinkManager::ListenAddrDisclosure disclosure;
+  pp::amp::ListenAddrDisclosure disclosure;
   if (const AddressDisclosureGate* gate = address_disclosure_) {
     disclosure = [gate](const std::string& remote_peer_id) { return gate->AllowsDirect(remote_peer_id); };
   }
@@ -773,10 +741,10 @@ void MeshHost::ConfigureAmpDht(AmpDhtProtocolConfig config) {
 
 MeshHostConfig MeshHost::CurrentHosting() const {
   MeshHostConfig hosting;
-  hosting.host_circuit_relay = amp_circuit_server_ && amp_circuit_server_->ServeInbound();
-  hosting.host_media_relay = amp_media_relay_server_ && amp_media_relay_server_->ServeInbound();
-  hosting.host_dht = host_dht_;
-  hosting.host_directory = host_directory_;
+  hosting.services.circuit_relay = amp_circuit_server_ && amp_circuit_server_->ServeInbound();
+  hosting.services.media_relay = amp_media_relay_server_ && amp_media_relay_server_->ServeInbound();
+  hosting.services.dht = host_dht_;
+  hosting.services.directory = host_directory_;
   return hosting;
 }
 
@@ -832,7 +800,6 @@ AmpReachabilityProbeDeps MeshHost::MakeReachabilityDeps(bool try_upnp_first) con
   deps.local_peer_id = amp_->LocalPeerId();
   deps.bootstrap_peers = bootstrap_peers_;
   deps.advertised_multiaddrs = advertise_multiaddrs_;
-  deps.io_pump = MakeL4IoPump();
   deps.post_worker = MakeL4WorkerPost(executors_.blocking); // UPnP discovery blocks (~2 s)
   deps.post_io = MakeL4IoPost();
   deps.post_after = MakeL4IoAfter();
@@ -939,7 +906,7 @@ void MeshHost::RemoveLinkEventListener(const pp::amp::LinkEventListenerId id) {
 MeshWireVersions MeshHost::WireVersions() {
   MeshWireVersions v;
   v.amp_wire = pp::adp::kWireVersion;
-  v.msh = pp::amp::kMshVersion;
+  v.msh = pp::adp::kMshWireVersion;
   v.dht = kDhtWireVersion;
   v.directory = kDirectoryWireVersion;
   v.circuit_relay = kCircuitWireVersion;
@@ -947,6 +914,10 @@ MeshWireVersions MeshHost::WireVersions() {
   v.dial_back = kDialBackWireVersion;
   v.punch = kPunchWireVersion;
   return v;
+}
+
+MeshLimits MeshHost::Limits() const {
+  return limits_;
 }
 
 MeshServing MeshHost::Serving() const {
@@ -1009,6 +980,36 @@ bool MeshHost::SetDirectoryNodesProvider(AmpDirectoryNodesProvider provider) {
   }
   amp_directory_->SetNodesProvider(std::move(provider));
   return true;
+}
+
+Roe<void> MeshHost::RegisterEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) {
+  if (!amp_) {
+    return Error("mesh host: Amp is down");
+  }
+  return amp_->Runtime().RegisterEndpoints(peer_key, multiaddrs);
+}
+
+void MeshHost::PublishLinkState() {
+  publish_link_state_.store(true, std::memory_order_release);
+  ApplyLinkStatePublishing();
+}
+
+void MeshHost::ApplyLinkStatePublishing() {
+  if (amp_ && publish_link_state_.load(std::memory_order_acquire)) {
+    amp_->Runtime().PublishLinkState(); // idempotent; its first views come on the lane's next turn
+  }
+}
+
+void MeshHost::FindPeerRecord(const std::string& peer_id, std::function<void(PeerRecordRoe)> done) {
+  if (!done) {
+    return;
+  }
+  if (!amp_ || !amp_dht_ || !amp_dht_->IsStarted()) {
+    done(PeerRecordRoe::error(
+        AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::NotStarted, "mesh host: the DHT is down")));
+    return;
+  }
+  amp_dht_->FindPeer(peer_id, std::move(done));
 }
 
 void MeshHost::ListDirectoryNodes(std::function<void(DirectoryNodesRoe)> done) {
@@ -1143,7 +1144,6 @@ std::optional<MeshChatDeps> MeshHost::ChatDeps() {
     return std::nullopt;
   }
   MeshIoContext io;
-  io.io_pump = MakeL4IoPump();
   io.post_worker = MakeL4WorkerPost(executors_.work);
   io.post_io = MakeL4IoPost();
   io.post_after = MakeL4IoAfter();

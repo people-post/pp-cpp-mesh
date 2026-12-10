@@ -6,7 +6,7 @@ services it composes — connectivity (dial registry, listen book), reach and re
 ends). Namespace `pp::mesh`, includes `mesh/…`.
 
 It moved here from [pp-dude](https://github.com/people-post/pp-dude) (`src/domain/mesh/`) with
-its history; pp-browser and its headless node `pp-node` are its first consumers.
+its history; pp-dude and its headless node `pp-node` are its first consumers.
 
 ## Rules
 
@@ -39,18 +39,33 @@ its history; pp-browser and its headless node `pp-node` are its first consumers.
 | `connectivity/` | `pp_mesh_connectivity` | `MeshConnectivity`: dial registry, listen book |
 | `media_plane/` | `pp_mesh_media_plane` | `MeshMediaRelay`, `MediaRelayAttach` |
 | `live/` | `pp_mesh_live` | `LivePaths`: a call's paths — migration, standby, liveness — on the mesh's port ([§ A call's paths](#a-calls-paths-the-live-paths)) |
-| `testing/` | `pp_mesh_testing` | In-memory Amp harnesses, for these tests and consumers' (not in `pp_mesh`) |
+| `testing/` | `pp_mesh_testing` | In-memory Amp harnesses and a probe's verbs (`host_testing.h`), for these tests and consumers' (not in `pp_mesh`) |
+
+**Installed and internal** (v12, CR031 step 9): `include/mesh/` is what a consumer gets (installed, on `pp_mesh`'s
+public include path); `internal/mesh/` (the same folders) is the mesh's own — the chat port (`IChatPeerLinks`,
+`MeshChatDeps`, `NewAmpChatPeerLinks`, `DisclosureGatedPeerLinks`), the dial registry over it, the circuit hop reach,
+`MeshHostInternal` (the host's composed objects: Amp, the DHT, the relays, the punch …), the park bench and the
+chat-port harness — on the libraries', tests' and lab's private include path only, never installed. The build compiles
+every installed header alone on a consumer's include path (`tests/public_headers`), and `scripts/check_layers.sh`
+fails an installed header that includes an internal one.
 
 Each folder under `src/` has its own `CMakeLists.txt` defining its library, and its unit tests in a
 `tests/` beside its sources (`src/<folder>/tests/*_test.cpp` → `pp_mesh_<folder>_test`). A library's
 `DEPS` are its allowed include edges; a test sits with the highest library it includes and may use
 the harnesses (`pp_mesh_testing`) on top. `pp_mesh` links them all but `testing`.
 
+**On Amp's supported surface** (v12, pp-dude capability-repos CR031 step 9): the sources, the tests, the harnesses and
+the lab use only pp-cpp-amp's supported headers (its docs/HOST_API.md) and, in tests, `amp/testing/LinkFaults.h` —
+nothing Amp v8 removed. The harnesses (`AmpMeshHarness`, `AmpMeshTripleHarness`) build each node with
+`AmpStack::Create` on a `MemoryDatagramIo` and a `VirtualClock`; a test reaches a node through `runtime_x` (its
+`AmpRuntime`) alone. A channel's end is read as Amp's `ChannelEnd` (`mesh/shared/ChannelEnds.h`), never by its text.
+
 ## The host methods
 
 A host (pp-node, pp-cpp-core's node services, pp-cpp-comms, pp-dude) reads and sets a mesh through `MeshHost`'s host
-methods (pp-dude capability-repos CR031, step 4b; more at v11.3, step 8), not through the pointers it also hands out
-(`Amp()`, `AmpDht()`, `AmpDirectory()`, the relay servers, `Reachability()`), which leave at v12:
+methods (pp-dude capability-repos CR031, step 4b; more at v11.3, step 8, and v12, step 9). The objects the host
+composes (Amp, the DHT, the directory, the relays, the punch, reachability) and the chat port are the mesh's own since
+v12 (`internal/`):
 
 - **Identity and peers:** `LocalPeerId`, `RegisterEndpoint`, `SetAdvertisedNodeInfo`, `RemoteCapability`,
   `AddLinkEventListener` / `RemoveLinkEventListener`, `WireVersions`.
@@ -67,7 +82,6 @@ methods (pp-dude capability-repos CR031, step 4b; more at v11.3, step 8), not th
   driver thread after the turn. Kept across `Stop` and `Start`: one added while Amp is down applies when it starts.
 - **Operators:** `OperatorSnapshot` (`MeshOperatorSnapshot`: links, open channels by protocol, datagrams, budgets,
   relay and DHT stats, reachability, the pump's busy share), `DhtOpsStatusJson`, `ReachabilityOpsStatusJson`.
-- **The chat port** (`IChatPeerLinks`) gains `ClearWarm`, beside `MarkWarm`.
 - **The protocol port, a protocol to a peer** (`MeshConnectivity::Port(protocol_id, policy)` → `MeshPort`, step 4c-4;
   Amp's `ProtocolPort` is the other half, a protocol on a link): `Serve`, `StopServing`, `Open(peer_id, within,
   handlers, done)`, `Warm` / `ClearWarm`. An open reaches the peer first (dial, punch or relay, with the bootstrap-seed
@@ -84,18 +98,36 @@ methods (pp-dude capability-repos CR031, step 4b; more at v11.3, step 8), not th
     holds — the prefetch a product did before an invite — while `MeshHopPolicy::dht_peer_lookup` allows (on by
     default). `MeshConnectivity::LookUpPeer(peer_id, done)` is the same step for a caller with no port; `done` is told
     once — false when no address was learned, also when the wiring is invalidated or the mesh stops first (v11.4.1).
-- **A call's paths** (`LivePaths`, v11.4, step 8): the path mechanics a call needs, on one port of
-  `/pp/realtime/1.0.0` — [§ A call's paths](#a-calls-paths-the-live-paths).
+- **v12** (CR031 step 9): `RegisterEndpoints(peer_key, multiaddrs)` (best first); `PublishLinkState()` — Amp
+  publishes its link state, so link-state reads off the io lane (a port's, the guest's) never wait for its turn; kept
+  across Stop and Start; `FindPeerRecord(peer_id, done)` — a DHT lookup that hands back the record (`PeerRecordRoe`),
+  registering nothing; `done` once (NotStarted at once while the DHT is down).
+  - **`MeshPort` answers every open with the link's kind** (`MeshPortChannel`; the `PortOpenCb` open is gone), and
+    reads what a transport checks before it opens — `IsConnected`, `IsReachable`, `HasEndpoint`, `PreferredMultiaddr`,
+    `LinkSnapshot`, `Guest()` — from any thread (the published state while it is published). It opens by PeerId only:
+    an account or other alias is the caller's to resolve first.
+  - **The disclosure gate's reach mode** (`PeerReachRequest::mode = ExistingLinkOnly`): on a link that is up, or
+    NoAddress at once — never a dial, lookup, punch or circuit (a peer outside the address-disclosure audience).
+    Every other open takes the mesh's full reach (dial, then punch, then a relay circuit).
+  - **The dial registry's own types** (`mesh/host/MeshDialTypes.h`): `DialErr` (Amp's `LinkErr`, code for code),
+    `DialFailure`, `DialRoe`, `DialCb` — what `IDialRegistry::EnsureAssociation` speaks.
+  - **A probe's verbs** in a testing header (`mesh/testing/host_testing.h`, `pp_mesh_testing`): `AttachAmpStack`,
+    `EnsureAssociation`, `AbortInflightDial`, `MarkHot`, `SetPunchLocalCandidateAddrs` — what pp-dude's call probe
+    and benches do that no product does.
+- **A call's paths** (`LivePaths`, v11.4, step 8): the path mechanics a call needs, on one port of the product's
+  protocol — [§ A call's paths](#a-calls-paths-the-live-paths).
 - **The guest view** (`AmpGuest()`, step 6): pp-cpp-amp's `AmpGuest` of this node's Amp — ports, the lane, the clock,
   dial registration, counts — for a library hosted on the mesh (pp-ledger in pp-node), instead of `Amp()`. None while
   Amp is down; good until `Stop`.
-- **The role** (`MeshHostConfig::role`, step 4d): Desktop, Phone or ServingNode — a host serving others is a
-  ServingNode whatever it says (`Start` logs a warning when that overrides Desktop or Phone, v11.4.1). It picks the
-  link table and turns on Amp's budgets (`MakeMeshLinkConfig`, `BudgetsFor`; Amp leaves them off in v7.x):
+- **The services** (`MeshHostConfig::services`, a `MeshServing`, v12): the circuit relay, the media relay, the DHT and
+  the directory this node serves others — the set `Serving()` reports.
+- **The role** (`MeshHostConfig::role`, step 4d): Desktop, Phone or ServingNode — said, never inferred (v12): a host
+  serving any of its services must say ServingNode; `Start` refuses a Phone or Desktop that serves, naming the
+  services. It picks the preset limits (`PresetFor`, `MakeMeshLinkConfig`):
 
   | | Phone | Desktop | Serving node |
   |---|---|---|---|
-  | links / pending handshakes | 48 / 16 | 48 / 16 | 16384 (`capacity.links`) / 128 |
+  | links / pending handshakes | 48 / 16 | 48 / 16 | 16384 / 128 |
   | datagrams naming no association, per source a second | 32 | 64 | 256 (a CGNAT address fronts many phones) |
   | sources counted a window | 4096 | 4096 | 16384 |
   | plain datagrams per association before keys | 256 | 256 | 256 (a handshake at 2 s RTT needs ~128) |
@@ -103,10 +135,17 @@ methods (pp-dude capability-repos CR031, step 4b; more at v11.3, step 8), not th
   | a peer's rekeys answered at most every | 10 s | 10 s | 10 s |
   | io lane turn budget (v11.3: posted tasks and timers yield to the socket after it) | 10 ms | 10 ms | 10 ms |
 
-  These are defaults: **`MeshHostConfig::tuning`** (`MeshTuning`, v11.3) overrides any of them field by field — an
-  unset field keeps the role's, 0 turns that limit off — for an operator's or a product's configuration;
-  `capacity.links` sizes the table. Amp checks the result, and a bad one fails `Start`. The operator snapshot says
-  what the host runs with (`limits`) beside what the budgets turned away (`budgets`) and the role.
+  | live paths: heartbeat active / standby, silence to fail over / to lose, reconnect window, migrate timeout | 500 ms / 10 s, 1.5 s / 3 s, 30 s, 5 s | the same | the same |
+
+  **One `MeshLimits`** (v12) holds them all — the link table, Amp's budgets, the lane's turn budget, the live paths'
+  timers: the role's preset (`PresetFor`, every field set) and **`MeshHostConfig::limits`**, the overrides (each set
+  field replaces the role's, one unset keeps it, 0 turns an Amp budget off) for an operator's or a product's
+  configuration. `limits.max_links` sizes the table (it was `capacity.links`, which left pp-cpp-mesh-types at v2.0, where
+  `MeshLimits` itself lives so a config carries it; `capacity` keeps what the services take on — parked answerers,
+  bridges, group calls). Amp checks the
+  result, and a bad one fails `Start`. `MeshHost::Limits()` and the operator snapshot (`limits`) say what the host runs
+  with, beside what the budgets turned away (`budgets`) and the role. A `LivePaths` on the host takes its timers from
+  there (`LivePaths::Options::limits` overrides them).
 
 Each answers safely while Amp is down.
 
@@ -149,9 +188,9 @@ kind (direct, punched, relayed), a generation and liveness stamps.
   link that is not relayed; quiet rebind takes relayed links only (LLC could land a relay-only call on a direct link);
   auto-upgrade is off; a peer's move onto a direct link is refused (`migrate_ack` no, `relay only`).
 - **The protocol is the product's** (v11.5, `LivePaths::Options::protocol`, a `LivePathProtocol`: its id and a policy for
-  the control and the media class): the call's by default; another session product names its own. **The wire is
-  LLC's:** the protocol id (the call's, pp-cpp-core's `kRealtimeProtocolId`, not a `/pp-mesh/` one), the
-  classes and policies, and the path messages (`hb`, `migrate`, `path_add`, `migrate_ack`, `path_release`,
+  the control and the media class): no default (v12) — the mesh names no product protocol; `Create` answers null
+  without one. The call names `/pp/realtime/1.0.0` with `LivePathPolicies()` (the mesh's lab does too, for wire
+  realism; its tests run a test protocol). **The wire is LLC's:** the classes and policies, and the path messages (`hb`, `migrate`, `path_add`, `migrate_ack`, `path_release`,
   `path_release_ack`; `mesh/live/LivePathMessages.h`) byte for byte — pinned by `live_path_logic_test.cpp`, so a call
   between a comms on LLC and one on the live paths moves its paths. Every other message on the control channel passes
   up unread.
@@ -164,7 +203,7 @@ kind (direct, punched, relayed), a generation and liveness stamps.
 
 ## Design history
 
-Project notes that moved here from pp-browser keep their decision ids and live under `docs/projects/`:
+Project notes that moved here from pp-dude keep their decision ids and live under `docs/projects/`:
 [media-hop-reachability](docs/projects/media-hop-reachability/README.md) (dialling a hop by PeerId: the
 address book, punching, circuits, R1 rendezvous; H001–H013).
 
@@ -172,7 +211,7 @@ address book, punching, circuits, R1 rendezvous; H001–H013).
 
 Wire contracts this library alone implements, under `docs/contracts/`:
 [MESH_DIRECTORY_AMP](docs/contracts/MESH_DIRECTORY_AMP.md) (`/pp-mesh/directory/1.0.0`, the Amp twin of the relay's
-HTTP phone book; moved from pp-browser).
+HTTP phone book; moved from pp-dude).
 
 ## Build
 

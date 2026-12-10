@@ -1,11 +1,11 @@
 #include "amp/L1/Clock.h"
+#include "mesh/host/MeshHostInternal.h"
 #include "amp/L1/MemoryDatagramIo.h"
 #include "crypto/MlDsa.h"
 #include "amp/link/AdpMultiaddr.h"
 #include "amp/link/AmpStack.h"
 #include "mesh/testing/mesh_harness_support.h"
 #include "mesh/host/MeshHost.h"
-#include "mesh/host/MeshPumpThread.h"
 #include "crypto/PeerId.h"
 
 #include <gtest/gtest.h>
@@ -63,7 +63,7 @@ TEST(MeshHostThreadingTest, AttachInstallsControlWithoutPump) {
   ASSERT_TRUE(static_cast<bool>(ma));
 
   MeshHost host{MeshExecutors{}, MetricsRegistry::Global()}; // manual drive: L4 work inline
-  ASSERT_TRUE(static_cast<bool>(host.AttachAmpStack(std::move(stack), *ma)));
+  ASSERT_TRUE(static_cast<bool>(MeshHostInternal::AttachAmpStack(host, std::move(stack), *ma)));
   EXPECT_FALSE(host.MeshPumpRunning());
 
   host.Tick();
@@ -89,9 +89,9 @@ TEST(MeshHostThreadingTest, MeshPumpIsTheOnlyDriver) {
   ASSERT_TRUE(static_cast<bool>(ma));
 
   MeshHost host{MeshExecutors{}, MetricsRegistry::Global()};
-  ASSERT_TRUE(static_cast<bool>(host.AttachAmpStack(std::move(stack), *ma, MeshHost::AttachDrive::MeshPump)));
+  ASSERT_TRUE(static_cast<bool>(MeshHostInternal::AttachAmpStack(host, std::move(stack), *ma, /*own_driver=*/true)));
   ASSERT_TRUE(host.MeshPumpRunning());
-  auto& runtime = host.Amp()->Runtime();
+  auto& runtime = MeshHostInternal::Amp(host)->Runtime();
 
   std::promise<bool> on_pump;
   host.IoLane()->Post([&]() { on_pump.set_value(host.IoLane()->RunsTasksOnCurrentThread()); });

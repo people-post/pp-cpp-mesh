@@ -70,8 +70,8 @@ Failure NoDialRegistry() {
 
 } // namespace
 
-PeerReachCoordinator::Failure PeerReachCoordinator::WrapLinkFailure(const IChatPeerLinks::Failure& link) {
-  using LinkErr = IChatPeerLinks::Err;
+PeerReachCoordinator::Failure PeerReachCoordinator::WrapLinkFailure(const DialFailure& link) {
+  using LinkErr = DialErr;
   Err code = Err::Generic;
   switch (link.GetCode()) {
     case LinkErr::EndpointNotRegistered:
@@ -509,6 +509,10 @@ void PeerReachCoordinator::Start(const AttemptPtr& a) {
     Finish(a, NoDialRegistry());
     return;
   }
+  if (a->req.mode == PeerReachMode::ExistingLinkOnly) {
+    StartExistingLinkOnly(a);
+    return;
+  }
   const bool circuit = circuit_.load(std::memory_order_acquire) != nullptr;
   const bool connected = AnyConnected(*a);
   // IsDialable (has_endpoint) is not Connected — dogfood 19f845: a dialable skip then hung
@@ -554,6 +558,21 @@ void PeerReachCoordinator::Start(const AttemptPtr& a) {
     Finish(a, a->last_error);
   });
   Tick(a);
+}
+
+void PeerReachCoordinator::StartExistingLinkOnly(const AttemptPtr& a) {
+  if (AnyConnected(*a)) {
+    PeerReachResult r;
+    r.kind = AnyConnectedDirect(*a) ? PeerLinkKind::Direct : PeerLinkKind::Relayed;
+    r.reused_link = true;
+    log().info << "peer connected peer=" << a->Primary() << " path=" << PeerLinkKindName(r.kind)
+               << " reused=1 mode=existing-link-only";
+    Finish(a, r);
+    return;
+  }
+  Finish(a, Failure::Of(Err::NoEndpoint,
+                        "peer reach: no link to the peer, and this reach makes none "
+                        "(existing link only)"));
 }
 
 int64_t PeerReachCoordinator::AwaitHoldMs(const Attempt& a) {
@@ -681,7 +700,7 @@ bool PeerReachCoordinator::MaybeDialOnOurLan(const AttemptPtr& a) {
   a->lan_dial_done = true;
   a->lan_dial_inflight = true;
   log().info << "same-LAN dial before the seed park peer=" << a->Primary();
-  dial->EnsureAssociation(a->Primary(), [this, alive = alive_, lane = Lane(), a](IChatPeerLinks::LinkRoe assoc) {
+  dial->EnsureAssociation(a->Primary(), [this, alive = alive_, lane = Lane(), a](DialRoe assoc) {
     if (!alive->load(std::memory_order_acquire) || !a->lan_dial_inflight) {
       return; // abandoned at kLanDialMs: the park went on without it
     }
@@ -755,7 +774,7 @@ bool PeerReachCoordinator::MaybeStartAssociation(const AttemptPtr& a) {
   log().info << "EnsureAssociation start peer=" << a->Primary() << " attempt=" << a->assoc_attempts
              << " mode=" << (a->IsAwait() ? "await" : "reach");
   // V049 / B31: both modes dial (simultaneous open); Amp A026 elects one PeerLink.
-  dial->EnsureAssociation(a->Primary(), [this, alive = alive_, lane = Lane(), a](IChatPeerLinks::LinkRoe assoc) {
+  dial->EnsureAssociation(a->Primary(), [this, alive = alive_, lane = Lane(), a](DialRoe assoc) {
     if (!alive->load(std::memory_order_acquire)) {
       return;
     }
@@ -775,8 +794,8 @@ bool PeerReachCoordinator::MaybeStartAssociation(const AttemptPtr& a) {
   return true;
 }
 
-void PeerReachCoordinator::OnAssociationDone(const AttemptPtr& a, IChatPeerLinks::LinkRoe assoc,
-                                             const bool connected_now, const bool direct_now) {
+void PeerReachCoordinator::OnAssociationDone(const AttemptPtr& a, DialRoe assoc, const bool connected_now,
+                                             const bool direct_now) {
   if (a->settled.load(std::memory_order_acquire)) {
     return;
   }

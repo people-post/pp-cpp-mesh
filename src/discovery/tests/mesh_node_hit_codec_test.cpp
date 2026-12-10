@@ -169,7 +169,7 @@ TEST(MeshNodeHitCodecTest, WhatANodeSaysItRunsRoundTripsAndIsOptional) {
   EXPECT_TRUE(old->features.empty());
 }
 
-// The Account ID is the row's key (pp-browser multi-relay MR001): a row without one is refused.
+// The Account ID is the row's key (pp-dude multi-relay MR001): a row without one is refused.
 TEST(MeshNodeHitCodecTest, ARowWithoutAnAccountIdIsRefused) {
   MeshNodeHit hit;
   hit.entity_kind = "mesh_node";

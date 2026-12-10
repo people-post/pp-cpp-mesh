@@ -18,8 +18,8 @@ TEST(AmpDhtProtocolTest, FindPeerReturnsBootstrapRecord) {
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto harness = std::move(*created);
 
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_a().RegisterEndpoint("seed", harness->ma_b)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_b().RegisterEndpoint("client", harness->ma_a)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("client", harness->ma_a)));
 
   AmpDhtProtocol seed(*harness->runtime_b);
   AmpDhtProtocol client(*harness->runtime_a);
@@ -72,15 +72,15 @@ TEST(AmpDhtProtocolTest, LookupToASilentPeerSettlesAndFreesItsSlot) {
   auto created = pp::mesh::test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto harness = std::move(*created);
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_a().RegisterEndpoint("seed", harness->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
 
   // The "seed" accepts DHT channels and never answers.
   std::vector<std::shared_ptr<pp::amp::ChannelSession>> silent;
-  harness->runtime_b->SetProtocolHandler(
-      kDhtProtocolId, [&](pp::amp::LinkHandle, const std::string& remote_peer_id, const uint32_t channel_id) {
-        silent.push_back(harness->mgr_b().BindChannel(remote_peer_id, channel_id, pp::amp::ControlJsonChannelPolicy(),
-                                                      [](Roe<std::vector<uint8_t>>) { return true; }));
-      });
+  harness->runtime_b->SetProtocolHandler(kDhtProtocolId, [&](pp::amp::LinkHandle, const std::string& remote_peer_id,
+                                                             const uint32_t channel_id) {
+    silent.push_back(harness->runtime_b->BindChannel(remote_peer_id, channel_id, pp::amp::ControlJsonChannelPolicy(),
+                                                     [](Roe<std::vector<uint8_t>>) { return true; }));
+  });
 
   AmpDhtProtocol client(*harness->runtime_a);
   AmpDhtProtocolConfig client_cfg;
@@ -112,8 +112,8 @@ TEST(AmpDhtProtocolTest, ParticipantsEnterTheRoutingTable) {
   auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto h = std::move(*created);
-  ASSERT_TRUE(static_cast<bool>(h->mgr_a().RegisterEndpoint(h->peer_id_r, h->ma_r)));
-  ASSERT_TRUE(static_cast<bool>(h->mgr_b().RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_b->RegisterEndpoint(h->peer_id_r, h->ma_r)));
 
   AmpDhtProtocol node_a(*h->runtime_a);
   AmpDhtProtocol node_r(*h->runtime_r);
@@ -160,8 +160,8 @@ TEST(AmpDhtProtocolTest, ALookupFollowsCloserPeersAndCachesTheMiss) {
   auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto h = std::move(*created);
-  ASSERT_TRUE(static_cast<bool>(h->mgr_a().RegisterEndpoint(h->peer_id_r, h->ma_r)));
-  ASSERT_TRUE(static_cast<bool>(h->mgr_b().RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_b->RegisterEndpoint(h->peer_id_r, h->ma_r)));
 
   AmpDhtProtocol node_a(*h->runtime_a);
   AmpDhtProtocol node_r(*h->runtime_r);
@@ -221,9 +221,9 @@ TEST(AmpDhtProtocolTest, ARecordIsPublishedAtTheClosestBehindTheGate) {
   auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto h = std::move(*created);
-  h->ep_a->SetAcceptEnabled(true); // A takes part: it is dialled at its published address
-  ASSERT_TRUE(static_cast<bool>(h->mgr_a().RegisterEndpoint(h->peer_id_r, h->ma_r)));
-  ASSERT_TRUE(static_cast<bool>(h->mgr_b().RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  h->runtime_a->SetAcceptInbound(true); // A takes part: it is dialled at its published address
+  ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_b->RegisterEndpoint(h->peer_id_r, h->ma_r)));
 
   AmpDhtProtocol node_a(*h->runtime_a);
   AmpDhtProtocol node_r(*h->runtime_r);
@@ -298,9 +298,9 @@ TEST(AmpDhtProtocolTest, PeersTheReachRecordHoldsDownAreSkippedAndDropped) {
   auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto h = std::move(*created);
-  h->ep_a->SetAcceptEnabled(true);
-  ASSERT_TRUE(static_cast<bool>(h->mgr_a().RegisterEndpoint(h->peer_id_r, h->ma_r)));
-  ASSERT_TRUE(static_cast<bool>(h->mgr_b().RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  h->runtime_a->SetAcceptInbound(true);
+  ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_b->RegisterEndpoint(h->peer_id_r, h->ma_r)));
 
   AmpDhtProtocol node_a(*h->runtime_a);
   AmpDhtProtocol node_r(*h->runtime_r);
@@ -337,15 +337,15 @@ TEST(AmpDhtProtocolTest, PeersTheReachRecordHoldsDownAreSkippedAndDropped) {
   EXPECT_EQ(node_b.Stats().last_publish_targets, 1u) << "R only";
   h->PumpUntil([]() { return false; }, 200);
   EXPECT_FALSE(node_a.LocalRecord(h->peer_id_b).has_value());
-  EXPECT_FALSE(h->mgr_b().IsConnectedToPeerId(h->peer_id_a)) << "never dialled";
+  EXPECT_FALSE(h->runtime_b->IsConnectedToPeerId(h->peer_id_a)) << "never dialled";
 
   // R: held down but linked — kept; held down and unlinked — dropped.
   r_holds_a_down = true;
   node_r.SweepHeldDown();
   EXPECT_TRUE(node_r.RoutingTable().Contains(h->peer_id_a)) << "its link is up";
-  h->mgr_r().RequestDropLink(h->peer_id_a);
-  h->PumpUntil([&]() { return !h->mgr_r().IsConnectedToPeerId(h->peer_id_a); }, 4000);
-  ASSERT_FALSE(h->mgr_r().IsConnectedToPeerId(h->peer_id_a));
+  h->runtime_r->RequestDropLink(h->peer_id_a);
+  h->PumpUntil([&]() { return !h->runtime_r->IsConnectedToPeerId(h->peer_id_a); }, 4000);
+  ASSERT_FALSE(h->runtime_r->IsConnectedToPeerId(h->peer_id_a));
   node_r.SweepHeldDown();
   EXPECT_FALSE(node_r.RoutingTable().Contains(h->peer_id_a));
 
@@ -360,8 +360,8 @@ TEST(AmpDhtProtocolTest, MutualDiscoverViaStoreAndWarmFindPeer) {
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto harness = std::move(*created);
 
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_a().RegisterEndpoint("b", harness->ma_b)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_b().RegisterEndpoint("a", harness->ma_a)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("b", harness->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("a", harness->ma_a)));
 
   AmpDhtProtocol node_a(*harness->runtime_a);
   AmpDhtProtocol node_b(*harness->runtime_b);
@@ -433,12 +433,13 @@ TEST(AmpDhtProtocolTest, AWarmUpMissWaitsLongerEachTime) {
 }
 
 TEST(AmpDhtProtocolTest, WrapLinkFailureMapsCodes) {
-  using Mgr = pp::amp::PeerLinkManager;
-  EXPECT_EQ(AmpDhtProtocol::WrapLinkFailure(Mgr::Failure::Of(Mgr::Err::DialTimeout, "slow")).GetCode(),
+  EXPECT_EQ(AmpDhtProtocol::WrapLinkFailure(pp::amp::LinkFailure::Of(pp::amp::LinkErr::DialTimeout, "slow")).GetCode(),
             AmpDhtProtocol::Err::Timeout);
-  EXPECT_EQ(AmpDhtProtocol::WrapLinkFailure(Mgr::Failure::Of(Mgr::Err::ChannelOpenFailed, "mux")).GetCode(),
-            AmpDhtProtocol::Err::ChannelFailed);
-  const auto wrapped = AmpDhtProtocol::WrapLinkFailure(Mgr::Failure::Of(Mgr::Err::AssociationNotReady, "not ready"));
+  EXPECT_EQ(
+      AmpDhtProtocol::WrapLinkFailure(pp::amp::LinkFailure::Of(pp::amp::LinkErr::ChannelOpenFailed, "mux")).GetCode(),
+      AmpDhtProtocol::Err::ChannelFailed);
+  const auto wrapped =
+      AmpDhtProtocol::WrapLinkFailure(pp::amp::LinkFailure::Of(pp::amp::LinkErr::AssociationNotReady, "not ready"));
   EXPECT_EQ(wrapped.GetCode(), AmpDhtProtocol::Err::LinkFailed);
   EXPECT_NE(wrapped.message.find("[link:"), std::string::npos);
 }

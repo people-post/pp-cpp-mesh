@@ -14,7 +14,7 @@ inline constexpr int kDirectoryWireVersion = 1;
 
 struct AmpDirectoryProtocolConfig {
   std::string local_peer_id;
-  /** PeerLinkManager endpoint keys to query for list_mesh_nodes. */
+  /** Amp dial keys (AmpRuntime::RegisterEndpoint) to query for list_mesh_nodes. */
   std::vector<std::string> query_peer_keys;
   /**
    * Which of `query_peer_keys` a list asks (in parallel; first answer wins). The owner's choice

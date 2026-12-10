@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mesh/reachability/Reachability.h"
+#include "amp/link/AmpRuntime.h"
 #include "common/Lifetime.h"
 #include "common/SerialExecutor.h"
 
@@ -12,10 +13,6 @@
 #include <string>
 #include <vector>
 
-namespace pp::amp {
-class MeshRuntime; // AmpRuntime (Amp v7.3); the class keeps this name until Amp v8, so it can be forward-declared
-}
-
 namespace pp::mesh {
 
 class DialBackClient;
@@ -23,13 +20,12 @@ class DialBackClient;
 /** Inputs for an Amp dial-back reachability probe (D8). */
 struct AmpReachabilityProbeDeps {
   /** The node's runtime: the seed's address, its dial (CR031 4c-2: was the link manager). */
-  pp::amp::MeshRuntime* links = nullptr;
+  pp::amp::AmpRuntime* links = nullptr;
   DialBackClient* dial_back = nullptr;
   std::string amp_listen_multiaddr;
   std::string local_peer_id;
   /** ADP multiaddrs preferred; TCP bootstrap entries are skipped. */
   std::vector<std::string> bootstrap_peers;
-  std::function<void()> io_pump;
   std::function<void(std::function<void()>)> post_worker;
   /** AmpRuntime::PostToIo — prefer ProbeAsync + callbacks over parking a thread. */
   std::function<void(std::function<void()>)> post_io;

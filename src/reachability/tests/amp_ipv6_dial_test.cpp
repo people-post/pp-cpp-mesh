@@ -1,10 +1,8 @@
 #include "amp/L1/Clock.h"
-#include "amp/L1/Endpoint.h"
 #include "amp/L1/MemoryDatagramIo.h"
 #include "amp/L1/Types.h"
 #include "amp/link/AdpMultiaddr.h"
-#include "amp/link/MeshPump.h"
-#include "amp/link/PeerLinkManager.h"
+#include "amp/link/AmpStack.h"
 #include "crypto/MlDsa.h"
 #include "mesh/reachability/Reachability.h"
 
@@ -31,13 +29,15 @@ TEST(AmpIpv6DialTest, PreferGlobalIpv6WhenRegisteringMixedAddrs) {
   bytes[15] = 0x55;
   const auto addr = pp::adp::IpEndpoint::V6(bytes, 19001);
   auto io = std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr);
-  auto ep = std::make_unique<pp::adp::Endpoint>(io, clock);
   auto keys = crypto::MlDsa::GenerateKeyPair();
   ASSERT_TRUE(static_cast<bool>(keys));
-  pp::amp::MshIdentity id;
-  id.ml_dsa_secret_key = std::move(keys->secret_key);
-  id.ml_dsa_public_key = std::move(keys->public_key);
-  pp::amp::PeerLinkManager mgr(*ep, id, "QmLocal");
+  pp::amp::AmpStack::Config local;
+  local.identity.ml_dsa_secret_key = std::move(keys->secret_key);
+  local.identity.ml_dsa_public_key = std::move(keys->public_key);
+  local.local_peer_id = "QmLocal";
+  auto stack = pp::amp::AmpStack::Create(io, clock, std::move(local));
+  ASSERT_TRUE(static_cast<bool>(stack));
+  pp::amp::AmpRuntime& runtime = (*stack)->Runtime();
 
   const std::string lan = "/ip4/192.168.1.50/udp/19001/adp/2/p2p/QmRemote";
   auto v6 = pp::amp::FormatAdpMultiaddr(addr, "QmRemote");
@@ -46,16 +46,14 @@ TEST(AmpIpv6DialTest, PreferGlobalIpv6WhenRegisteringMixedAddrs) {
   ASSERT_GE(ranked.size(), 2u);
   EXPECT_EQ(ranked.front().find("/ip6/"), 0u);
 
-  ASSERT_TRUE(static_cast<bool>(mgr.RegisterEndpoints("remote", ranked)));
-  auto preferred = mgr.PreferredMultiaddr("remote");
+  // The dial book's candidate list behind it (two, the LAN one next) is Amp's (its DialBook tests); the mesh reads
+  // what a host can: the preferred address is the global IPv6 one.
+  ASSERT_TRUE(static_cast<bool>(runtime.RegisterEndpoints("remote", ranked)));
+  auto preferred = runtime.PreferredMultiaddr("remote");
   ASSERT_TRUE(preferred.has_value());
   EXPECT_EQ(preferred->find("/ip6/"), 0u) << *preferred;
-  const auto* rec = mgr.Book().Find("remote");
-  ASSERT_NE(rec, nullptr);
-  ASSERT_EQ(rec->candidates.size(), 2u);
-  EXPECT_EQ(rec->candidates.front().find("/ip6/"), 0u);
-  EXPECT_TRUE(mgr.Book().AdvanceDialCandidate("remote"));
-  EXPECT_EQ(mgr.Book().Find("remote")->multiaddr, lan);
+  EXPECT_TRUE(runtime.GetLinkSnapshot("remote").has_endpoint);
+  EXPECT_EQ(runtime.GetLinkSnapshot("remote").multiaddr.find("/ip6/"), 0u);
 }
 
 TEST(AmpIpv6DialTest, EnsureAssociationOverMemoryIoIpv6) {
@@ -74,9 +72,6 @@ TEST(AmpIpv6DialTest, EnsureAssociationOverMemoryIoIpv6) {
   const auto addr_b = pp::adp::IpEndpoint::V6(b, 2000);
   auto io_a = std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_a);
   auto io_b = std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_b);
-  auto ep_a = std::make_unique<pp::adp::Endpoint>(io_a, clock);
-  auto ep_b = std::make_unique<pp::adp::Endpoint>(io_b, clock);
-  ep_b->SetAcceptEnabled(true);
 
   auto alice_keys = crypto::MlDsa::GenerateKeyPair();
   auto bob_keys = crypto::MlDsa::GenerateKeyPair();
@@ -95,31 +90,38 @@ TEST(AmpIpv6DialTest, EnsureAssociationOverMemoryIoIpv6) {
   config_a.peer_id_from_identity = [bob_pub = bob.ml_dsa_public_key](const crypto::ByteVector& pk) -> std::string {
     return pk == bob_pub ? "QmBob6" : pp::amp::IdentityPublicKeyFingerprint(pk);
   };
-  pp::amp::PeerLinkManager mgr_a(*ep_a, alice, "QmAlice6", config_a);
-  pp::amp::PeerLinkManager mgr_b(*ep_b, bob, "QmBob6");
-  pp::amp::MeshPump pump_a(*ep_a, mgr_a);
-  pp::amp::MeshPump pump_b(*ep_b, mgr_b);
+  const std::string alice_on_b = pp::amp::IdentityPublicKeyFingerprint(alice.ml_dsa_public_key); // B's default
+  auto stack_a = pp::amp::AmpStack::Create(io_a, clock, {alice, "QmAlice6", config_a});
+  auto stack_b = pp::amp::AmpStack::Create(io_b, clock, {bob, "QmBob6", {}});
+  ASSERT_TRUE(static_cast<bool>(stack_a));
+  ASSERT_TRUE(static_cast<bool>(stack_b));
+  pp::amp::AmpRuntime& runtime_a = (*stack_a)->Runtime();
+  pp::amp::AmpRuntime& runtime_b = (*stack_b)->Runtime();
+  runtime_b.SetAcceptInbound(true);
+  runtime_a.Start();
+  runtime_b.Start();
 
   auto bob_ma = pp::amp::FormatAdpMultiaddr(addr_b, "QmBob6");
   ASSERT_TRUE(static_cast<bool>(bob_ma));
-  ASSERT_TRUE(static_cast<bool>(mgr_a.RegisterEndpoint("bob", *bob_ma)));
+  ASSERT_TRUE(static_cast<bool>(runtime_a.RegisterEndpoint("bob", *bob_ma)));
 
   bool associated = false;
   std::string err;
-  mgr_a.EnsureAssociation("bob", [&](pp::amp::PeerLinkManager::LinkRoe result) {
+  runtime_a.EnsureAssociation("bob", [&](pp::amp::LinkRoe result) {
     associated = static_cast<bool>(result);
     if (!associated) {
       err = result.error().message;
     }
   });
-  for (size_t i = 0; i < 500 && !(associated && mgr_b.FindConnectedInboundLink() != nullptr); ++i) {
-    pump_a.Pump();
-    pump_b.Pump();
-    pump_a.Tick();
-    pump_b.Tick();
+  for (size_t i = 0; i < 500 && !(associated && runtime_b.IsConnectedToPeerId(alice_on_b)); ++i) {
+    runtime_a.Pump();
+    runtime_b.Pump();
+    runtime_a.Tick();
+    runtime_b.Tick();
   }
   EXPECT_TRUE(associated) << err;
-  EXPECT_TRUE(mgr_a.IsConnected("bob"));
+  EXPECT_TRUE(runtime_a.IsConnected("bob"));
+  EXPECT_TRUE(runtime_b.IsConnectedToPeerId(alice_on_b)) << "B holds the inbound link";
 }
 
 } // namespace

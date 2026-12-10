@@ -26,7 +26,7 @@ std::string FailedPeer(const pp::amp::LinkEvent& event) {
   return event.dial_key.find(':') == std::string::npos ? event.dial_key : std::string();
 }
 
-PeerReachFailure DialFailure(const pp::amp::LinkDropReason reason) {
+PeerReachFailure FailureOfDial(const pp::amp::LinkDropReason reason) {
   switch (reason) {
     case pp::amp::LinkDropReason::HandshakeFailed:
       return PeerReachFailure::Refused;
@@ -154,7 +154,7 @@ void PeerReachRecord::OnLinkEvent(const pp::amp::LinkEvent& event, const int64_t
       NoteConnected(event.peer_id, PathOf(event.path_kind), now_ms);
       return;
     case pp::amp::LinkEvent::Kind::DialFailed:
-      NoteFailed(FailedPeer(event), DialFailure(event.reason), now_ms, network_gen);
+      NoteFailed(FailedPeer(event), FailureOfDial(event.reason), now_ms, network_gen);
       return;
     case pp::amp::LinkEvent::Kind::Dropped:
       if (event.was_connected) {

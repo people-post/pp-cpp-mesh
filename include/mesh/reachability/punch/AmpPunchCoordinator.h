@@ -24,14 +24,12 @@ public:
   using Err = PunchErr;
   using Failure = PunchFailure;
   using PunchRoe = PunchClientCoordinator::PunchRoe;
-  using IoPump = PunchClientCoordinator::IoPump;
 
   static Failure WrapLinkFailure(const pp::amp::LinkFailure& child) { return WrapPunchLinkFailure(child); }
 
   /** `metrics`: where it records (its MeshHost's registry). */
-  explicit AmpPunchCoordinator(pp::amp::AmpRuntime& runtime, IoPump io_pump = {},
-                               MetricsRegistry& metrics = MetricsRegistry::Global())
-      : metrics_(metrics), server_(runtime, io_pump, metrics), client_(runtime, io_pump) {
+  explicit AmpPunchCoordinator(pp::amp::AmpRuntime& runtime, MetricsRegistry& metrics = MetricsRegistry::Global())
+      : metrics_(metrics), server_(runtime, metrics), client_(runtime) {
     RegisterPunchMetrics();
   }
 
@@ -97,7 +95,7 @@ private:
       (void)r.Counter("pp_punch_served_total", "Punch requests this node served, by role.", {{"role", role}});
     }
   }
-  /** pp_punch_attempts_total{kind, result} (pp-browser docs/contracts/NODE_METRICS.md § Reachability). */
+  /** pp_punch_attempts_total{kind, result} (pp-dude docs/contracts/NODE_METRICS.md § Reachability). */
   static void CountPunch(MetricsRegistry& metrics, const char* kind, PunchRoe& result) {
     const bool ok = result && result->ok;
     metrics

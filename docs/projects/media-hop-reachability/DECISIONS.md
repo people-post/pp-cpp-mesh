@@ -1,6 +1,6 @@
 # Media hop reachability — decisions
 
-> Moved from pp-browser `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-dude/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-browser [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-browser point at its `main`.
+> Moved from pp-dude `projects/media-hop-reachability/` at [44bf5c0](https://github.com/people-post/pp-dude/tree/44bf5c0221db8bdd3076b20ab460939c045fda32/projects/media-hop-reachability) (pp-dude [CR025](https://github.com/people-post/pp-dude/blob/main/projects/capability-repos/DECISIONS.md#cr025--documentation-lives-with-what-it-describes-pp-specs-public-holds-shared-contracts-vectors-and-cross-repo-programs)); its decision ids (H001–H013) are unchanged. Links back into pp-dude point at its `main`.
 
 Call: [V026](https://github.com/people-post/pp-dude/blob/main/projects/p2p-av-calls/DECISIONS.md#v026--libp2p-only-call-media-http--libp2p-networking). Mesh: [N022](https://github.com/people-post/pp-dude/blob/main/projects/p2p-mesh/DECISIONS.md#n022--libp2p-investment-http-settle-preferred-chain-backup). Amp mesh: [NETWORKING.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/NETWORKING.md), [MESH.md](https://github.com/people-post/pp-dude/blob/main/docs/architecture/MESH.md).
 
@@ -259,7 +259,7 @@ some of the four, still assumes the same directory on both sides.
 
 **Code:** pp-cpp-mesh `PutAdvertisedRelaysFirst` / `CircuitShouldRetrySameRelayOnNotReg`
 (`CircuitHopAttemptBudget.h`), `PeerReachRequest::advertised_relays` / `await_hold_ms`,
-`CircuitClientCoordinator::ParkedRelays`, `MeshLocalView::parked_relays`; pp-browser
+`CircuitClientCoordinator::ParkedRelays`, `MeshLocalView::parked_relays`; pp-dude
 `CallAcceptDetail::circuit_parked`, `CallControlType::CallConnectGiveUp`,
 `CallMediaBridge::BuildReachRequest` / `OnPeerGaveUpReaching`.
 

@@ -1,7 +1,7 @@
 # Threading
 
 How a mesh instance uses threads, and what it asks of the application that hosts it. Decided in
-pp-browser on 2026-10-19 (its `docs/architecture/THREADING.md` keeps the history and the app's side).
+pp-dude on 2026-10-19 (its `docs/architecture/THREADING.md` keeps the history and the app's side).
 
 ## Lanes
 
@@ -9,23 +9,23 @@ A mesh runs on two kinds of thread:
 
 | Lane | Runs | Given by |
 |------|------|----------|
-| **I/O** — one serial lane, Amp's driver | Amp, the L4 engines, **and mesh control**: connectivity, reach, rendezvous, reachability steps, media-relay attach orchestration. Timers are Amp timers (`PostAfter`, Amp's clock). | The mesh's runtime, as a `pp::SerialExecutor` (`MeshRuntime::IoExecutor()`): post = `PostToIo`, timers = `PostAfter`, on-lane = `OnDriverThread`; tests pass a `pp::ManualExecutor` |
+| **I/O** — one serial lane, Amp's driver | Amp, the L4 engines, **and mesh control**: connectivity, reach, rendezvous, reachability steps, media-relay attach orchestration. Timers are Amp timers (`PostAfter`, Amp's clock). | The mesh's runtime, as a `pp::SerialExecutor` (`AmpRuntime::IoExecutor()`): post = `PostToIo`, timers = `PostAfter`, on-lane = `OnDriverThread`; tests pass a `pp::ManualExecutor` |
 | **Work** — `work` and `blocking` executors | Off-lane work the mesh hands out: `work` is short and bounded (signature checks, disk, a lock-order hop such as relay quote / attach); `blocking` waits on the outside world (HTTP directory refresh, UPnP discovery) | The host, per mesh instance (`MeshExecutors` in `mesh/types/`, two `pp::Executor`s — an app's lower layers can name them); empty executors run inline (manual-drive harnesses) |
 
 | Amp / mesh dispatch | Through | Examples |
 |---------------------|---------|----------|
-| Sole driver | `MeshPumpThread` (claims the driver: `MeshRuntime::ClaimDriver`) | `MeshRuntime::Drive` |
-| I/O work | `MeshRuntime::PostToIo` | PeerLink mutations, state-machine steps, dial start |
-| Deferred teardown | `MeshRuntime::PostDeferred` | Abort, Close, DropLink, L4 `on_done` |
-| Timers | `MeshRuntime::PostAfter` | punch window, channel-open deadlines |
+| Sole driver | `AmpDriver` (Amp's driver thread) (claims the driver: `AmpRuntime::ClaimDriver`) | `AmpRuntime::Drive` |
+| I/O work | `AmpRuntime::PostToIo` | PeerLink mutations, state-machine steps, dial start |
+| Deferred teardown | `AmpRuntime::PostDeferred` | Abort, Close, DropLink, L4 `on_done` |
+| Timers | `AmpRuntime::PostAfter` | punch window, channel-open deadlines |
 | Off the I/O lane | `MeshExecutors::work` / `blocking` | L4 inbound handlers, relay quote / attach, directory refresh, UPnP |
 
 Frame size caps: `pp::amp::AmpChannelLimits`.
 
-**When the pump runs.** `MeshPumpThread` drives when a datagram arrives (it waits on the socket),
-when the runtime's next deadline comes (`MeshRuntime::Drive` returns it: timers, resends, the link
+**When the pump runs.** `AmpDriver` (Amp's driver thread) drives when a datagram arrives (it waits on the socket),
+when the runtime's next deadline comes (`AmpRuntime::Drive` returns it: timers, resends, the link
 walk's keepalives and timeouts, the io ticks'; at most `kMaxIdleWait`, 1 s), and when another
-thread's change on the lane is due sooner (`MeshRuntime::SetWakeHandler` → `MeshPumpThread::Wake`:
+thread's change on the lane is due sooner (`AmpRuntime::SetWakeHandler` → `AmpDriver`'s wake:
 a post, a sooner timer, a reliable send, or any change while it waits past the 50 ms housekeeping
 interval). Mesh io ticks say when they are next due (`AddIoDueTick`): the load sample and the DHT
 gate once a second, circuit tunnels and reservations at their deadlines, the media relay while it

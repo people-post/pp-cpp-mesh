@@ -24,6 +24,7 @@
 // Out: {"event":"ready","peer_id":...,"listen":[...]}, then one answer per command (`"event"` names it; `"ok"`).
 
 #include "amp/L3/ChannelPolicy.h"
+#include "mesh/host/MeshHostInternal.h"
 #include "amp/link/AmpRuntime.h"
 #include "amp/link/ProtocolPort.h"
 #include "common/Value.h"
@@ -59,6 +60,8 @@ using namespace std::chrono_literals;
 using pp::common::Object;
 
 constexpr const char* kEchoProtocol = "/pp-mesh-lab/echo/1";
+/** The call's protocol (pp-dude's, comms'): what the lab's live paths carry, as a product's would. */
+constexpr const char* kLabCallProtocol = "/pp/realtime/1.0.0";
 
 std::mutex out_mu;
 
@@ -128,7 +131,8 @@ public:
     config.amp_udp_port = options_.port;
     config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
     config.host.device_ml_dsa_public_key = std::move(keys->public_key);
-    config.host_circuit_relay = options_.relay;
+    config.services.circuit_relay = options_.relay;
+    config.role = options_.relay ? pp::mesh::MeshRole::ServingNode : pp::mesh::MeshRole::Desktop; // said (v12)
     config.bootstrap_peers = options_.seeds;
     if (auto started = host_.Start(config); !started) {
       Fail("ready", "mesh start: " + started.error().message);
@@ -136,7 +140,7 @@ public:
     }
 
     // Serve the echo protocol: each frame goes back on the channel it came on.
-    port_ = host_.Amp()->Runtime().Port(kEchoProtocol, pp::amp::BulkChannelPolicy());
+    port_ = pp::mesh::MeshHostInternal::Amp(host_)->Runtime().Port(kEchoProtocol, pp::amp::BulkChannelPolicy());
     port_->Serve([held = held_](pp::amp::PortChannel channel) {
       std::weak_ptr<pp::amp::ChannelSession> weak = channel.session;
       channel.session->SetFrameHandler([weak](pp::Roe<std::vector<uint8_t>> body) {
@@ -182,9 +186,10 @@ public:
         (void)dial->RegisterEndpoint(PeerIdOf(hop), hop);
       }
     }
-    reach_ = std::make_unique<pp::mesh::PeerReachCoordinator>(pp::mesh::PeerReachPorts{
-        connectivity_.Dial(), connectivity_.CircuitReach(), connectivity_.Lane(),
-        [this]() { return host_.AdvertisedListenMultiaddrs(); }, [this]() { return host_.Amp()->Runtime().NowMs(); }});
+    reach_ = std::make_unique<pp::mesh::PeerReachCoordinator>(
+        pp::mesh::PeerReachPorts{connectivity_.Dial(), connectivity_.CircuitReach(), connectivity_.Lane(),
+                                 [this]() { return host_.AdvertisedListenMultiaddrs(); },
+                                 [this]() { return pp::mesh::MeshHostInternal::Amp(host_)->Runtime().NowMs(); }});
     // As comms' calls do (CallMediaPlane): a reach parks on a bootstrap seed before its circuit, and dials a same-LAN
     // peer's private address first (H010).
     reach_->SetSeedParkAwait(
@@ -198,7 +203,11 @@ public:
       return false;
     }
     // A call's paths (CR031 step 8): the live paths on the mesh's port of /pp/realtime/1.0.0, answering every call.
-    live_paths_ = pp::mesh::LivePaths::Create(connectivity_);
+    // The lab speaks the call's protocol on the wire (pp-dude's and comms' /pp/realtime/1.0.0, its policies by class):
+    // the mesh names no product protocol (v12), the lab names this one for wire realism.
+    pp::mesh::LivePaths::Options live_options;
+    live_options.protocol = pp::mesh::LivePathProtocol{kLabCallProtocol, pp::mesh::LivePathPolicies()};
+    live_paths_ = pp::mesh::LivePaths::Create(connectivity_, live_options);
     if (!live_paths_ || !live_paths_->Serve([this](std::shared_ptr<pp::mesh::LivePathSet> set, const std::string&,
                                                    const std::vector<uint8_t>& first) { Answer(set, first); })) {
       Fail("ready", "no live paths");
@@ -416,7 +425,8 @@ private:
     o.set("ok", received >= count);
     o.set("sent", static_cast<int64_t>(count));
     o.set("received", static_cast<int64_t>(received));
-    o.set("relayed", host_.Amp()->Runtime().SnapshotByPeerId(peer).transport == pp::amp::TransportClass::Carrier);
+    o.set("relayed", pp::mesh::MeshHostInternal::Amp(host_)->Runtime().SnapshotByPeerId(peer).transport ==
+                         pp::amp::TransportClass::Carrier);
     Emit(o);
     host_.RunOnLane([&session]() {
       session->Close();
@@ -454,7 +464,7 @@ private:
   std::string LinkKindOf(const std::string& peer, const pp::amp::LinkHandle link) {
     std::string kind = "gone";
     host_.RunOnLane([&]() {
-      for (const auto& snap : host_.Amp()->Runtime().LinksOfPeer(peer)) {
+      for (const auto& snap : pp::mesh::MeshHostInternal::Amp(host_)->Runtime().LinksOfPeer(peer)) {
         if (snap.handle == link) {
           kind = snap.transport == pp::amp::TransportClass::Carrier ? "relayed"
                  : snap.path_kind == pp::amp::LinkPathKind::Punched ? "punched"
@@ -618,7 +628,7 @@ private:
     int64_t direct = 0;
     int64_t relayed = 0;
     host_.RunOnLane([&]() {
-      for (const auto& snap : host_.Amp()->Runtime().LinksOfPeer(peer)) {
+      for (const auto& snap : pp::mesh::MeshHostInternal::Amp(host_)->Runtime().LinksOfPeer(peer)) {
         ++(snap.transport == pp::amp::TransportClass::Carrier ? relayed : direct);
       }
     });

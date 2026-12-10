@@ -29,19 +29,19 @@ protected:
     ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
     harness_ = std::move(*created);
 
-    harness_->ep_a->SetAcceptEnabled(true);
-    harness_->ep_b->SetAcceptEnabled(true);
+    harness_->runtime_a->SetAcceptInbound(true);
+    harness_->runtime_b->SetAcceptInbound(true);
 
     // A↔R and R↔B only initially (no direct A↔B book entry).
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_a().RegisterEndpoint("relay", harness_->ma_r)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_b().RegisterEndpoint("relay", harness_->ma_r)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_r().RegisterEndpoint(harness_->peer_id_a, harness_->ma_a)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_r().RegisterEndpoint(harness_->peer_id_b, harness_->ma_b)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_r().RegisterEndpoint("a", harness_->ma_a)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_r().RegisterEndpoint("b", harness_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint("relay", harness_->ma_r)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_b->RegisterEndpoint("relay", harness_->ma_r)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_r->RegisterEndpoint(harness_->peer_id_a, harness_->ma_a)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_r->RegisterEndpoint(harness_->peer_id_b, harness_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_r->RegisterEndpoint("a", harness_->ma_a)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_r->RegisterEndpoint("b", harness_->ma_b)));
 
-    harness_->mgr_a().EnableNestedCarrierAccept(true);
-    harness_->mgr_b().EnableNestedCarrierAccept(true);
+    harness_->runtime_a->EnableNestedCarrierAccept(true);
+    harness_->runtime_b->EnableNestedCarrierAccept(true);
 
     hops_ = std::make_unique<AmpCircuitHopRegistry>();
     circuit_r_ = std::make_unique<CircuitRelayServer>(*harness_->runtime_r);
@@ -50,11 +50,9 @@ protected:
     circuit_r_->SetServeInbound(true);
     circuit_a_->Start();
 
-    // Exclusive Drive: AmpParkUntil calls PumpAll only (no nested Tick from punch SM).
-    auto pump = [this]() { harness_->PumpAll(); };
-    punch_a_ = std::make_unique<AmpPunchCoordinator>(*harness_->runtime_a, pump);
-    punch_r_ = std::make_unique<AmpPunchCoordinator>(*harness_->runtime_r, pump);
-    punch_b_ = std::make_unique<AmpPunchCoordinator>(*harness_->runtime_b, pump);
+    punch_a_ = std::make_unique<AmpPunchCoordinator>(*harness_->runtime_a);
+    punch_r_ = std::make_unique<AmpPunchCoordinator>(*harness_->runtime_r);
+    punch_b_ = std::make_unique<AmpPunchCoordinator>(*harness_->runtime_b);
     punch_a_->SetLocalCandidateAddrs({harness_->ma_a});
     punch_r_->SetLocalCandidateAddrs({harness_->ma_r});
     punch_b_->SetLocalCandidateAddrs({harness_->ma_b});
@@ -107,8 +105,8 @@ protected:
       };
     }
 
-    pp::amp::PeerLinkManager::LinkCb LinkFn() {
-      return [this](pp::amp::PeerLinkManager::LinkRoe r) {
+    pp::amp::LinkCb LinkFn() {
+      return [this](pp::amp::LinkRoe r) {
         if (r) {
           result = Roe<void>();
         } else {
@@ -144,8 +142,8 @@ protected:
     }
 
     Wait<void> nested_wait;
-    harness_->mgr_a().EstablishNestedOverCarrier(harness_->peer_id_b, bridge_wait.result->session, true,
-                                                 nested_wait.LinkFn());
+    harness_->runtime_a->EstablishNestedOverCarrier(harness_->peer_id_b, bridge_wait.result->session, true,
+                                                    nested_wait.LinkFn());
     nested_wait.PumpUntilDone(*harness_);
     if (!nested_wait.result) {
       return Error(nested_wait.result.error().message);
@@ -178,10 +176,8 @@ TEST_F(AmpPunchCircuitUpgradeTest, UpgradeViaRelayIntroducerThenDemoteCircuit) {
   const uint64_t introduced_before = introduced.Value();
   bool a_ready = false;
   bool b_ready = false;
-  harness_->mgr_a().EnsureAssociation("relay",
-                                      [&](pp::amp::PeerLinkManager::LinkRoe r) { a_ready = static_cast<bool>(r); });
-  harness_->mgr_b().EnsureAssociation("relay",
-                                      [&](pp::amp::PeerLinkManager::LinkRoe r) { b_ready = static_cast<bool>(r); });
+  harness_->runtime_a->EnsureAssociation("relay", [&](pp::amp::LinkRoe r) { a_ready = static_cast<bool>(r); });
+  harness_->runtime_b->EnsureAssociation("relay", [&](pp::amp::LinkRoe r) { b_ready = static_cast<bool>(r); });
   harness_->PumpUntil([&] { return a_ready && b_ready; }, 2000);
   ASSERT_TRUE(a_ready);
   ASSERT_TRUE(b_ready);
@@ -189,13 +185,15 @@ TEST_F(AmpPunchCircuitUpgradeTest, UpgradeViaRelayIntroducerThenDemoteCircuit) {
   auto tunnel = EstablishCircuitHop();
   ASSERT_TRUE(static_cast<bool>(tunnel)) << tunnel.error().message;
   ASSERT_TRUE(hops_->Find(harness_->peer_id_b, pp::amp::kAmpCircuitCarrierProtocolId).has_value());
-  ASSERT_TRUE(harness_->mgr_a().IsConnected(harness_->peer_id_b));
+  ASSERT_TRUE(harness_->runtime_a->IsConnected(harness_->peer_id_b));
 
-  auto* nested = harness_->mgr_a().FindLinkByPeerId(harness_->peer_id_b);
-  ASSERT_NE(nested, nullptr);
-  ASSERT_TRUE(nested->IsCarrierBacked());
+  const auto nested = harness_->runtime_a->SnapshotByPeerId(harness_->peer_id_b);
+  ASSERT_TRUE(nested.handle.valid());
+  ASSERT_TRUE(nested.base.carrier_backed);
 
-  auto punched = punch_a_->TryUpgradePunch("relay", harness_->peer_id_b, {harness_->ma_a}, 3000);
+  auto punched = test::WhilePumping(
+      [&] { return punch_a_->TryUpgradePunch("relay", harness_->peer_id_b, {harness_->ma_a}, 3000); },
+      [this] { harness_->PumpAll(); });
   ASSERT_TRUE(static_cast<bool>(punched)) << punched.error().message;
   EXPECT_TRUE(punched->ok) << punched->error;
   EXPECT_FALSE(punched->winner_multiaddr.empty());
@@ -206,24 +204,24 @@ TEST_F(AmpPunchCircuitUpgradeTest, UpgradeViaRelayIntroducerThenDemoteCircuit) {
 
   harness_->PumpUntil(
       [&] {
-        auto* link = harness_->mgr_a().FindLinkByPeerId(harness_->peer_id_b);
-        return link && link->Phase() == pp::amp::PeerLinkPhase::Connected && !link->IsCarrierBacked();
+        const auto link = harness_->runtime_a->SnapshotByPeerId(harness_->peer_id_b);
+        return link.handle.valid() && link.base.phase == pp::amp::PeerLinkPhase::Connected && !link.base.carrier_backed;
       },
       5000);
 
-  auto* direct = harness_->mgr_a().FindLinkByPeerId(harness_->peer_id_b);
-  ASSERT_NE(direct, nullptr);
-  EXPECT_FALSE(direct->IsCarrierBacked());
-  EXPECT_TRUE(harness_->mgr_a().GetLinkSnapshot(harness_->peer_id_b).has_endpoint);
+  auto direct = harness_->runtime_a->SnapshotByPeerId(harness_->peer_id_b);
+  ASSERT_TRUE(direct.handle.valid());
+  EXPECT_FALSE(direct.base.carrier_backed);
+  EXPECT_TRUE(harness_->runtime_a->GetLinkSnapshot(harness_->peer_id_b).has_endpoint);
 
   circuit_a_->CancelTunnel(*tunnel);
   hops_->Clear(harness_->peer_id_b, pp::amp::kAmpCircuitCarrierProtocolId);
   EXPECT_FALSE(hops_->Find(harness_->peer_id_b, pp::amp::kAmpCircuitCarrierProtocolId).has_value());
 
-  direct = harness_->mgr_a().FindLinkByPeerId(harness_->peer_id_b);
-  ASSERT_NE(direct, nullptr);
-  EXPECT_EQ(direct->Phase(), pp::amp::PeerLinkPhase::Connected);
-  EXPECT_FALSE(direct->IsCarrierBacked());
+  direct = harness_->runtime_a->SnapshotByPeerId(harness_->peer_id_b);
+  ASSERT_TRUE(direct.handle.valid());
+  EXPECT_EQ(direct.base.phase, pp::amp::PeerLinkPhase::Connected);
+  EXPECT_FALSE(direct.base.carrier_backed);
 }
 
 TEST_F(AmpPunchCircuitUpgradeTest, UpgradePunchUsesUpgradeReason) {

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common/Lifetime.h"
-#include "mesh/host/MeshPorts.h"
+#include "mesh/host/ChatPeerLinks.h"
 #include "mesh/l4/circuit/CircuitRelayRefusals.h"
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"
@@ -23,13 +23,11 @@ namespace pp::mesh {
  * ICircuitHopReach over Amp CircuitClientCoordinator + AmpCircuitHopRegistry ([A020]).
  * Reach for relay hops and peers (NAT) when Amp is the mesh transport entry.
  *
- * Prefer TryEnsure*Async. Product Wire passes empty io_pump + post_io when MeshPump runs
- * (MeshPump owns Drive; nested Tick from Coordinator races PeerLink teardown). Harnesses
- * without MeshPump may supply io_pump for flush-between-relay attempts.
+ * Prefer TryEnsure*Async. Sync forms block their thread until the answer while the host's driver runs the lane: never on the lane, never on a
+ * manually driven harness (its tests take the *Async form and pump).
  */
 class AmpCircuitHopReach final : public ICircuitHopReach {
 public:
-  using IoPump = std::function<void()>;
   using IoPost = std::function<void(std::function<void()>)>;
   using IoAfter = std::function<void(std::chrono::milliseconds, std::function<void()>)>;
   using CollectRelays = std::function<std::vector<std::string>(const std::string& exclude_peer_id)>;
@@ -45,7 +43,7 @@ public:
   static CircuitReachFailure WrapPunchFailure(const PunchIntroducerWalk::Failure& punch);
 
   AmpCircuitHopReach(CircuitClientCoordinator& circuit, AmpCircuitHopRegistry& hops, IChatPeerLinks& links,
-                     IoPump io_pump, CollectRelays collect_relays, TryPunchAsync try_punch = {},
+                     CollectRelays collect_relays, TryPunchAsync try_punch = {},
                      TryPunchViaIntroducerAsync try_punch_via_introducer = {}, IoPost post_io = {},
                      IoAfter post_after = {});
 
@@ -133,7 +131,6 @@ private:
   CircuitClientCoordinator& circuit_;
   AmpCircuitHopRegistry& hops_;
   IChatPeerLinks& links_;
-  IoPump io_pump_;
   IoPost post_io_;
   IoAfter post_after_;
   CollectRelays collect_relays_;

@@ -6,7 +6,7 @@
 #include "mesh/reachability/punch/PunchLogic.h"
 #include "common/SettledWait.h"
 #include "common/ValueJson.h"
-#include "mesh/shared/AmpParkUntil.h"
+#include "mesh/shared/AmpChannelOpen.h"
 
 #include <atomic>
 #include <chrono>
@@ -21,8 +21,7 @@ std::vector<uint8_t> JsonToBody(const std::string& json_utf8) {
 
 } // namespace
 
-PunchClientCoordinator::PunchClientCoordinator(pp::amp::AmpRuntime& runtime, IoPump io_pump)
-    : runtime_(runtime), io_pump_(std::move(io_pump)) {}
+PunchClientCoordinator::PunchClientCoordinator(pp::amp::AmpRuntime& runtime) : runtime_(runtime) {}
 
 void PunchClientCoordinator::TryColdPunchAsync(const std::string& introducer_peer_key,
                                                const std::string& target_peer_id,
@@ -105,9 +104,9 @@ PunchClientCoordinator::PunchRoe PunchClientCoordinator::RunPunch(const std::str
   const auto deadline = Clock::now() + std::chrono::milliseconds(window + 4000);
   RunPunchAsync(introducer_peer_key, target_peer_id, my_addrs, window_ms, reason,
                 [wait](PunchRoe value) { wait.Finish(std::move(value)); });
-  // Park outside mux — caller IoPump must drain PostToIo (AmpRuntime::Pump / harness PumpAll).
-  AmpParkUntil([&] { return wait.IsSettled(); }, deadline, io_pump_);
-  return wait.Wait(std::chrono::milliseconds(1), Failure::Of(Err::Timeout, "punch: cold punch timed out"));
+  // Blocks this thread until the answer: the driver runs the lane meanwhile (never the lane's own thread).
+  return wait.Wait(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()),
+                   Failure::Of(Err::Timeout, "punch: cold punch timed out"));
 }
 
 void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_key, const std::string& target_peer_id,
@@ -180,17 +179,12 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
             (*finish)(PunchRoe::error(WrapPunchLinkFailure(channel.error())));
             return;
           }
-          AmpScheduleWhenChannelOpen(
-              [this](std::function<void()> fn) { PostStrand(std::move(fn)); }, io_pump_,
-              [this, introducer_peer_key, channel_id = *channel]() {
-                const auto state =
-                    runtime_.GetChannelState(runtime_.SnapshotByDialKey(introducer_peer_key).handle, channel_id);
-                return state && *state == pp::amp::ChannelState::Open;
-              },
-              deadline,
+          AmpAwaitChannelOpen(
+              runtime_, introducer_peer_key, *channel, deadline,
               [this, introducer_peer_key, channel_id = *channel, target_peer_id, request_json, finish, session_holder,
-               deadline, read_timeout, settled](bool open) mutable {
-                if (!open) {
+               deadline, read_timeout, settled](const pp::amp::ChannelOpenRoe& opened) mutable {
+                // Stopped while waiting: as a refused open (the poll this replaced checked it each turn).
+                if (!opened || !IsStarted()) {
                   (*finish)(PunchRoe::error(Failure::Of(Err::ChannelFailed, "punch: introducer channel open failed")));
                   return;
                 }
@@ -278,7 +272,7 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
                       }
                       return true;
                     });
-                if (!*session_holder || !(*session_holder)->EnqueueOutbound(JsonToBody(request_json))) {
+                if (!*session_holder || !(*session_holder)->Send(JsonToBody(request_json))) {
                   (*finish)(PunchRoe::error(Failure::Of(Err::ProtocolError, "punch: failed to send connect")));
                   return;
                 }
@@ -291,8 +285,7 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
                     }
                   });
                 }
-              },
-              [this]() { return !IsStarted(); });
+              });
         });
   });
 }

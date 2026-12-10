@@ -1,4 +1,5 @@
 #include "mesh/host/DisclosureGatedPeerLinks.h"
+#include "mesh/host/ChatPeerLinks.h"
 namespace pp::mesh {
 namespace {
 

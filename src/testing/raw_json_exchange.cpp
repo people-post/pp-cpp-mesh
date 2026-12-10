@@ -8,7 +8,7 @@
 
 namespace pp::mesh::test {
 
-RawJsonReplies RawJsonExchange(pp::amp::PeerLinkManager& links, const std::function<void()>& pump,
+RawJsonReplies RawJsonExchange(pp::amp::AmpRuntime& links, const std::function<void()>& pump,
                                const std::string& peer_key, const std::string& protocol_id,
                                const std::vector<std::string>& requests, const size_t want_frames,
                                const size_t max_rounds, pp::amp::ChannelPolicy policy) {
@@ -27,26 +27,25 @@ RawJsonReplies RawJsonExchange(pp::amp::PeerLinkManager& links, const std::funct
     }
   };
 
-  links.EnsureAssociation(
-      peer_key, [&links, state, peer_key, protocol_id, policy](pp::amp::PeerLinkManager::LinkRoe assoc) {
-        if (!assoc) {
-          state->open_failed = true;
-          return;
-        }
-        links.OpenChannel(peer_key, protocol_id, policy, [state](const pp::amp::PeerLinkManager::ChannelRoe& channel) {
-          if (!channel) {
-            state->open_failed = true;
-            return;
-          }
-          state->channel_id = *channel;
-        });
-      });
+  links.EnsureAssociation(peer_key, [&links, state, peer_key, protocol_id, policy](pp::amp::LinkRoe assoc) {
+    if (!assoc) {
+      state->open_failed = true;
+      return;
+    }
+    links.OpenChannel(peer_key, protocol_id, policy, [state](const pp::amp::ChannelRoe& channel) {
+      if (!channel) {
+        state->open_failed = true;
+        return;
+      }
+      state->channel_id = *channel;
+    });
+  });
   pump_until([&] { return state->channel_id.has_value() || state->open_failed; });
   if (!state->channel_id) {
     return state->replies;
   }
-  links.WhenChannelOpen(peer_key, *state->channel_id, links.GetEndpoint().GetClock().NowMs() + 10000,
-                        [state](const bool open) { state->open = open; });
+  links.AwaitChannelOpen(peer_key, *state->channel_id, std::chrono::milliseconds(10000),
+                         [state](const pp::amp::ChannelOpenRoe& opened) { state->open = static_cast<bool>(opened); });
   pump_until([&] { return state->open.has_value(); });
   if (!state->open.value_or(false)) {
     return state->replies;
@@ -62,12 +61,12 @@ RawJsonReplies RawJsonExchange(pp::amp::PeerLinkManager& links, const std::funct
         state->replies.frames.emplace_back(frame->begin(), frame->end());
         return true;
       },
-      [state](const char*) { state->replies.closed = true; });
+      [state](const auto&) { state->replies.closed = true; });
   if (!session) {
     return state->replies;
   }
   for (const std::string& request : requests) {
-    (void)session->EnqueueOutbound(std::vector<uint8_t>(request.begin(), request.end()));
+    (void)session->Send(std::vector<uint8_t>(request.begin(), request.end()));
   }
   pump_until([&] { return state->replies.frames.size() >= want_frames || state->replies.closed; });
   RawJsonReplies out = state->replies;

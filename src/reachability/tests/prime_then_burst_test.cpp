@@ -19,7 +19,7 @@ TEST(PrimeThenBurstTest, PrimersGoAtOnceAndTheBurstAfterTheHoldMakesAPunchedLink
   auto created = test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& h = **created;
-  h.ep_b->SetAcceptEnabled(true);
+  h.runtime_b->SetAcceptInbound(true);
 
   auto result = std::make_shared<std::optional<pp::amp::BurstDialResult>>();
   PrimeThenBurst(*h.runtime_a, {h.ma_b}, std::chrono::milliseconds(2000),

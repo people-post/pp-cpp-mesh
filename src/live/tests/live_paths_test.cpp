@@ -5,8 +5,8 @@
 #include "mesh/live/LivePaths.h"
 
 #include "amp/link/AmpRuntime.h"
-#include "amp/link/PeerLink.h"
-#include "amp/link/PeerLinkManager.h"
+#include "amp/testing/LinkFaults.h"
+#include "mesh/live/LivePathPort.h"
 #include "mesh/l4/shared/MediaFrame.h"
 #include "mesh/l4/shared/ProductChannelPolicies.h"
 #include "mesh/testing/live_paths_harness.h"
@@ -48,8 +48,8 @@ protected:
     auto created = test::AmpMeshHarness::Create();
     ASSERT_TRUE(static_cast<bool>(created));
     harness_ = std::move(*created);
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_a().RegisterEndpoint("b", harness_->ma_b)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_b().RegisterEndpoint("a", harness_->ma_a)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint("b", harness_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_b->RegisterEndpoint("a", harness_->ma_a)));
     Make();
   }
 
@@ -61,7 +61,9 @@ protected:
       b_->Stop();
     }
     a_ = std::make_unique<LiveCallEnd>(*harness_->runtime_a, options);
-    b_ = std::make_unique<LiveCallEnd>(*harness_->runtime_b, options);
+    b_port_ = std::make_shared<test::RecordingLivePathPort>(
+        AmpLivePathPort(*harness_->runtime_b, test::WithTestProtocol(options).protocol));
+    b_ = std::make_unique<LiveCallEnd>(*harness_->runtime_b, b_port_, options);
     ASSERT_TRUE(a_->Serve());
     ASSERT_TRUE(b_->Serve());
   }
@@ -91,21 +93,17 @@ protected:
     return call;
   }
 
-  /** Closes A's link to B under the runtime's io lock (as a NAT rebind or an eviction would). */
+  /** Closes A's link to B's association (as a NAT rebind or an eviction would; Amp's LinkFaults). */
   bool CloseLinkOnA() {
-    return harness_->runtime_a->WithIoLock([&] {
-      auto* link = harness_->mgr_a().FindLink("b");
-      if (!link || !link->ConnectionOrNull()) {
-        return false;
-      }
-      link->ConnectionOrNull()->Close();
-      return true;
-    });
+    return pp::amp::testing::LoseAssociation(*harness_->runtime_a, harness_->runtime_a->SnapshotByDialKey("b").handle,
+                                             pp::amp::testing::AssociationLoss::TellPeer);
   }
 
   std::unique_ptr<test::AmpMeshHarness> harness_;
   std::unique_ptr<LiveCallEnd> a_;
   std::unique_ptr<LiveCallEnd> b_;
+  /** B's port, recording the channels it hands over (their classes). */
+  std::shared_ptr<test::RecordingLivePathPort> b_port_;
 };
 
 // LLC ControlChannelThatEndsBeforeHelloIsDropped: an inbound control channel is held until its first message; one that
@@ -113,29 +111,29 @@ protected:
 TEST_F(LivePathsTest, AControlChannelThatEndsBeforeItsFirstMessageIsDropped) {
   for (int round = 0; round < 3; ++round) {
     std::optional<uint32_t> channel;
-    harness_->mgr_a().OpenChannel("b", kLivePathsProtocolId, pp::amp::CallMediaControlChannelPolicy(),
-                                  [&](const pp::amp::PeerLinkManager::ChannelRoe& ch) {
-                                    if (ch.isOk()) {
-                                      channel = ch.value();
-                                    }
-                                  });
+    harness_->runtime_a->OpenChannel("b", test::kLiveTestProtocolId, pp::amp::CallMediaControlChannelPolicy(),
+                                     [&](const pp::amp::ChannelRoe& ch) {
+                                       if (ch.isOk()) {
+                                         channel = ch.value();
+                                       }
+                                     });
     harness_->PumpUntil([&] { return b_->paths->PlaceholderCountForTest() == 1; });
     ASSERT_TRUE(channel.has_value());
     ASSERT_EQ(b_->paths->PlaceholderCountForTest(), 1u) << "round " << round;
-    auto* link = harness_->mgr_a().FindLink("b");
-    ASSERT_TRUE(link && link->Mux());
-    ASSERT_TRUE(static_cast<bool>(link->Mux()->CloseChannel(*channel)));
+    const pp::amp::LinkHandle link = harness_->runtime_a->SnapshotByDialKey("b").handle;
+    ASSERT_TRUE(link.valid());
+    ASSERT_TRUE(static_cast<bool>(pp::amp::testing::CloseChannelFromBelow(*harness_->runtime_a, link, *channel)));
     harness_->PumpUntil([&] { return b_->paths->PlaceholderCountForTest() == 0; });
     EXPECT_EQ(b_->paths->PlaceholderCountForTest(), 0u) << "round " << round;
     EXPECT_EQ(b_->paths->SetCount(), 0u);
   }
 }
 
-// A product names its own protocol (v11.5, LivePathProtocol): the mesh carries it as it carries the call's. Two ends
-// on "/test/live/1" talk; the call's ends, on the default, never see it; and the default end does not answer it.
+// A product names its own protocol (v11.5, LivePathProtocol): the mesh carries each as it is named. Two ends on
+// "/test/live/1" talk; the fixture's ends, on the test protocol, never see it, and do not answer it.
 TEST_F(LivePathsTest, AProductCarriesItsOwnProtocolOnThePaths) {
   LivePaths::Options own;
-  own.protocol.protocol_id = "/test/live/1";
+  own.protocol = LivePathProtocol{"/test/live/1", LivePathPolicies()};
   LiveCallEnd a_own(*harness_->runtime_a, own);
   LiveCallEnd b_own(*harness_->runtime_b, own);
   ASSERT_TRUE(a_own.paths && b_own.paths);
@@ -160,14 +158,14 @@ TEST_F(LivePathsTest, AProductCarriesItsOwnProtocolOnThePaths) {
 
 // A protocol the paths cannot carry — no id, or no policy for the control or the media class — makes no service.
 TEST_F(LivePathsTest, AProtocolWithoutAControlOrAMediaPolicyMakesNoService) {
-  LivePathProtocol no_media;
-  no_media.policies = {pp::amp::CallMediaControlChannelPolicy()};
+  const LivePathProtocol no_media{test::kLiveTestProtocolId, {pp::amp::CallMediaControlChannelPolicy()}};
   EXPECT_FALSE(IsLivePathProtocol(no_media));
   EXPECT_EQ(AmpLivePathPort(*harness_->runtime_a, no_media), nullptr);
-  LivePathProtocol no_id;
-  no_id.protocol_id.clear();
+  const LivePathProtocol no_id{"", LivePathPolicies()};
   EXPECT_FALSE(IsLivePathProtocol(no_id));
-  EXPECT_TRUE(IsLivePathProtocol(LivePathProtocol{})) << "the call's, the default";
+  EXPECT_FALSE(IsLivePathProtocol(LivePathProtocol{})) << "no default (v12): the caller names its protocol";
+  EXPECT_EQ(AmpLivePathPort(*harness_->runtime_a, LivePathProtocol{}), nullptr);
+  EXPECT_TRUE(IsLivePathProtocol(test::LiveTestProtocol()));
 }
 
 // LLC HelloAndEncryptedAudioRoundTrip, the paths' half: control opens, the call's own messages pass up unread, media
@@ -230,26 +228,23 @@ TEST_F(LivePathsTest, InboundChannelsAreBoundWithTheirClassesPolicyAndAnUnserved
   ReadyCall("call-classes");
   size_t control = 0;
   size_t media = 0;
-  harness_->runtime_b->WithIoLock([&] {
-    auto* link = harness_->mgr_b().FindLinkByPeerId(harness_->peer_id_a);
-    ASSERT_TRUE(link && link->Mux());
-    for (uint32_t id = 1; id < 64; ++id) {
-      if (link->Mux()->State(id) != pp::amp::ChannelState::Open) {
-        continue;
-      }
-      const auto cls = link->Mux()->Class(id);
-      control += cls == pp::amp::ChannelClass::RealtimeControl ? 1 : 0;
-      media += cls == pp::amp::ChannelClass::Realtime ? 1 : 0;
+  const pp::amp::LinkHandle link = harness_->runtime_b->SnapshotByPeerId(harness_->peer_id_a).handle;
+  ASSERT_TRUE(link.valid());
+  for (const auto& seen : b_port_->Channels()) {
+    if (seen.link != link ||
+        harness_->runtime_b->GetChannelState(link, seen.channel_id) != pp::amp::ChannelState::Open) {
+      continue;
     }
-  });
+    control += seen.cls == pp::amp::ChannelClass::RealtimeControl ? 1 : 0;
+    media += seen.cls == pp::amp::ChannelClass::Realtime ? 1 : 0;
+  }
   EXPECT_EQ(control, 1u);
   EXPECT_EQ(media, 1u);
 
   std::optional<pp::amp::ChannelOpenRoe> answered;
   harness_->runtime_a->PostToIo([&] {
-    harness_->mgr_a().OpenChannel(
-        "b", kLivePathsProtocolId, pp::amp::BulkChannelPolicy(false),
-        [&](const pp::amp::PeerLinkManager::ChannelRoe& ch) {
+    harness_->runtime_a->OpenChannel(
+        "b", test::kLiveTestProtocolId, pp::amp::BulkChannelPolicy(false), [&](const pp::amp::ChannelRoe& ch) {
           if (!ch) {
             answered = pp::CodedFailure<pp::amp::ChannelOpenErr>::Of(pp::amp::ChannelOpenErr::Refused, "");
             return;
@@ -333,14 +328,13 @@ TEST_F(LivePathsTest, TwoSetsForOneCallCoexistUntilTheCallKeepsOne) {
 // the link by handle, so the move costs it nothing.
 TEST_F(LivePathsTest, AnAliasMoveKeepsTheSetAlive) {
   auto call = ReadyCall("call-alias");
-  ASSERT_TRUE(static_cast<bool>(harness_->mgr_b().RegisterEndpoint("moved-alias", harness_->ma_a)));
+  ASSERT_TRUE(static_cast<bool>(harness_->runtime_b->RegisterEndpoint("moved-alias", harness_->ma_a)));
   std::atomic<bool> assoc_done{false};
   harness_->runtime_b->PostToIo([&] {
-    harness_->mgr_b().EnsureAssociation("moved-alias",
-                                        [&](pp::amp::PeerLinkManager::LinkRoe) { assoc_done.store(true); });
+    harness_->runtime_b->EnsureAssociation("moved-alias", [&](pp::amp::LinkRoe) { assoc_done.store(true); });
   });
   harness_->PumpUntil([&] { return assoc_done.load(); });
-  ASSERT_NE(harness_->mgr_b().FindLink("moved-alias"), nullptr);
+  ASSERT_TRUE(harness_->runtime_b->SnapshotByDialKey("moved-alias").handle.valid());
   (void)PumpVirtualUntil([] { return false; }, 2500ms);
   auto answer = b_->Get("call-alias");
   EXPECT_EQ(answer.log->gone.load(), 0);
@@ -415,17 +409,17 @@ TEST_F(LivePathsTest, ANewCallAfterThePeerSilentlyDroppedTheLinkConnects) {
     harness_->PumpBoth();
   }
   {
-    auto* link = harness_->mgr_a().FindLink("b");
-    ASSERT_NE(link, nullptr);
-    ASSERT_NE(link->ConnectionOrNull(), nullptr);
-    harness_->io_a->DropNext(1);
-    link->ConnectionOrNull()->Close();
+    // Silently: B is told nothing and keeps its link (stale).
+    ASSERT_TRUE(pp::amp::testing::LoseAssociation(*harness_->runtime_a,
+                                                  harness_->runtime_a->SnapshotByDialKey("b").handle,
+                                                  pp::amp::testing::AssociationLoss::Silent));
   }
   for (int i = 0; i < 5; ++i) {
     harness_->PumpBoth();
   }
-  ASSERT_EQ(harness_->mgr_a().FindLink("b"), nullptr);
-  ASSERT_NE(harness_->mgr_b().FindLinkByPeerId(harness_->peer_id_a), nullptr) << "B still holds its stale link";
+  ASSERT_FALSE(harness_->runtime_a->SnapshotByDialKey("b").handle.valid());
+  ASSERT_TRUE(harness_->runtime_b->SnapshotByPeerId(harness_->peer_id_a).handle.valid())
+      << "B still holds its stale link";
   auto second = ReadyCall("call-zombie-2");
   EXPECT_TRUE(second.log->ready.load());
 }

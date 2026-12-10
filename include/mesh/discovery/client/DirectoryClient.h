@@ -16,7 +16,7 @@ namespace pp::mesh {
  * Client side of the Amp directory twin (`/pp-mesh/directory/1.0.0`): `list_mesh_nodes` fanned
  * out to the configured query peers, first success wins.
  *
- * Errors follow pp-browser docs/contracts/CODED_FAILURE.md — wrap PeerLinkManager failures at this owning layer.
+ * Errors follow pp-dude docs/contracts/CODED_FAILURE.md — wrap Amp's link failures (LinkErr) at this owning layer.
  */
 class DirectoryClient {
 public:
@@ -38,11 +38,10 @@ public:
   using Failure = CodedFailure<Err>;
   using ListRoe = CodedRoe<std::vector<MeshNodeHit>, Err>;
   using RpcRoe = CodedRoe<common::Object, Err>;
-  using IoPump = std::function<void()>;
 
   static Failure WrapLinkFailure(const pp::amp::LinkFailure& child);
 
-  explicit DirectoryClient(pp::amp::AmpRuntime& runtime, IoPump io_pump = {});
+  explicit DirectoryClient(pp::amp::AmpRuntime& runtime);
 
   DirectoryClient(const DirectoryClient&) = delete;
   DirectoryClient& operator=(const DirectoryClient&) = delete;
@@ -62,7 +61,6 @@ private:
   void Rpc(const std::string& peer_key, common::Object request, std::function<void(RpcRoe)> on_response);
 
   pp::amp::AmpRuntime& runtime_;
-  IoPump io_pump_;
   AmpDirectoryProtocolConfig config_;
   std::atomic<bool> stopped_{true};
 };

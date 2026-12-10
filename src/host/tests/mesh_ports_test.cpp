@@ -1,15 +1,18 @@
-#include "mesh/host/MeshPorts.h"
 
 #include "amp/L1/MemoryDatagramIo.h"
-#include "amp/L1/WireCodec.h"
+#include "mesh/host/ChatPeerLinks.h"
+#include "amp/L1/Types.h"
+#include "amp/testing/WireTesting.h"
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/link/AdpMultiaddr.h"
 #include "mesh/host/AmpLinkErr.h"
-#include "mesh/testing/mesh_test_harness.h"
+#include "mesh/testing/chat_harness.h"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <vector>
 #include <optional>
 #include <string>
 
@@ -19,12 +22,12 @@ namespace {
 class MeshPortsTest : public ::testing::Test {
 protected:
   void SetUp() override {
-    auto created = AmpMeshHarness::Create();
+    auto created = ChatHarness::Create();
     ASSERT_TRUE(static_cast<bool>(created));
     harness_ = std::move(*created);
   }
 
-  std::unique_ptr<AmpMeshHarness> harness_;
+  std::unique_ptr<ChatHarness> harness_;
 };
 
 TEST_F(MeshPortsTest, ChatPortPreservesEndpointNotRegisteredCode) {
@@ -44,11 +47,11 @@ TEST_F(MeshPortsTest, ChatPortPreservesEndpointNotRegisteredCode) {
 }
 
 TEST_F(MeshPortsTest, ChatPortMatchesManagerLinkFailureCode) {
-  pp::amp::PeerLinkManager::LinkRoe mgr_result;
+  pp::amp::LinkRoe mgr_result;
   IChatPeerLinks::LinkRoe port_result;
 
-  harness_->runtime_a->Links().EstablishNestedOverCarrier("b", nullptr, true,
-                                                          [&](auto result) { mgr_result = std::move(result); });
+  harness_->runtime_a->EstablishNestedOverCarrier("b", nullptr, true,
+                                                  [&](auto result) { mgr_result = std::move(result); });
   harness_->chat_a().EstablishNestedOverCarrier(
       "b", nullptr, true, [&](IChatPeerLinks::LinkRoe result) { port_result = std::move(result); });
   harness_->PumpBoth();
@@ -62,6 +65,11 @@ TEST_F(MeshPortsTest, ChatPortMatchesManagerLinkFailureCode) {
 // A dial to a node of another wire version: it answers every datagram with version negotiation (N032), so
 // Amp fails the dial as VersionMismatch. The port reports it as that — not Generic, the code at the same
 // number before the mirror had VersionMismatch.
+/** A version negotiation (N032) answering `received` (Amp's test-only encoder: amp/testing/WireTesting.h). */
+std::vector<uint8_t> VersionNegotiation(const std::vector<uint8_t>& received, const std::vector<uint8_t>& versions) {
+  return pp::amp::testing::EncodeVersionNegotiation(received, versions);
+}
+
 TEST_F(MeshPortsTest, ChatPortReportsAnotherWireVersionAsVersionMismatch) {
   const auto addr_c = pp::adp::IpEndpoint::V4(10, 0, 0, 3, 3000);
   pp::adp::MemoryDatagramIo carol(harness_->hub, addr_c);
@@ -76,8 +84,7 @@ TEST_F(MeshPortsTest, ChatPortReportsAnotherWireVersionAsVersionMismatch) {
       if (!got->has_value()) {
         break;
       }
-      static constexpr uint8_t kOtherWire[] = {3};
-      (void)carol.SendTo((*got)->first, pp::adp::WireCodec::EncodeVersionNegotiation((*got)->second, kOtherWire));
+      (void)carol.SendTo((*got)->first, VersionNegotiation((*got)->second, {3}));
     }
     return result.has_value();
   });
@@ -93,7 +100,7 @@ TEST_F(MeshPortsTest, ChatPortReportsAnotherWireVersionAsVersionMismatch) {
 // Generic. A code Amp adds without a mesh counterpart fails the build (ToMeshLinkErr names every one); one
 // inserted before Generic moves Generic's value, which fails here and MeshPorts.cpp's static_asserts.
 TEST(MeshLinkErrTest, EveryAmpCodeCrossesAsItself) {
-  using Amp = pp::amp::PeerLinkManager::Err;
+  using Amp = pp::amp::LinkErr;
   const auto last = static_cast<int32_t>(Amp::Generic);
   for (int32_t value = 0; value <= last; ++value) {
     const IChatPeerLinks::Err code = ToMeshLinkErr(static_cast<Amp>(value));
@@ -106,8 +113,8 @@ TEST(MeshLinkErrTest, EveryAmpCodeCrossesAsItself) {
 }
 
 TEST(MeshLinkErrTest, AFailureKeepsAmpsMessage) {
-  const auto failure = ToMeshLinkFailure(
-      pp::amp::PeerLinkManager::Failure::Of(pp::amp::PeerLinkManager::Err::VersionMismatch, "the peer speaks wire v3"));
+  const auto failure =
+      ToMeshLinkFailure(pp::amp::LinkFailure::Of(pp::amp::LinkErr::VersionMismatch, "the peer speaks wire v3"));
   EXPECT_EQ(failure.GetCode(), IChatPeerLinks::Err::VersionMismatch);
   EXPECT_EQ(failure.message, "the peer speaks wire v3");
 }

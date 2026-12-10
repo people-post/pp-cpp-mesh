@@ -218,7 +218,9 @@ struct MediaRelayClientCoordinator::Impl {
       done(false);
       return;
     }
-    AmpWhenChannelOpen(*runtime, peer_key, channel_id, deadline, std::move(done));
+    AmpAwaitChannelOpen(
+        *runtime, peer_key, channel_id, deadline,
+        [done = std::move(done)](const pp::amp::ChannelOpenRoe& opened) { done(static_cast<bool>(opened)); });
   }
 
   /**
@@ -381,15 +383,15 @@ struct MediaRelayClientCoordinator::Impl {
     }
     client_.channel->SetFrameHandler([this](Roe<std::vector<uint8_t>> frame) {
       if (!frame) {
-        HandleClientTransportLost("channel failed");
+        HandleClientTransportLost();
         return false;
       }
       return HandleClientMediaFrame(*frame);
     });
-    client_.channel->SetClosedCallback([this](const char* reason) { HandleClientTransportLost(reason); });
+    client_.channel->SetClosedCallback([this](const auto&) { HandleClientTransportLost(); });
   }
 
-  void HandleClientTransportLost(const char* reason) {
+  void HandleClientTransportLost() {
     std::lock_guard lock(mu);
     if (!client_.channel) {
       return;
@@ -408,7 +410,6 @@ struct MediaRelayClientCoordinator::Impl {
     client_.subscriptions.clear();
     client_.reader_started = false;
     NotifyClientObserversLocked(MediaRelayClientLoss::TransportLost);
-    (void)reason;
   }
 
   /**
@@ -625,7 +626,7 @@ struct MediaRelayClientCoordinator::Impl {
         },
         // Posted, and bound to `lifetime` (as BindClientChannel's): the lane
         // can end under `mu`, or after we are gone.
-        lifetime.Bind([this](const char*) {
+        lifetime.Bind([this](const auto&) {
           PostIo([this] {
             std::lock_guard lock(mu);
             if (client_.data_channel && client_.data_channel->IsClosed()) {
@@ -693,7 +694,7 @@ struct MediaRelayClientCoordinator::Impl {
       attach_req.set("session_token", session->session_token);
       attach_req.set("call_id", session->call_id);
       attach_req.set("auth", session->auth_stub);
-      if (!session->channel->EnqueueOutbound(JsonToBody(common::DumpJson(attach_req)))) {
+      if (!session->channel->Send(JsonToBody(common::DumpJson(attach_req)))) {
         TearDown(*session, false, Failure::Of(Err::ChannelFailed, "failed to send attach"));
         return false;
       }
@@ -732,11 +733,11 @@ struct MediaRelayClientCoordinator::Impl {
           std::lock_guard lock(mu);
           return HandleSessionFrame(id, std::move(frame));
         },
-        // Posted: a write that fails closes the channel inside EnqueueOutbound, and several sends
+        // Posted: a write that fails closes the channel inside Send, and several sends
         // run under `mu` (HandleSessionFrame, OpenAndSend) — handling it inline re-locked `mu`.
         // Bound to `lifetime`: the callback can fire after this coordinator is freed (MeshHost
         // frees L4 before Amp tears down its channels).
-        lifetime.Bind([this, id](const char*) {
+        lifetime.Bind([this, id](const auto&) {
           PostIo([this, id] {
             std::lock_guard lock(mu);
             if (auto* session = Find(id)) {
@@ -790,7 +791,7 @@ struct MediaRelayClientCoordinator::Impl {
                 }
                 BindClientChannel(*session, hop, channel_id);
                 session->phase = wait_phase;
-                if (!session->channel || !session->channel->EnqueueOutbound(JsonToBody(json))) {
+                if (!session->channel || !session->channel->Send(JsonToBody(json))) {
                   TearDown(*session, false, Failure::Of(Err::ChannelFailed, send_error));
                 }
               });
@@ -1085,7 +1086,7 @@ MediaRelayRoe<void> MediaRelayClientCoordinator::Subscribe(const uint32_t stream
   // the lane's turn (pp-browser #816). A write the channel refuses means it failed: the subscription is dropped there,
   // and the channel's loss reaches the caller as a transport loss.
   impl_->PostIo([impl = impl_.get(), key, channel, body = JsonToBody(common::DumpJson(sub))]() {
-    if (!channel->EnqueueOutbound(body)) {
+    if (!channel->Send(body)) {
       std::lock_guard lock(impl->mu);
       impl->client_.subscriptions.erase(key);
     }
@@ -1114,7 +1115,7 @@ MediaRelayRoe<void> MediaRelayClientCoordinator::Unsubscribe(const uint32_t stre
   unsub.setJsonUInt("channel_id", channel_id);
   // Written on the io lane, outside `mu` (see SendFrame), posted: never waiting for its turn (pp-browser #816). Lost
   // with the channel: the relay drops the subscription with the participant anyway.
-  impl_->PostIo([channel, body = JsonToBody(common::DumpJson(unsub))]() { (void)channel->EnqueueOutbound(body); });
+  impl_->PostIo([channel, body = JsonToBody(common::DumpJson(unsub))]() { (void)channel->Send(body); });
   return {};
 }
 
@@ -1143,7 +1144,8 @@ MediaRelayRoe<void> MediaRelayClientCoordinator::SendFrame(const MediaDataFrame&
   // writes, SIGSEGV). And not under `mu`: a failed write fails the channel synchronously, and its closed callback
   // (HandleClientTransportLost) takes `mu`. Order: io lock → mu, as the io tick.
   auto body = std::make_shared<std::vector<uint8_t>>(EncodeMediaDataFrame(frame));
-  if (!impl_->frame_poster.Post(runtime_, [channel, body] { return channel->EnqueueOutbound(std::move(*body)); })) {
+  if (!impl_->frame_poster.Post(runtime_,
+                                [channel, body] { return static_cast<bool>(channel->Send(std::move(*body))); })) {
     return Failure::Of(Err::NotAttached, "send queue full");
   }
   return {};

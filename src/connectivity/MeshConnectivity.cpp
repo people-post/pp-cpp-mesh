@@ -1,4 +1,6 @@
 #include "mesh/connectivity/MeshConnectivity.h"
+#include "mesh/reach/PeerSessionDialRegistry.h"
+#include "mesh/host/MeshHostInternal.h"
 
 #include "mesh/connectivity/MeshPort.h"
 
@@ -150,8 +152,7 @@ void MeshConnectivity::Wire() {
   RunEdge([&]() {
     DetachPorts(); // the circuit reach and the registry's links are replaced below
     MeshIoContext io;
-    if (auto chat = m ? m->ChatDeps() : std::nullopt) {
-      // Exclusive Amp Drive: io_pump is empty; MeshPump (or a harness Tick loop) progresses Amp.
+    if (auto chat = m ? MeshHostInternal::ChatDeps(*m) : std::nullopt) {
       io = chat->io;
     }
     objects_.Invalidate(); // rewire replaces the objects earlier ports point at
@@ -161,7 +162,7 @@ void MeshConnectivity::Wire() {
     ArmLocalViewRefresh();
     WireDialRegistry(m, io);
     WireCircuitHopReach(m, io);
-    if (CircuitClientCoordinator* circuit = m ? m->AmpCircuitClient() : nullptr) {
+    if (CircuitClientCoordinator* circuit = m ? MeshHostInternal::AmpCircuitClient(*m) : nullptr) {
       // A callee advertises the view's parked relays in its answer (H013): republish as they change,
       // not only on the periodic refresh.
       circuit->SetOnParkedChanged(deferred_.Bind([this]() { RefreshLocalView(); }));
@@ -183,7 +184,7 @@ PeerReachFacts MeshConnectivity::ReachFacts(const std::string& peer_id) const {
 std::vector<std::string> MeshConnectivity::ChoosePeers(const std::vector<std::string>& candidates,
                                                        const size_t max) const {
   MeshHost* m = mesh();
-  auto chat = m ? m->ChatDeps() : std::nullopt;
+  auto chat = m ? MeshHostInternal::ChatDeps(*m) : std::nullopt;
   const uint64_t gen = NetworkGeneration();
   std::vector<ReachCandidate> view;
   view.reserve(candidates.size());
@@ -195,7 +196,7 @@ std::vector<std::string> MeshConnectivity::ChoosePeers(const std::vector<std::st
 }
 
 void MeshConnectivity::WireReachRecord(MeshHost* m) {
-  pp::amp::AmpStack* amp = m ? m->Amp() : nullptr;
+  pp::amp::AmpStack* amp = m ? MeshHostInternal::Amp(*m) : nullptr;
   if (!amp || reach_record_amp_ == amp) {
     return;
   }
@@ -267,7 +268,7 @@ void MeshConnectivity::SignalingPunchBurstAsync(std::vector<std::string> peer_ad
                                                 std::function<void(Roe<void>)> on_done) {
   Post([this, peer_addrs = std::move(peer_addrs), window_ms, on_done = std::move(on_done)]() mutable {
     MeshHost* m = wired_ ? mesh() : nullptr;
-    AmpPunchCoordinator* punch = m ? m->AmpPunch() : nullptr;
+    AmpPunchCoordinator* punch = m ? MeshHostInternal::AmpPunch(*m) : nullptr;
     if (!punch || !punch->IsStarted()) {
       if (on_done) {
         on_done(Error("amp punch unavailable"));
@@ -300,17 +301,18 @@ void MeshConnectivity::RefreshLocalViewOnLane() {
   }
   // What media consumers on other owners read instead of the MeshHost.
   MeshLocalView view;
-  if (MeshHost* m = mesh(); m && m->Amp()) {
+  if (MeshHost* m = mesh(); m && MeshHostInternal::Amp(*m)) {
     view.amp_up = true;
-    view.local_peer_id = m->Amp()->LocalPeerId();
+    view.local_peer_id = MeshHostInternal::Amp(*m)->LocalPeerId();
     view.amp_listen_multiaddr = m->AmpListenMultiaddr();
     view.advertised_listen_multiaddrs = m->AdvertisedListenMultiaddrs();
-    view.media_relay_started = m->AmpMediaRelayServer() && m->AmpMediaRelayServer()->IsStarted();
-    if (AmpPunchCoordinator* punch = m->AmpPunch()) {
+    view.media_relay_started =
+        MeshHostInternal::AmpMediaRelayServer(*m) && MeshHostInternal::AmpMediaRelayServer(*m)->IsStarted();
+    if (AmpPunchCoordinator* punch = MeshHostInternal::AmpPunch(*m)) {
       view.punch_started = punch->IsStarted();
       view.punch_candidate_addrs = punch->LocalCandidateAddrs();
     }
-    if (CircuitClientCoordinator* circuit = m->AmpCircuitClient()) {
+    if (CircuitClientCoordinator* circuit = MeshHostInternal::AmpCircuitClient(*m)) {
       view.parked_relays = circuit->ParkedRelays();
     }
   }
@@ -338,23 +340,25 @@ void MeshConnectivity::WireDialRegistry(MeshHost* m, const MeshIoContext& io) {
     dial_registry_ = std::make_unique<PeerSessionDialRegistry>();
   }
   // Amp links whenever Amp runs (its own need; not gated on any L4 client being started).
-  auto chat = m ? m->ChatDeps() : std::nullopt;
+  auto chat = m ? MeshHostInternal::ChatDeps(*m) : std::nullopt;
   dial_registry_->SetAmpLinks(chat ? &chat->links : nullptr);
-  dial_registry_->SetAmpCircuitHops(chat && m->AmpCircuitHops() ? m->AmpCircuitHops() : nullptr);
+  dial_registry_->SetAmpCircuitHops(chat && MeshHostInternal::AmpCircuitHops(*m) ? MeshHostInternal::AmpCircuitHops(*m)
+                                                                                 : nullptr);
   dial_registry_->SetPostIo(io.post_io);
 }
 
 void MeshConnectivity::WireCircuitHopReach(MeshHost* m, const MeshIoContext& io) {
   // Circuit reach needs a started circuit client and the hop registry — nothing else.
-  const bool use_amp_circuit =
-      m && m->Amp() && m->AmpCircuitClient() && m->AmpCircuitClient()->IsStarted() && m->AmpCircuitHops();
-  auto circuit = use_amp_circuit ? m->CircuitDeps() : std::nullopt;
+  const bool use_amp_circuit = m && MeshHostInternal::Amp(*m) && MeshHostInternal::AmpCircuitClient(*m) &&
+                               MeshHostInternal::AmpCircuitClient(*m)->IsStarted() &&
+                               MeshHostInternal::AmpCircuitHops(*m);
+  auto circuit = use_amp_circuit ? MeshHostInternal::CircuitDeps(*m) : std::nullopt;
   if (!circuit) {
     circuit_hop_reach_.reset();
     return;
   }
   auto reach = std::make_unique<AmpCircuitHopReach>(
-      circuit->tunnel, circuit->hops, circuit->links, io.io_pump,
+      circuit->tunnel, circuit->hops, circuit->links,
       // Reach's dial surface and punch step are this object's reachability pieces (owned here, stable).
       [rendezvous = &rendezvous_](const std::string& exclude) { return rendezvous->DialableRelayIds(exclude); },
       [punch = &punch_](const std::string& target_peer_id, PunchIntroducerWalk::Done on_done) {
@@ -408,7 +412,7 @@ std::shared_ptr<MeshPort> MeshConnectivity::Port(const std::string& protocol_id,
   }
   RunEdge([&]() {
     MeshHost* m = wired_ ? mesh() : nullptr;
-    pp::amp::AmpStack* amp = m ? m->Amp() : nullptr;
+    pp::amp::AmpStack* amp = m ? MeshHostInternal::Amp(*m) : nullptr;
     auto lane = StateLane();
     if (!amp || !lane || !Dial()) {
       return; // not wired: no port
@@ -595,7 +599,7 @@ void MeshConnectivity::LookUpPeer(const std::string& peer_id, std::function<void
       tell(true);
       return;
     }
-    AmpDhtProtocol* dht = m->AmpDht();
+    AmpDhtProtocol* dht = MeshHostInternal::AmpDht(*m);
     if (!dht || !dht->IsStarted()) {
       tell(false);
       return;
@@ -622,7 +626,7 @@ bool MeshConnectivity::PeerLanConfirmed(const std::string& peer_id) const {
     return false;
   }
   MeshHost* m = mesh();
-  auto chat = m ? m->ChatDeps() : std::nullopt;
+  auto chat = m ? MeshHostInternal::ChatDeps(*m) : std::nullopt;
   return chat && chat->links.PublishedIsConnected(peer_id); // published: the calls owner asks
 }
 

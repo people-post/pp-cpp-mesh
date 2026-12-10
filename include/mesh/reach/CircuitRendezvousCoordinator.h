@@ -18,6 +18,8 @@
 #include <vector>
 namespace pp::mesh {
 
+class IChatPeerLinks; // the mesh-internal chat port (mesh/host/ChatPeerLinks.h)
+
 struct CircuitRendezvousDeps {
   std::function<MeshHost*()> mesh;
   /** Rendezvous surface (contacts ∪ directory ∪ DHT ∪ seeds); self / target are filtered here. */
@@ -106,7 +108,7 @@ private:
   /**
    * How long a park's reservation is held (the relay's own default; at most 60 s there). Longer than the app's
    * renewal (every 10 s in a call, every 20 s for a desktop staying reachable): at 15 s a desktop was unparked 5 s in
-   * every 20 (pp-browser stress lab, 2026-11-06).
+   * every 20 (pp-dude stress lab, 2026-11-06).
    */
   static constexpr int kParkReserveHoldMs = 30000;
   int64_t replace_park_at_ms_ = 0;

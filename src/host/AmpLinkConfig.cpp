@@ -6,18 +6,6 @@
 
 namespace pp::mesh {
 
-pp::amp::PeerLinkConfig MakeProductAmpLinkConfig(const AmpLinkTable table, const size_t server_links) {
-  pp::amp::PeerLinkConfig config;
-  config.peer_id_from_identity = pp::amp::PeerIdFromIdentityKey;
-  config.keepalive_hot_interval = kProductHotKeepaliveInterval;
-  config.keepalive_warm_interval = kProductWarmKeepaliveInterval;
-  if (table == AmpLinkTable::Server) {
-    config.max_links = server_links > 0 ? server_links : kServerMaxLinks;
-    config.max_pending_inbound = std::min(kServerMaxPendingInbound, std::max<size_t>(1, config.max_links / 2));
-  }
-  return config;
-}
-
 const char* MeshRoleName(const MeshRole role) {
   switch (role) {
     case MeshRole::Desktop:
@@ -30,62 +18,95 @@ const char* MeshRoleName(const MeshRole role) {
   return "desktop";
 }
 
-MeshRoleBudgets BudgetsFor(const MeshRole role) {
+MeshLimits PresetFor(const MeshRole role) {
   using std::chrono::milliseconds;
   using std::chrono::seconds;
+  MeshLimits limits;
+  const pp::amp::PeerLinkConfig amp_defaults;
+  const bool serving = role == MeshRole::ServingNode;
+  limits.max_links = serving ? kServerMaxLinks : amp_defaults.max_links;
+  limits.max_pending_inbound = serving ? kServerMaxPendingInbound : amp_defaults.max_pending_inbound;
   switch (role) {
     case MeshRole::Phone:
-      return {.per_source = 32,
-              .max_sources = 4096,
-              .per_association = 256,
-              .opens = 32,
-              .min_rekey_interval = seconds(10),
-              .turn_budget = milliseconds(10)};
+      limits.per_source = 32;
+      limits.max_sources = 4096;
+      limits.opens = 32;
+      break;
     case MeshRole::Desktop:
-      return {.per_source = 64,
-              .max_sources = 4096,
-              .per_association = 256,
-              .opens = 64,
-              .min_rekey_interval = seconds(10),
-              .turn_budget = milliseconds(10)};
+      limits.per_source = 64;
+      limits.max_sources = 4096;
+      limits.opens = 64;
+      break;
     case MeshRole::ServingNode:
-      return {.per_source = 256,
-              .max_sources = 16384,
-              .per_association = 256,
-              .opens = 2048,
-              .min_rekey_interval = seconds(10),
-              .turn_budget = milliseconds(10)};
+      limits.per_source = 256;
+      limits.max_sources = 16384;
+      limits.opens = 2048;
+      break;
   }
-  return {};
+  limits.per_association = 256;
+  limits.min_rekey_interval = seconds(10);
+  limits.turn_budget = milliseconds(10);
+  // The live paths' (LivePathLogic.h's kLivePath…Ms, checked equal by its tests).
+  limits.active_heartbeat = milliseconds(500);
+  limits.standby_heartbeat = milliseconds(10000);
+  limits.active_silence_failover = milliseconds(1500);
+  limits.active_silence_lost = milliseconds(3000);
+  limits.reconnect_window = milliseconds(30000);
+  limits.migrate_timeout = milliseconds(5000);
+  return limits;
 }
 
-MeshRoleBudgets EffectiveBudgets(const MeshRole role, const MeshTuning& tuning) {
-  MeshRoleBudgets budgets = BudgetsFor(role);
-  budgets.per_source = tuning.per_source.value_or(budgets.per_source);
-  budgets.max_sources = tuning.max_sources.value_or(budgets.max_sources);
-  budgets.per_association = tuning.per_association.value_or(budgets.per_association);
-  budgets.opens = tuning.opens.value_or(budgets.opens);
-  budgets.min_rekey_interval = tuning.min_rekey_interval.value_or(budgets.min_rekey_interval);
-  budgets.turn_budget = tuning.turn_budget.value_or(budgets.turn_budget);
-  return budgets;
+MeshLimits EffectiveLimits(const MeshLimits& preset, const MeshLimits& overrides) {
+  MeshLimits limits = preset;
+  const auto over = [](auto& field, const auto& with) {
+    if (with) {
+      field = with;
+    }
+  };
+  over(limits.max_links, overrides.max_links);
+  over(limits.max_pending_inbound, overrides.max_pending_inbound);
+  if (overrides.max_links && !overrides.max_pending_inbound && limits.max_pending_inbound) {
+    // A table sized alone keeps its pending handshakes under half of it: a flood still cannot fill it.
+    limits.max_pending_inbound = std::min(*limits.max_pending_inbound, std::max<size_t>(1, *overrides.max_links / 2));
+  }
+  over(limits.per_source, overrides.per_source);
+  over(limits.max_sources, overrides.max_sources);
+  over(limits.per_association, overrides.per_association);
+  over(limits.opens, overrides.opens);
+  over(limits.min_rekey_interval, overrides.min_rekey_interval);
+  over(limits.turn_budget, overrides.turn_budget);
+  over(limits.active_heartbeat, overrides.active_heartbeat);
+  over(limits.standby_heartbeat, overrides.standby_heartbeat);
+  over(limits.active_silence_failover, overrides.active_silence_failover);
+  over(limits.active_silence_lost, overrides.active_silence_lost);
+  over(limits.reconnect_window, overrides.reconnect_window);
+  over(limits.migrate_timeout, overrides.migrate_timeout);
+  return limits;
 }
 
-pp::amp::PeerLinkConfig MakeMeshLinkConfig(const MeshRole role, const size_t server_links, const MeshTuning& tuning) {
-  pp::amp::PeerLinkConfig config = MakeProductAmpLinkConfig(
-      role == MeshRole::ServingNode ? AmpLinkTable::Server : AmpLinkTable::Device, server_links);
-  const MeshRoleBudgets budgets = EffectiveBudgets(role, tuning);
-  config.budgets.pre_session.per_source = budgets.per_source;
-  config.budgets.pre_session.max_sources = budgets.max_sources;
+MeshLimits EffectiveLimits(const MeshRole role, const MeshLimits& overrides) {
+  return EffectiveLimits(PresetFor(role), overrides);
+}
+
+pp::amp::PeerLinkConfig MakeMeshLinkConfig(const MeshLimits& limits) {
+  pp::amp::PeerLinkConfig config;
+  config.peer_id_from_identity = pp::amp::PeerIdFromIdentityKey;
+  config.keepalive_hot_interval = kProductHotKeepaliveInterval;
+  config.keepalive_warm_interval = kProductWarmKeepaliveInterval;
+  config.max_links = limits.max_links.value_or(config.max_links);
+  config.max_pending_inbound = limits.max_pending_inbound.value_or(config.max_pending_inbound);
+  config.budgets.pre_session.per_source = limits.per_source.value_or(0);
+  config.budgets.pre_session.max_sources = limits.max_sources.value_or(0);
   config.budgets.pre_session.window_ms = 1000;
-  config.budgets.pre_session.per_association = budgets.per_association;
-  config.budgets.opens.per_window = budgets.opens;
+  config.budgets.pre_session.per_association = limits.per_association.value_or(0);
+  config.budgets.opens.per_window = limits.opens.value_or(0);
   config.budgets.opens.window_ms = 1000;
-  config.budgets.min_rekey_interval = budgets.min_rekey_interval;
+  config.budgets.min_rekey_interval = limits.min_rekey_interval.value_or(std::chrono::milliseconds(0));
   return config;
 }
 
-size_t AcceptedConnectionsFor(const pp::amp::PeerLinkConfig& config) {
-  return std::max(kAmpDefaultAcceptedConnections, config.max_links + config.max_pending_inbound);
+pp::amp::PeerLinkConfig MakeMeshLinkConfig(const MeshRole role) {
+  return MakeMeshLinkConfig(EffectiveLimits(role));
 }
 
 } // namespace pp::mesh

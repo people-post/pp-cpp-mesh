@@ -1,4 +1,5 @@
 #include "mesh/discovery/client/DirectoryClient.h"
+#include "mesh/shared/ChannelEnds.h"
 
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/L3/ChannelSession.h"
@@ -7,7 +8,6 @@
 #include "common/Utilities.h"
 #include "mesh/l4/shared/WireVersion.h"
 #include "mesh/shared/AmpChannelOpen.h"
-#include "mesh/shared/AmpParkUntil.h"
 
 #include <chrono>
 #include <mutex>
@@ -59,8 +59,7 @@ DirectoryClient::Failure DirectoryClient::WrapLinkFailure(const pp::amp::LinkFai
   return Failure::Of(Err::Generic, detail::AppendFrom("directory: link error", "link", child.message));
 }
 
-DirectoryClient::DirectoryClient(pp::amp::AmpRuntime& runtime, IoPump io_pump)
-    : runtime_(runtime), io_pump_(std::move(io_pump)) {}
+DirectoryClient::DirectoryClient(pp::amp::AmpRuntime& runtime) : runtime_(runtime) {}
 
 void DirectoryClient::Configure(const AmpDirectoryProtocolConfig& config) {
   config_ = config;
@@ -118,14 +117,15 @@ void DirectoryClient::Rpc(const std::string& peer_key, common::Object request,
             return;
           }
           const uint32_t channel_id = *channel;
-          AmpWhenChannelOpen(
+          AmpAwaitChannelOpen(
               runtime_, peer_key, channel_id, deadline,
-              [this, peer_key, channel_id, request_json, finish, session_holder, timeout](bool open) mutable {
+              [this, peer_key, channel_id, request_json, finish, session_holder,
+               timeout](const pp::amp::ChannelOpenRoe& opened) mutable {
                 if (stopped_.load(std::memory_order_acquire)) {
                   finish(RpcRoe::error(Failure::Of(Err::NotStarted, "directory service stopped")));
                   return;
                 }
-                if (!open) {
+                if (!opened) {
                   finish(RpcRoe::error(Failure::Of(Err::ChannelFailed, "directory channel open failed")));
                   return;
                 }
@@ -146,15 +146,15 @@ void DirectoryClient::Rpc(const std::string& peer_key, common::Object request,
                     },
                     // The reply channel can end with no frame (read timeout, link
                     // dropped, server stopping): settle, or the request never does.
-                    [finish](const char* reason) {
-                      finish(RpcRoe::error(Failure::Of(
-                          Err::ChannelFailed, std::string("directory channel closed: ") + (reason ? reason : ""))));
+                    [finish](const auto& reason) {
+                      finish(RpcRoe::error(Failure::Of(Err::ChannelFailed, std::string("directory channel closed: ") +
+                                                                               ChannelEndName(AsChannelEnd(reason)))));
                     });
                 if (!*session_holder) {
                   finish(RpcRoe::error(Failure::Of(Err::ChannelFailed, "directory channel open failed")));
                   return;
                 }
-                if (!(*session_holder)->EnqueueOutbound(JsonToBody(request_json))) {
+                if (!(*session_holder)->Send(JsonToBody(request_json))) {
                   finish(RpcRoe::error(Failure::Of(Err::ProtocolError, "directory request send failed")));
                   return;
                 }
@@ -260,8 +260,9 @@ DirectoryClient::ListRoe DirectoryClient::ListMeshNodes() {
 
   const auto timeout = ControlTimeout(config_) + std::chrono::milliseconds(3000);
   const auto deadline = Clock::now() + timeout;
-  AmpParkUntil([&] { return wait.IsSettled(); }, deadline, io_pump_);
-  return wait.Wait(std::chrono::milliseconds(1), Failure::Of(Err::Timeout, "directory list timed out"));
+  // Blocks this thread until the answer: the driver runs the lane meanwhile (never the lane's own thread).
+  return wait.Wait(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()),
+                   Failure::Of(Err::Timeout, "directory list timed out"));
 }
 
 } // namespace pp::mesh

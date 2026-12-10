@@ -1,4 +1,4 @@
-# pp-specs (people-post/pp-specs, public; pp-browser capability-repos CR025): the frozen vectors of the contracts
+# pp-specs (people-post/pp-specs, public; pp-dude capability-repos CR025): the frozen vectors of the contracts
 # more than one repository implements, which this library's tests read at the pinned tag instead of keeping copies.
 # Files only, fetched only with the tests. -DPP_SPECS_SOURCE_DIR=<checkout> reads a local one; -DPP_SPECS_GIT_TAG=<tag>
 # tries another tag. Sets PP_SPECS_VECTORS_DIR. A new case starts here: this library's test writes the file

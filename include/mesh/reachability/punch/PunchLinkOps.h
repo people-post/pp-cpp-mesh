@@ -15,7 +15,7 @@ namespace pp::mesh {
 /**
  * Pieces both ends of Amp coordinated punch share: the error type, the punch JSON channel policy,
  * and how a finished burst becomes a published winner address.
- * Errors follow pp-browser docs/contracts/CODED_FAILURE.md — link failures are wrapped at this layer.
+ * Errors follow pp-dude docs/contracts/CODED_FAILURE.md — link failures are wrapped at this layer.
  */
 enum class PunchErr : int32_t {
   Ok = 0,

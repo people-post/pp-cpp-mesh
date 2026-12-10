@@ -1,4 +1,4 @@
-// Release compatibility (pp-browser projects/release-compatibility V4) for /pp-mesh/datagram-relay/1.0.0 control: a
+// Release compatibility (pp-dude projects/release-compatibility V4) for /pp-mesh/datagram-relay/1.0.0 control: a
 // v9.0.0 message (`v`:1) is served exactly as before; a newer `v` is refused `bad_version`, naming the versions served
 // (before attach: refused and closed; attached: answered, the participant kept); the client reads that as
 // VersionMismatch.
@@ -31,13 +31,13 @@ protected:
     auto created = test::AmpMeshHarness::Create();
     ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
     h_ = std::move(*created);
-    ASSERT_TRUE(static_cast<bool>(h_->mgr_a().RegisterEndpoint("hop", h_->ma_b)));
-    ASSERT_TRUE(static_cast<bool>(h_->mgr_b().RegisterEndpoint("client", h_->ma_a)));
+    ASSERT_TRUE(static_cast<bool>(h_->runtime_a->RegisterEndpoint("hop", h_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(h_->runtime_b->RegisterEndpoint("client", h_->ma_a)));
   }
 
   test::RawJsonReplies Exchange(const std::vector<std::string>& requests, const size_t want = 1) {
     return test::RawJsonExchange(
-        h_->mgr_a(), [this] { h_->PumpBoth(); }, "hop", kMediaRelayProtocolId, requests, want, 2000,
+        *h_->runtime_a, [this] { h_->PumpBoth(); }, "hop", kMediaRelayProtocolId, requests, want, 2000,
         pp::amp::MediaRelayClientChannelPolicy());
   }
 
@@ -79,13 +79,13 @@ TEST_F(MediaRelayVersionCompatTest, AHopsBadVersionIsAVersionMismatch) {
   h_->runtime_b->SetProtocolHandler(
       kMediaRelayProtocolId, [&](pp::amp::LinkHandle, const std::string& remote_peer_id, const uint32_t channel_id) {
         auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
-        *holder = h_->mgr_b().BindChannel(
+        *holder = h_->runtime_b->BindChannel(
             remote_peer_id, channel_id, pp::amp::MediaRelayClientChannelPolicy(),
             [holder](Roe<std::vector<uint8_t>> frame) {
               if (frame && *holder) {
                 const std::string answer =
                     R"({"v":1,"ok":false,"code":"bad_version","supported_versions":[1],"error":"unsupported"})";
-                (void)(*holder)->EnqueueOutbound(std::vector<uint8_t>(answer.begin(), answer.end()));
+                (void)(*holder)->Send(std::vector<uint8_t>(answer.begin(), answer.end()));
               }
               return true;
             });
@@ -110,7 +110,7 @@ TEST_F(MediaRelayVersionCompatTest, AHopsBadVersionIsAVersionMismatch) {
   ASSERT_FALSE(static_cast<bool>(result));
   EXPECT_EQ(result.error().GetCode(), MediaRelayErr::VersionMismatch) << result.error().message;
   client.Stop();
-  h_->mgr_b().RemoveProtocolHandler(kMediaRelayProtocolId);
+  h_->runtime_b->RemoveProtocolHandler(kMediaRelayProtocolId);
 }
 
 TEST(MediaRelayVersionCodesTest, BadVersionReadsAsVersionMismatch) {

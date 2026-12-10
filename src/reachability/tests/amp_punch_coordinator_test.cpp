@@ -3,7 +3,7 @@
 #include "mesh/reachability/punch/PunchTypes.h"
 
 #include "amp/L3/ChannelPolicy.h"
-#include "amp/link/PeerLink.h"
+#include "amp/link/LinkIdentity.h"
 #include "common/SettledWait.h"
 #include "mesh/testing/mesh_test_harness.h"
 #include "mesh/testing/mesh_triple_harness.h"
@@ -29,12 +29,12 @@ struct PunchExpiryStageFixture {
       return testing::AssertionFailure() << created.error().message;
     }
     out->harness = std::move(*created);
-    out->harness->ep_a->SetAcceptEnabled(true);
-    out->harness->ep_b->SetAcceptEnabled(true);
-    if (!out->harness->mgr_a().RegisterEndpoint("introducer", out->harness->ma_r) ||
-        !out->harness->mgr_b().RegisterEndpoint("introducer", out->harness->ma_r) ||
-        !out->harness->mgr_r().RegisterEndpoint(out->harness->peer_id_a, out->harness->ma_a) ||
-        !out->harness->mgr_r().RegisterEndpoint(out->harness->peer_id_b, out->harness->ma_b)) {
+    out->harness->runtime_a->SetAcceptInbound(true);
+    out->harness->runtime_b->SetAcceptInbound(true);
+    if (!out->harness->runtime_a->RegisterEndpoint("introducer", out->harness->ma_r) ||
+        !out->harness->runtime_b->RegisterEndpoint("introducer", out->harness->ma_r) ||
+        !out->harness->runtime_r->RegisterEndpoint(out->harness->peer_id_a, out->harness->ma_a) ||
+        !out->harness->runtime_r->RegisterEndpoint(out->harness->peer_id_b, out->harness->ma_b)) {
       return testing::AssertionFailure() << "RegisterEndpoint failed";
     }
     out->blackhole_a = "/ip4/192.0.2.1/udp/1/adp/2/p2p/" + out->harness->peer_id_a;
@@ -47,16 +47,14 @@ struct PunchExpiryStageFixture {
   bool AssocAAndBToIntroducer() {
     bool a_ready = false;
     bool b_ready = false;
-    harness->mgr_a().EnsureAssociation("introducer",
-                                       [&](pp::amp::PeerLinkManager::LinkRoe r) { a_ready = static_cast<bool>(r); });
-    harness->mgr_b().EnsureAssociation("introducer",
-                                       [&](pp::amp::PeerLinkManager::LinkRoe r) { b_ready = static_cast<bool>(r); });
+    harness->runtime_a->EnsureAssociation("introducer", [&](pp::amp::LinkRoe r) { a_ready = static_cast<bool>(r); });
+    harness->runtime_b->EnsureAssociation("introducer", [&](pp::amp::LinkRoe r) { b_ready = static_cast<bool>(r); });
     harness->PumpUntil([&] { return a_ready && b_ready; }, 2000);
     return a_ready && b_ready;
   }
 };
 
-/** Shared IoPump for AmpParkUntil: exclusive Drive via harness PumpAll (no nested Tick from SM). */
+/** The harness drive a test pumps while a sync punch blocks (test::WhilePumping). */
 std::function<void()> MakeTriplePunchPump(pp::mesh::test::AmpMeshTripleHarness& harness) {
   return [&harness]() { harness.PumpAll(); };
 }
@@ -67,7 +65,9 @@ TEST(AmpPunchCoordinatorTest, NotStartedReturnsCodedFailure) {
   auto harness = std::move(*created);
 
   AmpPunchCoordinator punch(*harness->runtime_a);
-  auto punched = punch.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 1000);
+  auto punched =
+      test::WhilePumping([&] { return punch.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 1000); },
+                         [&] { harness->PumpBoth(); });
   ASSERT_FALSE(static_cast<bool>(punched));
   EXPECT_EQ(punched.error().GetCode(), AmpPunchCoordinator::Err::NotStarted);
 }
@@ -77,10 +77,11 @@ TEST(AmpPunchCoordinatorTest, StartedRequiresIntroducerEndpoint) {
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto harness = std::move(*created);
 
-  auto pump = [&]() { harness->PumpBoth(); };
-  AmpPunchCoordinator punch(*harness->runtime_a, pump);
+  AmpPunchCoordinator punch(*harness->runtime_a);
   punch.Start();
-  auto punched = punch.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 1000);
+  auto punched =
+      test::WhilePumping([&] { return punch.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 1000); },
+                         [&] { harness->PumpBoth(); });
   ASSERT_FALSE(static_cast<bool>(punched));
   EXPECT_EQ(punched.error().GetCode(), AmpPunchCoordinator::Err::EndpointNotRegistered);
   punch.Stop();
@@ -92,15 +93,15 @@ TEST(AmpPunchCoordinatorTest, SeedIntroducerColdPunchConnectsAToB) {
   auto harness = std::move(*created);
 
   // A and B must accept inbound for simultaneous dial (A026 dual-dial).
-  harness->ep_a->SetAcceptEnabled(true);
-  harness->ep_b->SetAcceptEnabled(true);
+  harness->runtime_a->SetAcceptInbound(true);
+  harness->runtime_b->SetAcceptInbound(true);
 
   // Topology: A↔I and B↔I only — no direct A↔B endpoints registered initially.
   // Introducer registers A/B under their PeerIds so ResolvePeerKey does not open a second ADP assoc.
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_a().RegisterEndpoint("introducer", harness->ma_r)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_b().RegisterEndpoint("introducer", harness->ma_r)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_r().RegisterEndpoint(harness->peer_id_a, harness->ma_a)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_r().RegisterEndpoint(harness->peer_id_b, harness->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("introducer", harness->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("introducer", harness->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_r->RegisterEndpoint(harness->peer_id_a, harness->ma_a)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_r->RegisterEndpoint(harness->peer_id_b, harness->ma_b)));
 
   std::function<void()> shared_pump;
   auto pump_bridge = [&]() {
@@ -110,9 +111,9 @@ TEST(AmpPunchCoordinatorTest, SeedIntroducerColdPunchConnectsAToB) {
       harness->PumpAll();
     }
   };
-  AmpPunchCoordinator punch_a(*harness->runtime_a, pump_bridge);
-  AmpPunchCoordinator punch_i(*harness->runtime_r, pump_bridge);
-  AmpPunchCoordinator punch_b(*harness->runtime_b, pump_bridge);
+  AmpPunchCoordinator punch_a(*harness->runtime_a);
+  AmpPunchCoordinator punch_i(*harness->runtime_r);
+  AmpPunchCoordinator punch_b(*harness->runtime_b);
   shared_pump = MakeTriplePunchPump(*harness);
   punch_a.SetLocalCandidateAddrs({harness->ma_a});
   punch_i.SetLocalCandidateAddrs({harness->ma_r});
@@ -121,46 +122,45 @@ TEST(AmpPunchCoordinatorTest, SeedIntroducerColdPunchConnectsAToB) {
   punch_i.Start();
   punch_b.Start();
 
-  // Warm A→I and B→I. Introducer should see both via FindLinkByPeerId after handshake.
+  // Warm A→I and B→I. Introducer should see both via SnapshotByPeerId after handshake.
   bool a_ready = false;
   bool b_ready = false;
-  harness->mgr_a().EnsureAssociation("introducer",
-                                     [&](pp::amp::PeerLinkManager::LinkRoe r) { a_ready = static_cast<bool>(r); });
-  harness->mgr_b().EnsureAssociation("introducer",
-                                     [&](pp::amp::PeerLinkManager::LinkRoe r) { b_ready = static_cast<bool>(r); });
+  harness->runtime_a->EnsureAssociation("introducer", [&](pp::amp::LinkRoe r) { a_ready = static_cast<bool>(r); });
+  harness->runtime_b->EnsureAssociation("introducer", [&](pp::amp::LinkRoe r) { b_ready = static_cast<bool>(r); });
   harness->PumpUntil([&] { return a_ready && b_ready; }, 2000);
   ASSERT_TRUE(a_ready);
   ASSERT_TRUE(b_ready);
-  ASSERT_NE(harness->mgr_r().FindLinkByPeerId(harness->peer_id_a), nullptr);
-  ASSERT_NE(harness->mgr_r().FindLinkByPeerId(harness->peer_id_b), nullptr);
-  ASSERT_TRUE(harness->mgr_a().IsConnected("introducer"));
-  ASSERT_TRUE(harness->mgr_b().IsConnected("introducer"));
-  ASSERT_FALSE(harness->mgr_a().FindLinkByPeerId(harness->peer_id_b) != nullptr &&
-               harness->mgr_a().CountConnectedLinksForPeerId(harness->peer_id_b) > 0);
+  ASSERT_TRUE(harness->runtime_r->SnapshotByPeerId(harness->peer_id_a).handle.valid());
+  ASSERT_TRUE(harness->runtime_r->SnapshotByPeerId(harness->peer_id_b).handle.valid());
+  ASSERT_TRUE(harness->runtime_a->IsConnected("introducer"));
+  ASSERT_TRUE(harness->runtime_b->IsConnected("introducer"));
+  ASSERT_FALSE(harness->runtime_a->SnapshotByPeerId(harness->peer_id_b).handle.valid() &&
+               harness->runtime_a->LinksOfPeer(harness->peer_id_b).size() > 0);
 
-  auto punched = punch_a.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 3000);
+  auto punched = test::WhilePumping(
+      [&] { return punch_a.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 3000); }, pump_bridge);
   ASSERT_TRUE(static_cast<bool>(punched)) << punched.error().message;
   EXPECT_TRUE(punched->ok) << punched->error;
   EXPECT_FALSE(punched->winner_multiaddr.empty());
 
   harness->PumpUntil(
       [&] {
-        return harness->mgr_a().FindLinkByPeerId(harness->peer_id_b) != nullptr &&
-               harness->mgr_b().FindLinkByPeerId(harness->peer_id_a) != nullptr &&
-               harness->mgr_a().CountConnectedLinksForPeerId(harness->peer_id_b) >= 1 &&
-               harness->mgr_b().CountConnectedLinksForPeerId(harness->peer_id_a) >= 1;
+        return harness->runtime_a->SnapshotByPeerId(harness->peer_id_b).handle.valid() &&
+               harness->runtime_b->SnapshotByPeerId(harness->peer_id_a).handle.valid() &&
+               harness->runtime_a->LinksOfPeer(harness->peer_id_b).size() >= 1 &&
+               harness->runtime_b->LinksOfPeer(harness->peer_id_a).size() >= 1;
       },
       5000);
   // A026: at most one Connected link per PeerId after dual-dial election.
-  EXPECT_NE(harness->mgr_a().FindLinkByPeerId(harness->peer_id_b), nullptr);
-  EXPECT_NE(harness->mgr_b().FindLinkByPeerId(harness->peer_id_a), nullptr);
-  EXPECT_EQ(harness->mgr_a().CountConnectedLinksForPeerId(harness->peer_id_b), 1u);
-  EXPECT_EQ(harness->mgr_b().CountConnectedLinksForPeerId(harness->peer_id_a), 1u);
+  EXPECT_TRUE(harness->runtime_a->SnapshotByPeerId(harness->peer_id_b).handle.valid());
+  EXPECT_TRUE(harness->runtime_b->SnapshotByPeerId(harness->peer_id_a).handle.valid());
+  EXPECT_EQ(harness->runtime_a->LinksOfPeer(harness->peer_id_b).size(), 1u);
+  EXPECT_EQ(harness->runtime_b->LinksOfPeer(harness->peer_id_a).size(), 1u);
   // L3.25b: initiator address-book upsert — SoftMigrate IsDialable(peer_id) on the dialer.
-  EXPECT_TRUE(harness->mgr_a().GetLinkSnapshot(harness->peer_id_b).has_endpoint);
+  EXPECT_TRUE(harness->runtime_a->GetLinkSnapshot(harness->peer_id_b).has_endpoint);
   // Target may already be Connected via inbound A026; book upsert is best-effort there.
-  if (harness->mgr_b().GetLinkSnapshot(harness->peer_id_a).has_endpoint) {
-    EXPECT_TRUE(harness->mgr_b().PreferredMultiaddr(harness->peer_id_a).has_value());
+  if (harness->runtime_b->GetLinkSnapshot(harness->peer_id_a).has_endpoint) {
+    EXPECT_TRUE(harness->runtime_b->PreferredMultiaddr(harness->peer_id_a).has_value());
   }
 
   punch_a.Stop();
@@ -174,9 +174,9 @@ TEST(AmpPunchCoordinatorTest, TargetDeclinesAnInitiatorOutsideItsAudience) {
   PunchExpiryStageFixture f;
   ASSERT_TRUE(PunchExpiryStageFixture::Create(&f));
   auto& harness = *f.harness;
-  AmpPunchCoordinator punch_a(*harness.runtime_a, MakeTriplePunchPump(harness));
-  AmpPunchCoordinator punch_i(*harness.runtime_r, MakeTriplePunchPump(harness));
-  AmpPunchCoordinator punch_b(*harness.runtime_b, MakeTriplePunchPump(harness));
+  AmpPunchCoordinator punch_a(*harness.runtime_a);
+  AmpPunchCoordinator punch_i(*harness.runtime_r);
+  AmpPunchCoordinator punch_b(*harness.runtime_b);
   punch_a.SetLocalCandidateAddrs({harness.ma_a});
   punch_i.SetLocalCandidateAddrs({harness.ma_r});
   punch_b.SetLocalCandidateAddrs({harness.ma_b});
@@ -190,16 +190,20 @@ TEST(AmpPunchCoordinatorTest, TargetDeclinesAnInitiatorOutsideItsAudience) {
   punch_b.Start();
   ASSERT_TRUE(f.AssocAAndBToIntroducer());
 
-  auto declined = punch_a.TryColdPunch("introducer", harness.peer_id_b, {harness.ma_a}, 3000);
+  auto declined =
+      test::WhilePumping([&] { return punch_a.TryColdPunch("introducer", harness.peer_id_b, {harness.ma_a}, 3000); },
+                         MakeTriplePunchPump(harness));
   ASSERT_FALSE(declined) << "B answered a stranger's punch";
   EXPECT_EQ(declined.error().GetCode(), AmpPunchCoordinator::Err::Declined)
       << "the introducer passes B's decline on, by its code: " << declined.error().message;
-  EXPECT_EQ(harness.mgr_a().CountConnectedLinksForPeerId(harness.peer_id_b), 0u);
+  EXPECT_EQ(harness.runtime_a->LinksOfPeer(harness.peer_id_b).size(), 0u);
 
   AddressDisclosurePolicy with_a = strangers_only;
   with_a.contacts.insert(harness.peer_id_a);
   b_audience.Publish(with_a);
-  auto punched = punch_a.TryColdPunch("introducer", harness.peer_id_b, {harness.ma_a}, 3000);
+  auto punched =
+      test::WhilePumping([&] { return punch_a.TryColdPunch("introducer", harness.peer_id_b, {harness.ma_a}, 3000); },
+                         MakeTriplePunchPump(harness));
   ASSERT_TRUE(static_cast<bool>(punched)) << punched.error().message;
   EXPECT_TRUE(punched->ok) << punched->error;
 
@@ -213,14 +217,14 @@ TEST(AmpPunchCoordinatorTest, ContactIntroducerColdPunchConnectsAToB) {
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto harness = std::move(*created);
 
-  harness->ep_a->SetAcceptEnabled(true);
-  harness->ep_b->SetAcceptEnabled(true);
+  harness->runtime_a->SetAcceptInbound(true);
+  harness->runtime_b->SetAcceptInbound(true);
 
   // Contact-style introducer: register I under its PeerId (not a seed alias).
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_a().RegisterEndpoint(harness->peer_id_r, harness->ma_r)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_b().RegisterEndpoint(harness->peer_id_r, harness->ma_r)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_r().RegisterEndpoint(harness->peer_id_a, harness->ma_a)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_r().RegisterEndpoint(harness->peer_id_b, harness->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint(harness->peer_id_r, harness->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint(harness->peer_id_r, harness->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_r->RegisterEndpoint(harness->peer_id_a, harness->ma_a)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_r->RegisterEndpoint(harness->peer_id_b, harness->ma_b)));
 
   std::function<void()> shared_pump;
   auto pump_bridge = [&]() {
@@ -230,9 +234,9 @@ TEST(AmpPunchCoordinatorTest, ContactIntroducerColdPunchConnectsAToB) {
       harness->PumpAll();
     }
   };
-  AmpPunchCoordinator punch_a(*harness->runtime_a, pump_bridge);
-  AmpPunchCoordinator punch_i(*harness->runtime_r, pump_bridge);
-  AmpPunchCoordinator punch_b(*harness->runtime_b, pump_bridge);
+  AmpPunchCoordinator punch_a(*harness->runtime_a);
+  AmpPunchCoordinator punch_i(*harness->runtime_r);
+  AmpPunchCoordinator punch_b(*harness->runtime_b);
   shared_pump = MakeTriplePunchPump(*harness);
   punch_a.SetLocalCandidateAddrs({harness->ma_a});
   punch_i.SetLocalCandidateAddrs({harness->ma_r});
@@ -243,10 +247,10 @@ TEST(AmpPunchCoordinatorTest, ContactIntroducerColdPunchConnectsAToB) {
 
   bool a_ready = false;
   bool b_ready = false;
-  harness->mgr_a().EnsureAssociation(harness->peer_id_r,
-                                     [&](pp::amp::PeerLinkManager::LinkRoe r) { a_ready = static_cast<bool>(r); });
-  harness->mgr_b().EnsureAssociation(harness->peer_id_r,
-                                     [&](pp::amp::PeerLinkManager::LinkRoe r) { b_ready = static_cast<bool>(r); });
+  harness->runtime_a->EnsureAssociation(harness->peer_id_r,
+                                        [&](pp::amp::LinkRoe r) { a_ready = static_cast<bool>(r); });
+  harness->runtime_b->EnsureAssociation(harness->peer_id_r,
+                                        [&](pp::amp::LinkRoe r) { b_ready = static_cast<bool>(r); });
   harness->PumpUntil([&] { return a_ready && b_ready; }, 2000);
   ASSERT_TRUE(a_ready);
   ASSERT_TRUE(b_ready);
@@ -255,15 +259,16 @@ TEST(AmpPunchCoordinatorTest, ContactIntroducerColdPunchConnectsAToB) {
   const auto seed_ids = std::vector<std::string>{};
   auto intro = PickPunchIntroducer(
       contact_ids, seed_ids, harness->peer_id_b,
-      [&](const std::string& id) { return harness->mgr_a().GetLinkSnapshot(id).has_endpoint; },
-      [&](const std::string& id) { return harness->mgr_a().IsConnected(id); });
+      [&](const std::string& id) { return harness->runtime_a->GetLinkSnapshot(id).has_endpoint; },
+      [&](const std::string& id) { return harness->runtime_a->IsConnected(id); });
   ASSERT_TRUE(intro.has_value());
   EXPECT_EQ(*intro, harness->peer_id_r);
 
-  auto punched = punch_a.TryColdPunch(*intro, harness->peer_id_b, {harness->ma_a}, 3000);
+  auto punched = test::WhilePumping(
+      [&] { return punch_a.TryColdPunch(*intro, harness->peer_id_b, {harness->ma_a}, 3000); }, pump_bridge);
   ASSERT_TRUE(static_cast<bool>(punched)) << punched.error().message;
   EXPECT_TRUE(punched->ok) << punched->error;
-  EXPECT_TRUE(harness->mgr_a().GetLinkSnapshot(harness->peer_id_b).has_endpoint);
+  EXPECT_TRUE(harness->runtime_a->GetLinkSnapshot(harness->peer_id_b).has_endpoint);
 
   punch_a.Stop();
   punch_i.Stop();
@@ -280,13 +285,13 @@ TEST(AmpPunchCoordinatorTest, DualDialRaceElectsSingleConnectedSession) {
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto harness = std::move(*created);
 
-  harness->ep_a->SetAcceptEnabled(true);
-  harness->ep_b->SetAcceptEnabled(true);
+  harness->runtime_a->SetAcceptInbound(true);
+  harness->runtime_b->SetAcceptInbound(true);
 
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_a().RegisterEndpoint("introducer", harness->ma_r)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_b().RegisterEndpoint("introducer", harness->ma_r)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_r().RegisterEndpoint(harness->peer_id_a, harness->ma_a)));
-  ASSERT_TRUE(static_cast<bool>(harness->mgr_r().RegisterEndpoint(harness->peer_id_b, harness->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("introducer", harness->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("introducer", harness->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_r->RegisterEndpoint(harness->peer_id_a, harness->ma_a)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_r->RegisterEndpoint(harness->peer_id_b, harness->ma_b)));
 
   std::function<void()> shared_pump;
   auto pump_bridge = [&]() {
@@ -296,9 +301,9 @@ TEST(AmpPunchCoordinatorTest, DualDialRaceElectsSingleConnectedSession) {
       harness->PumpAll();
     }
   };
-  AmpPunchCoordinator punch_a(*harness->runtime_a, pump_bridge);
-  AmpPunchCoordinator punch_i(*harness->runtime_r, pump_bridge);
-  AmpPunchCoordinator punch_b(*harness->runtime_b, pump_bridge);
+  AmpPunchCoordinator punch_a(*harness->runtime_a);
+  AmpPunchCoordinator punch_i(*harness->runtime_r);
+  AmpPunchCoordinator punch_b(*harness->runtime_b);
   shared_pump = MakeTriplePunchPump(*harness);
   punch_a.SetLocalCandidateAddrs({harness->ma_a});
   punch_i.SetLocalCandidateAddrs({harness->ma_r});
@@ -309,22 +314,21 @@ TEST(AmpPunchCoordinatorTest, DualDialRaceElectsSingleConnectedSession) {
 
   bool a_ready = false;
   bool b_ready = false;
-  harness->mgr_a().EnsureAssociation("introducer",
-                                     [&](pp::amp::PeerLinkManager::LinkRoe r) { a_ready = static_cast<bool>(r); });
-  harness->mgr_b().EnsureAssociation("introducer",
-                                     [&](pp::amp::PeerLinkManager::LinkRoe r) { b_ready = static_cast<bool>(r); });
+  harness->runtime_a->EnsureAssociation("introducer", [&](pp::amp::LinkRoe r) { a_ready = static_cast<bool>(r); });
+  harness->runtime_b->EnsureAssociation("introducer", [&](pp::amp::LinkRoe r) { b_ready = static_cast<bool>(r); });
   harness->PumpUntil([&] { return a_ready && b_ready; }, 2000);
   ASSERT_TRUE(a_ready);
   ASSERT_TRUE(b_ready);
 
-  auto punched = punch_a.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 3000);
+  auto punched = test::WhilePumping(
+      [&] { return punch_a.TryColdPunch("introducer", harness->peer_id_b, {harness->ma_a}, 3000); }, pump_bridge);
   ASSERT_TRUE(static_cast<bool>(punched)) << punched.error().message;
   EXPECT_TRUE(punched->ok) << punched->error;
 
   harness->PumpUntil(
       [&] {
-        return harness->mgr_a().CountConnectedLinksForPeerId(harness->peer_id_b) >= 1 &&
-               harness->mgr_b().CountConnectedLinksForPeerId(harness->peer_id_a) >= 1;
+        return harness->runtime_a->LinksOfPeer(harness->peer_id_b).size() >= 1 &&
+               harness->runtime_b->LinksOfPeer(harness->peer_id_a).size() >= 1;
       },
       5000);
   // Extra pumps so A026 ScheduleDropLink can retire the dual-dial loser.
@@ -332,17 +336,17 @@ TEST(AmpPunchCoordinatorTest, DualDialRaceElectsSingleConnectedSession) {
     harness->PumpAll();
   }
 
-  EXPECT_EQ(harness->mgr_a().CountConnectedLinksForPeerId(harness->peer_id_b), 1u);
-  EXPECT_EQ(harness->mgr_b().CountConnectedLinksForPeerId(harness->peer_id_a), 1u);
+  EXPECT_EQ(harness->runtime_a->LinksOfPeer(harness->peer_id_b).size(), 1u);
+  EXPECT_EQ(harness->runtime_b->LinksOfPeer(harness->peer_id_a).size(), 1u);
 
   // Winner may live under peer_id or a provisional punch:burst:* key after A026 elect —
   // only one Connected Session per PeerId either way.
-  auto* link_a = harness->mgr_a().FindLinkByPeerId(harness->peer_id_b);
-  auto* link_b = harness->mgr_b().FindLinkByPeerId(harness->peer_id_a);
-  ASSERT_NE(link_a, nullptr);
-  ASSERT_NE(link_b, nullptr);
-  EXPECT_EQ(link_a->Phase(), pp::amp::PeerLinkPhase::Connected);
-  EXPECT_EQ(link_b->Phase(), pp::amp::PeerLinkPhase::Connected);
+  const auto link_a = harness->runtime_a->SnapshotByPeerId(harness->peer_id_b);
+  const auto link_b = harness->runtime_b->SnapshotByPeerId(harness->peer_id_a);
+  ASSERT_TRUE(link_a.handle.valid());
+  ASSERT_TRUE(link_b.handle.valid());
+  EXPECT_EQ(link_a.base.phase, pp::amp::PeerLinkPhase::Connected);
+  EXPECT_EQ(link_b.base.phase, pp::amp::PeerLinkPhase::Connected);
 
   punch_a.Stop();
   punch_i.Stop();
@@ -366,10 +370,10 @@ TEST(AmpPunchCoordinatorTest, Stage1_AssocAAndBToIntroducerOnly) {
   PunchExpiryStageFixture fx;
   ASSERT_TRUE(PunchExpiryStageFixture::Create(&fx));
   ASSERT_TRUE(fx.AssocAAndBToIntroducer());
-  EXPECT_TRUE(fx.harness->mgr_a().IsConnected("introducer"));
-  EXPECT_TRUE(fx.harness->mgr_b().IsConnected("introducer"));
-  EXPECT_FALSE(fx.harness->mgr_a().IsConnected(fx.harness->peer_id_b));
-  EXPECT_EQ(fx.harness->mgr_a().CountConnectedLinksForPeerId(fx.harness->peer_id_b), 0u);
+  EXPECT_TRUE(fx.harness->runtime_a->IsConnected("introducer"));
+  EXPECT_TRUE(fx.harness->runtime_b->IsConnected("introducer"));
+  EXPECT_FALSE(fx.harness->runtime_a->IsConnected(fx.harness->peer_id_b));
+  EXPECT_EQ(fx.harness->runtime_a->LinksOfPeer(fx.harness->peer_id_b).size(), 0u);
 }
 
 TEST(AmpPunchCoordinatorTest, Stage2_PunchCoordinatorsStartWithBlackholeAddrs) {
@@ -377,18 +381,9 @@ TEST(AmpPunchCoordinatorTest, Stage2_PunchCoordinatorsStartWithBlackholeAddrs) {
   ASSERT_TRUE(PunchExpiryStageFixture::Create(&fx));
   ASSERT_TRUE(fx.AssocAAndBToIntroducer());
 
-  std::function<void()> shared_pump;
-  auto pump_bridge = [&]() {
-    if (shared_pump) {
-      shared_pump();
-    } else {
-      fx.PumpAll();
-    }
-  };
-  AmpPunchCoordinator punch_a(*fx.harness->runtime_a, pump_bridge);
-  AmpPunchCoordinator punch_i(*fx.harness->runtime_r, pump_bridge);
-  AmpPunchCoordinator punch_b(*fx.harness->runtime_b, pump_bridge);
-  shared_pump = MakeTriplePunchPump(*fx.harness);
+  AmpPunchCoordinator punch_a(*fx.harness->runtime_a);
+  AmpPunchCoordinator punch_i(*fx.harness->runtime_r);
+  AmpPunchCoordinator punch_b(*fx.harness->runtime_b);
   punch_a.SetLocalCandidateAddrs({fx.blackhole_a});
   punch_i.SetLocalCandidateAddrs({fx.harness->ma_r});
   punch_b.SetLocalCandidateAddrs({fx.blackhole_b});
@@ -412,21 +407,19 @@ TEST(AmpPunchCoordinatorTest, Stage3_OpenPunchChannelToIntroducer) {
   ASSERT_TRUE(PunchExpiryStageFixture::Create(&fx));
   ASSERT_TRUE(fx.AssocAAndBToIntroducer());
 
-  auto pump = [&]() { fx.PumpAll(); };
-  AmpPunchCoordinator punch_i(*fx.harness->runtime_r, pump);
+  AmpPunchCoordinator punch_i(*fx.harness->runtime_r);
   punch_i.Start();
 
   SettledWait<uint32_t, Error> wait;
   auto policy = pp::amp::ControlJsonChannelPolicy(std::chrono::milliseconds{2000});
   policy.read_once = false;
-  fx.harness->mgr_a().OpenChannel("introducer", kAmpPunchProtocolId, policy,
-                                  [wait](pp::amp::PeerLinkManager::ChannelRoe ch) {
-                                    if (ch) {
-                                      wait.Finish(*ch);
-                                    } else {
-                                      wait.Finish(Error(ch.error().message));
-                                    }
-                                  });
+  fx.harness->runtime_a->OpenChannel("introducer", kAmpPunchProtocolId, policy, [wait](pp::amp::ChannelRoe ch) {
+    if (ch) {
+      wait.Finish(*ch);
+    } else {
+      wait.Finish(Error(ch.error().message));
+    }
+  });
   fx.harness->PumpUntil([&] { return wait.IsSettled(); }, 2000);
   auto opened = wait.Wait(std::chrono::milliseconds(1), Error("punch channel open timed out"));
   ASSERT_TRUE(static_cast<bool>(opened)) << opened.error().message;
@@ -439,22 +432,21 @@ TEST(AmpPunchCoordinatorTest, Stage4_IntroducerOpensPunchChannelToTarget) {
   ASSERT_TRUE(PunchExpiryStageFixture::Create(&fx));
   ASSERT_TRUE(fx.AssocAAndBToIntroducer());
 
-  auto pump = [&]() { fx.PumpAll(); };
-  AmpPunchCoordinator punch_b(*fx.harness->runtime_b, pump);
+  AmpPunchCoordinator punch_b(*fx.harness->runtime_b);
   punch_b.SetLocalCandidateAddrs({fx.blackhole_b});
   punch_b.Start();
 
   SettledWait<uint32_t, Error> wait;
   auto policy = pp::amp::ControlJsonChannelPolicy(std::chrono::milliseconds{2000});
   policy.read_once = false;
-  fx.harness->mgr_r().OpenChannel(fx.harness->peer_id_b, kAmpPunchProtocolId, policy,
-                                  [wait](pp::amp::PeerLinkManager::ChannelRoe ch) {
-                                    if (ch) {
-                                      wait.Finish(*ch);
-                                    } else {
-                                      wait.Finish(Error(ch.error().message));
-                                    }
-                                  });
+  fx.harness->runtime_r->OpenChannel(fx.harness->peer_id_b, kAmpPunchProtocolId, policy,
+                                     [wait](pp::amp::ChannelRoe ch) {
+                                       if (ch) {
+                                         wait.Finish(*ch);
+                                       } else {
+                                         wait.Finish(Error(ch.error().message));
+                                       }
+                                     });
   fx.harness->PumpUntil([&] { return wait.IsSettled(); }, 2000);
   auto opened = wait.Wait(std::chrono::milliseconds(1), Error("introducer→target punch channel timed out"));
   ASSERT_TRUE(static_cast<bool>(opened)) << opened.error().message;
@@ -468,12 +460,12 @@ TEST(AmpPunchCoordinatorTest, Stage5_RegisterBlackholePeerAddrsWithoutBurst) {
   ASSERT_TRUE(fx.AssocAAndBToIntroducer());
 
   // Mirror sync-handler bookkeeping: RegisterEndpoint under PeerId, no dial yet.
-  ASSERT_TRUE(static_cast<bool>(fx.harness->mgr_a().RegisterEndpoint(fx.harness->peer_id_b, fx.blackhole_b)));
-  EXPECT_TRUE(fx.harness->mgr_a().GetLinkSnapshot(fx.harness->peer_id_b).has_endpoint);
-  auto pref = fx.harness->mgr_a().PreferredMultiaddr(fx.harness->peer_id_b);
+  ASSERT_TRUE(static_cast<bool>(fx.harness->runtime_a->RegisterEndpoint(fx.harness->peer_id_b, fx.blackhole_b)));
+  EXPECT_TRUE(fx.harness->runtime_a->GetLinkSnapshot(fx.harness->peer_id_b).has_endpoint);
+  auto pref = fx.harness->runtime_a->PreferredMultiaddr(fx.harness->peer_id_b);
   ASSERT_TRUE(pref.has_value());
   EXPECT_EQ(*pref, fx.blackhole_b);
-  EXPECT_FALSE(fx.harness->mgr_a().IsConnected(fx.harness->peer_id_b));
+  EXPECT_FALSE(fx.harness->runtime_a->IsConnected(fx.harness->peer_id_b));
 }
 
 TEST(AmpPunchCoordinatorTest, Stage6_BurstDialBlackholeAlone) {
@@ -496,8 +488,8 @@ TEST(AmpPunchCoordinatorTest, Stage6_BurstDialBlackholeAlone) {
               done->error.find("window expired") != std::string::npos ||
               done->error.find("punch burst") != std::string::npos || done->error.find("dial") != std::string::npos)
       << done->error;
-  EXPECT_FALSE(fx.harness->mgr_a().IsConnected(fx.harness->peer_id_b));
-  EXPECT_EQ(fx.harness->mgr_a().CountConnectedLinksForPeerId(fx.harness->peer_id_b), 0u);
+  EXPECT_FALSE(fx.harness->runtime_a->IsConnected(fx.harness->peer_id_b));
+  EXPECT_EQ(fx.harness->runtime_a->LinksOfPeer(fx.harness->peer_id_b).size(), 0u);
 }
 
 TEST(AmpPunchCoordinatorTest, Stage7_BurstDialAfterDeferredDrain) {
@@ -518,7 +510,7 @@ TEST(AmpPunchCoordinatorTest, Stage7_BurstDialAfterDeferredDrain) {
   ASSERT_TRUE(done.has_value());
   EXPECT_FALSE(done->ok);
   EXPECT_FALSE(done->error.empty()) << done->error;
-  EXPECT_FALSE(fx.harness->mgr_a().IsConnected(fx.harness->peer_id_b));
+  EXPECT_FALSE(fx.harness->runtime_a->IsConnected(fx.harness->peer_id_b));
 }
 
 /**
@@ -540,12 +532,12 @@ BlackholePunchOutcome RunBlackholeCandidatePunch(const bool a_b_reachable) {
     return out;
   }
   auto harness = std::move(*created);
-  harness->ep_a->SetAcceptEnabled(true);
-  harness->ep_b->SetAcceptEnabled(true);
-  EXPECT_TRUE(static_cast<bool>(harness->mgr_a().RegisterEndpoint("introducer", harness->ma_r)));
-  EXPECT_TRUE(static_cast<bool>(harness->mgr_b().RegisterEndpoint("introducer", harness->ma_r)));
-  EXPECT_TRUE(static_cast<bool>(harness->mgr_r().RegisterEndpoint(harness->peer_id_a, harness->ma_a)));
-  EXPECT_TRUE(static_cast<bool>(harness->mgr_r().RegisterEndpoint(harness->peer_id_b, harness->ma_b)));
+  harness->runtime_a->SetAcceptInbound(true);
+  harness->runtime_b->SetAcceptInbound(true);
+  EXPECT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("introducer", harness->ma_r)));
+  EXPECT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("introducer", harness->ma_r)));
+  EXPECT_TRUE(static_cast<bool>(harness->runtime_r->RegisterEndpoint(harness->peer_id_a, harness->ma_a)));
+  EXPECT_TRUE(static_cast<bool>(harness->runtime_r->RegisterEndpoint(harness->peer_id_b, harness->ma_b)));
   const std::string blackhole_a = "/ip4/192.0.2.1/udp/1/adp/2/p2p/" + harness->peer_id_a;
   const std::string blackhole_b = "/ip4/192.0.2.1/udp/1/adp/2/p2p/" + harness->peer_id_b;
 
@@ -557,9 +549,9 @@ BlackholePunchOutcome RunBlackholeCandidatePunch(const bool a_b_reachable) {
       harness->PumpAll();
     }
   };
-  AmpPunchCoordinator punch_a(*harness->runtime_a, pump_bridge);
-  AmpPunchCoordinator punch_i(*harness->runtime_r, pump_bridge);
-  AmpPunchCoordinator punch_b(*harness->runtime_b, pump_bridge);
+  AmpPunchCoordinator punch_a(*harness->runtime_a);
+  AmpPunchCoordinator punch_i(*harness->runtime_r);
+  AmpPunchCoordinator punch_b(*harness->runtime_b);
   shared_pump = MakeTriplePunchPump(*harness);
   punch_a.SetLocalCandidateAddrs({blackhole_a});
   punch_i.SetLocalCandidateAddrs({harness->ma_r});
@@ -570,20 +562,20 @@ BlackholePunchOutcome RunBlackholeCandidatePunch(const bool a_b_reachable) {
 
   bool a_ready = false;
   bool b_ready = false;
-  harness->mgr_a().EnsureAssociation("introducer",
-                                     [&](pp::amp::PeerLinkManager::LinkRoe r) { a_ready = static_cast<bool>(r); });
-  harness->mgr_b().EnsureAssociation("introducer",
-                                     [&](pp::amp::PeerLinkManager::LinkRoe r) { b_ready = static_cast<bool>(r); });
+  harness->runtime_a->EnsureAssociation("introducer", [&](pp::amp::LinkRoe r) { a_ready = static_cast<bool>(r); });
+  harness->runtime_b->EnsureAssociation("introducer", [&](pp::amp::LinkRoe r) { b_ready = static_cast<bool>(r); });
   harness->PumpUntil([&] { return a_ready && b_ready; }, 2000);
   EXPECT_TRUE(a_ready && b_ready);
-  EXPECT_FALSE(harness->mgr_a().IsConnected(harness->peer_id_b));
+  EXPECT_FALSE(harness->runtime_a->IsConnected(harness->peer_id_b));
   if (!a_b_reachable) {
     harness->io_a->SetUnreachable(harness->addr_b, true);
     harness->io_b->SetUnreachable(harness->addr_a, true);
   }
 
-  out.punched = punch_a.TryColdPunch("introducer", harness->peer_id_b, {blackhole_a}, a_b_reachable ? 2000 : 200);
-  out.a_connected_to_b = harness->mgr_a().CountConnectedLinksForPeerId(harness->peer_id_b) > 0;
+  out.punched = test::WhilePumping(
+      [&] { return punch_a.TryColdPunch("introducer", harness->peer_id_b, {blackhole_a}, a_b_reachable ? 2000 : 200); },
+      pump_bridge);
+  out.a_connected_to_b = harness->runtime_a->LinksOfPeer(harness->peer_id_b).size() > 0;
   punch_a.Stop();
   punch_i.Stop();
   punch_b.Stop();
@@ -620,11 +612,11 @@ TEST(AmpPunchCoordinatorTest, PublishPunchWinnerAddrsUpsertsPeerIdEndpoint) {
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto harness = std::move(*created);
 
-  EXPECT_FALSE(harness->mgr_a().GetLinkSnapshot(harness->peer_id_b).has_endpoint);
+  EXPECT_FALSE(harness->runtime_a->GetLinkSnapshot(harness->peer_id_b).has_endpoint);
   PublishPunchWinnerAddrs(*harness->runtime_a, harness->peer_id_b, harness->ma_b);
-  EXPECT_TRUE(harness->mgr_a().GetLinkSnapshot(harness->peer_id_b).has_endpoint);
-  ASSERT_TRUE(harness->mgr_a().PreferredMultiaddr(harness->peer_id_b).has_value());
-  EXPECT_EQ(*harness->mgr_a().PreferredMultiaddr(harness->peer_id_b), harness->ma_b);
+  EXPECT_TRUE(harness->runtime_a->GetLinkSnapshot(harness->peer_id_b).has_endpoint);
+  ASSERT_TRUE(harness->runtime_a->PreferredMultiaddr(harness->peer_id_b).has_value());
+  EXPECT_EQ(*harness->runtime_a->PreferredMultiaddr(harness->peer_id_b), harness->ma_b);
 }
 
 } // namespace pp::mesh

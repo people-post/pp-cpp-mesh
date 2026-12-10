@@ -1,4 +1,5 @@
 #include "mesh/connectivity/MeshPort.h"
+#include "mesh/host/MeshHostInternal.h"
 
 #include "amp/link/AmpRuntime.h"
 #include "mesh/connectivity/MeshConnectivity.h"
@@ -27,6 +28,11 @@ PortOpenFailure Rewired() {
 
 PortOpenFailure Gone() {
   return Fail(PortOpenErr::LinkGone, "mesh port: the port is gone");
+}
+
+/** ExistingLinkOnly: the disclosure gate's mode, with no path of its own to build. */
+bool ExistingLinkOnly(const PeerReachRequest& request) {
+  return request.mode == PeerReachMode::ExistingLinkOnly;
 }
 
 } // namespace
@@ -190,7 +196,7 @@ bool MeshPort::Detached() const {
 int64_t MeshPort::NowMs() const {
   // Under the lock: the mesh is alive until a detach clears it (a clock read, calling nothing back).
   std::lock_guard lock(mu_);
-  return mesh_ && mesh_->Amp() ? mesh_->Amp()->Runtime().NowMs() : 0;
+  return mesh_ && MeshHostInternal::Amp(*mesh_) ? MeshHostInternal::Amp(*mesh_)->Runtime().NowMs() : 0;
 }
 
 void MeshPort::Forget(const AttemptPtr& attempt) {
@@ -199,20 +205,8 @@ void MeshPort::Forget(const AttemptPtr& attempt) {
 }
 
 void MeshPort::Open(const std::string& peer_id, const std::chrono::milliseconds within, pp::amp::PortHandlers handlers,
-                    pp::amp::PortOpenCb done) {
-  // The channel alone: this open's callers never asked for the link's kind.
-  auto attempt = std::make_shared<Attempt>(
-      [done = std::move(done)](MeshPortOpenRoe opened) {
-        if (!done) {
-          return;
-        }
-        if (!opened) {
-          done(std::move(opened.error()));
-          return;
-        }
-        done(std::move(opened.value().channel));
-      },
-      lane_);
+                    MeshPortOpenCb done) {
+  auto attempt = std::make_shared<Attempt>(std::move(done), lane_);
   attempt->peer_id = peer_id;
   attempt->request.keys = {peer_id};
   attempt->handlers = std::move(handlers);
@@ -251,8 +245,8 @@ void MeshPort::Begin(const AttemptPtr& attempt, const std::chrono::milliseconds 
   bool wired = false;
   {
     std::lock_guard lock(mu_);
-    if (!detached_ && lane_ && mesh_ && mesh_->Amp()) {
-      attempt->deadline_ms = mesh_->Amp()->Runtime().NowMs() + std::max<int64_t>(within.count(), 0);
+    if (!detached_ && lane_ && mesh_ && MeshHostInternal::Amp(*mesh_)) {
+      attempt->deadline_ms = MeshHostInternal::Amp(*mesh_)->Runtime().NowMs() + std::max<int64_t>(within.count(), 0);
       pending_.insert(attempt);
       wired = true;
     }
@@ -308,7 +302,7 @@ PeerReachCoordinator* MeshPort::Reach() {
     connectivity = connectivity_;
     mesh = mesh_;
   }
-  pp::amp::AmpStack* amp = mesh->Amp();
+  pp::amp::AmpStack* amp = MeshHostInternal::Amp(*mesh);
   if (!amp) {
     return nullptr;
   }
@@ -344,6 +338,35 @@ bool MeshPort::NothingToTry(const std::string& peer_id) const {
   return introducers.contact_peer_ids.empty() && introducers.seed_peer_ids.empty();
 }
 
+std::optional<pp::amp::AmpGuest> MeshPort::Guest() const {
+  std::lock_guard lock(mu_);
+  return mesh_ ? mesh_->AmpGuest() : std::nullopt;
+}
+
+bool MeshPort::IsConnected(const std::string& key) const {
+  const auto guest = Guest();
+  return guest && !key.empty() && guest->IsConnected(key);
+}
+
+bool MeshPort::IsReachable(const std::string& peer_id) const {
+  const auto guest = Guest();
+  return guest && !peer_id.empty() && guest->IsReachable(peer_id);
+}
+
+bool MeshPort::HasEndpoint(const std::string& key) const {
+  return LinkSnapshot(key).has_endpoint;
+}
+
+std::optional<std::string> MeshPort::PreferredMultiaddr(const std::string& key) const {
+  const auto guest = Guest();
+  return guest && !key.empty() ? guest->PreferredMultiaddr(key) : std::nullopt;
+}
+
+pp::amp::PeerLinkSnapshot MeshPort::LinkSnapshot(const std::string& key) const {
+  const auto guest = Guest();
+  return guest && !key.empty() ? guest->GetLinkSnapshot(key) : pp::amp::PeerLinkSnapshot{};
+}
+
 bool MeshPort::ShouldLookUp(const std::string& peer_id) const {
   MeshConnectivity* connectivity = nullptr;
   {
@@ -372,7 +395,8 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
     return;
   }
   const std::string& peer_id = attempt->peer_id;
-  if (!attempt->looked_up && ShouldLookUp(peer_id)) {
+  // ExistingLinkOnly finds no address of its own: a lookup would register one for a peer it may not reach.
+  if (!attempt->looked_up && !ExistingLinkOnly(attempt->request) && ShouldLookUp(peer_id)) {
     // No address for the peer: ask the DHT first (what a product did before an invite), then go on either way.
     attempt->looked_up = true;
     MeshConnectivity* connectivity = nullptr;
@@ -423,10 +447,10 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
 PeerLinkKind MeshPort::KindOf(const std::string& peer_id, const pp::amp::LinkHandle link) const {
   // Under the lock, as NowMs: the mesh is alive until a detach clears it (a read of the published link state).
   std::lock_guard lock(mu_);
-  if (!mesh_ || !mesh_->Amp()) {
+  if (!mesh_ || !MeshHostInternal::Amp(*mesh_)) {
     return PeerLinkKind::Unknown;
   }
-  for (const auto& snap : mesh_->Amp()->Runtime().LinksOfPeer(peer_id)) {
+  for (const auto& snap : MeshHostInternal::Amp(*mesh_)->Runtime().LinksOfPeer(peer_id)) {
     if (snap.handle == link) {
       if (snap.transport == pp::amp::TransportClass::Carrier) {
         return PeerLinkKind::Relayed;
@@ -439,10 +463,10 @@ PeerLinkKind MeshPort::KindOf(const std::string& peer_id, const pp::amp::LinkHan
 
 std::optional<pp::amp::LinkHandle> MeshPort::RelayedLinkOf(const std::string& peer_id) const {
   std::lock_guard lock(mu_);
-  if (!mesh_ || !mesh_->Amp()) {
+  if (!mesh_ || !MeshHostInternal::Amp(*mesh_)) {
     return std::nullopt;
   }
-  for (const auto& snap : mesh_->Amp()->Runtime().LinksOfPeer(peer_id)) {
+  for (const auto& snap : MeshHostInternal::Amp(*mesh_)->Runtime().LinksOfPeer(peer_id)) {
     if (snap.transport == pp::amp::TransportClass::Carrier) {
       return snap.handle;
     }
@@ -492,7 +516,7 @@ void MeshPort::OpenThroughAmp(const AttemptPtr& attempt) {
               std::move(opened_cb));
     return;
   }
-  if (attempt->request.exclude_direct) {
+  if (attempt->request.exclude_direct && !ExistingLinkOnly(attempt->request)) {
     // Relay-only: on the relayed link the reach settled on, never the direct one Amp's open by PeerId would prefer.
     const auto relayed = RelayedLinkOf(attempt->peer_id);
     if (!relayed) {
@@ -506,10 +530,17 @@ void MeshPort::OpenThroughAmp(const AttemptPtr& attempt) {
   }
   // By the peer's key, never by the link the reach found: Amp opens on the peer's Connected link (OpenChannel's rule),
   // so a channel opened while relayed stays on its link when a direct one lands, and the next open goes direct.
+  // ExistingLinkOnly stays on what its reach found: an open whose link went is not dialed again.
+  const std::string& key = attempt->peer_id;
+  if (ExistingLinkOnly(attempt->request) && !IsConnected(key)) {
+    Forget(attempt);
+    (void)attempt->Answer(Fail(PortOpenErr::NoAddress, "mesh port: the link to the peer went (existing link only)"));
+    return;
+  }
   if (attempt->cls) {
-    amp->Open(attempt->peer_id, *attempt->cls, remaining, std::move(attempt->handlers), std::move(opened_cb));
+    amp->Open(key, *attempt->cls, remaining, std::move(attempt->handlers), std::move(opened_cb));
   } else {
-    amp->Open(attempt->peer_id, remaining, std::move(attempt->handlers), std::move(opened_cb));
+    amp->Open(key, remaining, std::move(attempt->handlers), std::move(opened_cb));
   }
 }
 

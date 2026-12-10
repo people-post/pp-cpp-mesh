@@ -1,6 +1,8 @@
 // The mesh's live paths: a call's path mechanics (pp-dude capability-repos CR031 step 8), ported from comms'
 // LiveLinkCoordinator (LLC). Each part names the LLC lines it came from (comms ec7bbc24).
 #include "mesh/live/LivePaths.h"
+#include "mesh/host/MeshHostInternal.h"
+#include "mesh/shared/ChannelEnds.h"
 
 #include "amp/L3/ChannelSession.h"
 #include "common/Logger.h"
@@ -13,7 +15,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstring>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -43,10 +44,6 @@ logging::Logger& Log() {
 
 std::vector<uint8_t> Bytes(const std::string& text) {
   return std::vector<uint8_t>(text.begin(), text.end());
-}
-
-bool IsRemoteTerminalReason(const char* reason) {
-  return reason && (std::strcmp(reason, "peer_close") == 0 || std::strcmp(reason, "peer_reset") == 0);
 }
 
 bool IsDirect(const PeerLinkKind kind) {
@@ -252,10 +249,17 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     Role role = Role::Control;
   };
 
-  LivePathsImpl(pp::amp::AmpRuntime& rt, std::shared_ptr<LivePathPort> p, LivePaths::Options o)
-      : runtime(rt), port(std::move(p)), options(o), frame_poster(o.send_queue_cap) {
+  LivePathsImpl(pp::amp::AmpRuntime& rt, std::shared_ptr<LivePathPort> p, LivePaths::Options o, const MeshLimits& base)
+      : runtime(rt),
+        port(std::move(p)),
+        options(o),
+        limits(EffectiveLimits(base, o.limits)),
+        frame_poster(o.send_queue_cap) {
     dones.Open();
   }
+
+  /** A limit's value in ms (EffectiveLimits sets every field). */
+  static int64_t Ms(const std::optional<std::chrono::milliseconds>& limit) { return limit ? limit->count() : 0; }
 
   /** Hold `done` until answered (null: none to hold); the done to hand on answers it. Null when stopped (answered). */
   std::optional<LivePathDone> HoldDone(LivePathDone done) {
@@ -272,6 +276,8 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
   pp::amp::AmpRuntime& runtime;
   std::shared_ptr<LivePathPort> port;
   const LivePaths::Options options;
+  /** The timers (v12): the host's limits, or a Desktop's preset, with Options::limits' overrides. */
+  const MeshLimits limits;
   /** Send's frames onto their session: posted to the lane, never waiting for its turn (#816). */
   mutable LaneFramePoster frame_poster;
 
@@ -422,7 +428,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
 
   /** Send `text` on `channel` (its session's, on the lane). False when it is gone or the write failed. */
   static bool SendOn(const Channel& channel, const std::string& text) {
-    return channel.session && channel.session->EnqueueOutbound(Bytes(text));
+    return channel.session && channel.session->Send(Bytes(text));
   }
 
   // ---- handlers (every channel's carry a token, never the session: no cycle through the session) -------------------
@@ -445,9 +451,9 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
         return true;
       };
     }
-    handlers.on_closed = [weak, token](const char* reason) {
+    handlers.on_closed = [weak, token](const auto& reason) {
       if (auto self = weak.lock()) {
-        self->PostClosed(token, reason);
+        self->PostClosed(token, AsChannelEnd(reason));
       }
     };
     return handlers;
@@ -463,10 +469,10 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
    * A channel's close runs on the lane in a task of its own (LLC:713-720): a failed write closes a session inside
    * whatever sent on it, under this service's lock.
    */
-  void PostClosed(const uint64_t token, const char* reason) {
-    Post([weak = weak_from_this(), token, why = std::string(reason ? reason : "")]() {
+  void PostClosed(const uint64_t token, const pp::amp::ChannelEnd end) {
+    Post([weak = weak_from_this(), token, end]() {
       if (auto self = weak.lock()) {
-        self->OnChannelClosed(token, why);
+        self->OnChannelClosed(token, end);
       }
     });
   }
@@ -690,7 +696,8 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
 
   // ---- closes (LLC:735-846) ----------------------------------------------------------------------------------------
 
-  void OnChannelClosed(const uint64_t token, const std::string& why) {
+  void OnChannelClosed(const uint64_t token, const pp::amp::ChannelEnd& end) {
+    const std::string why = ChannelEndName(end);
     Locked lock(*this);
     if (auto held = placeholders.find(token); held != placeholders.end()) {
       CloseQuietSlot(held->second.session);
@@ -705,7 +712,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     LiveChannelCloseInput in;
     in.slot = SlotOf(set, owner.path);
     in.ready = set.phase == Phase::Ready;
-    in.remote_terminal = IsRemoteTerminalReason(why.c_str());
+    in.remote_terminal = EndedByPeer(end);
     switch (RouteLiveChannelClose(in)) {
       case LiveChannelCloseAction::DropPlaceholder:
         return;
@@ -722,13 +729,13 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
         set.standby.reset();
         return;
       case LiveChannelCloseAction::ActivePathClosed:
-        OnActivePathClosed(set, owner.role, why);
+        OnActivePathClosed(set, owner.role, end);
         return;
       case LiveChannelCloseAction::TearDown:
       case LiveChannelCloseAction::TearDownByPeer: {
         const bool by_peer = in.remote_terminal;
         GoneLocked(set.id, by_peer ? LivePathsGone::ClosedByPeer : LivePathsGone::Closed,
-                   "channel closed before ready (" + (why.empty() ? std::string("unknown") : why) + ")");
+                   "channel closed before ready (" + why + ")");
         return;
       }
     }
@@ -745,9 +752,8 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
   }
 
   /** K014: a channel of a ready set's active path closed, not by this end (LLC:797-811). */
-  void OnActivePathClosed(Set& set, const Role role, const std::string& reason) {
-    const LiveActiveCloseAction action =
-        DecideLiveActiveClose(ActiveCloseInput(set, role, IsRemoteTerminalReason(reason.c_str())));
+  void OnActivePathClosed(Set& set, const Role role, const pp::amp::ChannelEnd& end) {
+    const LiveActiveCloseAction action = DecideLiveActiveClose(ActiveCloseInput(set, role, EndedByPeer(end)));
     if (action == LiveActiveCloseAction::AwaitControl) {
       DropChannel(set.active.media);
       set.bye_await_deadline = NowMs() + kLivePathByeAwaitMs;
@@ -755,7 +761,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
                  << "ms for its control channel";
       return;
     }
-    LoseActivePath(set, action, "active path closed (" + reason + ")");
+    LoseActivePath(set, action, std::string("active path closed (") + ChannelEndName(end) + ")");
   }
 
   /** The active path is gone: fall back, fail over, or wait for a new path (never the call's end; LLC:813-833). */
@@ -1092,7 +1098,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     set.candidate = std::move(candidate);
     LivePathsImpl::Set::Migration migration;
     migration.initiator = true;
-    migration.deadline = NowMs() + options.migrate_timeout.count();
+    migration.deadline = NowMs() + Ms(limits.migrate_timeout);
     migration.done = std::move(done);
     migration.standby_only = standby_only;
     set.migration = std::move(migration);
@@ -1104,7 +1110,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     }
     const uint64_t token = NextId();
     const uint64_t id = set.id;
-    const auto within = options.migrate_timeout;
+    const auto within = std::chrono::milliseconds(Ms(limits.migrate_timeout));
     Defer([self = shared_from_this(), id, gen, token, link, within]() {
       self->port->Open(link, pp::amp::ChannelClass::RealtimeControl, within, self->Handlers(token, Role::Control),
                        [weak = self->weak_from_this(), id, gen, token](MeshPortOpenRoe opened) {
@@ -1322,7 +1328,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     const uint32_t gen = message.path_gen;
     const auto reject = [&](const char* why) {
       Log().info << "live paths: migrate reject tag=" << message.call_id << " reason=" << why;
-      (void)held.session->EnqueueOutbound(Bytes(EncodeLivePathMigrateAck(false, gen, why)));
+      (void)held.session->Send(Bytes(EncodeLivePathMigrateAck(false, gen, why)));
       CloseQuietSlot(held.session);
     };
     // The set the message names, live, of the same peer (a stranger who learned the call id moves nothing).
@@ -1374,10 +1380,10 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     target->candidate = std::move(candidate);
     LivePathsImpl::Set::Migration migration;
     migration.initiator = false;
-    migration.deadline = NowMs() + kLivePathMigrateTimeoutMs;
+    migration.deadline = NowMs() + Ms(limits.migrate_timeout);
     migration.standby_only = standby_only;
     target->migration = std::move(migration);
-    (void)held.session->EnqueueOutbound(Bytes(EncodeLivePathMigrateAck(true, gen)));
+    (void)held.session->Send(Bytes(EncodeLivePathMigrateAck(true, gen)));
     Log().info << "live paths: migrate accept set=" << target->id << " path_gen=" << gen;
   }
 
@@ -1524,9 +1530,11 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     lost.gen = set.active.gen; // the next path is gen + 1
     DropPath(set.active);
     set.active = std::move(lost);
-    set.reconnect_deadline = NowMs() + set.options.reconnect_window.count();
-    Log().warning << "live paths: path lost set=" << set.id << " reason=" << why << " — reconnecting (window "
-                  << set.options.reconnect_window.count() << "ms)";
+    const int64_t window =
+        set.options.reconnect_window ? set.options.reconnect_window->count() : Ms(limits.reconnect_window);
+    set.reconnect_deadline = NowMs() + window;
+    Log().warning << "live paths: path lost set=" << set.id << " reason=" << why << " — reconnecting (window " << window
+                  << "ms)";
     const std::optional<pp::amp::LinkHandle> other = QuietRebindTarget(set, lost_kind, lost_link);
     if (!other) {
       NotifyPathLost(set);
@@ -1632,9 +1640,9 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     if (!set.candidate && !set.retiring) {
       CheckActivePath(set, now);
     }
-    MaybeHeartbeat(set.active, now, kLivePathActiveHeartbeatMs, true);
+    MaybeHeartbeat(set.active, now, Ms(limits.active_heartbeat), true);
     if (set.standby) {
-      MaybeHeartbeat(*set.standby, now, kLivePathStandbyHeartbeatMs, false);
+      MaybeHeartbeat(*set.standby, now, Ms(limits.standby_heartbeat), false);
     }
     MaybeAutoUpgrade(set, now);
     if (set.migration && !TickMigration(set, now)) {
@@ -1657,6 +1665,8 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
       in.since_failover_ms = MsSince(now, set.failed_over_at);
     }
     in.awaiting_bye = set.bye_await_deadline.has_value();
+    in.silence_failover_ms = Ms(limits.active_silence_failover);
+    in.silence_lost_ms = Ms(limits.active_silence_lost);
     return in;
   }
 
@@ -1800,7 +1810,8 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     // The session is the lane's: the enqueue runs there, posted from the sender's thread (#816), and not under this
     // lock (a failed write closes the channel at once; LLC:2721-2731).
     auto framed = std::make_shared<std::vector<uint8_t>>(std::move(frame));
-    if (!frame_poster.Post(runtime, [session, framed] { return session->EnqueueOutbound(std::move(*framed)); })) {
+    if (!frame_poster.Post(runtime,
+                           [session, framed] { return static_cast<bool>(session->Send(std::move(*framed))); })) {
       return Fail(LivePathErr::Busy, "live paths: send queue full");
     }
     return LivePathRoe();
@@ -1810,7 +1821,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     Locked lock(*this);
     Set* set = FindSet(id);
     if (set && set->active.control) {
-      (void)set->active.control.session->EnqueueOutbound(message);
+      (void)set->active.control.session->Send(message);
     }
   }
 
@@ -2047,7 +2058,7 @@ std::shared_ptr<LivePaths> LivePaths::Create(pp::amp::AmpRuntime& runtime, std::
     return nullptr;
   }
   std::shared_ptr<LivePaths> paths(new LivePaths());
-  paths->impl_ = std::make_shared<LivePathsImpl>(runtime, std::move(port), options);
+  paths->impl_ = std::make_shared<LivePathsImpl>(runtime, std::move(port), options, EffectiveLimits(MeshRole::Desktop));
   paths->impl_->Start();
   return paths;
 }
@@ -2058,7 +2069,7 @@ std::shared_ptr<LivePaths> LivePaths::Create(pp::amp::AmpRuntime& runtime, std::
 
 std::shared_ptr<LivePaths> LivePaths::Create(MeshConnectivity& connectivity, Options options) {
   MeshHost* mesh = connectivity.Mesh();
-  if (!mesh || !mesh->Amp()) {
+  if (!mesh || !MeshHostInternal::Amp(*mesh)) {
     return nullptr;
   }
   if (!IsLivePathProtocol(options.protocol)) {
@@ -2068,11 +2079,11 @@ std::shared_ptr<LivePaths> LivePaths::Create(MeshConnectivity& connectivity, Opt
   if (!port) {
     return nullptr;
   }
-  return Create(mesh->Amp()->Runtime(), std::move(port), options);
-}
-
-std::shared_ptr<LivePaths> LivePaths::Create(MeshConnectivity& connectivity) {
-  return Create(connectivity, Options{});
+  std::shared_ptr<LivePaths> paths(new LivePaths());
+  paths->impl_ = std::make_shared<LivePathsImpl>(MeshHostInternal::Amp(*mesh)->Runtime(), std::move(port), options,
+                                                 mesh->Limits()); // the host's limits, its live timers included
+  paths->impl_->Start();
+  return paths;
 }
 
 LivePaths::~LivePaths() {

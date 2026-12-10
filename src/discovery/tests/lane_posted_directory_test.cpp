@@ -86,7 +86,7 @@ TEST(LanePostedDirectoryTest, ARequestInFlightWhenTheDirectoryStopsAnswersNotSta
   auto created = test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
   auto& harness = **created;
-  ASSERT_TRUE(static_cast<bool>(harness.mgr_a().RegisterEndpoint("seed", harness.ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness.runtime_a->RegisterEndpoint("seed", harness.ma_b)));
   AmpDirectoryProtocol directory(*harness.runtime_a);
   AmpDirectoryProtocolConfig config;
   config.local_peer_id = harness.peer_id_a;

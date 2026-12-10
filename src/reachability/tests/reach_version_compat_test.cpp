@@ -1,4 +1,4 @@
-// Release compatibility (pp-browser projects/release-compatibility T10, V4, U7) for the reach protocols: a v9.0.0
+// Release compatibility (pp-dude projects/release-compatibility T10, V4, U7) for the reach protocols: a v9.0.0
 // message (`v`:1) is served exactly as before; a newer `v` is refused `bad_version`, naming the versions served; an
 // unknown or wrong-phase punch op is answered, not ignored. Each server is spoken to by hand, as an older or a newer
 // peer would.
@@ -41,12 +41,12 @@ protected:
     auto created = test::AmpMeshHarness::Create();
     ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
     h_ = std::move(*created);
-    ASSERT_TRUE(static_cast<bool>(h_->mgr_a().RegisterEndpoint("server", h_->ma_b)));
-    ASSERT_TRUE(static_cast<bool>(h_->mgr_b().RegisterEndpoint("client", h_->ma_a)));
+    ASSERT_TRUE(static_cast<bool>(h_->runtime_a->RegisterEndpoint("server", h_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(h_->runtime_b->RegisterEndpoint("client", h_->ma_a)));
   }
 
   RawJsonReplies Exchange(const char* protocol_id, const std::vector<std::string>& requests, size_t want = 1) {
-    return RawJsonExchange(h_->mgr_a(), [this] { h_->PumpBoth(); }, "server", protocol_id, requests, want);
+    return RawJsonExchange(*h_->runtime_a, [this] { h_->PumpBoth(); }, "server", protocol_id, requests, want);
   }
 
   std::unique_ptr<test::AmpMeshHarness> h_;
@@ -58,7 +58,7 @@ class PunchVersionCompatTest : public ReachVersionCompatTest {
 protected:
   void SetUp() override {
     ReachVersionCompatTest::SetUp();
-    punch_ = std::make_unique<AmpPunchCoordinator>(*h_->runtime_b, [this] { h_->PumpBoth(); });
+    punch_ = std::make_unique<AmpPunchCoordinator>(*h_->runtime_b);
     punch_->SetLocalCandidateAddrs({h_->ma_b});
     punch_->Start();
   }
@@ -139,31 +139,33 @@ TEST_F(ReachVersionCompatTest, AnIntroducersBadVersionIsAVersionMismatch) {
         auto policy = pp::amp::ControlJsonChannelPolicy();
         policy.read_once = false;
         auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
-        *holder = h_->mgr_b().BindChannel(
+        *holder = h_->runtime_b->BindChannel(
             remote_peer_id, channel_id, policy, [holder, &answer](Roe<std::vector<uint8_t>> frame) {
               if (frame && *holder) {
-                (void)(*holder)->EnqueueOutbound(std::vector<uint8_t>(answer.begin(), answer.end()));
+                (void)(*holder)->Send(std::vector<uint8_t>(answer.begin(), answer.end()));
               }
               return false;
             });
         sessions.push_back(*holder);
       });
-  AmpPunchCoordinator initiator(*h_->runtime_a, [this] { h_->PumpBoth(); });
+  AmpPunchCoordinator initiator(*h_->runtime_a);
   initiator.Start();
 
   answer = R"({"v":1,"op":"result","epoch_id":"","ok":false,"code":"bad_version","supported_versions":[1],)"
            R"("error":"punch: unsupported version 2"})";
-  auto refused = initiator.TryColdPunch("server", "QmTarget", {h_->ma_a}, 500);
+  auto refused = test::WhilePumping([&] { return initiator.TryColdPunch("server", "QmTarget", {h_->ma_a}, 500); },
+                                    [this] { h_->PumpBoth(); });
   ASSERT_FALSE(static_cast<bool>(refused));
   EXPECT_EQ(refused.error().GetCode(), PunchErr::VersionMismatch) << refused.error().message;
 
   answer = R"({"v":1,"op":"result","epoch_id":"","ok":false,"error":"something"})"; // a v9.0.0 refusal: no code
-  auto plain = initiator.TryColdPunch("server", "QmTarget", {h_->ma_a}, 500);
+  auto plain = test::WhilePumping([&] { return initiator.TryColdPunch("server", "QmTarget", {h_->ma_a}, 500); },
+                                  [this] { h_->PumpBoth(); });
   ASSERT_FALSE(static_cast<bool>(plain));
   EXPECT_EQ(plain.error().GetCode(), PunchErr::ProtocolError);
 
   initiator.Stop();
-  h_->mgr_b().RemoveProtocolHandler(kAmpPunchProtocolId);
+  h_->runtime_b->RemoveProtocolHandler(kAmpPunchProtocolId);
 }
 
 TEST(PunchWireTest, BadVersionRoundTripsByCode) {
@@ -197,9 +199,10 @@ protected:
 };
 
 TEST_F(DialBackVersionCompatTest, AV9ProbeIsStillServed) {
-  DialBackClient client(*h_->runtime_a, [this] { h_->PumpBoth(); });
+  DialBackClient client(*h_->runtime_a);
   client.Start();
-  auto probed = client.Probe("server", {h_->ma_a}, 8000);
+  auto probed =
+      test::WhilePumping([&] { return client.Probe("server", {h_->ma_a}, 8000); }, [this] { h_->PumpBoth(); });
   ASSERT_TRUE(static_cast<bool>(probed)) << probed.error().message;
   EXPECT_TRUE(probed->ok) << probed->error;
   EXPECT_EQ(probed->refusal, DialBackRefusal::Ok);
@@ -233,9 +236,11 @@ TEST_F(DialBackVersionCompatTest, RefusalsCarryACode) {
   EXPECT_FALSE(Parse(unknown_op.frames.front()).getString("error").value_or("").empty()) << "the text stays";
 
   // A probe that ran and reached nothing: not_reached, read by the client as its refusal.
-  DialBackClient client(*h_->runtime_a, [this] { h_->PumpBoth(); });
+  DialBackClient client(*h_->runtime_a);
   client.Start();
-  auto probed = client.Probe("server", {"/ip4/203.0.113.1/tcp/39999/p2p/" + h_->peer_id_a}, 2000);
+  auto probed = test::WhilePumping(
+      [&] { return client.Probe("server", {"/ip4/203.0.113.1/tcp/39999/p2p/" + h_->peer_id_a}, 2000); },
+      [this] { h_->PumpBoth(); });
   ASSERT_TRUE(static_cast<bool>(probed)) << probed.error().message;
   EXPECT_FALSE(probed->ok);
   EXPECT_EQ(probed->refusal, DialBackRefusal::NotReached);
@@ -245,36 +250,36 @@ TEST_F(DialBackVersionCompatTest, RefusalsCarryACode) {
 TEST_F(ReachVersionCompatTest, ASeedsBadVersionIsAVersionMismatchAndAV9RefusalStaysAResult) {
   std::vector<std::shared_ptr<pp::amp::ChannelSession>> sessions;
   std::string answer;
-  h_->runtime_b->SetProtocolHandler(
-      kDialBackProtocolId, [&](pp::amp::LinkHandle, const std::string& remote_peer_id, const uint32_t channel_id) {
-        auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
-        *holder = h_->mgr_b().BindChannel(
-            remote_peer_id, channel_id, pp::amp::ControlJsonChannelPolicy(),
-            [holder, &answer](Roe<std::vector<uint8_t>> frame) {
-              if (frame && *holder) {
-                (void)(*holder)->EnqueueOutbound(std::vector<uint8_t>(answer.begin(), answer.end()));
-              }
-              return true;
-            });
-        sessions.push_back(*holder);
-      });
-  DialBackClient client(*h_->runtime_a, [this] { h_->PumpBoth(); });
+  h_->runtime_b->SetProtocolHandler(kDialBackProtocolId, [&](pp::amp::LinkHandle, const std::string& remote_peer_id,
+                                                             const uint32_t channel_id) {
+    auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
+    *holder = h_->runtime_b->BindChannel(remote_peer_id, channel_id, pp::amp::ControlJsonChannelPolicy(),
+                                         [holder, &answer](Roe<std::vector<uint8_t>> frame) {
+                                           if (frame && *holder) {
+                                             (void)(*holder)->Send(std::vector<uint8_t>(answer.begin(), answer.end()));
+                                           }
+                                           return true;
+                                         });
+    sessions.push_back(*holder);
+  });
+  DialBackClient client(*h_->runtime_a);
   client.Start();
 
   answer = R"({"v":1,"ok":false,"dialed":"","observed":"","code":"bad_version","supported_versions":[1],"error":"x"})";
-  auto refused = client.Probe("server", {h_->ma_a}, 2000);
+  auto refused =
+      test::WhilePumping([&] { return client.Probe("server", {h_->ma_a}, 2000); }, [this] { h_->PumpBoth(); });
   ASSERT_FALSE(static_cast<bool>(refused));
   EXPECT_EQ(refused.error().GetCode(), DialBackErr::VersionMismatch) << refused.error().message;
 
   answer = R"({"v":1,"ok":false,"dialed":"","observed":"","error":"unsupported op"})"; // v9.0.0: text only
-  auto plain = client.Probe("server", {h_->ma_a}, 2000);
+  auto plain = test::WhilePumping([&] { return client.Probe("server", {h_->ma_a}, 2000); }, [this] { h_->PumpBoth(); });
   ASSERT_TRUE(static_cast<bool>(plain)) << plain.error().message;
   EXPECT_FALSE(plain->ok);
   EXPECT_EQ(plain->refusal, DialBackRefusal::Generic);
   EXPECT_EQ(plain->error, "unsupported op");
 
   client.Stop();
-  h_->mgr_b().RemoveProtocolHandler(kDialBackProtocolId);
+  h_->runtime_b->RemoveProtocolHandler(kDialBackProtocolId);
 }
 
 TEST(DialBackWireTest, CodesRoundTrip) {

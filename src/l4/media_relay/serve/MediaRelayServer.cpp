@@ -52,7 +52,7 @@ std::string MakeSessionToken() {
 
 namespace {
 
-/** Operator metrics (pp-browser docs/contracts/NODE_METRICS.md § Media relay). */
+/** Operator metrics (pp-dude docs/contracts/NODE_METRICS.md § Media relay). */
 struct MediaRelayMetrics {
   MetricCounter& frames_received;
   MetricCounter& bytes_received;
@@ -264,7 +264,7 @@ struct MediaRelayServer::Impl {
   }
 
   /**
-   * Fan-out must not run while `mu` is held across callbacks / EnqueueOutbound.
+   * Fan-out must not run while `mu` is held across callbacks / Send.
    * Snapshot participants under lock (same pattern as MediaRelayRuntime::Fanout).
    */
   /** `from_remote`: the frame came from a remote participant (not this node's own media). */
@@ -324,7 +324,7 @@ struct MediaRelayServer::Impl {
       }
       if (channel) {
         // From the bytes as they came: with nothing queued ahead the mux encodes straight from them, no copy per member.
-        (void)channel->EnqueueOutbound(std::span<const uint8_t>(body));
+        (void)channel->Send(std::span<const uint8_t>(body));
         if (from_remote) {
           relayed_bytes.fetch_add(body.size(), std::memory_order_relaxed);
         }
@@ -337,7 +337,7 @@ struct MediaRelayServer::Impl {
     ack.set("v", int64_t{kMediaRelayWireVersion});
     ack.set("ok", true);
     ack.set("op", op);
-    channel.EnqueueOutbound(JsonToBody(common::DumpJson(ack)));
+    channel.Send(JsonToBody(common::DumpJson(ack)));
   }
 
   /** Requires `mu` held. */
@@ -492,7 +492,7 @@ struct MediaRelayServer::Impl {
     }
     err.set("error", error);
     SetLoadFields(err, LevelNow(), load.load(std::memory_order_acquire));
-    channel.EnqueueOutbound(JsonToBody(common::DumpJson(err)));
+    channel.Send(JsonToBody(common::DumpJson(err)));
   }
 
   /** Requires `mu`: the participant bound to `channel`, searching every hosted session. */
@@ -578,7 +578,7 @@ struct MediaRelayServer::Impl {
         },
         [forget = lifetime.Bind(
              [this](std::shared_ptr<pp::amp::ChannelSession> channel) { ForgetDataChannel(std::move(channel)); }),
-         channel_holder](const char* /*reason*/) {
+         channel_holder](const auto& /*end*/) {
           forget(*channel_holder);
           channel_holder->reset();
         });
@@ -685,7 +685,7 @@ struct MediaRelayServer::Impl {
     quote_resp.set("ceiling_amount", q.ceiling_amount);
     quote_resp.set("video_levels", VideoLevelsToJson(q.video_levels));
     SetLoadFields(quote_resp, LevelNow(), load.load(std::memory_order_acquire));
-    channel.EnqueueOutbound(JsonToBody(common::DumpJson(quote_resp)));
+    channel.Send(JsonToBody(common::DumpJson(quote_resp)));
     (void)sm.Apply(MediaRelayAttachEvent::OpQuote);
     return true;
   }
@@ -725,7 +725,7 @@ struct MediaRelayServer::Impl {
     accept_resp.set("session_token", sm.session_token);
     accept_resp.set("quote_id", sm.accepted_quote_id);
     SetLoadFields(accept_resp, LevelNow(), load.load(std::memory_order_acquire));
-    channel.EnqueueOutbound(JsonToBody(common::DumpJson(accept_resp)));
+    channel.Send(JsonToBody(common::DumpJson(accept_resp)));
     (void)sm.Apply(MediaRelayAttachEvent::OpAccept);
     return true;
   }
@@ -887,7 +887,7 @@ struct MediaRelayServer::Impl {
         // outlives it and goes dead in Stop.
         [release = lifetime.Bind(
              [this](std::shared_ptr<pp::amp::ChannelSession> channel) { ReleaseParticipantOf(std::move(channel)); }),
-         channel_holder](const char* /*reason*/) {
+         channel_holder](const auto& /*end*/) {
           release(*channel_holder);
           channel_holder->reset();
         });

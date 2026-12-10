@@ -1,7 +1,8 @@
 #pragma once
 
 #include "mesh/l4/circuit/CircuitBridgeTarget.h"
-#include "mesh/host/MeshPorts.h"
+#include "mesh/host/MeshDialTypes.h"
+#include "mesh/host/MeshPorts.h" // IsAdpMultiaddr and the link snapshot types
 #include "mesh/l4/shared/L4ProtocolIds.h"
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
 
@@ -53,11 +54,14 @@ public:
   virtual bool IsConnectedRelayed(const std::string& peer_key) const {
     return IsConnected(peer_key) && !IsConnectedDirect(peer_key);
   }
-  /** Kick ADP dial/handshake (the link port's codes, as they are); optional for fakes. */
-  virtual void EnsureAssociation(const std::string& peer_key, IChatPeerLinks::LinkCb on_done) {
+  /**
+   * Kick ADP dial/handshake (Amp's codes, as the mesh's DialErr); optional for fakes. The types are the mesh's own
+   * (v12, mesh/host/MeshDialTypes.h).
+   */
+  virtual void EnsureAssociation(const std::string& peer_key, DialCb on_done) {
     (void)peer_key;
     if (on_done) {
-      on_done(IChatPeerLinks::Failure::Of(IChatPeerLinks::Err::Generic, "ensure association not available"));
+      on_done(DialFailure::Of(DialErr::Generic, "ensure association not available"));
     }
   }
   virtual std::optional<std::string> PreferredMultiaddr(const std::string& peer_key) const = 0;
@@ -176,176 +180,6 @@ public:
    * Empty when none yet. Answerer park may prefer this as sticky.
    */
   virtual std::string LastGoodRelayPeerKey() const { return {}; }
-};
-
-/** Amp-only dial registry (IChatPeerLinks + AmpCircuitHopRegistry). */
-class PeerSessionDialRegistry final : public IDialRegistry {
-public:
-  PeerSessionDialRegistry() = default;
-
-  void SetAmpLinks(IChatPeerLinks* amp_links) { amp_links_ = amp_links; }
-  void SetAmpCircuitHops(AmpCircuitHopRegistry* hops) { amp_hops_ = hops; }
-  /** AmpRuntime::PostToIo — mutations must run on the Amp IO strand (MeshPump). */
-  void SetPostIo(std::function<void(std::function<void()>)> post_io) { post_io_ = std::move(post_io); }
-
-  Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
-    if (!amp_links_) {
-      return Error("dial registry not available");
-    }
-    if (!IsAdpMultiaddr(multiaddr)) {
-      return Error("dial registry not available");
-    }
-    auto run = [this, peer_key, multiaddr]() {
-      if (!amp_links_) {
-        return;
-      }
-      (void)amp_links_->RegisterEndpoint(peer_key, multiaddr);
-      if (auto peer_id = PeerIdFromAdpMultiaddr(multiaddr); peer_id && *peer_id != peer_key) {
-        (void)amp_links_->RegisterEndpoint(*peer_id, multiaddr);
-      }
-    };
-    PostAmpIo(std::move(run));
-    return {};
-  }
-
-  Roe<void> RegisterEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) override {
-    if (!amp_links_) {
-      return Error("dial registry not available");
-    }
-    std::vector<std::string> adp;
-    adp.reserve(multiaddrs.size());
-    for (const std::string& ma : multiaddrs) {
-      if (IsAdpMultiaddr(ma)) {
-        adp.push_back(ma);
-      }
-    }
-    if (adp.empty()) {
-      return Error("dial registry not available");
-    }
-    auto run = [this, peer_key, adp]() {
-      if (!amp_links_) {
-        return;
-      }
-      (void)amp_links_->RegisterEndpoints(peer_key, adp);
-      if (auto peer_id = PeerIdFromAdpMultiaddr(adp.front()); peer_id && *peer_id != peer_key) {
-        (void)amp_links_->RegisterEndpoints(*peer_id, adp);
-      }
-    };
-    PostAmpIo(std::move(run));
-    return {};
-  }
-
-  // The reads below are what the io lane published (the live reads on the lane): a call plans its paths with them from
-  // its owner, after every task, and must not wait for the lane's turn (pp-browser #816).
-  bool IsDialable(const std::string& peer_key) const override {
-    if (amp_links_) {
-      if (amp_links_->PublishedLinkSnapshot(peer_key).has_endpoint) {
-        return true;
-      }
-      // L3.25b: successful punch may leave a Connected PeerLink under PeerId before/without
-      // a separate endpoint row — SoftMigrate should still treat that as direct-dialable.
-      // A hop reached through a circuit is Connected too: by a link nested through it.
-      if (amp_links_->PublishedIsConnected(peer_key)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  bool IsConnected(const std::string& peer_key) const override {
-    return amp_links_ && amp_links_->PublishedIsConnected(peer_key);
-  }
-
-  bool IsConnectedRelayed(const std::string& peer_key) const override {
-    return amp_links_ && amp_links_->PublishedIsConnectedRelayed(peer_key);
-  }
-
-  bool IsConnectedDirect(const std::string& peer_key) const override {
-    return amp_links_ && amp_links_->PublishedIsConnectedDirect(peer_key);
-  }
-
-  bool IsConnectedPunched(const std::string& peer_key) const override {
-    if (!amp_links_) {
-      return false;
-    }
-    const pp::amp::LinkSnapshotEx link = amp_links_->SnapshotByPeerId(peer_key);
-    return link.base.phase == pp::amp::PeerLinkPhase::Connected && link.path_kind == pp::amp::LinkPathKind::Punched;
-  }
-
-  void EnsureAssociation(const std::string& peer_key, IChatPeerLinks::LinkCb on_done) override {
-    auto run = [this, peer_key, on_done = std::move(on_done)]() mutable {
-      if (!amp_links_) {
-        if (on_done) {
-          on_done(IChatPeerLinks::Failure::Of(IChatPeerLinks::Err::Generic, "dial registry not available"));
-        }
-        return;
-      }
-      // An adapter: the link's codes, as they are.
-      amp_links_->EnsureAssociation(
-          peer_key, on_done ? std::move(on_done) : IChatPeerLinks::LinkCb([](IChatPeerLinks::LinkRoe) {}));
-    };
-    PostAmpIo(std::move(run));
-  }
-
-  std::optional<std::string> PreferredMultiaddr(const std::string& peer_key) const override {
-    if (amp_links_) {
-      if (auto amp_ma = amp_links_->PublishedPreferredMultiaddr(peer_key)) {
-        return amp_ma;
-      }
-    }
-    return std::nullopt;
-  }
-
-  void ClearDialBackoff(const std::string& peer_key) override {
-    PostAmpIo([this, peer_key]() {
-      if (amp_links_) {
-        amp_links_->ClearDialBackoff(peer_key);
-      }
-    });
-  }
-
-  void AbortInflightDial(const std::string& peer_key) override {
-    PostAmpIo([this, peer_key]() {
-      if (amp_links_) {
-        amp_links_->AbortInflightDial(peer_key);
-      }
-    });
-  }
-
-  void DropLink(const std::string& peer_key) override {
-    PostAmpIo([this, peer_key]() {
-      if (amp_links_) {
-        amp_links_->DropLink(peer_key);
-      }
-    });
-  }
-
-  void ClearPeerCircuitHop(const std::string& peer_key) override {
-    if (amp_hops_) {
-      amp_hops_->Clear(peer_key, pp::amp::kAmpCircuitCarrierProtocolId);
-    }
-  }
-
-  bool HasPeerCircuitHop(const std::string& peer_key) const override {
-    return amp_hops_ && (static_cast<bool>(amp_hops_->Find(peer_key, pp::amp::kAmpCircuitCarrierProtocolId)) ||
-                         amp_hops_->HasAny(peer_key));
-  }
-
-private:
-  void PostAmpIo(std::function<void()> task) {
-    if (!task) {
-      return;
-    }
-    if (post_io_) {
-      post_io_(std::move(task));
-      return;
-    }
-    task();
-  }
-
-  IChatPeerLinks* amp_links_ = nullptr;
-  AmpCircuitHopRegistry* amp_hops_ = nullptr;
-  std::function<void(std::function<void()>)> post_io_;
 };
 
 } // namespace pp::mesh

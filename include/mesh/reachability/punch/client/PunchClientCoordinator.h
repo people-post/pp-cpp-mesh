@@ -17,18 +17,15 @@ namespace pp::mesh {
  * introducer to punch us through to a target (cold, or upgrade over a circuit relay), then burst on
  * its `sync`; or burst candidates exchanged over call signaling (H012).
  *
- * Prefer the *Async calls. Sync Try* park (AmpParkUntil) on a waiter that is the sole Amp driver
- * (test harness); IoPump must not be invoked from punch SM callbacks.
+ * Prefer the *Async calls. Sync forms block their thread until the answer while the host's driver runs the lane: never on the lane, never on a
+ * manually driven harness (its tests take the *Async form and pump).
  */
 class PunchClientCoordinator {
 public:
   using Err = PunchErr;
   using Failure = PunchFailure;
   using PunchRoe = CodedRoe<PunchResult, Err>;
-  /** Only for AmpParkUntil in sync Try* (harness sole driver). Empty when MeshPump owns Drive. */
-  using IoPump = std::function<void()>;
-
-  explicit PunchClientCoordinator(pp::amp::AmpRuntime& runtime, IoPump io_pump = {});
+  explicit PunchClientCoordinator(pp::amp::AmpRuntime& runtime);
 
   PunchClientCoordinator(const PunchClientCoordinator&) = delete;
   PunchClientCoordinator& operator=(const PunchClientCoordinator&) = delete;
@@ -71,7 +68,6 @@ private:
   void PostDeferred(std::function<void()> fn) { runtime_.PostDeferred(std::move(fn)); }
 
   pp::amp::AmpRuntime& runtime_;
-  IoPump io_pump_;
   std::atomic<bool> stopped_{true};
 };
 

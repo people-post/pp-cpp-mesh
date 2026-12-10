@@ -1,4 +1,5 @@
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
+#include "mesh/host/ChatPeerLinks.h"
 #include "mesh/l4/media_relay/client/MediaRelayClientCoordinator.h"
 #include "mesh/l4/media_relay/serve/MediaRelayServer.h"
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"
@@ -28,16 +29,16 @@ protected:
     auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
     ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
     harness_ = std::move(*created);
-    harness_->ep_a->SetAcceptEnabled(true);
-    harness_->ep_b->SetAcceptEnabled(true);
+    harness_->runtime_a->SetAcceptInbound(true);
+    harness_->runtime_b->SetAcceptInbound(true);
 
     // A↔R and R↔B only — A must not dial B directly.
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_a().RegisterEndpoint("relay", harness_->ma_r)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_r().RegisterEndpoint(harness_->peer_id_a, harness_->ma_a)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_r().RegisterEndpoint(harness_->peer_id_b, harness_->ma_b)));
-    ASSERT_TRUE(static_cast<bool>(harness_->mgr_b().RegisterEndpoint("relay", harness_->ma_r)));
-    harness_->mgr_a().EnableNestedCarrierAccept(true);
-    harness_->mgr_b().EnableNestedCarrierAccept(true);
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint("relay", harness_->ma_r)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_r->RegisterEndpoint(harness_->peer_id_a, harness_->ma_a)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_r->RegisterEndpoint(harness_->peer_id_b, harness_->ma_b)));
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_b->RegisterEndpoint("relay", harness_->ma_r)));
+    harness_->runtime_a->EnableNestedCarrierAccept(true);
+    harness_->runtime_b->EnableNestedCarrierAccept(true);
 
     hops_ = std::make_unique<AmpCircuitHopRegistry>();
     links_a_ = NewAmpChatPeerLinks(*harness_->runtime_a);
@@ -47,11 +48,10 @@ protected:
     hop_client_ = std::make_unique<MediaRelayClientCoordinator>(*harness_->runtime_b, hop_.get());
     client_ = std::make_unique<MediaRelayClientCoordinator>(*harness_->runtime_a);
     reach_ = std::make_unique<AmpCircuitHopReach>(
-        *circuit_a_, *hops_, *links_a_, [this]() { harness_->PumpAll(); },
-        [](const std::string&) { return std::vector<std::string>{"relay"}; }, AmpCircuitHopReach::TryPunchAsync{},
-        AmpCircuitHopReach::TryPunchViaIntroducerAsync{},
-        [rt = harness_->runtime_a.get()](std::function<void()> task) { rt->PostToIo(std::move(task)); },
-        [rt = harness_->runtime_a.get()](std::chrono::milliseconds delay, std::function<void()> task) {
+        *circuit_a_, *hops_, *links_a_, [](const std::string&) { return std::vector<std::string>{"relay"}; },
+        AmpCircuitHopReach::TryPunchAsync{}, AmpCircuitHopReach::TryPunchViaIntroducerAsync{},
+        [rt = harness_->runtime_a](std::function<void()> task) { rt->PostToIo(std::move(task)); },
+        [rt = harness_->runtime_a](std::chrono::milliseconds delay, std::function<void()> task) {
           (void)rt->PostAfter(delay, std::move(task));
         });
     reach_->SetClock([clock = harness_->clock]() { return clock->NowMs(); });
@@ -66,9 +66,9 @@ protected:
 
     // The hop holds its link to the relay (a node behind NAT, parked there).
     std::atomic<bool> linked{false};
-    harness_->mgr_b().EnsureAssociation("relay", [&linked](pp::amp::PeerLinkManager::LinkRoe) { linked = true; });
+    harness_->runtime_b->EnsureAssociation("relay", [&linked](pp::amp::LinkRoe) { linked = true; });
     harness_->PumpUntil([&linked] { return linked.load(); });
-    ASSERT_TRUE(harness_->mgr_b().IsConnected("relay"));
+    ASSERT_TRUE(harness_->runtime_b->IsConnected("relay"));
   }
 
   void TearDown() override {
@@ -139,13 +139,13 @@ protected:
 // V065: media rides a best-effort data lane on every path. A hop behind a circuit used to be reached by a tunnel of
 // the media-relay protocol alone: one reliable channel, media on it, no lane.
 TEST_F(AmpCircuitMediaRelayComposeTest, AHopBehindACircuitGetsADataLaneAndMediaFlowsBothWays) {
-  ASSERT_FALSE(harness_->mgr_a().GetLinkSnapshot(harness_->peer_id_b).has_endpoint);
+  ASSERT_FALSE(harness_->runtime_a->GetLinkSnapshot(harness_->peer_id_b).has_endpoint);
 
   Wait<void, CircuitReachFailure> reached;
   reach_->TryEnsureHopReachableAsync(harness_->peer_id_b, reached.Fn());
   reached.PumpUntilDone(*harness_);
   ASSERT_TRUE(reached.result) << reached.result.error().message;
-  const auto link = harness_->mgr_a().GetLinkSnapshot(harness_->peer_id_b);
+  const auto link = harness_->runtime_a->GetLinkSnapshot(harness_->peer_id_b);
   ASSERT_EQ(link.phase, pp::amp::PeerLinkPhase::Connected);
   EXPECT_TRUE(link.carrier_backed) << "a link nested through the relay";
 

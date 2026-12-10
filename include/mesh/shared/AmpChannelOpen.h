@@ -11,8 +11,7 @@
 namespace pp::mesh {
 
 /**
- * Convert a steady_clock wall deadline to an absolute Amp-clock deadline for
- * AmpRuntime::WhenChannelOpen. Never pass steady_clock::time_since_epoch() —
+ * Convert a steady_clock wall deadline to an absolute Amp-clock deadline (an Amp timer at a wall time). Never pass steady_clock::time_since_epoch() —
  * Amp uses AmpRuntime::NowMs() (often a virtual clock starting near 1e6).
  */
 inline int64_t AmpDeadlineFromSteady(const pp::amp::AmpRuntime& runtime,
@@ -21,13 +20,6 @@ inline int64_t AmpDeadlineFromSteady(const pp::amp::AmpRuntime& runtime,
   const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
   const int64_t now = runtime.NowMs();
   return now + std::max<int64_t>(0, rem.count());
-}
-
-/** WhenChannelOpen with a steady_clock wall deadline (harness / product parks). */
-inline void AmpWhenChannelOpen(pp::amp::AmpRuntime& runtime, const std::string& peer_key, const uint32_t channel_id,
-                               const std::chrono::steady_clock::time_point deadline,
-                               std::function<void(bool open)> done) {
-  runtime.WhenChannelOpen(peer_key, channel_id, AmpDeadlineFromSteady(runtime, deadline), std::move(done));
 }
 
 /** AwaitChannelOpen with a steady_clock wall deadline: the open's id, or why not (resets one still opening then). */

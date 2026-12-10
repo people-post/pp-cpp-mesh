@@ -1,4 +1,5 @@
 #include "mesh/reach/PeerReachCoordinator.h"
+#include "mesh/host/ChatPeerLinks.h"
 
 #include "mesh/reach/MeshReachPorts.h"
 #include "common/ThreadExecutor.h"
@@ -11,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -237,6 +239,33 @@ TEST_F(PeerReachCoordinatorTest, ConnectedLinkIsReusedWithoutDial) {
   EXPECT_EQ(dial_->ensure_calls.load(), 0);
   EXPECT_EQ(circuit_->calls.load(), 0);
 }
+
+// The disclosure gate's mode (v12): ExistingLinkOnly takes a link that is up, or nothing — no dial, circuit or punch,
+// even with an address registered (a peer outside the audience).
+TEST_F(PeerReachCoordinatorTest, ExistingLinkOnlyNeverDials) {
+  dial_->endpoints[kPeer] = kPublicMa;
+  dial_->ensure_connects = true;
+  auto missed = Run(Request(PeerReachMode::ExistingLinkOnly));
+  ASSERT_TRUE(WaitDone(missed, std::chrono::seconds(5)));
+  ASSERT_FALSE(*missed->result);
+  EXPECT_EQ(missed->result->error().GetCode(), PeerReachCoordinator::Err::NoEndpoint);
+  EXPECT_EQ(dial_->ensure_calls.load(), 0);
+  EXPECT_EQ(circuit_->calls.load(), 0);
+
+  dial_->Connect(kPeer, /*carrier=*/true);
+  auto reused = Run(Request(PeerReachMode::ExistingLinkOnly));
+  ASSERT_TRUE(WaitDone(reused, std::chrono::seconds(5)));
+  ASSERT_TRUE(*reused->result) << reused->result->error().message;
+  EXPECT_TRUE((*reused->result)->reused_link);
+  EXPECT_EQ((*reused->result)->kind, PeerLinkKind::Relayed);
+  EXPECT_EQ(dial_->ensure_calls.load(), 0);
+}
+
+// The dial registry speaks the mesh's own types (v12); the chat port's names are the same types.
+static_assert(std::is_same_v<IChatPeerLinks::LinkCb, DialCb>);
+static_assert(std::is_same_v<IChatPeerLinks::Err, DialErr>);
+static_assert(std::is_same_v<IChatPeerLinks::Failure, DialFailure>);
+static_assert(std::is_same_v<IChatPeerLinks::LinkRoe, DialRoe>);
 
 // Dogfood 2026-09-24: a relay-carrier-only link reads "connected" but is not direct.
 TEST_F(PeerReachCoordinatorTest, CarrierOnlyLinkIsRelayed) {
