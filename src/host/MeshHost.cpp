@@ -142,7 +142,23 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   if (!bound) {
     return bound.error();
   }
-  std::shared_ptr<pp::adp::DatagramIo> io = std::move(*bound);
+  // Every send of the stack passes the local network switch (SetLocalNetworkAllowed).
+  auto gate = std::make_shared<LocalNetworkGateIo>(std::move(*bound));
+  MetricCounter* refused_sends = &metrics_.Counter(
+      "pp_local_network_sends_refused", "Sends to the local network refused while it is not allowed, since start");
+  gate->SetOnRefused([refused_sends](const pp::adp::IpEndpoint& peer, const bool first) {
+    refused_sends->Inc();
+    if (first) {
+      MeshHostLog().info << "local network not allowed: refused sending to " << FormatLinkEndpointForLog(peer)
+                         << " (each destination logged once; pp_local_network_sends_refused counts every send)";
+    }
+  });
+  {
+    std::lock_guard lock(local_network_mu_); // a SetLocalNetworkAllowed racing the start lands on the gate either way
+    gate->SetAllowed(local_network_allowed_);
+    local_network_gate_ = gate;
+  }
+  std::shared_ptr<pp::adp::DatagramIo> io = gate;
   io_ = io;
   amp_clock_ = std::make_shared<pp::adp::WallClock>();
 
@@ -540,6 +556,10 @@ void MeshHost::StopAmp() {
     amp_->Stop();
     amp_.reset();
     io_.reset();
+    {
+      std::lock_guard lock(local_network_mu_);
+      local_network_gate_.reset();
+    }
     blocked_listener_amp_ = nullptr; // its listener went with it
   }
   chat_links_.reset();
@@ -850,6 +870,26 @@ void MeshHost::ReprobeAfterNetworkChange(const uint64_t gen, const int attempts_
 
 void MeshHost::SetOnUdpSocketCheck(std::function<void(const UdpSocketCheck&)> on_check) {
   on_udp_socket_check_ = std::move(on_check);
+}
+
+void MeshHost::SetLocalNetworkAllowed(const bool allowed) {
+  bool changed = false;
+  {
+    std::lock_guard lock(local_network_mu_);
+    changed = local_network_allowed_ != allowed;
+    local_network_allowed_ = allowed;
+    if (local_network_gate_) {
+      local_network_gate_->SetAllowed(allowed);
+    }
+  }
+  if (changed) {
+    MeshHostLog().info << "local network " << (allowed ? "allowed" : "not allowed");
+  }
+}
+
+bool MeshHost::LocalNetworkAllowed() const {
+  std::lock_guard lock(local_network_mu_);
+  return local_network_allowed_;
 }
 
 void MeshHost::EnsureUdpSocketAlive(const UdpSocketCheckReason reason) {

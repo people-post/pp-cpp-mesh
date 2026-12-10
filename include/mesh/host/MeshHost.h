@@ -7,6 +7,7 @@
 #include "mesh/dht/AmpDhtProtocol.h"
 #include "mesh/discovery/AmpDirectoryProtocol.h"
 #include "mesh/host/LocalNetworkChange.h"
+#include "mesh/host/LocalNetworkGate.h"
 #include "mesh/host/AmpLinkConfig.h"
 #include "mesh/host/MeshHostViews.h"
 #include "mesh/host/MeshIdentityConfig.h"
@@ -195,6 +196,16 @@ public:
    * request while a check runs joins it (one outcome).
    */
   void EnsureUdpSocketAlive(UdpSocketCheckReason reason);
+  /**
+   * May the mesh send to the local network (LocalNetworkGateIo: private, link-local and multicast addresses)? On iOS and
+   * macOS the first such send raises the system's "Local Network" alert, so an app that wants to ask in context turns
+   * this off until the person agreed. Off: those sends are refused before the socket (a dial to such an address fails at
+   * once, as unreachable; LAN dials and LAN hole punches with it), and each refused destination is logged once, with the
+   * count in pp_local_network_sends_refused. Default on (unchanged behaviour). Any thread, before or after Start. LAN
+   * discovery (mDNS, LanMdnsDiscovery) has its own socket and is the app's to start or not.
+   */
+  void SetLocalNetworkAllowed(bool allowed);
+  bool LocalNetworkAllowed() const;
   /** Told every EnsureUdpSocketAlive outcome, on the IO lane (must not block). Set before Start. */
   void SetOnUdpSocketCheck(std::function<void(const UdpSocketCheck&)> on_check);
 
@@ -431,6 +442,10 @@ private:
   std::atomic<bool> pump_saturated_{false};
   /** The bound socket (shared with the stack), for its buffers and kernel drops. */
   std::shared_ptr<pp::adp::DatagramIo> io_;
+  /** The switch and the socket's gate it drives (io_ is this gate; null before Start and after Stop). */
+  mutable std::mutex local_network_mu_;
+  bool local_network_allowed_ = true;                      // local_network_mu_
+  std::shared_ptr<LocalNetworkGateIo> local_network_gate_; // local_network_mu_
   std::unique_ptr<AmpDirectoryProtocol> amp_directory_;
   bool host_dht_ = false;
   bool host_directory_ = false;
