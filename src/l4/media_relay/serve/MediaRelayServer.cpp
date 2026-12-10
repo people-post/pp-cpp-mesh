@@ -144,6 +144,8 @@ struct MediaRelayServer::Impl {
     std::unordered_map<uint64_t, uint32_t> last_lossy_seq;
     /** Video levels this participant may publish here; nullopt = any (the local participant). */
     std::optional<std::vector<uint8_t>> video_levels;
+    /** Its attach's place among all attaches here: the peer's newest one is the one its data lane belongs to. */
+    uint64_t attach_seq = 0;
   };
 
   struct HostSession {
@@ -164,6 +166,8 @@ struct MediaRelayServer::Impl {
   std::string local_peer_id_;
   /** Bytes relayed for others: from a remote participant to a remote participant (this server). */
   std::atomic<uint64_t> relayed_bytes{0};
+  /** Attaches so far (`mu`): each participant's attach_seq. */
+  uint64_t attaches_so_far = 0;
 
   void PostIo(std::function<void()> task) {
     if (!runtime || !task) {
@@ -497,16 +501,19 @@ struct MediaRelayServer::Impl {
     channel.Send(JsonToBody(common::DumpJson(err)));
   }
 
-  /** Requires `mu`: the participant bound to `channel`, searching every hosted session. */
-  /** Requires `mu`. The remote participant `peer_id` attached here: its latest
-   * attach. */
+  /**
+   * Requires `mu`. The remote participant `peer_id` attached here: its newest attach (by attach_seq, whatever session
+   * it is in). An older one may still be here while its control channel's close is on the way (Amp keeps no order
+   * across a link's channels): the peer opens its data lane only after its newest attach was answered.
+   */
   bool FindParticipantByPeer(const std::string& peer_id, std::shared_ptr<HostSession>& host,
                              std::shared_ptr<HostParticipant>& part) {
     bool found = false;
     for (auto& [call_id_key, host_session] : hosts_by_call) {
       (void)call_id_key;
       for (const auto& candidate : host_session->participants) {
-        if (candidate && !candidate->local_on_frame && candidate->peer_id == peer_id) {
+        if (candidate && !candidate->local_on_frame && candidate->peer_id == peer_id &&
+            (!found || candidate->attach_seq > part->attach_seq)) {
           host = host_session;
           part = candidate;
           found = true;
@@ -797,6 +804,7 @@ struct MediaRelayServer::Impl {
     part->peer_id = sm.remote;
     part->channel = channel;
     part->video_levels = sm.video_levels;
+    part->attach_seq = ++attaches_so_far; // under `mu`
     host->participants.push_back(part);
     host->empty_since.reset();
     metrics.attaches_ok.Inc();

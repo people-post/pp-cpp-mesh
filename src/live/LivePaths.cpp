@@ -1352,10 +1352,13 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     if (gen != target->active.gen + 1) {
       return reject("path_gen");
     }
-    if (held.link == target->active.link) {
-      return reject("same path");
+    // Fresh channels on a link this set already holds a path on: the peer has let the old ones go, and their close is
+    // still on the way (Amp keeps no order across a link's channels): the new ones replace them, rather than being
+    // refused for a path the peer no longer has.
+    if (standby_only && held.link == target->active.link) {
+      return reject("same path"); // a standby where the active one is: nothing to add
     }
-    if (standby_only && target->standby) {
+    if (standby_only && target->standby && held.link != target->standby->link) {
       return reject("standby present");
     }
     if (target->options.relay_only && held.kind != PeerLinkKind::Relayed) {
@@ -1368,8 +1371,9 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
       }
       AbandonMigration(*target, LivePathErr::PeerRefused, "yielded to the peer's migration");
     }
-    if (target->standby && held.link == target->standby->link && !standby_only) {
-      DropPath(*target->standby); // the peer's fresh channels on that link replace the warm ones
+    if (target->standby && held.link == target->standby->link) {
+      DropPath(
+          *target->standby); // the peer's fresh channels on that link replace the warm ones (its close comes later)
       target->standby.reset();
     }
     Path candidate;
