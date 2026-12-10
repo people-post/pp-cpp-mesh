@@ -10,6 +10,8 @@
 #include "mesh/l4/shared/L4ProtocolIds.h"
 #include "mesh/testing/mesh_triple_harness.h"
 #include "mesh/types/MeshHopDial.h"
+#include "crypto/MlDsa.h"
+#include "mesh/testing/mesh_harness_support.h"
 
 #include <gtest/gtest.h>
 
@@ -19,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pp::mesh {
@@ -117,12 +120,18 @@ public:
     ForwardingChatPeerLinks::EstablishNestedOverCarrier(peer_key, std::move(carrier), initiator,
                                                         std::move(on_complete));
   }
+  /** The circuit walk clears a relay's dial backoff right before it bridges (dials) through it. */
+  void ClearDialBackoff(const std::string& peer_key) override {
+    backoff_cleared.push_back(peer_key);
+    ForwardingChatPeerLinks::ClearDialBackoff(peer_key);
+  }
 
   mutable int preferred_multiaddr_calls = 0;
   mutable std::string last_preferred_peer;
   int ensure_association_calls = 0;
   std::string last_ensure_peer;
   int nested_over_carrier_calls = 0;
+  std::vector<std::string> backoff_cleared;
 };
 
 /** EnsureAssociation answers dial-in-backoff (the poison path CallDirectPath used to hammer); the rest passes. */
@@ -400,22 +409,51 @@ TEST_F(AmpCircuitHopReachPolicyTest, PrivateHopMaDoesNotPoisonPublicPreferred) {
 TEST_F(AmpCircuitHopReachPolicyTest, SkipsWildcardPreferredRelayThenUsesDialable) {
   // Dogfood 084055: capability ingest left Preferred=/ip4/0.0.0.0 on seed; StartBridge sendto
   // then AV on next relay. Skip undialable Preferred and advance to a dialable hop.
-  WarmAnswererAndOfferer(harness_->peer_id_r);
-  const std::string wildcard_ma = "/ip4/0.0.0.0/udp/53523/adp/2/p2p/" + harness_->peer_id_r;
-  ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint(harness_->peer_id_r, wildcard_ma)));
-  ASSERT_EQ(recording_->PreferredMultiaddr(harness_->peer_id_r).value_or(""), wildcard_ma);
-  EXPECT_FALSE(CircuitHopMultiaddrIsUdpDialable(wildcard_ma));
+  // Two relays of their own (no node on the bench) whose only address is a wildcard bind come
+  // first, with no live link (a connected relay is bridged to by peer id whatever its Preferred
+  // says, so the skip only guards a cold one); the dialable relay is cold too, and last.
+  ASSERT_NO_FATAL_FAILURE(Associate(*harness_->runtime_b, "relay"));
+  auto fresh_peer_id = []() -> std::string {
+    auto keys = crypto::MlDsa::GenerateKeyPair();
+    EXPECT_TRUE(static_cast<bool>(keys));
+    auto id = keys ? test::DeriveTestPeerId(keys->public_key) : pp::Roe<std::string>(Error("no keys"));
+    EXPECT_TRUE(static_cast<bool>(id));
+    return id ? *id : std::string();
+  };
+  const std::string wild4_key = fresh_peer_id();
+  const std::string wild6_key = fresh_peer_id();
+  ASSERT_FALSE(wild4_key.empty() || wild6_key.empty());
+  const std::string wild4_ma = "/ip4/0.0.0.0/udp/53523/adp/2/p2p/" + wild4_key;
+  const std::string wild6_ma = "/ip6/::/udp/53523/adp/2/p2p/" + wild6_key;
+  ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint(wild4_key, wild4_ma)));
+  ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint(wild6_key, wild6_ma)));
+  std::vector<pp::amp::PeerLinkPhase> wild_phases_before;
+  for (const auto& [key, ma] : {std::pair{wild4_key, wild4_ma}, std::pair{wild6_key, wild6_ma}}) {
+    ASSERT_TRUE(recording_->GetLinkSnapshot(key).has_endpoint) << key;
+    ASSERT_FALSE(recording_->IsConnected(key)) << key << " must have no live link";
+    ASSERT_EQ(recording_->PreferredMultiaddr(key).value_or(""), ma);
+    EXPECT_FALSE(CircuitHopMultiaddrIsUdpDialable(ma)) << ma;
+    wild_phases_before.push_back(harness_->runtime_a->GetLinkSnapshot(key).phase);
+  }
 
   // Alias "relay" keeps MemoryIo-dialable MA so StartBridge can succeed after skip.
-  ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint("relay", harness_->ma_r)));
+  ASSERT_FALSE(recording_->IsConnected("relay"));
   ASSERT_TRUE(CircuitHopMultiaddrIsUdpDialable(recording_->PreferredMultiaddr("relay").value_or("")));
 
   auto reach =
-      MakeReach(*recording_, Relays({harness_->peer_id_r, "relay"}), PunchMisses("punch burst dial timed out"));
+      MakeReach(*recording_, Relays({wild4_key, wild6_key, "relay"}), PunchMisses("punch burst dial timed out"));
 
   ReachWait ensure_wait;
   reach->TryEnsurePeerReachableAsync(harness_->peer_id_b, ensure_wait.Fn());
   ensure_wait.PumpUntilDone(*harness_);
+  // Which relays it dialled, checked before the answer (a dial to a wildcard one stalls the walk).
+  EXPECT_EQ(reach->LastGoodRelayPeerKey(), "relay") << "the circuit went through the dialable relay";
+  EXPECT_EQ(recording_->backoff_cleared, std::vector<std::string>{"relay"})
+      << "a bridge was started through a relay whose Preferred is a wildcard bind";
+  EXPECT_EQ(harness_->runtime_a->GetLinkSnapshot(wild4_key).phase, wild_phases_before[0])
+      << "the /ip4/0.0.0.0 relay was dialled";
+  EXPECT_EQ(harness_->runtime_a->GetLinkSnapshot(wild6_key).phase, wild_phases_before[1])
+      << "the /ip6/:: relay was dialled";
   ASSERT_TRUE(ensure_wait.Ok()) << ensure_wait.Message();
   EXPECT_TRUE(recording_->IsConnected(harness_->peer_id_b));
 }
