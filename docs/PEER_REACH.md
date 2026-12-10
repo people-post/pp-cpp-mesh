@@ -240,6 +240,13 @@ Rules built on it:
   same 192.168.1.0/24 look alike, so that dial gets 1.5 s (a LAN handshake takes milliseconds);
   without an answer it is abandoned and the reach parks as before. Reach only: the awaiting side
   keeps its seed link untouched.
+- **The local network switch** (`MeshHost::SetLocalNetworkAllowed`, on by default): on iOS and macOS
+  the first send to a private, link-local or multicast address raises the system's "Local Network"
+  alert, so an app that asks in context turns the switch off until the person agreed. While it is
+  off, the host's socket (`LocalNetworkGateIo`) refuses those sends as unreachable: a same-LAN dial
+  or a private candidate fails at once and the reach goes on by its other paths (public addresses,
+  the park, the circuit). Each refused destination is logged once, every send counted in
+  `pp_local_network_sends_refused`. LAN discovery (mDNS) has its own socket: the app starts it or not.
 - **Racing the circuit** (`PeerReachRequest::race_circuit`, off by default): by default a reach
   gives its direct dial a 12 s budget (redialing within it — not after a version mismatch, which a
   redial would get again, docs/ERRORS.md) and only then builds the circuit — a

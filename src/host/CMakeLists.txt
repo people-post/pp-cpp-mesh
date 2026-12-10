@@ -2,6 +2,7 @@ pp_mesh_add_folder_library(host
   SOURCES
     AmpLinkConfig.cpp
     LocalNetworkChange.cpp
+    LocalNetworkGate.cpp
     MeshHost.cpp
     MeshLinkEventLog.cpp
     DisclosureGatedPeerLinks.cpp
