@@ -65,6 +65,8 @@ struct MediaRelayMetrics {
   MetricCounter& dropped_no_lane;
   /** Media frames that came on a participant's control channel, not its lane: dropped. */
   MetricCounter& dropped_control_channel;
+  /** Video above the lowest level a congested subscriber asked for: not sent to it (TC008). */
+  MetricCounter& dropped_congested;
   /** Frames that came on a participant's data lane. */
   MetricCounter& frames_data_lane;
   MetricCounter& quotes_issued;
@@ -92,6 +94,7 @@ struct MediaRelayMetrics {
           r.Counter("pp_media_relay_dropped_frames_total", dropped, {{"reason", "not_attached"}}),
           r.Counter("pp_media_relay_dropped_frames_total", dropped, {{"reason", "no_lane"}}),
           r.Counter("pp_media_relay_dropped_frames_total", dropped, {{"reason", "control_channel"}}),
+          r.Counter("pp_media_relay_dropped_frames_total", dropped, {{"reason", "congested"}}),
           r.Counter("pp_media_relay_lane_frames_total", "Media relay data frames received, by lane.",
                     {{"lane", "data"}}),
           r.Counter("pp_media_relay_quotes_total", quotes, {{"result", "issued"}}),
@@ -146,6 +149,11 @@ struct MediaRelayServer::Impl {
     std::optional<std::vector<uint8_t>> video_levels;
     /** Its attach's place among all attaches here: the peer's newest one is the one its data lane belongs to. */
     uint64_t attach_seq = 0;
+    /** The link its data lane rides (its send budget: TC008). Invalid until a lane is bound. */
+    pp::amp::LinkHandle lane_link{};
+    /** Whether that link was congested when last asked, and when (one look per kCongestionLookMs). */
+    bool lane_congested = false;
+    int64_t congestion_looked_ms = -1;
   };
 
   struct HostSession {
@@ -306,6 +314,13 @@ struct MediaRelayServer::Impl {
         if (part->local_on_frame) {
           on_frame = part->local_on_frame;
         } else if (part->data_channel) {
+          // A subscriber whose link is congested gets one level of a stream's video, the lowest it asked for: the rest
+          // would only wait and be dropped at its deadline (pp-specs traffic-classes TC008).
+          if (frame.channel_type == MediaChannelType::LatestLossy && LaneCongestedLocked(*part) &&
+              !LowestSubscribedLevel(*part, frame.stream_id, frame.channel_id)) {
+            metrics.dropped_congested.Inc();
+            continue;
+          }
           channel = part->data_channel; // media rides the lane only, never the control channel
         } else {
           metrics.dropped_no_lane.Inc();
@@ -328,9 +343,10 @@ struct MediaRelayServer::Impl {
       }
       if (channel) {
         // From the bytes as they came: with nothing queued ahead the mux encodes straight from them, no copy per member.
-        // A remote participant's frame is forwarded traffic; this node's own is audio or video (traffic-classes TC001).
-        (void)channel->Send(std::span<const uint8_t>(body),
-                            from_remote ? pp::amp::TrafficClass::Forwarded : MediaTrafficClass(frame.channel_type));
+        // Audio or video, the frame's own class; a remote participant's is relayed for it (forwarded: after this node's
+        // own of its tier, within the forwarding share — traffic-classes TC008).
+        (void)channel->Send(std::span<const uint8_t>(body), MediaTrafficClass(frame.channel_type),
+                            from_remote ? pp::amp::TrafficOrigin::Forwarded : pp::amp::TrafficOrigin::Own);
         if (from_remote) {
           relayed_bytes.fetch_add(body.size(), std::memory_order_relaxed);
         }
@@ -523,6 +539,35 @@ struct MediaRelayServer::Impl {
     return found;
   }
 
+  /** How often a participant's lane is asked whether its link is congested. */
+  static constexpr int64_t kCongestionLookMs = 200;
+
+  /** Requires `mu`. Whether `part`'s lane rides a congested link (Amp's SendBudget), looked at most every 200 ms. */
+  bool LaneCongestedLocked(HostParticipant& part) {
+    if (!runtime || !part.lane_link.valid()) {
+      return false;
+    }
+    const int64_t now = runtime->NowMs();
+    if (part.congestion_looked_ms < 0 || now - part.congestion_looked_ms >= kCongestionLookMs) {
+      const auto budget = runtime->SendBudget(part.lane_link);
+      part.lane_congested = budget && budget->congested;
+      part.congestion_looked_ms = now;
+    }
+    return part.lane_congested;
+  }
+
+  /** Requires `mu`. Whether `channel_id` is the lowest video level of `stream_id` that `part` subscribed to. */
+  static bool LowestSubscribedLevel(const HostParticipant& part, const uint32_t stream_id, const uint16_t channel_id) {
+    for (const uint64_t key : part.subscriptions) {
+      const auto stream = static_cast<uint32_t>(key >> 16);
+      const auto channel = static_cast<uint16_t>(key & 0xFFFF);
+      if (stream == stream_id && IsVideoChannel(channel) && channel < channel_id) {
+        return false; // a lower level of the same stream is subscribed
+      }
+    }
+    return true;
+  }
+
   /** A data lane ended: its participant's media goes back to the control
    * channel. Posted (it can end under `mu`). */
   void ForgetDataChannel(std::shared_ptr<pp::amp::ChannelSession> channel) {
@@ -564,7 +609,7 @@ struct MediaRelayServer::Impl {
     auto channel_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
     *channel_holder = runtime->BindChannel(
         handle, channel_id, pp::amp::MediaRelayDataChannelPolicy(),
-        [this, channel_holder, remote_peer_id](Roe<std::vector<uint8_t>> frame) {
+        [this, channel_holder, remote_peer_id, handle](Roe<std::vector<uint8_t>> frame) {
           auto channel = *channel_holder;
           if (!channel || !frame || stopped.load(std::memory_order_acquire)) {
             return false;
@@ -581,6 +626,7 @@ struct MediaRelayServer::Impl {
               return true;
             }
             part->data_channel = channel;
+            part->lane_link = handle;
           }
           metrics.frames_data_lane.Inc();
           return HandleParticipantMedia(host, part, *frame);
@@ -596,6 +642,7 @@ struct MediaRelayServer::Impl {
     std::shared_ptr<HostParticipant> part;
     if (*channel_holder && FindParticipantByPeer(remote_peer_id, host, part)) {
       part->data_channel = *channel_holder;
+      part->lane_link = handle;
     }
   }
 

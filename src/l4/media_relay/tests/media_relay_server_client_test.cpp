@@ -9,9 +9,12 @@
 #include "mesh/types/ServiceLoad.h"
 
 #include <gtest/gtest.h>
+
+#include <map>
 #include <vector>
 #include <mutex>
 #include "common/ValueJson.h"
+#include "common/metrics/MetricsRegistry.h"
 
 #include <atomic>
 #include <chrono>
@@ -446,6 +449,75 @@ TEST_F(MediaRelayServerClientTest, MediaTakesTheDataLaneBothWays) {
   harness_->PumpUntil([&] { return hop_->RuntimeStats().data_lane_participants == 0; }, 800);
   EXPECT_EQ(hop_->RuntimeStats().data_lane_participants, 0u);
   EXPECT_FALSE(client_->SendBudget().has_value()) << "detached: no hop to send to";
+}
+
+// pp-specs traffic-classes TC008: a subscriber behind a congested link gets one level of a stream's video — the
+// lowest it asked for. Here the hop's uplink is a 30 kB/s bottleneck and the guest asked for two levels at ~60 kB/s:
+// once the hop's controller sees the queue, the hop stops sending the higher level and the lower one keeps coming.
+TEST_F(MediaRelayServerClientTest, ACongestedSubscriberGetsTheLowestVideoLevelOnly) {
+  const std::string call_id = "call-congested";
+  MediaRelayQuoteRequest req;
+  req.session_id = call_id;
+  req.participants = 2;
+  Wait<MediaRelayQuote> quote_wait;
+  ASSERT_TRUE(client_->StartQuote("hop", req, quote_wait.Fn(), 8000));
+  quote_wait.PumpUntilDone(*harness_);
+  ASSERT_TRUE(quote_wait.result);
+  std::mutex mu;
+  std::map<uint16_t, int> by_channel;
+  Wait<MediaRelayAttachResult> attach_wait;
+  ASSERT_TRUE(client_->StartAttach(
+      "hop", quote_wait.result->quote_id, call_id, call_id,
+      [&](MediaDataFrame frame) {
+        std::lock_guard lock(mu);
+        ++by_channel[frame.channel_id];
+      },
+      attach_wait.Fn(), 8000));
+  attach_wait.PumpUntilDone(*harness_);
+  ASSERT_TRUE(attach_wait.result);
+  client_->StartClientFrameReader();
+  harness_->PumpUntil([&] { return hop_->RuntimeStats().data_lane_participants == 1; }, 800);
+  ASSERT_TRUE(hop_client_->AttachAsLocalHop(call_id, [](MediaDataFrame) {}));
+  ASSERT_TRUE(client_->Subscribe(7, VideoChannel(1)));
+  ASSERT_TRUE(client_->Subscribe(7, VideoChannel(2)));
+  for (int i = 0; i < 40; ++i) {
+    harness_->PumpBoth();
+  }
+  harness_->hub->SetClock(harness_->clock);
+  harness_->io_b->SetBottleneck(30'000, 30'000); // the hop's uplink: 30 kB/s, a second of queue
+  auto& dropped_congested = pp::MetricsRegistry::Global().Counter(
+      "pp_media_relay_dropped_frames_total", "Media relay frames dropped, by reason.", {{"reason", "congested"}});
+  const uint64_t dropped_before = dropped_congested.Value();
+  uint32_t seq = 0;
+  const auto send = [&](const uint8_t level) {
+    MediaDataFrame frame;
+    frame.stream_id = 7;
+    frame.channel_id = VideoChannel(level);
+    frame.channel_type = MediaChannelType::LatestLossy;
+    frame.seq = ++seq;
+    frame.mark = true;
+    frame.payload.assign(300, 0x5a);
+    ASSERT_TRUE(hop_client_->SendFrame(frame));
+  };
+  constexpr int kTicks = 800; // 8 s: two 300 B frames every 10 ms, ~60 kB/s
+  std::map<uint16_t, int> last_seconds;
+  for (int t = 0; t < kTicks; ++t) {
+    send(1);
+    send(2);
+    harness_->PumpBoth();
+    harness_->clock->Advance(10);
+    if (t == 600) {
+      std::lock_guard lock(mu);
+      last_seconds = by_channel; // what had come by the 6th second
+    }
+  }
+  // The relay itself holds the higher level back (the link would lose it anyway, after it waited): nearly every
+  // frame of it, and none of the lowest.
+  const uint64_t dropped = dropped_congested.Value() - dropped_before;
+  EXPECT_GT(dropped, uint64_t{kTicks * 3 / 4}) << "the higher level is not sent once the link is congested";
+  EXPECT_LE(dropped, uint64_t{kTicks}) << "only the higher level is held back";
+  std::lock_guard lock(mu);
+  EXPECT_GT(by_channel[VideoChannel(1)] - last_seconds[VideoChannel(1)], 20) << "the lowest level keeps coming";
 }
 
 // Frame v4 through the hop: a sealed frame with a capture time and extensions reaches the subscriber as it was sent,

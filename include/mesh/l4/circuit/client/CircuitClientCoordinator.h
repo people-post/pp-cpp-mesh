@@ -25,6 +25,8 @@ struct CircuitTunnelBridgeResult {
   std::string resolved_multiaddr;
   /** Client circuit session after bridge ack (coordinator-owned; valid while Bridging). */
   std::shared_ptr<pp::amp::ChannelSession> session;
+  /** The relay's ack said it forwards carriers by tier (`tiers`): a nested link over it may add a carrier per tier. */
+  bool relay_takes_tiers = false;
 };
 
 /**
