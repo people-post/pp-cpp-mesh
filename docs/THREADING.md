@@ -52,9 +52,10 @@ every `kReceiveErrorCheckGap`).
    app's input, which it pushes again.
 5. **Every callback the mesh takes is answered exactly once** (v11.4.1) — never dropped. Its work
    answers it; when the mesh, a service or a wiring stops first, the stop answers it with its stopped
-   answer: a port's opens `LinkGone` (a detach), `LookUpPeer` false, the directory's list and the DHT's
-   `FindPeer` `NotStarted` (`AmpDirectoryProtocol::Stop`, `AmpDhtProtocol::Stop`), a live-paths call
-   `NotStarted` (`LivePaths::Stop`). A stop answers inside its edge — on the I/O lane while there is
+   answer: a port's opens `LinkGone` (a detach), `LookUpPeer` false, `RegisterPeerListenMultiaddrs`' `on_registered`
+   an empty PeerId, `SignalingPunchBurstAsync` an error, `TryEnsurePeerReachableAsync` `Unavailable` (v12.0.1), the
+   directory's list and the DHT's `FindPeer` `NotStarted` (`AmpDirectoryProtocol::Stop`, `AmpDhtProtocol::Stop`), a
+   live-paths call `NotStarted` (`LivePaths::Stop`). A stop answers inside its edge — on the I/O lane while there is
    one, else on the thread that stops — so a call queued on a lane that will not run again, or a link
    that never calls back, is answered all the same (`mesh/shared/PendingDones.h`). A call made while
    stopped is answered at once, on the caller.

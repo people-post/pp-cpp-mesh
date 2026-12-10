@@ -9,6 +9,10 @@ SignalingPunchExchange::SignalingPunchExchange() {
   redirectLogger("SignalingPunchExchange");
 }
 
+SignalingPunchExchange::~SignalingPunchExchange() {
+  alive_.InvalidateAndWait(); // a burst that completes on another thread now finds a no-op
+}
+
 void SignalingPunchExchange::Complete(const std::string& epoch_id, Roe<void> result) {
   if (!pending_ || pending_->epoch_id != epoch_id) {
     return;
@@ -85,13 +89,13 @@ Roe<void> SignalingPunchExchange::OnOffer(const PunchSignal& offer, const std::s
     return sent.error();
   }
   log().info << "punch answer sent epoch=" << offer.epoch_id << " peer_addrs=" << offer.addrs.size();
-  ports_.burst(offer.addrs, answer.window_ms, [this, epoch = offer.epoch_id](Roe<void> r) {
+  ports_.burst(offer.addrs, answer.window_ms, alive_.Bind([this, epoch = offer.epoch_id](Roe<void> r) {
     if (!r) {
       log().warning << "punch answer-side burst failed epoch=" << epoch << " err=" << r.error().message;
     } else {
       log().info << "punch answer-side burst ok epoch=" << epoch;
     }
-  });
+  }));
   return {};
 }
 
@@ -108,7 +112,8 @@ Roe<void> SignalingPunchExchange::OnAnswer(const PunchSignal& answer) {
     ports_.register_listen(answer.peer_id, answer.addrs);
   }
   const int window = answer.window_ms > 0 ? answer.window_ms : kDefaultWindowMs;
-  ports_.burst(answer.addrs, window, [this, epoch = answer.epoch_id](Roe<void> r) { Complete(epoch, std::move(r)); });
+  ports_.burst(answer.addrs, window,
+               alive_.Bind([this, epoch = answer.epoch_id](Roe<void> r) { Complete(epoch, std::move(r)); }));
   return {};
 }
 

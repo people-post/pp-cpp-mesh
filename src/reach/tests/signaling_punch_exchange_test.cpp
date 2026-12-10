@@ -6,6 +6,7 @@
 #include <functional>
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -84,6 +85,31 @@ TEST(SignalingPunchExchangeTest, OfferAnswerBurstCompletesTheEpoch) {
   ASSERT_TRUE(result);
   EXPECT_TRUE(*result);
   EXPECT_FALSE(a.exchange.HasPending());
+}
+
+// A burst answers after its exchange is gone (the mesh answers each burst once, at its stop too — v12.0.1): the answer
+// reaches nothing. Both sides' bursts: the initiator's ends an epoch, the answerer's only logs.
+TEST(SignalingPunchExchangeTest, ABurstAnsweredAfterItsExchangeWentReachesNothing) {
+  auto a = std::make_unique<Side>();
+  auto b = std::make_unique<Side>();
+  a->peer_id = "12D3a";
+  b->peer_id = "12D3b";
+  b->candidates = {"/ip4/2.2.2.2/tcp/2"};
+  a->Bind();
+  b->Bind();
+  int done = 0;
+  a->exchange.Request("12D3b", {"/ip4/1.1.1.1/tcp/1"}, [&](Roe<void>) { ++done; });
+  ASSERT_TRUE(b->exchange.OnOffer(*a->sent_offer, "account:a"));
+  ASSERT_TRUE(a->exchange.OnAnswer(*b->sent_answer));
+  SignalingPunchExchange::DoneFn initiator = std::move(a->pending_burst);
+  SignalingPunchExchange::DoneFn answerer = std::move(b->pending_burst);
+  ASSERT_TRUE(initiator && answerer);
+
+  a.reset();
+  b.reset();
+  initiator(Roe<void>(Error("the mesh stopped")));
+  answerer(Roe<void>(Error("the mesh stopped")));
+  EXPECT_EQ(done, 0) << "the exchange went with its epoch";
 }
 
 // projects/privacy T1: answering sends our candidates and bursts from our IP — not for a peer the

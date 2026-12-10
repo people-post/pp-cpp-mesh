@@ -620,6 +620,52 @@ TEST_F(MeshPortTest, ALookupPendingWhenTheWiringIsInvalidatedAnswersFalseOnce) {
   EXPECT_EQ(after->Get(), std::vector<bool>{false});
 }
 
+// So are a punch, a registration and a reach (v12.0.1): posted to the lane of a mesh that has stopped (the product's
+// order: invalidate, stop, then reset), they would never run; ResetAfterMeshStop answers each once, and Clear does not
+// answer them again.
+TEST_F(MeshPortTest, CallsPostedToAStoppedMeshAreAnsweredOnceAtItsReset) {
+  Node a;
+  ASSERT_TRUE(a.Start());
+  a.connectivity.InvalidateAsyncOps();
+  a.host.AbortInflightCircuitRequests();
+  a.host.Stop();
+
+  std::mutex mu;
+  std::vector<std::string> registered;
+  std::vector<Roe<void>> punched;
+  std::vector<CircuitReachRoe> reached;
+  a.connectivity.RegisterPeerListenMultiaddrs("account:someone",
+                                              {"/ip4/127.0.0.1/udp/9/adp/2/p2p/12D3KooWNobodyForTheAnswersTest"},
+                                              [&](const std::string& peer_id) {
+                                                std::lock_guard lock(mu);
+                                                registered.push_back(peer_id);
+                                              });
+  a.connectivity.SignalingPunchBurstAsync({"/ip4/127.0.0.1/udp/9"}, 100, [&](Roe<void> punch) {
+    std::lock_guard lock(mu);
+    punched.push_back(std::move(punch));
+  });
+  a.connectivity.TryEnsurePeerReachableAsync("12D3KooWNobodyForTheAnswersTest", [&](CircuitReachRoe reach) {
+    std::lock_guard lock(mu);
+    reached.push_back(std::move(reach));
+  });
+
+  a.connectivity.ResetAfterMeshStop();
+  {
+    std::lock_guard lock(mu);
+    ASSERT_EQ(registered.size(), 1u);
+    EXPECT_EQ(registered.front(), "") << "nothing dialable registered";
+    ASSERT_EQ(punched.size(), 1u);
+    EXPECT_FALSE(punched.front());
+    ASSERT_EQ(reached.size(), 1u);
+    EXPECT_FALSE(reached.front());
+  }
+  a.connectivity.Clear();
+  std::lock_guard lock(mu);
+  EXPECT_EQ(registered.size(), 1u) << "never answered twice";
+  EXPECT_EQ(punched.size(), 1u);
+  EXPECT_EQ(reached.size(), 1u);
+}
+
 // One PortOpenErr for the whole open: the reach's failures sorted as a port's caller acts on them.
 TEST(MeshPortErrTest, ReachFailuresMapToPortOpenErrs) {
   using Err = PeerReachCoordinator::Err;
