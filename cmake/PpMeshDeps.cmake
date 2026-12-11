@@ -38,7 +38,7 @@ pp_mesh_dependency(pp-cpp-crypto pp_crypto
 pp_mesh_dependency(pp-cpp-mesh-types pp_mesh_types
   https://github.com/people-post/pp-cpp-mesh-types.git v2.1.0)
 pp_mesh_dependency(pp-cpp-amp pp_amp_link
-  https://github.com/people-post/pp-cpp-amp.git v9.3.0)
+  https://github.com/people-post/pp-cpp-amp.git v9.4.0)
 
 if(PP_MESH_WITH_UPNP AND NOT (ANDROID OR IOS) AND NOT TARGET libminiupnpc-static)
   set(UPNPC_BUILD_SHARED OFF CACHE BOOL "" FORCE)
