@@ -5,6 +5,7 @@ pp_mesh_add_folder_library(media_relay
     MediaRelayLogic.cpp
     MediaRelayBundleLogic.cpp
     MediaRelayVideoLevels.cpp
+    MediaRelayDataRepair.cpp
     serve/MediaRelayAttachSm.cpp
     serve/MediaRelayServer.cpp
     client/MediaRelayClientCoordinator.cpp

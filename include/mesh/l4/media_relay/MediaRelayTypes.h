@@ -90,6 +90,8 @@ struct MediaRelayQuoteRequest {
    */
   std::vector<uint8_t> video_levels{kDefaultVideoLevel};
   int video_parallel = 1;
+  /** Offer: this participant uses data channels (the data track, pp-specs traffic-classes TC009); sent as `data`. */
+  bool data = false;
 };
 
 struct MediaRelayQuote {
@@ -106,6 +108,8 @@ struct MediaRelayQuote {
   double ceiling_amount = 0.0;
   /** Answer: the video levels the relay carries for this participant (ascending). */
   std::vector<uint8_t> video_levels;
+  /** Answer: the relay carries this participant's data channels (`data`; a relay before it never says so). */
+  bool data = false;
 };
 
 struct MediaRelayAttachResult {

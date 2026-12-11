@@ -18,6 +18,8 @@ struct MediaRelayAttachSm {
   std::string session_token;
   /** The video levels agreed in the accepted quote; the participant carries them. */
   std::vector<uint8_t> video_levels;
+  /** The accepted quote carries the participant's data channels. */
+  bool data = false;
 
   void SetPhase(MediaRelayAttachPhase next, MediaRelayAttachEvent ev);
   /** Sole legal attach-phase transition entry for one inbound control stream. */

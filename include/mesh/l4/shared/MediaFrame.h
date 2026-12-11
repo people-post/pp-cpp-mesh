@@ -3,6 +3,7 @@
 #include "common/Error.h"
 
 #include "amp/L3/TrafficClass.h"
+#include "mesh/types/MediaChannel.h"
 
 #include <array>
 #include <cstddef>
@@ -66,7 +67,7 @@ inline constexpr size_t kMediaFrameNonceBytes = 24;
 
 /**
  * What a relay may do with a channel's frames (its QoS class, not a codec), two bits of the header. Every frame rides
- * best effort; this says only whether a relay may drop a stale one (MEDIA_CHANNELS.md § Channel type).
+ * best effort; this says only whether a relay may drop a stale one (pp-specs contracts/media MEDIA_CHANNELS § Channel type).
  */
 enum class MediaChannelType : uint8_t {
   /** Forwarded as it came, every frame (audio). */
@@ -80,7 +81,15 @@ inline pp::amp::TrafficClass MediaTrafficClass(const MediaChannelType type) {
   return type == MediaChannelType::Forward ? pp::amp::TrafficClass::Audio : pp::amp::TrafficClass::LiveVideo;
 }
 
-/** The class a sender stamps on a channel's frames: audio Forward, video LatestLossy. */
+/**
+ * A frame's traffic class by its channel and type: a data channel's frames are Interactive (the bounded-reliable data
+ * track, TC009); the rest by their type (MediaTrafficClass).
+ */
+inline pp::amp::TrafficClass MediaTrafficClassOf(const uint16_t channel_id, const MediaChannelType type) {
+  return IsDataChannel(channel_id) ? pp::amp::TrafficClass::Interactive : MediaTrafficClass(type);
+}
+
+/** The class a sender stamps on a channel's frames: audio and data Forward, video LatestLossy. */
 MediaChannelType MediaChannelTypeFor(uint16_t channel_id);
 
 /** One extension of a frame's header: its type and value (the block holds at most 64 B, type and len bytes counted). */

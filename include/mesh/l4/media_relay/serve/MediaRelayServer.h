@@ -4,6 +4,7 @@
 
 #include "amp/link/AmpRuntime.h"
 #include "common/metrics/MetricsRegistry.h"
+#include "mesh/l4/media_relay/MediaRelayDataRepair.h"
 #include "mesh/l4/media_relay/MediaRelayTypes.h"
 #include "mesh/l4/media_relay/MediaRelayVideoLevels.h"
 #include "mesh/l4/shared/RelayRuntimeStats.h"
@@ -48,6 +49,8 @@ public:
   MediaRelayRuntimeStats RuntimeStats() const;
   /** Which video levels this relay carries per publisher (from the operator's config). */
   void SetVideoPolicy(MediaRelayVideoPolicy policy);
+  /** Whether this relay carries data channels, and the window it answers their repairs from (the node's config). */
+  void SetDataPolicy(MediaRelayDataPolicy policy);
   /** Group calls hosted at most: the hard limit, and the 1.0 of its pressure (0 keeps the default). */
   void SetMaxSessions(size_t max_sessions);
   /**
@@ -79,6 +82,10 @@ public:
   bool UnsubscribeLocal(uint32_t stream_id, uint16_t channel_id);
   /** Fan a frame out from the local participant; false when there is none. */
   bool SendLocal(const MediaDataFrame& frame);
+  /** The local participant as a publisher: told the seqs of its data channel a subscriber asked for (TC009). */
+  void SetLocalRepairHandler(std::function<void(uint16_t channel_id, std::vector<uint32_t> seqs)> on_repair);
+  /** The local participant as a subscriber asks for a publisher's data frames again; false when there is none. */
+  bool RepairLocal(uint32_t stream_id, uint16_t channel_id, std::vector<uint32_t> seqs);
 
 private:
   struct Impl;

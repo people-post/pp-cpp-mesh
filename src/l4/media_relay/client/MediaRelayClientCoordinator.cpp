@@ -1,4 +1,5 @@
 #include "mesh/l4/media_relay/client/MediaRelayClientCoordinator.h"
+#include "mesh/l4/media_relay/MediaRelayDataRepair.h"
 #include "mesh/l4/media_relay/MediaRelayVideoLevels.h"
 
 #include "mesh/l4/shared/ChannelSessionSlot.h"
@@ -48,6 +49,7 @@ MediaRelayQuote ParseQuoteResponse(const common::Object& root) {
   q.ceiling_bytes = root.getIf<int64_t>("ceiling_bytes").value_or(0);
   q.ceiling_amount = root.getIf<double>("ceiling_amount").value_or(0.0);
   q.video_levels = VideoLevelsFromJson(root, "video_levels");
+  q.data = root.getIf<bool>("data").value_or(false);
   return q;
 }
 
@@ -97,6 +99,8 @@ struct MediaRelayClientCoordinator::Impl {
   std::atomic<uint64_t> lane_wait_drops{0};
   /** SendFrame's frames onto the data lane: posted to the io lane, never waiting for its turn. */
   MediaLanePosters frame_poster;
+  /** Repairs the hop asks of our data channels (SetRepairHandler); kept across attaches. */
+  std::function<void(uint16_t, std::vector<uint32_t>)> on_repair_;
   pp::amp::AmpRuntime::IoTickId io_tick_id = 0;
   /** PostIo(raw Impl*) — Invalidate on AbortInflight (Stop calls Abort). */
   pp::Lifetime deferred;
@@ -348,12 +352,29 @@ struct MediaRelayClientCoordinator::Impl {
     }
   }
 
+  /** The hop's control to an attached client: its acks, and a `repair` of our data frames (TC009). */
+  void HandleClientControl(const std::vector<uint8_t>& body) {
+    auto root = common::TryParseObject(BodyToJson(body));
+    if (!root || root->getString("op").value_or("") != "repair") {
+      return;
+    }
+    std::function<void(uint16_t, std::vector<uint32_t>)> on_repair;
+    {
+      std::lock_guard lock(mu);
+      on_repair = on_repair_;
+    }
+    if (on_repair) {
+      on_repair(static_cast<uint16_t>(root->getNonNegInt("channel_id").value_or(0)), RepairSeqsFromJson(*root));
+    }
+  }
+
   bool HandleClientMediaFrame(const std::vector<uint8_t>& body) {
     if (body.empty()) {
       return true;
     }
     if (body[0] == '{') {
-      return true; // subscribe ack / control
+      HandleClientControl(body); // subscribe ack / control
+      return true;
     }
     auto frame = DecodeMediaDataFrame(body);
     if (!frame) {
@@ -809,6 +830,9 @@ struct MediaRelayClientCoordinator::Impl {
     req.set("want_down_bps", request.want_down_bps);
     req.set("video_levels", VideoLevelsToJson(request.video_levels));
     req.set("video_parallel", int64_t{request.video_parallel});
+    if (request.data) {
+      req.set("data", true); // an older relay reads no such field, and carries no data channel
+    }
     const std::string json = common::DumpJson(req);
     OpenAndSend(session, json, MediaRelayBundlePhase::WaitQuote, "failed to send quote");
   }
@@ -1056,8 +1080,47 @@ MediaRelayRoe<MediaRelayAttachResult> MediaRelayClientCoordinator::AttachAsLocal
     if (!impl_->local_server->LocalAttachedTo(call_id, local_peer)) {
       impl_->DetachClientLocked();
     }
-    return impl_->local_server->AttachLocal(call_id, local_peer, std::move(on_frame));
+    auto attached = impl_->local_server->AttachLocal(call_id, local_peer, std::move(on_frame));
+    if (attached) {
+      impl_->local_server->SetLocalRepairHandler(impl_->on_repair_);
+    }
+    return attached;
   });
+}
+
+void MediaRelayClientCoordinator::SetRepairHandler(std::function<void(uint16_t, std::vector<uint32_t>)> on_repair) {
+  std::lock_guard lock(impl_->mu);
+  impl_->on_repair_ = std::move(on_repair);
+  if (impl_->local_server && impl_->local_server->IsLocalAttached()) {
+    impl_->local_server->SetLocalRepairHandler(impl_->on_repair_);
+  }
+}
+
+MediaRelayRoe<void> MediaRelayClientCoordinator::RequestRepair(const uint32_t stream_id, const uint16_t channel_id,
+                                                               std::vector<uint32_t> seqs) {
+  if (seqs.empty()) {
+    return {};
+  }
+  std::shared_ptr<pp::amp::ChannelSession> channel;
+  {
+    std::lock_guard lock(impl_->mu);
+    if (impl_->local_server && impl_->local_server->RepairLocal(stream_id, channel_id, seqs)) {
+      return {};
+    }
+    if (!impl_->client_.channel) {
+      return Failure::Of(Err::NotAttached, "not attached");
+    }
+    channel = impl_->client_.channel;
+  }
+  common::Object repair;
+  repair.set("v", int64_t{kMediaRelayWireVersion});
+  repair.set("op", "repair");
+  repair.setJsonUInt("stream_id", stream_id);
+  repair.setJsonUInt("channel_id", channel_id);
+  repair.set("seqs", RepairSeqsToJson(seqs));
+  // Written on the io lane, outside `mu`, posted (as Subscribe): a request lost with the channel is asked again.
+  impl_->PostIo([channel, body = JsonToBody(common::DumpJson(repair))]() { (void)channel->Send(body); });
+  return {};
 }
 
 MediaRelayRoe<void> MediaRelayClientCoordinator::Subscribe(const uint32_t stream_id, const uint16_t channel_id) {
@@ -1144,8 +1207,9 @@ MediaRelayRoe<void> MediaRelayClientCoordinator::SendFrame(const MediaDataFrame&
   // writes, SIGSEGV). And not under `mu`: a failed write fails the channel synchronously, and its closed callback
   // (HandleClientTransportLost) takes `mu`. Order: io lock → mu, as the io tick.
   auto body = std::make_shared<std::vector<uint8_t>>(EncodeMediaDataFrame(frame));
-  if (!impl_->frame_poster.Post(runtime_, frame.channel_type == MediaChannelType::Forward,
-                                [channel, body, cls = MediaTrafficClass(frame.channel_type)] {
+  if (!impl_->frame_poster.Post(runtime_,
+                                MediaLaneQueueOf(frame.channel_id, frame.channel_type == MediaChannelType::Forward),
+                                [channel, body, cls = MediaTrafficClassOf(frame.channel_id, frame.channel_type)] {
                                   return static_cast<bool>(channel->Send(std::move(*body), cls));
                                 })) {
     return Failure::Of(Err::NotAttached, "send queue full");
