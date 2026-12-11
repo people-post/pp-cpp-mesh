@@ -10,4 +10,4 @@ pp_pin(pp-cpp-crypto        TAG v2.1.0)     # keys and PeerIds, signatures
 pp_pin(pp-cpp-mesh-types    TAG v2.2.0)     # the vocabulary (mesh/types/): rows, hops, limits, executors
 pp_pin(pp-cpp-amp           TAG v9.5.0)     # the transport: links, channels, ports
 pp_pin(pp-cpp-third-party   TAG v1.0.0)     # tests: googletest
-pp_pin(pp-specs             TAG v1.0.0)     # tests: the shared contracts' frozen vectors (cmake/PpSpecs.cmake)
+pp_pin(pp-specs             TAG v1.3.0)     # tests: the shared contracts' frozen vectors (cmake/PpSpecs.cmake)
