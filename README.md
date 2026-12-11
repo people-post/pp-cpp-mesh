@@ -217,7 +217,7 @@ HTTP phone book; moved from the app).
 ## Build
 
 ```sh
-cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DPP_MESH_BUILD_TESTS=ON
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 scripts/check_layers.sh
@@ -225,14 +225,16 @@ scripts/check_layers.sh
 
 | Option | Default | |
 |--------|---------|---|
-| `PP_MESH_BUILD_TESTS` | `OFF` | Unit and in-memory integration tests (GoogleTest) |
+| `PP_MESH_BUILD_TESTS` | on as the top-level project, else off | Unit and in-memory integration tests (GoogleTest, from pp-cpp-third-party) |
+| `PP_MESH_BUILD_LAB` | on as the top-level project, else off | The lab node (tools/lab) |
 | `PP_MESH_WARNINGS_AS_ERRORS` | `ON` | `-Werror` / `/WX` on this library's targets |
-| `PP_MESH_WITH_UPNP` | `OFF` | UPnP port mapping (vendored miniupnpc 2.3.3; never on Android / iOS) |
-| `PP_CPP_{COMMON,CRYPTO,AMP}_SOURCE_DIR` | — | A local checkout instead of the pinned release tag |
+| `PP_MESH_WITH_UPNP` | `OFF` | UPnP port mapping (vendored miniupnpc 2.3.3, or a `miniupnpc::miniupnpc` the build has; never on Android / iOS) |
+| `PP_CPP_{COMMON,CRYPTO,MESH_TYPES,AMP}_SOURCE_DIR`, `PP_SIBLINGS_DIR` | — | Local checkouts instead of the pinned release tags |
 
-Dependencies are release tags fetched with FetchContent (`cmake/PpMeshDeps.cmake`); a consumer that
-already defines `pp_common`, `pp_crypto` and `pp_amp_link` keeps its own. Consumers fetch this repo the
-same way and link `pp_mesh` (and `pp_mesh_testing` in tests).
+Dependencies come at the pins in `cmake/PpPins.cmake` (`cmake/PpFetchPin.cmake`, pp-cpp-common's mechanism): a build
+that already defines `pp_common`, `pp_crypto`, `pp_mesh_types` and `pp_amp_link` keeps its own, and one that pinned a
+repository first keeps its tag. Consumers add this repo and link `pp_mesh` (and `pp_mesh_testing` in tests): building
+inside another project, and the pins, [docs/BUILD.md](docs/BUILD.md).
 
 ## Versions
 

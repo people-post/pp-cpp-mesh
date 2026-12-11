@@ -24,8 +24,8 @@ pp_mesh_add_folder_library(reachability
 if(WIN32)
   target_link_libraries(pp_mesh_reachability PUBLIC ws2_32 iphlpapi)
 endif()
-if(TARGET libminiupnpc-static)
-  target_link_libraries(pp_mesh_reachability PRIVATE libminiupnpc-static)
+if(PP_MESH_WITH_UPNP AND TARGET miniupnpc::miniupnpc)
+  target_link_libraries(pp_mesh_reachability PRIVATE miniupnpc::miniupnpc)
   target_compile_definitions(pp_mesh_reachability PRIVATE PP_MESH_HAS_MINIUPNPC)
 endif()
 

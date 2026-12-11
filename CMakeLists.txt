@@ -5,8 +5,10 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(PP_MESH_BUILD_TESTS "Build pp-cpp-mesh tests" OFF)
-option(PP_MESH_BUILD_LAB "Build the lab node (tools/lab: the mesh's own lab)" OFF)
+# Tests and the lab are this repository's own CI's: on when it is the top-level project, off inside another project's
+# build (pp-specs cpp-source-layout CS014).
+option(PP_MESH_BUILD_TESTS "Build pp-cpp-mesh tests" ${PROJECT_IS_TOP_LEVEL})
+option(PP_MESH_BUILD_LAB "Build the lab node (tools/lab: the mesh's own lab)" ${PROJECT_IS_TOP_LEVEL})
 option(PP_MESH_WARNINGS_AS_ERRORS "Treat compiler warnings as errors for pp-cpp-mesh targets" ON)
 # UPnP port mapping (reachability) through the vendored miniupnpc. Off: the app the mesh came from never built it
 # in (its CMake looked for a target name miniupnpc does not define), so on is a product decision, not a move. No UPnP
@@ -15,20 +17,14 @@ option(PP_MESH_WITH_UPNP "Map ports with UPnP (vendored miniupnpc; not on Androi
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 set(PP_MESH_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
-include(PpMesh)
-include(PpMeshDeps)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PpMesh.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PpMeshDeps.cmake")
 
 if(PP_MESH_BUILD_TESTS)
   enable_testing()
+  # googletest is pp-cpp-third-party's (CS020); a build that already has one keeps it (CS015).
   if(NOT TARGET GTest::gtest)
-    include(FetchContent)
-    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-    FetchContent_Declare(
-      googletest
-      GIT_REPOSITORY https://github.com/google/googletest.git
-      GIT_TAG v1.14.0
-    )
-    FetchContent_MakeAvailable(googletest)
+    pp_pin_make_available(pp-cpp-third-party)
   endif()
   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/PpSpecs.cmake)
 endif()
