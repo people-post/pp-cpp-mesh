@@ -142,6 +142,7 @@ Idle background reachability still uses **outbound dial + circuit** (and later p
 | Client seed park | **Event-driven** (PeerConnected on bootstrap PeerIds + deadline) | `EnsureBootstrapSeedParkedAsync` — no 250ms poll |
 | Parallel StartBridge | **Forbidden** on first connect | Serial only (dogfood ADP path races) |
 | Far-leg fail slack | **750ms** before dialer WaitAck | Hop must `fail_near` before dialer opaque `bridge timed out` (dogfooding) |
+| Dialer link while a request waits | **Warm at both ends** until answered (`CircuitPendingRequestPolicy`, then `ChannelSession::SetKeepaliveTier(None)`) | The far-leg wait (6 s) and a dial's handshake outlast a cold link's 5 s liveness: the dialer lost the link and heard "closed", not `target_not_reserved` (v13.4, a serving node's lab). Each end alone keeps it up, so an older peer is covered; the timeouts are not reordered (liveness is tunable) |
 
 Answerer remains punch-only + reserve (no reverse StartBridge on first pass). User Retry / TX-only escalate may open a **fresh** envelope later — not a longer first ring.
 
