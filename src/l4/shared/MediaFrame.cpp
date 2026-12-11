@@ -130,7 +130,8 @@ constexpr size_t kMaxGuardEntries = 64;
 } // namespace
 
 MediaChannelType MediaChannelTypeFor(const uint16_t channel_id) {
-  return IsAudioChannel(channel_id) ? MediaChannelType::Forward : MediaChannelType::LatestLossy;
+  return IsAudioChannel(channel_id) || IsDataChannel(channel_id) ? MediaChannelType::Forward
+                                                                 : MediaChannelType::LatestLossy;
 }
 
 bool MediaFrameExtensionKnown(const uint8_t /*type*/) {

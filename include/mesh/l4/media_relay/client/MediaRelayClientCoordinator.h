@@ -72,6 +72,13 @@ public:
   MediaRelayRoe<void> Subscribe(uint32_t stream_id, uint16_t channel_id);
   MediaRelayRoe<void> Unsubscribe(uint32_t stream_id, uint16_t channel_id);
   MediaRelayRoe<void> SendFrame(const MediaDataFrame& frame);
+  /**
+   * The data track (pp-specs traffic-classes TC009): ask the hop for `stream_id`'s frames on data channel `channel_id`
+   * again; it answers from its window and asks the publisher for the rest. At most kMediaRelayMaxRepairSeqs go.
+   */
+  MediaRelayRoe<void> RequestRepair(uint32_t stream_id, uint16_t channel_id, std::vector<uint32_t> seqs);
+  /** Told when the hop asks this client (a publisher) for its data frames again: the channel and the seqs. */
+  void SetRepairHandler(std::function<void(uint16_t channel_id, std::vector<uint32_t> seqs)> on_repair);
   void Detach();
   bool IsAttached() const;
   bool IsLocalHopAttached() const;

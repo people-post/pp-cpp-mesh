@@ -178,6 +178,15 @@ double AmpMediaRelayClient::PathPressure() const {
   return coordinator_.PathPressure();
 }
 
+MediaRelayRoe<void> AmpMediaRelayClient::RequestRepair(const uint32_t stream_id, const uint16_t channel_id,
+                                                       std::vector<uint32_t> seqs) {
+  return coordinator_.RequestRepair(stream_id, channel_id, std::move(seqs));
+}
+
+void AmpMediaRelayClient::SetRepairHandler(std::function<void(uint16_t, std::vector<uint32_t>)> on_repair) {
+  coordinator_.SetRepairHandler(std::move(on_repair));
+}
+
 std::optional<pp::amp::LinkSendBudget> AmpMediaRelayClient::SendBudget() const {
   return coordinator_.SendBudget();
 }

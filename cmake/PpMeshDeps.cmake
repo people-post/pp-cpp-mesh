@@ -36,7 +36,7 @@ pp_mesh_dependency(pp-cpp-crypto pp_crypto
   https://github.com/people-post/pp-cpp-crypto.git v2.0.0)
 # The vocabulary (mesh/types/, pp_mesh_types): its own repo since v11.1.
 pp_mesh_dependency(pp-cpp-mesh-types pp_mesh_types
-  https://github.com/people-post/pp-cpp-mesh-types.git v2.0.0)
+  https://github.com/people-post/pp-cpp-mesh-types.git v2.1.0)
 pp_mesh_dependency(pp-cpp-amp pp_amp_link
   https://github.com/people-post/pp-cpp-amp.git v9.2.0)
 

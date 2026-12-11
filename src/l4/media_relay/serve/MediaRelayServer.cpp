@@ -67,6 +67,10 @@ struct MediaRelayMetrics {
   MetricCounter& dropped_control_channel;
   /** Video above the lowest level a congested subscriber asked for: not sent to it (TC008). */
   MetricCounter& dropped_congested;
+  /** Data-track repairs (TC009), by seq: answered from the window, asked of the publisher, or neither (no publisher). */
+  MetricCounter& repairs_answered;
+  MetricCounter& repairs_asked;
+  MetricCounter& repairs_missed;
   /** Frames that came on a participant's data lane. */
   MetricCounter& frames_data_lane;
   MetricCounter& quotes_issued;
@@ -84,6 +88,7 @@ struct MediaRelayMetrics {
       const char* dropped = "Media relay frames dropped, by reason.";
       const char* quotes = "Media relay quotes, by result.";
       const char* attaches = "Media relay attaches, by result.";
+      const char* repairs = "Media relay data-track repairs (seqs asked for), by result.";
       return MediaRelayMetrics{
           r.Counter("pp_media_relay_frames_total", frames, {{"direction", "received"}}),
           r.Counter("pp_media_relay_bytes_total", bytes, {{"direction", "received"}}),
@@ -95,6 +100,9 @@ struct MediaRelayMetrics {
           r.Counter("pp_media_relay_dropped_frames_total", dropped, {{"reason", "no_lane"}}),
           r.Counter("pp_media_relay_dropped_frames_total", dropped, {{"reason", "control_channel"}}),
           r.Counter("pp_media_relay_dropped_frames_total", dropped, {{"reason", "congested"}}),
+          r.Counter("pp_media_relay_data_repairs_total", repairs, {{"result", "answered"}}),
+          r.Counter("pp_media_relay_data_repairs_total", repairs, {{"result", "asked"}}),
+          r.Counter("pp_media_relay_data_repairs_total", repairs, {{"result", "missed"}}),
           r.Counter("pp_media_relay_lane_frames_total", "Media relay data frames received, by lane.",
                     {{"lane", "data"}}),
           r.Counter("pp_media_relay_quotes_total", quotes, {{"result", "issued"}}),
@@ -119,6 +127,7 @@ struct MediaRelayServer::Impl {
   mutable std::mutex mu;
   MediaRelayAdmissionPolicy admission;
   MediaRelayVideoPolicy video_policy;
+  MediaRelayDataPolicy data_policy;
   /** The node's service levels (MeshHost's); null: none said. */
   std::atomic<ServiceLoadMonitor*> load{nullptr};
   std::atomic<bool> started{false};
@@ -143,10 +152,16 @@ struct MediaRelayServer::Impl {
     std::shared_ptr<pp::amp::ChannelSession> data_channel;
     /** Set for the local participant (this node's client): frames go here, not to a channel. */
     FrameHandler local_on_frame;
+    /** The local participant as a publisher: repairs asked of it (its data channel, the seqs). */
+    std::function<void(uint16_t, std::vector<uint32_t>)> local_on_repair;
     std::unordered_set<uint64_t> subscriptions;
     std::unordered_map<uint64_t, uint32_t> last_lossy_seq;
     /** Video levels this participant may publish here; nullopt = any (the local participant). */
     std::optional<std::vector<uint8_t>> video_levels;
+    /** Its quote agreed to carry its data channels (the local participant: always). */
+    bool data = false;
+    /** Its recent data frames, to answer repairs (TC009). */
+    MediaRelayDataWindow data_window;
     /** Its attach's place among all attaches here: the peer's newest one is the one its data lane belongs to. */
     uint64_t attach_seq = 0;
     /** The link its data lane rides (its send budget: TC008). Invalid until a lane is bound. */
@@ -266,6 +281,7 @@ struct MediaRelayServer::Impl {
     std::shared_ptr<HostSession> session = local_session_;
     if (local_part_) {
       local_part_->local_on_frame = nullptr;
+      local_part_->local_on_repair = nullptr;
     }
     const std::shared_ptr<HostParticipant> part = std::move(local_part_);
     local_session_.reset();
@@ -345,7 +361,7 @@ struct MediaRelayServer::Impl {
         // From the bytes as they came: with nothing queued ahead the mux encodes straight from them, no copy per member.
         // Audio or video, the frame's own class; a remote participant's is relayed for it (forwarded: after this node's
         // own of its tier, within the forwarding share — traffic-classes TC008).
-        (void)channel->Send(std::span<const uint8_t>(body), MediaTrafficClass(frame.channel_type),
+        (void)channel->Send(std::span<const uint8_t>(body), MediaTrafficClassOf(frame.channel_id, frame.channel_type),
                             from_remote ? pp::amp::TrafficOrigin::Forwarded : pp::amp::TrafficOrigin::Own);
         if (from_remote) {
           relayed_bytes.fetch_add(body.size(), std::memory_order_relaxed);
@@ -411,16 +427,28 @@ struct MediaRelayServer::Impl {
     if (!root) {
       return true;
     }
-    std::lock_guard lock(mu);
-    if (auto newer = NewerWireVersion(*root, "v", kMediaRelayWireVersion)) {
-      // Attached: say so, and keep the participant (its media goes on; this message is not applied).
-      if (part->channel) {
-        SendRefusal(*part->channel, MediaRelayRefusal::BadVersion,
-                    "unsupported media-relay version " + std::to_string(*newer));
+    RepairPlan repair;
+    uint32_t repair_stream = 0;
+    uint16_t repair_channel = 0;
+    {
+      std::lock_guard lock(mu);
+      if (auto newer = NewerWireVersion(*root, "v", kMediaRelayWireVersion)) {
+        // Attached: say so, and keep the participant (its media goes on; this message is not applied).
+        if (part->channel) {
+          SendRefusal(*part->channel, MediaRelayRefusal::BadVersion,
+                      "unsupported media-relay version " + std::to_string(*newer));
+        }
+        return true;
       }
-      return true;
+      if (root->getString("op").value_or("") != "repair") {
+        return HandleParticipantControl(session, part, *root);
+      }
+      repair_stream = static_cast<uint32_t>(root->getNonNegInt("stream_id").value_or(0));
+      repair_channel = static_cast<uint16_t>(root->getNonNegInt("channel_id").value_or(0));
+      repair = PlanRepairLocked(*session, *part, repair_stream, repair_channel, RepairSeqsFromJson(*root));
     }
-    return HandleParticipantControl(session, part, *root);
+    RunRepair(std::move(repair), repair_stream, repair_channel); // sends: not under `mu`
+    return true;
   }
 
   /** A media frame on a participant's data lane. Must not be called with `mu` held (Fanout locks internally). */
@@ -436,8 +464,95 @@ struct MediaRelayServer::Impl {
       metrics.dropped_not_carried.Inc();
       return true; // a channel this relay did not agree to carry for this participant
     }
+    if (IsDataChannel(frame->channel_id)) {
+      KeepDataFrame(*part, *frame, std::make_shared<const std::vector<uint8_t>>(body));
+    }
     Fanout(session, part->peer_id, /*from_remote=*/true, *frame, body);
     return true;
+  }
+
+  static int64_t NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+  }
+
+  /** A publisher's data frame into its window (TC009), to answer repairs. */
+  void KeepDataFrame(HostParticipant& publisher, const MediaDataFrame& frame, MediaRelayDataWindow::Body body) {
+    std::lock_guard lock(mu);
+    publisher.data_window.Add(frame.stream_id, frame.channel_id, frame.seq, std::move(body), NowMs(), data_policy);
+  }
+
+  /** What a `repair` comes to: frames to send the asker, seqs to ask of the publisher. */
+  struct RepairPlan {
+    std::vector<MediaRelayDataWindow::Body> answers;
+    std::shared_ptr<pp::amp::ChannelSession> asker_lane;
+    FrameHandler asker_local;
+    std::vector<uint32_t> ask;
+    std::shared_ptr<pp::amp::ChannelSession> publisher_channel;
+    std::function<void(uint16_t, std::vector<uint32_t>)> publisher_local;
+  };
+
+  /** Requires `mu`. A subscriber's `repair` (TC009): from the window, else asked of the stream's publisher. */
+  RepairPlan PlanRepairLocked(const HostSession& session, const HostParticipant& asker, const uint32_t stream_id,
+                              const uint16_t channel_id, const std::vector<uint32_t>& seqs) {
+    RepairPlan plan;
+    if (!IsDataChannel(channel_id) || !asker.subscriptions.contains(MediaRelaySubKey(stream_id, channel_id))) {
+      return plan; // only a subscriber's own data channels
+    }
+    const HostParticipant* publisher = nullptr;
+    for (const auto& part : session.participants) {
+      if (part && part.get() != &asker && part->data_window.Publishes(stream_id)) {
+        publisher = part.get();
+        break;
+      }
+    }
+    const int64_t now = NowMs();
+    for (const uint32_t seq : seqs) {
+      if (auto body = publisher ? publisher->data_window.Find(stream_id, channel_id, seq, now, data_policy) : nullptr) {
+        plan.answers.push_back(std::move(body));
+      } else {
+        plan.ask.push_back(seq);
+      }
+    }
+    metrics.repairs_answered.Inc(plan.answers.size());
+    if (!plan.ask.empty() && publisher && (publisher->channel || publisher->local_on_repair)) {
+      metrics.repairs_asked.Inc(plan.ask.size());
+      plan.publisher_channel = publisher->channel;
+      plan.publisher_local = publisher->local_on_repair;
+    } else {
+      metrics.repairs_missed.Inc(plan.ask.size());
+      plan.ask.clear();
+    }
+    plan.asker_lane = asker.data_channel;
+    plan.asker_local = asker.local_on_frame;
+    return plan;
+  }
+
+  /** Carry out a RepairPlan: on the io lane, not under `mu`. */
+  static void RunRepair(RepairPlan plan, const uint32_t stream_id, const uint16_t channel_id) {
+    for (const auto& body : plan.answers) {
+      if (plan.asker_local) {
+        if (auto frame = DecodeMediaDataFrame(*body)) {
+          plan.asker_local(*frame);
+        }
+      } else if (plan.asker_lane) {
+        (void)plan.asker_lane->Send(std::span<const uint8_t>(*body), pp::amp::TrafficClass::Interactive,
+                                    pp::amp::TrafficOrigin::Forwarded);
+      }
+    }
+    if (plan.ask.empty()) {
+      return;
+    }
+    if (plan.publisher_local) {
+      plan.publisher_local(channel_id, plan.ask);
+    } else if (plan.publisher_channel) {
+      common::Object ask;
+      ask.set("v", int64_t{kMediaRelayWireVersion});
+      ask.set("op", "repair");
+      ask.set("stream_id", int64_t{stream_id});
+      ask.set("channel_id", int64_t{channel_id});
+      ask.set("seqs", RepairSeqsToJson(plan.ask));
+      (void)plan.publisher_channel->Send(JsonToBody(common::DumpJson(ask)));
+    }
   }
 
   void RebindParticipantHandlers(const std::shared_ptr<HostSession>& session,
@@ -674,6 +789,9 @@ struct MediaRelayServer::Impl {
     if (IsAudioChannel(channel_id)) {
       return true;
     }
+    if (IsDataChannel(channel_id)) {
+      return part.data;
+    }
     if (!IsVideoChannel(channel_id)) {
       return false;
     }
@@ -702,6 +820,7 @@ struct MediaRelayServer::Impl {
     req.want_down_bps = root.getIf<int64_t>("want_down_bps").value_or(0);
     req.video_levels = VideoLevelsFromJson(root, "video_levels");
     req.video_parallel = static_cast<int>(root.getNonNegInt("video_parallel").value_or(1));
+    req.data = root.getIf<bool>("data").value_or(false);
     sm.call_id = req.session_id;
     auto carried = ChooseCarriedVideoLevels({req.video_levels, req.video_parallel}, video_policy);
     if (!carried) {
@@ -720,6 +839,7 @@ struct MediaRelayServer::Impl {
     }
     auto q = BuildDefaultMediaRelayQuote(req);
     q.video_levels = *carried;
+    q.data = req.data && data_policy.carry;
     if (!quotes.Add(q, req.session_id, sm.remote, Clock::now())) {
       metrics.quotes_refused_busy.Inc();
       Reject(channel, sm, MediaRelayRefusal::Busy, "media-relay busy", MediaRelayAttachEvent::AdmitFail);
@@ -740,6 +860,9 @@ struct MediaRelayServer::Impl {
     quote_resp.set("ceiling_bytes", q.ceiling_bytes);
     quote_resp.set("ceiling_amount", q.ceiling_amount);
     quote_resp.set("video_levels", VideoLevelsToJson(q.video_levels));
+    if (q.data) {
+      quote_resp.set("data", true); // its data channels are carried (an older client reads no such field)
+    }
     SetLoadFields(quote_resp, LevelNow(), load.load(std::memory_order_acquire));
     channel.Send(JsonToBody(common::DumpJson(quote_resp)));
     (void)sm.Apply(MediaRelayAttachEvent::OpQuote);
@@ -771,6 +894,7 @@ struct MediaRelayServer::Impl {
     }
     sm.call_id = pending->call_id;
     sm.video_levels = pending->quote.video_levels;
+    sm.data = pending->quote.data;
     quotes.Take(quote_id, now);
     sm.accepted_quote_id = quote_id;
     sm.session_token = MakeSessionToken();
@@ -851,6 +975,7 @@ struct MediaRelayServer::Impl {
     part->peer_id = sm.remote;
     part->channel = channel;
     part->video_levels = sm.video_levels;
+    part->data = sm.data;
     part->attach_seq = ++attaches_so_far; // under `mu`
     host->participants.push_back(part);
     host->empty_since.reset();
@@ -1151,6 +1276,7 @@ bool MediaRelayServer::UnsubscribeLocal(const uint32_t stream_id, const uint16_t
 
 bool MediaRelayServer::SendLocal(const MediaDataFrame& frame) {
   std::shared_ptr<Impl::HostSession> session;
+  std::shared_ptr<Impl::HostParticipant> part;
   std::string from_peer;
   {
     std::lock_guard lock(impl_->mu);
@@ -1158,6 +1284,7 @@ bool MediaRelayServer::SendLocal(const MediaDataFrame& frame) {
       return false;
     }
     session = impl_->local_session_;
+    part = impl_->local_part_;
     from_peer = impl_->local_peer_id_;
   }
   // The local participant's sender is the capture thread: the fan-out onto the other participants' channels runs on the
@@ -1166,13 +1293,48 @@ bool MediaRelayServer::SendLocal(const MediaDataFrame& frame) {
   auto body = std::make_shared<const std::vector<uint8_t>>(EncodeMediaDataFrame(frame));
   impl_->metrics.frames_received.Inc();
   impl_->metrics.bytes_received.Inc(body->size());
+  if (IsDataChannel(frame.channel_id)) {
+    impl_->KeepDataFrame(*part, frame, body);
+  }
   auto fanout = impl_->lifetime.Bind([impl = impl_.get(), session, from_peer, frame, body] {
     impl->Fanout(session, from_peer, /*from_remote=*/false, frame, *body);
   });
-  (void)impl_->frame_poster.Post(runtime_, frame.channel_type == MediaChannelType::Forward, [fanout] {
-    fanout();
-    return true;
-  });
+  (void)impl_->frame_poster.Post(
+      runtime_, MediaLaneQueueOf(frame.channel_id, frame.channel_type == MediaChannelType::Forward), [fanout] {
+        fanout();
+        return true;
+      });
+  return true;
+}
+
+void MediaRelayServer::SetDataPolicy(MediaRelayDataPolicy policy) {
+  std::lock_guard lock(impl_->mu);
+  impl_->data_policy = policy;
+}
+
+void MediaRelayServer::SetLocalRepairHandler(std::function<void(uint16_t, std::vector<uint32_t>)> on_repair) {
+  std::lock_guard lock(impl_->mu);
+  if (impl_->local_part_) {
+    impl_->local_part_->local_on_repair = std::move(on_repair);
+  }
+}
+
+bool MediaRelayServer::RepairLocal(const uint32_t stream_id, const uint16_t channel_id, std::vector<uint32_t> seqs) {
+  Impl::RepairPlan plan;
+  {
+    std::lock_guard lock(impl_->mu);
+    if (!impl_->local_part_ || !impl_->local_session_) {
+      return false;
+    }
+    if (seqs.size() > kMediaRelayMaxRepairSeqs) {
+      seqs.resize(kMediaRelayMaxRepairSeqs);
+    }
+    plan = impl_->PlanRepairLocked(*impl_->local_session_, *impl_->local_part_, stream_id, channel_id, seqs);
+  }
+  // Its sends are the io lane's (io-affine sessions); the asker's thread posts them, never waiting for the lane.
+  auto run = std::make_shared<Impl::RepairPlan>(std::move(plan));
+  impl_->lifetime.Post([rt = &runtime_](std::function<void()> task) { rt->PostToIo(std::move(task)); },
+                       [run, stream_id, channel_id] { Impl::RunRepair(std::move(*run), stream_id, channel_id); });
   return true;
 }
 

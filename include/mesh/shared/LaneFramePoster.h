@@ -3,6 +3,7 @@
 #include "amp/link/AmpRuntime.h"
 #include "amp/L3/TrafficClass.h"
 #include "amp/link/NamedTask.h"
+#include "mesh/types/MediaChannel.h"
 
 #include <atomic>
 #include <cstddef>
@@ -67,27 +68,51 @@ private:
   std::shared_ptr<std::atomic<size_t>> waiting_ = std::make_shared<std::atomic<size_t>>(0);
 };
 
+/** Which of a sender's lane queues a frame waits in (MediaLanePosters). */
+enum class MediaLaneQueue : uint8_t { Audio, Video, Data };
+
+/** A frame's queue by its channel: data channels their own, other Forward frames audio's, the rest video's. */
+inline MediaLaneQueue MediaLaneQueueOf(const uint16_t channel_id, const bool forward) {
+  if (IsDataChannel(channel_id)) {
+    return MediaLaneQueue::Data;
+  }
+  return forward ? MediaLaneQueue::Audio : MediaLaneQueue::Video;
+}
+
 /**
- * A sender's audio and video frames onto the lane apart (TC014): each with its own cap, audio as tier 1, so a burst of
- * video can never get audio refused, nor wait in front of it.
+ * A sender's audio, video and data frames onto the lane apart (TC014): each with its own cap, audio and data as tier 1,
+ * so a burst of video can never get audio refused, nor wait in front of it, and a burst of data messages never crowds
+ * audio out of its queue.
  */
 class MediaLanePosters {
 public:
   explicit MediaLanePosters(size_t cap = LaneFramePoster::kDefaultCap)
-      : audio_(cap, pp::amp::TrafficTier::Immediate), video_(cap, pp::amp::TrafficTier::Shared) {}
+      : audio_(cap, pp::amp::TrafficTier::Immediate),
+        video_(cap, pp::amp::TrafficTier::Shared),
+        data_(cap, pp::amp::TrafficTier::Immediate) {}
 
-  /** LaneFramePoster::Post on the audio poster (`audio`: a Forward channel's frame) or the video one. */
+  /** LaneFramePoster::Post on the queue of `queue`. */
+  bool Post(pp::amp::AmpRuntime& runtime, const MediaLaneQueue queue, std::function<bool()> enqueue) {
+    return PosterOf(queue).Post(runtime, std::move(enqueue));
+  }
+  /** On the audio poster (`audio`: a Forward channel's frame) or the video one. */
   bool Post(pp::amp::AmpRuntime& runtime, const bool audio, std::function<bool()> enqueue) {
-    return (audio ? audio_ : video_).Post(runtime, std::move(enqueue));
+    return Post(runtime, audio ? MediaLaneQueue::Audio : MediaLaneQueue::Video, std::move(enqueue));
   }
 
-  size_t Waiting() const { return audio_.Waiting() + video_.Waiting(); }
+  size_t Waiting() const { return audio_.Waiting() + video_.Waiting() + data_.Waiting(); }
   size_t AudioWaiting() const { return audio_.Waiting(); }
   size_t VideoWaiting() const { return video_.Waiting(); }
+  size_t DataWaiting() const { return data_.Waiting(); }
 
 private:
+  LaneFramePoster& PosterOf(const MediaLaneQueue queue) {
+    return queue == MediaLaneQueue::Audio ? audio_ : queue == MediaLaneQueue::Video ? video_ : data_;
+  }
+
   LaneFramePoster audio_;
   LaneFramePoster video_;
+  LaneFramePoster data_;
 };
 
 } // namespace pp::mesh

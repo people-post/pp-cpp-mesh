@@ -205,6 +205,7 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   StartAmpL4Hosting(services.circuit_relay, services.media_relay, services.dht, services.directory);
   if (amp_media_relay_server_) {
     amp_media_relay_server_->SetVideoPolicy(config.media_relay_video);
+    amp_media_relay_server_->SetDataPolicy(config.media_relay_data);
     amp_media_relay_server_->SetMaxSessions(config.capacity.group_calls);
   }
   if (amp_circuit_server_) {

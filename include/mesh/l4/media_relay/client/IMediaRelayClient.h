@@ -98,6 +98,13 @@ public:
    */
   virtual MediaRelayRoe<void> Unsubscribe(uint32_t stream_id, uint16_t channel_id) = 0;
   virtual MediaRelayRoe<void> SendFrame(const MediaDataFrame& frame) = 0;
+  /** Ask the hop for a publisher's data frames again (MediaRelayClientCoordinator::RequestRepair); default: refused. */
+  virtual MediaRelayRoe<void> RequestRepair(uint32_t /*stream_id*/, uint16_t /*channel_id*/,
+                                            std::vector<uint32_t> /*seqs*/) {
+    return MediaRelayFailure::Of(MediaRelayErr::NotAttached, "repairs not served");
+  }
+  /** Told the seqs of this publisher's data channel the hop asks for again; default: never told. */
+  virtual void SetRepairHandler(std::function<void(uint16_t channel_id, std::vector<uint32_t> seqs)> /*on_repair*/) {}
   virtual void Detach() = 0;
   virtual bool IsAttached() const = 0;
   virtual bool IsLocalHopAttached() const = 0;

@@ -82,6 +82,8 @@ struct MeshHostConfig {
   RelayPricingConfig media_relay_pricing{};
   /** Video levels the hosted media_relay carries per publisher. */
   MediaRelayVideoPolicy media_relay_video{};
+  /** Whether the media relay carries data channels, and its repair window per seat (pp-specs traffic-classes TC009). */
+  MediaRelayDataPolicy media_relay_data{};
   /** Fire an Amp dial-back reachability probe after start (a serving node). */
   bool start_reachability_probe = false;
   bool try_upnp_first = false;

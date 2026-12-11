@@ -78,6 +78,53 @@ protected:
     }
   };
 
+  /**
+   * The guest (client_) attached to the hop's call `call_id`, its quote asking for data channels when `data`, and the
+   * hop's own client in it too: each records the frames it gets. The quote the guest got back.
+   */
+  std::optional<MediaRelayQuote> AttachGuestAndHop(const std::string& call_id, const bool data,
+                                                   std::function<void(MediaDataFrame)> at_guest,
+                                                   std::function<void(MediaDataFrame)> at_hop) {
+    MediaRelayQuoteRequest req;
+    req.session_id = call_id;
+    req.participants = 2;
+    req.data = data;
+    Wait<MediaRelayQuote> quote_wait;
+    if (!client_->StartQuote("hop", req, quote_wait.Fn(), 8000)) {
+      return std::nullopt;
+    }
+    quote_wait.PumpUntilDone(*harness_);
+    if (!quote_wait.result) {
+      return std::nullopt;
+    }
+    Wait<MediaRelayAttachResult> attach_wait;
+    if (!client_->StartAttach("hop", quote_wait.result->quote_id, call_id, call_id, std::move(at_guest),
+                              attach_wait.Fn(), 8000)) {
+      return std::nullopt;
+    }
+    attach_wait.PumpUntilDone(*harness_);
+    if (!attach_wait.result) {
+      return std::nullopt;
+    }
+    client_->StartClientFrameReader();
+    harness_->PumpUntil([&] { return hop_->RuntimeStats().data_lane_participants == 1; }, 800);
+    if (!hop_client_->AttachAsLocalHop(call_id, std::move(at_hop))) {
+      return std::nullopt;
+    }
+    return *quote_wait.result;
+  }
+
+  /** A data frame of `stream` on data channel `number`, its seq `seq`. */
+  static MediaDataFrame DataFrame(const uint32_t stream, const uint8_t number, const uint32_t seq) {
+    MediaDataFrame frame;
+    frame.stream_id = stream;
+    frame.channel_id = DataChannel(number);
+    frame.channel_type = MediaChannelTypeFor(frame.channel_id);
+    frame.seq = seq;
+    frame.payload.assign(40, static_cast<uint8_t>(seq));
+    return frame;
+  }
+
   std::unique_ptr<pp::mesh::test::AmpMeshHarness> harness_;
   std::unique_ptr<MediaRelayServer> hop_;
   std::unique_ptr<MediaRelayClientCoordinator> hop_client_;
@@ -518,6 +565,126 @@ TEST_F(MediaRelayServerClientTest, ACongestedSubscriberGetsTheLowestVideoLevelOn
   EXPECT_LE(dropped, uint64_t{kTicks}) << "only the higher level is held back";
   std::lock_guard lock(mu);
   EXPECT_GT(by_channel[VideoChannel(1)] - last_seconds[VideoChannel(1)], 20) << "the lowest level keeps coming";
+}
+
+// The data track (pp-specs traffic-classes TC009): a relay carries a participant's data channels only when its quote
+// asked and the relay said `data: true`; a guest that did not ask has its data frames dropped at ingest.
+TEST_F(MediaRelayServerClientTest, DataChannelsAreCarriedOnlyWhenTheQuoteAgreed) {
+  for (const bool data : {false, true}) {
+    if (data) {
+      TearDown(); // a fresh hop and clients for the second case
+      SetUp();
+    }
+    const std::string call_id = data ? "call-data-yes" : "call-data-no";
+    std::mutex mu;
+    std::vector<uint32_t> at_hop;
+    const auto quote = AttachGuestAndHop(
+        call_id, data, [](MediaDataFrame) {},
+        [&](MediaDataFrame frame) {
+          std::lock_guard lock(mu);
+          if (IsDataChannel(frame.channel_id)) {
+            at_hop.push_back(frame.seq);
+          }
+        });
+    ASSERT_TRUE(quote.has_value());
+    EXPECT_EQ(quote->data, data) << "the relay says it carries data only when asked";
+    ASSERT_TRUE(hop_client_->Subscribe(9, DataChannel(3)));
+    for (uint32_t seq = 1; seq <= 3; ++seq) {
+      ASSERT_TRUE(client_->SendFrame(DataFrame(9, 3, seq)));
+    }
+    for (int i = 0; i < 40; ++i) {
+      harness_->PumpBoth();
+    }
+    std::lock_guard lock(mu);
+    EXPECT_EQ(at_hop, data ? std::vector<uint32_t>({1, 2, 3}) : std::vector<uint32_t>{}) << "data=" << data;
+  }
+}
+
+// A subscriber's repair (TC009): what the relay still holds it sends again to that subscriber; the rest it asks of
+// the publisher, which is told the seqs. Here the publisher is the hop's own participant, the subscriber the guest.
+TEST_F(MediaRelayServerClientTest, ARepairIsAnsweredFromTheWindowAndTheRestAskedOfThePublisher) {
+  std::mutex mu;
+  std::vector<uint32_t> at_guest;
+  const auto quote = AttachGuestAndHop(
+      "call-repair-local", /*data=*/true,
+      [&](MediaDataFrame frame) {
+        std::lock_guard lock(mu);
+        if (IsDataChannel(frame.channel_id)) {
+          at_guest.push_back(frame.seq);
+        }
+      },
+      [](MediaDataFrame) {});
+  ASSERT_TRUE(quote.has_value());
+  std::vector<uint32_t> asked_of_hop;
+  hop_client_->SetRepairHandler([&](const uint16_t channel, std::vector<uint32_t> seqs) {
+    std::lock_guard lock(mu);
+    EXPECT_EQ(channel, DataChannel(2));
+    asked_of_hop.insert(asked_of_hop.end(), seqs.begin(), seqs.end());
+  });
+  ASSERT_TRUE(client_->Subscribe(5, DataChannel(2)));
+  for (int i = 0; i < 20; ++i) {
+    harness_->PumpBoth();
+  }
+  for (const uint32_t seq : {1u, 2u, 4u}) { // 3 never sent: the relay never held it
+    ASSERT_TRUE(hop_client_->SendFrame(DataFrame(5, 2, seq)));
+  }
+  harness_->PumpUntil(
+      [&] {
+        std::lock_guard lock(mu);
+        return at_guest.size() >= 3;
+      },
+      400);
+  ASSERT_TRUE(client_->RequestRepair(5, DataChannel(2), {2, 3}));
+  harness_->PumpUntil(
+      [&] {
+        std::lock_guard lock(mu);
+        return at_guest.size() >= 4 && !asked_of_hop.empty();
+      },
+      400);
+  std::lock_guard lock(mu);
+  EXPECT_EQ(at_guest, (std::vector<uint32_t>{1, 2, 4, 2})) << "2 again, from the window";
+  EXPECT_EQ(asked_of_hop, std::vector<uint32_t>{3}) << "3 asked of the publisher";
+}
+
+// The other way: the guest publishes; the hop's own participant asks for a frame the relay never held, and the
+// relay asks the guest for it on its control channel (the `repair` op).
+TEST_F(MediaRelayServerClientTest, ARepairTheRelayCannotAnswerReachesARemotePublisher) {
+  std::mutex mu;
+  std::vector<uint32_t> at_hop;
+  const auto quote = AttachGuestAndHop(
+      "call-repair-remote", /*data=*/true, [](MediaDataFrame) {},
+      [&](MediaDataFrame frame) {
+        std::lock_guard lock(mu);
+        if (IsDataChannel(frame.channel_id)) {
+          at_hop.push_back(frame.seq);
+        }
+      });
+  ASSERT_TRUE(quote.has_value());
+  std::vector<uint32_t> asked_of_guest;
+  client_->SetRepairHandler([&](const uint16_t channel, std::vector<uint32_t> seqs) {
+    std::lock_guard lock(mu);
+    EXPECT_EQ(channel, DataChannel(0));
+    asked_of_guest.insert(asked_of_guest.end(), seqs.begin(), seqs.end());
+  });
+  ASSERT_TRUE(hop_client_->Subscribe(8, DataChannel(0)));
+  ASSERT_TRUE(client_->SendFrame(DataFrame(8, 0, 1)));
+  ASSERT_TRUE(client_->SendFrame(DataFrame(8, 0, 3)));
+  harness_->PumpUntil(
+      [&] {
+        std::lock_guard lock(mu);
+        return at_hop.size() >= 2;
+      },
+      400);
+  ASSERT_TRUE(hop_client_->RequestRepair(8, DataChannel(0), {1, 2}));
+  harness_->PumpUntil(
+      [&] {
+        std::lock_guard lock(mu);
+        return !asked_of_guest.empty() && at_hop.size() >= 3;
+      },
+      400);
+  std::lock_guard lock(mu);
+  EXPECT_EQ(asked_of_guest, std::vector<uint32_t>{2}) << "only what the relay did not hold";
+  EXPECT_EQ(at_hop, (std::vector<uint32_t>{1, 3, 1})) << "1 again, from the window";
 }
 
 // Frame v4 through the hop: a sealed frame with a capture time and extensions reaches the subscriber as it was sent,
