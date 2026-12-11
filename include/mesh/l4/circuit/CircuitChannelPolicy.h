@@ -21,6 +21,18 @@ inline pp::amp::ChannelPolicy CircuitTargetChannelPolicy(const std::string& targ
 }
 
 /**
+ * A circuit request's channel while its answer is pending. The relay may hold a bridge for its far-leg wait
+ * (kCircuitServeDialFarLegWaitMs) or a dial's handshake, longer than a cold link's liveness window (Amp's 5 s), and
+ * nothing crosses the link meanwhile: a cold link to the relay went before the answer (a coded refusal) could. Each end
+ * holds the link warm while the request waits and lowers it once answered (ChannelSession::SetKeepaliveTier), each on
+ * its own, so the link stays up when the other end is on an older release.
+ */
+inline pp::amp::ChannelPolicy CircuitPendingRequestPolicy(pp::amp::ChannelPolicy policy) {
+  policy.keepalive = pp::amp::KeepaliveTier::Warm;
+  return policy;
+}
+
+/**
  * The class a relay forwards a nested link's carrier in, by the tier the dialer named (pp-specs traffic-classes TC008):
  * tier 1 first and never dropped at a deadline (its control rides a lane), tier 3 last; nullopt (the first carrier, or
  * no tier) leaves the carrier's own (tier 2).
