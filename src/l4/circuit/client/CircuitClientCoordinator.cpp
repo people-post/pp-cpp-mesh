@@ -317,6 +317,9 @@ struct CircuitClientCoordinator::Impl {
       return false;
     }
     tunnel.resolved_multiaddr = root->getString("resolved_multiaddr").value_or("");
+    // Answered: the request no longer holds the relay link up (a held park does, NoteReserveHeld; a bridge's nested
+    // link does, by the tier it carries).
+    (void)tunnel.near_session->SetKeepaliveTier(pp::amp::KeepaliveTier::None);
     CircuitTunnelBridgeResult ok;
     ok.session = tunnel.near_session;
     if (tunnel.is_reserve) {
@@ -343,7 +346,7 @@ struct CircuitClientCoordinator::Impl {
   void BindNear(Tunnel& tunnel, const pp::amp::LinkHandle link, const uint32_t channel_id) {
     const CircuitTunnelId id = tunnel.id;
     tunnel.near_session = runtime->BindChannel(
-        link, channel_id, CircuitTargetChannelPolicy(tunnel.target.target_protocol),
+        link, channel_id, CircuitPendingRequestPolicy(CircuitTargetChannelPolicy(tunnel.target.target_protocol)),
         [this, id](Roe<std::vector<uint8_t>> frame) {
           std::lock_guard lock(mu);
           auto* tunnel = Find(id);
@@ -426,8 +429,8 @@ struct CircuitClientCoordinator::Impl {
     // Must not hold mu across OpenChannel — callback may run synchronously.
     runtime->OpenChannel(
         relay_key, kCircuitRelayProtocolId,
-        tunnel.is_reserve ? pp::amp::CircuitTunnelChannelPolicy()
-                          : CircuitTargetChannelPolicy(tunnel.target.target_protocol),
+        CircuitPendingRequestPolicy(tunnel.is_reserve ? pp::amp::CircuitTunnelChannelPolicy()
+                                                      : CircuitTargetChannelPolicy(tunnel.target.target_protocol)),
         [this, id, relay_key, deadline, request_json](pp::amp::ChannelRoe channel) {
           uint32_t channel_id = 0;
           {

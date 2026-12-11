@@ -650,6 +650,8 @@ struct CircuitRelayServer::Impl {
     if (ServiceLoadMonitor* monitor = load.load(std::memory_order_acquire)) {
       SetLoadFields(response, monitor->Level(MeshService::Relay), monitor);
     }
+    // Answered: from here the link to the dialer keeps the tier of what the bridge carries.
+    (void)tunnel.near_session->SetKeepaliveTier(pp::amp::KeepaliveTier::None);
     if (!tunnel.near_session->Send(JsonToBody(common::DumpJson(response)))) {
       TearDown(tunnel, false, "failed to ack bridge");
       return;
@@ -936,7 +938,9 @@ struct CircuitRelayServer::Impl {
       // reordered frame makes the mux reject every later one ("out of order seq") — dialer→target
       // dead for the rest of the call (hard lab CGNAT + 1 % loss; dogfooding, 2026-09-24). Match
       // the far leg's policy.
-      (void)near_session->SetPolicy(CircuitTargetChannelPolicy(tunnel->target.target_protocol));
+      // Held warm until answered: the far-leg wait and a dial to the target outlast a cold link's liveness window.
+      (void)near_session->SetPolicy(
+          CircuitPendingRequestPolicy(CircuitTargetChannelPolicy(tunnel->target.target_protocol)));
       if (const auto cls = CircuitCarrierTierClass(tunnel->target.carrier_tier)) {
         (void)near_session->SetTrafficClass(*cls);
       }

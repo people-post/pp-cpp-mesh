@@ -135,6 +135,11 @@ TEST_F(CircuitRelayServerClientTest, BridgeForwardsPayload) {
     ASSERT_TRUE(target_got_);
     EXPECT_EQ(target_received_, payload);
   }
+  // Answered: neither end's request holds the relay link up any more (what the bridge carries would, by its tier).
+  EXPECT_EQ(harness_->runtime_a->SnapshotByDialKey("relay").keepalive_tier, pp::amp::KeepaliveTier::None);
+  const auto dialer_links = harness_->runtime_r->LinksOfPeer(harness_->peer_id_a);
+  ASSERT_FALSE(dialer_links.empty());
+  EXPECT_EQ(dialer_links.front().keepalive_tier, pp::amp::KeepaliveTier::None);
 }
 
 // A bridged tunnel leaves the client's table when its channel ends (it used to stay until Stop:
@@ -275,6 +280,45 @@ TEST_F(CircuitRelayServerClientTest, ABridgeToAPeerNotParkedSaysSoByItsCode) {
   ASSERT_FALSE(wait.result);
   EXPECT_EQ(wait.result.error().GetCode(), CircuitTunnelErr::TargetNotReserved) << wait.result.error().message;
   EXPECT_EQ(not_reserved.Value(), not_reserved_before + 1);
+}
+
+// A bridge the relay holds past a cold link's liveness window (Amp's 5 s; the far-leg wait is 6 s) still gets its
+// answer: both ends hold the dialer's link to the relay warm while the request waits, and let it go once answered. Before,
+// a dialer that did not park lost that link at 5 s and heard "channel closed", not target_not_reserved (found by a serving node's lab).
+TEST_F(CircuitRelayServerClientTest, ABridgeHeldPastAColdLinksLivenessStillGetsItsAnswer) {
+  CircuitBridgeTarget target;
+  target.target_peer_id = "12D3KooWNobodyParkedHereEither";
+  target.target_protocol = kAmpBridgeTargetProtocol;
+  BridgeWait wait;
+  // The relay holds it ~2.25 s of real time (the tunnel's deadline less its slack); Amp's clock runs three times as
+  // fast, so a cold link would be past its 5 s window by then.
+  ASSERT_TRUE(client_->StartBridge("relay", target, {}, {}, wait.Fn(), 3000));
+  const auto relay_link_tier = [&] { return harness_->runtime_a->SnapshotByDialKey("relay").keepalive_tier; };
+  const auto dialer_link_tier = [&] {
+    const auto links = harness_->runtime_r->LinksOfPeer(harness_->peer_id_a);
+    return links.empty() ? pp::amp::KeepaliveTier::None : links.front().keepalive_tier;
+  };
+  bool held_on_both_ends = false;
+  const auto start = std::chrono::steady_clock::now();
+  const auto until = start + std::chrono::seconds(6);
+  int64_t advanced_ms = 0;
+  while (!wait.done.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < until) {
+    harness_->PumpAll();
+    held_on_both_ends = held_on_both_ends || (relay_link_tier() == pp::amp::KeepaliveTier::Warm &&
+                                              dialer_link_tier() == pp::amp::KeepaliveTier::Warm);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const int64_t elapsed_ms =
+        3 * std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    if (elapsed_ms > advanced_ms) {
+      harness_->clock->Advance(elapsed_ms - advanced_ms);
+      advanced_ms = elapsed_ms;
+    }
+  }
+  ASSERT_TRUE(wait.done.load(std::memory_order_acquire));
+  EXPECT_GT(advanced_ms, 5000) << "Amp's clock passed a cold link's liveness window while the request waited";
+  EXPECT_TRUE(held_on_both_ends) << "the dialer and the relay each hold the link while the request waits";
+  ASSERT_FALSE(wait.result);
+  EXPECT_EQ(wait.result.error().GetCode(), CircuitTunnelErr::TargetNotReserved) << wait.result.error().message;
 }
 
 // The far leg opens with the relay's identity, so a bridge reaches only what circuits are for.
