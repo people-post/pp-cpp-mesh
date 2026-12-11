@@ -5,6 +5,7 @@
 #include "amp/link/AmpRuntime.h"
 #include "common/metrics/MetricsRegistry.h"
 #include "mesh/l4/media_relay/MediaRelayDataRepair.h"
+#include "mesh/l4/media_relay/MediaRelayPublishers.h"
 #include "mesh/l4/media_relay/MediaRelayTypes.h"
 #include "mesh/l4/media_relay/MediaRelayVideoLevels.h"
 #include "mesh/l4/shared/RelayRuntimeStats.h"
@@ -84,6 +85,11 @@ public:
   bool SendLocal(const MediaDataFrame& frame);
   /** The local participant as a publisher: told the seqs of its data channel a subscriber asked for (TC009). */
   void SetLocalRepairHandler(std::function<void(uint16_t channel_id, std::vector<uint32_t> seqs)> on_repair);
+  /**
+   * The local participant as a subscriber: told who publishes in its session (MediaRelayPublishers.h), first the full
+   * set, then the changes, on the io lane. Empty: told nothing. Cleared when the local participant detaches.
+   */
+  void SetLocalPublishersHandler(std::function<void(const MediaRelayPublishers&)> on_publishers);
   /** The local participant as a subscriber asks for a publisher's data frames again; false when there is none. */
   bool RepairLocal(uint32_t stream_id, uint16_t channel_id, std::vector<uint32_t> seqs);
 

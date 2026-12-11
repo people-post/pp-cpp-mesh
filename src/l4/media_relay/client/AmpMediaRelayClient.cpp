@@ -187,6 +187,10 @@ void AmpMediaRelayClient::SetRepairHandler(std::function<void(uint16_t, std::vec
   coordinator_.SetRepairHandler(std::move(on_repair));
 }
 
+void AmpMediaRelayClient::SetPublisherHandler(std::function<void(uint32_t, bool)> on_publisher) {
+  coordinator_.SetPublisherHandler(std::move(on_publisher));
+}
+
 std::optional<pp::amp::LinkSendBudget> AmpMediaRelayClient::SendBudget() const {
   return coordinator_.SendBudget();
 }

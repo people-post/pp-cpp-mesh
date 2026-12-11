@@ -48,6 +48,7 @@ public:
   MediaRelayRoe<void> SendFrame(const MediaDataFrame& frame) override;
   MediaRelayRoe<void> RequestRepair(uint32_t stream_id, uint16_t channel_id, std::vector<uint32_t> seqs) override;
   void SetRepairHandler(std::function<void(uint16_t channel_id, std::vector<uint32_t> seqs)> on_repair) override;
+  void SetPublisherHandler(std::function<void(uint32_t stream_id, bool joined)> on_publisher) override;
   void Detach() override;
   bool IsAttached() const override;
   bool IsLocalHopAttached() const override;
