@@ -1,4 +1,6 @@
 #include "mesh/l4/media_relay/client/MediaRelayClientCoordinator.h"
+
+#include "mesh/l4/media_relay/MediaRelayPublishers.h"
 #include "mesh/l4/media_relay/MediaRelayDataRepair.h"
 #include "mesh/l4/media_relay/MediaRelayVideoLevels.h"
 
@@ -19,6 +21,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <unordered_set>
 #include <vector>
 namespace pp::mesh {
@@ -50,6 +53,7 @@ MediaRelayQuote ParseQuoteResponse(const common::Object& root) {
   q.ceiling_amount = root.getIf<double>("ceiling_amount").value_or(0.0);
   q.video_levels = VideoLevelsFromJson(root, "video_levels");
   q.data = root.getIf<bool>("data").value_or(false);
+  q.publishers = root.getIf<bool>("publishers").value_or(false);
   return q;
 }
 
@@ -101,6 +105,10 @@ struct MediaRelayClientCoordinator::Impl {
   MediaLanePosters frame_poster;
   /** Repairs the hop asks of our data channels (SetRepairHandler); kept across attaches. */
   std::function<void(uint16_t, std::vector<uint32_t>)> on_repair_;
+  /** Who publishes in the session (SetPublisherHandler); kept across attaches. */
+  std::function<void(uint32_t, bool)> on_publisher_;
+  /** The publishers this client was told of in its current session; forgotten when the session ends. */
+  std::unordered_set<uint32_t> publishers_held_;
   pp::amp::AmpRuntime::IoTickId io_tick_id = 0;
   /** PostIo(raw Impl*) — Invalidate on AbortInflight (Stop calls Abort). */
   pp::Lifetime deferred;
@@ -347,15 +355,45 @@ struct MediaRelayClientCoordinator::Impl {
       CloseQuietSlot(client_.channel);
     }
     client_ = {};
+    publishers_held_.clear(); // the session's end ends its publishers: the next attach's full set starts afresh
     if (local_server) {
       local_server->DetachLocal();
     }
   }
 
-  /** The hop's control to an attached client: its acks, and a `repair` of our data frames (TC009). */
+  /** This node's own hop tells us as a remote one would (guarded: a notice already posted may outlive this client). */
+  std::function<void(const MediaRelayPublishers&)> LocalPublishersHandler() {
+    return lifetime.Bind([this](const MediaRelayPublishers& publishers) { ApplyPublishers(publishers); });
+  }
+
+  /** The relay's `publishers` (remote or this node's own hop): what changed, told to the owner, not under `mu`. */
+  void ApplyPublishers(const MediaRelayPublishers& publishers) {
+    std::vector<MediaRelayPublisherEvent> events;
+    std::function<void(uint32_t, bool)> on_publisher;
+    {
+      std::lock_guard lock(mu);
+      events = ApplyMediaRelayPublishers(publishers_held_, publishers);
+      on_publisher = on_publisher_;
+    }
+    if (on_publisher) {
+      for (const auto& event : events) {
+        on_publisher(event.stream_id, event.joined);
+      }
+    }
+  }
+
+  /** The hop's control to an attached client: its acks, a `repair` of our data frames (TC009), and `publishers`. */
   void HandleClientControl(const std::vector<uint8_t>& body) {
     auto root = common::TryParseObject(BodyToJson(body));
-    if (!root || root->getString("op").value_or("") != "repair") {
+    if (!root) {
+      return;
+    }
+    const std::string op = root->getString("op").value_or("");
+    if (op == "publishers") {
+      ApplyPublishers(MediaRelayPublishersFromJson(*root));
+      return;
+    }
+    if (op != "repair") {
       return;
     }
     std::function<void(uint16_t, std::vector<uint32_t>)> on_repair;
@@ -833,6 +871,9 @@ struct MediaRelayClientCoordinator::Impl {
     if (request.data) {
       req.set("data", true); // an older relay reads no such field, and carries no data channel
     }
+    if (request.publishers) {
+      req.set("publishers", true); // an older relay reads no such field, and tells nothing
+    }
     const std::string json = common::DumpJson(req);
     OpenAndSend(session, json, MediaRelayBundlePhase::WaitQuote, "failed to send quote");
   }
@@ -1083,9 +1124,23 @@ MediaRelayRoe<MediaRelayAttachResult> MediaRelayClientCoordinator::AttachAsLocal
     auto attached = impl_->local_server->AttachLocal(call_id, local_peer, std::move(on_frame));
     if (attached) {
       impl_->local_server->SetLocalRepairHandler(impl_->on_repair_);
+      if (impl_->on_publisher_) {
+        impl_->local_server->SetLocalPublishersHandler(impl_->LocalPublishersHandler());
+      }
     }
     return attached;
   });
+}
+
+void MediaRelayClientCoordinator::SetPublisherHandler(
+    std::function<void(uint32_t stream_id, bool joined)> on_publisher) {
+  std::lock_guard lock(impl_->mu);
+  const bool was_set = static_cast<bool>(impl_->on_publisher_);
+  impl_->on_publisher_ = std::move(on_publisher);
+  if (impl_->local_server && impl_->local_server->IsLocalAttached() &&
+      was_set != static_cast<bool>(impl_->on_publisher_)) {
+    impl_->local_server->SetLocalPublishersHandler(impl_->on_publisher_ ? impl_->LocalPublishersHandler() : nullptr);
+  }
 }
 
 void MediaRelayClientCoordinator::SetRepairHandler(std::function<void(uint16_t, std::vector<uint32_t>)> on_repair) {

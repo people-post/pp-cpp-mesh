@@ -79,6 +79,8 @@ public:
   MediaRelayRoe<void> RequestRepair(uint32_t stream_id, uint16_t channel_id, std::vector<uint32_t> seqs);
   /** Told when the hop asks this client (a publisher) for its data frames again: the channel and the seqs. */
   void SetRepairHandler(std::function<void(uint16_t channel_id, std::vector<uint32_t> seqs)> on_repair);
+  /** IMediaRelayClient::SetPublisherHandler. */
+  void SetPublisherHandler(std::function<void(uint32_t stream_id, bool joined)> on_publisher);
   void Detach();
   bool IsAttached() const;
   bool IsLocalHopAttached() const;

@@ -11,6 +11,7 @@
 #include "mesh/l4/media_relay/MediaRelayBundleLogic.h"
 #include "mesh/l4/media_relay/MediaRelayFrames.h"
 #include "mesh/l4/media_relay/MediaRelayLogic.h"
+#include "mesh/l4/media_relay/MediaRelayPublishers.h"
 #include "mesh/l4/media_relay/MediaRelayVideoLevels.h"
 #include "mesh/l4/media_relay/serve/MediaRelayAttachSm.h"
 #include "common/ValueJson.h"
@@ -160,6 +161,12 @@ struct MediaRelayServer::Impl {
     std::optional<std::vector<uint8_t>> video_levels;
     /** Its quote agreed to carry its data channels (the local participant: always). */
     bool data = false;
+    /** Its quote asked to be told who publishes in its session (the local participant: once it set a handler). */
+    bool publishers = false;
+    /** The local participant's publishers handler (SetLocalPublishersHandler). */
+    std::function<void(const MediaRelayPublishers&)> local_on_publishers;
+    /** The streams it publishes here, as their first frames came: at most kMediaRelayMaxAnnouncedStreamsPerParticipant. */
+    std::unordered_set<uint32_t> published;
     /** Its recent data frames, to answer repairs (TC009). */
     MediaRelayDataWindow data_window;
     /** Its attach's place among all attaches here: the peer's newest one is the one its data lane belongs to. */
@@ -249,7 +256,19 @@ struct MediaRelayServer::Impl {
       // here.
       PostIo([channel = part->data_channel]() mutable { CloseQuietSlot(channel); });
     }
+    const bool member = std::any_of(session->participants.begin(), session->participants.end(),
+                                    [part](const std::shared_ptr<HostParticipant>& p) { return p.get() == part; });
     EraseParticipant(*session, part);
+    if (member && part && !part->published.empty()) {
+      // Its streams leave, but for one another participant still publishes.
+      MediaRelayPublishers gone;
+      for (const uint32_t stream_id : part->published) {
+        if (!PublishedByAnyLocked(*session, stream_id, nullptr)) {
+          gone.left.push_back(stream_id);
+        }
+      }
+      AnnounceLocked(*session, nullptr, std::move(gone));
+    }
     if (session->participants.empty() && session != local_session_ && !session->empty_since) {
       session->empty_since = Clock::now();
     }
@@ -282,6 +301,8 @@ struct MediaRelayServer::Impl {
     if (local_part_) {
       local_part_->local_on_frame = nullptr;
       local_part_->local_on_repair = nullptr;
+      local_part_->local_on_publishers = nullptr;
+      local_part_->publishers = false;
     }
     const std::shared_ptr<HostParticipant> part = std::move(local_part_);
     local_session_.reset();
@@ -289,6 +310,100 @@ struct MediaRelayServer::Impl {
     if (part && session) {
       EraseParticipantLocked(session, part.get());
     }
+  }
+
+  /** Requires `mu`. Whether a participant of `session` other than `except` publishes `stream_id`. */
+  static bool PublishedByAnyLocked(const HostSession& session, const uint32_t stream_id,
+                                   const HostParticipant* except) {
+    return std::any_of(session.participants.begin(), session.participants.end(),
+                       [&](const std::shared_ptr<HostParticipant>& p) {
+                         return p && p.get() != except && p->published.contains(stream_id);
+                       });
+  }
+
+  /**
+   * Requires `mu`. Tell each participant of `session` that asked (but `except`) of `change`. Sent on the io lane after
+   * `mu` is released, in the order the changes were made (a lane's posts run in order), so a participant hears a
+   * stream join before it leaves, and its attach's full set before any change after it.
+   */
+  void AnnounceLocked(const HostSession& session, const HostParticipant* except, MediaRelayPublishers change) {
+    if (change.joined.empty() && change.left.empty() && !change.all) {
+      return;
+    }
+    std::vector<std::shared_ptr<pp::amp::ChannelSession>> channels;
+    std::vector<std::function<void(const MediaRelayPublishers&)>> locals;
+    for (const auto& p : session.participants) {
+      if (!p || p.get() == except || !p->publishers) {
+        continue;
+      }
+      if (p->local_on_publishers) {
+        locals.push_back(p->local_on_publishers);
+      } else if (p->channel) {
+        channels.push_back(p->channel);
+      }
+    }
+    if (channels.empty() && locals.empty()) {
+      return;
+    }
+    PostIo([channels = std::move(channels), locals = std::move(locals), change = std::move(change)] {
+      if (!channels.empty()) {
+        const std::vector<uint8_t> body = JsonToBody(common::DumpJson(MediaRelayPublishersToJson(change)));
+        for (const auto& channel : channels) {
+          (void)channel->Send(body);
+        }
+      }
+      for (const auto& local : locals) {
+        local(change);
+      }
+    });
+  }
+
+  /**
+   * Requires `mu`. `part`'s frame of `stream_id` came: its first announces the stream to the others (when no one else
+   * already publishes it). A participant that has left, or one past its cap, announces nothing.
+   */
+  void NotePublishedLocked(HostSession& session, HostParticipant& part, const uint32_t stream_id) {
+    if (part.published.contains(stream_id) || part.published.size() >= kMediaRelayMaxAnnouncedStreamsPerParticipant ||
+        std::none_of(session.participants.begin(), session.participants.end(),
+                     [&](const std::shared_ptr<HostParticipant>& p) { return p.get() == &part; })) {
+      return;
+    }
+    const bool known = PublishedByAnyLocked(session, stream_id, &part);
+    part.published.insert(stream_id);
+    if (!known) {
+      MediaRelayPublishers joined;
+      joined.joined.push_back(stream_id);
+      AnnounceLocked(session, &part, std::move(joined));
+    }
+  }
+
+  /** Requires `mu`. The full set to `part` (attach, or the local participant's handler set): all but its own. */
+  void AnnounceAllToLocked(const HostSession& session, const HostParticipant& part) {
+    if (!part.publishers) {
+      return;
+    }
+    MediaRelayPublishers all;
+    all.all = true;
+    std::unordered_set<uint32_t> seen;
+    for (const auto& p : session.participants) {
+      if (!p || p.get() == &part) {
+        continue;
+      }
+      for (const uint32_t stream_id : p->published) {
+        if (seen.insert(stream_id).second) {
+          all.joined.push_back(stream_id);
+        }
+      }
+    }
+    std::shared_ptr<pp::amp::ChannelSession> channel = part.local_on_publishers ? nullptr : part.channel;
+    auto local = part.local_on_publishers;
+    PostIo([channel, local, all = std::move(all)] {
+      if (local) {
+        local(all);
+      } else if (channel) {
+        (void)channel->Send(JsonToBody(common::DumpJson(MediaRelayPublishersToJson(all))));
+      }
+    });
   }
 
   /**
@@ -466,6 +581,12 @@ struct MediaRelayServer::Impl {
     }
     if (IsDataChannel(frame->channel_id)) {
       KeepDataFrame(*part, *frame, std::make_shared<const std::vector<uint8_t>>(body));
+    }
+    // A remote participant's streams are written only here, on the io lane (under `mu`, for the readers elsewhere):
+    // this read needs no lock, and the lock is taken once per new stream, not per frame.
+    if (!part->published.contains(frame->stream_id)) {
+      std::lock_guard lock(mu);
+      NotePublishedLocked(*session, *part, frame->stream_id);
     }
     Fanout(session, part->peer_id, /*from_remote=*/true, *frame, body);
     return true;
@@ -821,6 +942,7 @@ struct MediaRelayServer::Impl {
     req.video_levels = VideoLevelsFromJson(root, "video_levels");
     req.video_parallel = static_cast<int>(root.getNonNegInt("video_parallel").value_or(1));
     req.data = root.getIf<bool>("data").value_or(false);
+    req.publishers = root.getIf<bool>("publishers").value_or(false);
     sm.call_id = req.session_id;
     auto carried = ChooseCarriedVideoLevels({req.video_levels, req.video_parallel}, video_policy);
     if (!carried) {
@@ -840,6 +962,7 @@ struct MediaRelayServer::Impl {
     auto q = BuildDefaultMediaRelayQuote(req);
     q.video_levels = *carried;
     q.data = req.data && data_policy.carry;
+    q.publishers = req.publishers;
     if (!quotes.Add(q, req.session_id, sm.remote, Clock::now())) {
       metrics.quotes_refused_busy.Inc();
       Reject(channel, sm, MediaRelayRefusal::Busy, "media-relay busy", MediaRelayAttachEvent::AdmitFail);
@@ -862,6 +985,9 @@ struct MediaRelayServer::Impl {
     quote_resp.set("video_levels", VideoLevelsToJson(q.video_levels));
     if (q.data) {
       quote_resp.set("data", true); // its data channels are carried (an older client reads no such field)
+    }
+    if (q.publishers) {
+      quote_resp.set("publishers", true); // it hears who publishes (a client that did not offer it hears nothing)
     }
     SetLoadFields(quote_resp, LevelNow(), load.load(std::memory_order_acquire));
     channel.Send(JsonToBody(common::DumpJson(quote_resp)));
@@ -895,6 +1021,7 @@ struct MediaRelayServer::Impl {
     sm.call_id = pending->call_id;
     sm.video_levels = pending->quote.video_levels;
     sm.data = pending->quote.data;
+    sm.publishers = pending->quote.publishers;
     quotes.Take(quote_id, now);
     sm.accepted_quote_id = quote_id;
     sm.session_token = MakeSessionToken();
@@ -976,12 +1103,14 @@ struct MediaRelayServer::Impl {
     part->channel = channel;
     part->video_levels = sm.video_levels;
     part->data = sm.data;
+    part->publishers = sm.publishers;
     part->attach_seq = ++attaches_so_far; // under `mu`
     host->participants.push_back(part);
     host->empty_since.reset();
     metrics.attaches_ok.Inc();
     PostIo([this, host, part] { RebindParticipantHandlers(host, part); });
     SendAck(*channel, "attach");
+    AnnounceAllToLocked(*host, *part); // after the attach reply: posted
     (void)sm.Apply(MediaRelayAttachEvent::AttachOk);
     return true;
   }
@@ -1286,6 +1415,9 @@ bool MediaRelayServer::SendLocal(const MediaDataFrame& frame) {
     session = impl_->local_session_;
     part = impl_->local_part_;
     from_peer = impl_->local_peer_id_;
+    if (session) {
+      impl_->NotePublishedLocked(*session, *part, frame.stream_id);
+    }
   }
   // The local participant's sender is the capture thread: the fan-out onto the other participants' channels runs on the
   // io lane (io-affine sessions), posted, never waiting for the lane's turn and only while the server lasts. Io lane →
@@ -1317,6 +1449,16 @@ void MediaRelayServer::SetLocalRepairHandler(std::function<void(uint16_t, std::v
   if (impl_->local_part_) {
     impl_->local_part_->local_on_repair = std::move(on_repair);
   }
+}
+
+void MediaRelayServer::SetLocalPublishersHandler(std::function<void(const MediaRelayPublishers&)> on_publishers) {
+  std::lock_guard lock(impl_->mu);
+  if (!impl_->local_part_ || !impl_->local_session_) {
+    return;
+  }
+  impl_->local_part_->publishers = static_cast<bool>(on_publishers);
+  impl_->local_part_->local_on_publishers = std::move(on_publishers);
+  impl_->AnnounceAllToLocked(*impl_->local_session_, *impl_->local_part_);
 }
 
 bool MediaRelayServer::RepairLocal(const uint32_t stream_id, const uint16_t channel_id, std::vector<uint32_t> seqs) {

@@ -113,6 +113,63 @@ TEST_F(MediaRelayVersionCompatTest, AHopsBadVersionIsAVersionMismatch) {
   h_->runtime_b->RemoveProtocolHandler(kMediaRelayProtocolId);
 }
 
+// Publishers are additive: a quote that does not offer them (every client before they were added) is answered as
+// before, with no `publishers` field, so the relay never sends that seat the op; one that offers them is answered so.
+TEST_F(MediaRelayVersionCompatTest, PublishersAreAnsweredOnlyToAQuoteThatOffersThem) {
+  MediaRelayServer hop(*h_->runtime_b);
+  hop.Start();
+  const test::RawJsonReplies older = Exchange({R"({"v":1,"op":"quote","call_id":"call-old","participants":2})"});
+  ASSERT_EQ(older.frames.size(), 1u);
+  EXPECT_FALSE(Parse(older.frames.front()).getIf<bool>("publishers").has_value()) << older.frames.front();
+  const test::RawJsonReplies newer =
+      Exchange({R"({"v":1,"op":"quote","call_id":"call-new","participants":2,"publishers":true})"});
+  ASSERT_EQ(newer.frames.size(), 1u);
+  EXPECT_TRUE(Parse(newer.frames.front()).getIf<bool>("publishers").value_or(false)) << newer.frames.front();
+  hop.Stop();
+}
+
+// A relay from before publishers answers a quote that offers them without the field: the client reads "no
+// announcements" and must not wait for any.
+TEST_F(MediaRelayVersionCompatTest, ARelayFromBeforePublishersIsReadAsNotAnnouncing) {
+  std::vector<std::shared_ptr<pp::amp::ChannelSession>> sessions;
+  h_->runtime_b->SetProtocolHandler(
+      kMediaRelayProtocolId, [&](pp::amp::LinkHandle, const std::string& remote_peer_id, const uint32_t channel_id) {
+        auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
+        *holder = h_->runtime_b->BindChannel(
+            remote_peer_id, channel_id, pp::amp::MediaRelayClientChannelPolicy(),
+            [holder](Roe<std::vector<uint8_t>> frame) {
+              if (frame && *holder) {
+                const std::string answer =
+                    R"({"v":1,"ok":true,"op":"quote","quote_id":"q-old","A_up":0,"A_down":0,"B_up":0,"B_down":0})";
+                (void)(*holder)->Send(std::vector<uint8_t>(answer.begin(), answer.end()));
+              }
+              return true;
+            });
+        sessions.push_back(*holder);
+      });
+  MediaRelayClientCoordinator client(*h_->runtime_a);
+  client.Start();
+  MediaRelayQuoteRequest req;
+  req.session_id = "call-old-relay";
+  req.participants = 2;
+  req.publishers = true;
+  std::atomic<bool> done{false};
+  MediaRelayRoe<MediaRelayQuote> result = MediaRelayFailure::Of(MediaRelayErr::Generic, "pending");
+  ASSERT_TRUE(client.StartQuote(
+      "hop", req,
+      [&](MediaRelayRoe<MediaRelayQuote> r) {
+        result = std::move(r);
+        done = true;
+      },
+      8000));
+  h_->PumpUntil([&] { return done.load(); }, 2000);
+  ASSERT_TRUE(done.load());
+  ASSERT_TRUE(static_cast<bool>(result)) << result.error().message;
+  EXPECT_FALSE(result->publishers);
+  client.Stop();
+  h_->runtime_b->RemoveProtocolHandler(kMediaRelayProtocolId);
+}
+
 TEST(MediaRelayVersionCodesTest, BadVersionReadsAsVersionMismatch) {
   EXPECT_EQ(MediaRelayErrFromCode("bad_version"), MediaRelayErr::VersionMismatch);
   EXPECT_EQ(MediaRelayErrFromCode("bad_request"), MediaRelayErr::HopRefused);

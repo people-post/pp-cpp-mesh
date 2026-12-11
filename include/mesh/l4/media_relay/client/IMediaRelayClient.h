@@ -105,6 +105,13 @@ public:
   }
   /** Told the seqs of this publisher's data channel the hop asks for again; default: never told. */
   virtual void SetRepairHandler(std::function<void(uint16_t channel_id, std::vector<uint32_t> seqs)> /*on_repair*/) {}
+  /**
+   * Told who else publishes in the session (MediaRelayPublishers.h): a stream joined or left, by its id. Only when the
+   * quote offered `publishers` and the relay answered it (MediaRelayQuote::publishers); otherwise nothing comes, and a
+   * caller must not wait for it. On attach the full set arrives as joins (and leaves of what is gone); a session's end
+   * forgets the set without telling it. On the mesh io lane: the handler must not block. Default: never told.
+   */
+  virtual void SetPublisherHandler(std::function<void(uint32_t stream_id, bool joined)> /*on_publisher*/) {}
   virtual void Detach() = 0;
   virtual bool IsAttached() const = 0;
   virtual bool IsLocalHopAttached() const = 0;

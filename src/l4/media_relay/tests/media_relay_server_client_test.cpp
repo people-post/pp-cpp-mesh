@@ -16,6 +16,7 @@
 #include "common/ValueJson.h"
 #include "common/metrics/MetricsRegistry.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <future>
@@ -84,11 +85,13 @@ protected:
    */
   std::optional<MediaRelayQuote> AttachGuestAndHop(const std::string& call_id, const bool data,
                                                    std::function<void(MediaDataFrame)> at_guest,
-                                                   std::function<void(MediaDataFrame)> at_hop) {
+                                                   std::function<void(MediaDataFrame)> at_hop,
+                                                   const bool publishers = false) {
     MediaRelayQuoteRequest req;
     req.session_id = call_id;
     req.participants = 2;
     req.data = data;
+    req.publishers = publishers;
     Wait<MediaRelayQuote> quote_wait;
     if (!client_->StartQuote("hop", req, quote_wait.Fn(), 8000)) {
       return std::nullopt;
@@ -123,6 +126,59 @@ protected:
     frame.seq = seq;
     frame.payload.assign(40, static_cast<uint8_t>(seq));
     return frame;
+  }
+
+  /** The guest (client_) attached to `call_id` alone, its quote offering data channels and `publishers` as said. */
+  std::optional<MediaRelayQuote> AttachGuest(
+      const std::string& call_id, const bool publishers,
+      std::function<void(MediaDataFrame)> at_guest = [](MediaDataFrame) {}) {
+    MediaRelayQuoteRequest req;
+    req.session_id = call_id;
+    req.participants = 2;
+    req.data = true;
+    req.publishers = publishers;
+    Wait<MediaRelayQuote> quote_wait;
+    if (!client_->StartQuote("hop", req, quote_wait.Fn(), 8000)) {
+      return std::nullopt;
+    }
+    quote_wait.PumpUntilDone(*harness_);
+    if (!quote_wait.result) {
+      return std::nullopt;
+    }
+    Wait<MediaRelayAttachResult> attach_wait;
+    if (!client_->StartAttach("hop", quote_wait.result->quote_id, call_id, call_id, std::move(at_guest),
+                              attach_wait.Fn(), 8000)) {
+      return std::nullopt;
+    }
+    attach_wait.PumpUntilDone(*harness_);
+    if (!attach_wait.result) {
+      return std::nullopt;
+    }
+    client_->StartClientFrameReader();
+    harness_->PumpUntil([&] { return hop_->RuntimeStats().data_lane_participants == 1; }, 800);
+    return *quote_wait.result;
+  }
+
+  /** What a client was told of the session's publishers, in order: +id joined, -id left. */
+  struct PublisherLog {
+    std::mutex mu;
+    std::vector<int64_t> events;
+    std::function<void(uint32_t, bool)> Fn() {
+      return [this](const uint32_t stream_id, const bool joined) {
+        std::lock_guard lock(mu);
+        events.push_back(joined ? int64_t{stream_id} : -int64_t{stream_id});
+      };
+    }
+    std::vector<int64_t> Events() {
+      std::lock_guard lock(mu);
+      return events;
+    }
+  };
+
+  void PumpRounds(const int rounds) {
+    for (int i = 0; i < rounds; ++i) {
+      harness_->PumpBoth();
+    }
   }
 
   std::unique_ptr<pp::mesh::test::AmpMeshHarness> harness_;
@@ -1293,6 +1349,132 @@ TEST_F(MediaRelayServerClientTest, AHopsLevelFollowsItsCallsWithoutARequest) {
   client_->Detach();
   harness_->PumpUntil([&] { return load.Level(MeshService::MediaRelay) == ServiceLoad::Open; }, 800);
   EXPECT_EQ(load.Level(MeshService::MediaRelay), ServiceLoad::Open) << "the call ended: open again, unasked";
+}
+
+// Publishers (contracts/media MEDIA_FRAMES § The media relay's control, `publishers`): a seat that publishes only data —
+// an in-band product's first signal is a data frame — is announced on that first frame; the frame itself went to no one
+// (nobody had subscribed), and a subscriber takes it back from the relay's window with a repair. Its leaving is told
+// too. A seat is never told its own streams.
+TEST_F(MediaRelayServerClientTest, ADataOnlyPublisherIsAnnouncedOnItsFirstFrameAndLeavesWithItsSeat) {
+  PublisherLog guest_log;
+  PublisherLog hop_log;
+  client_->SetPublisherHandler(guest_log.Fn());
+  hop_client_->SetPublisherHandler(hop_log.Fn());
+  std::mutex mu;
+  std::vector<uint32_t> at_guest;
+  const auto quote = AttachGuestAndHop(
+      "call-publishers", /*data=*/true,
+      [&](MediaDataFrame frame) {
+        std::lock_guard lock(mu);
+        at_guest.push_back(frame.seq);
+      },
+      [](MediaDataFrame) {}, /*publishers=*/true);
+  ASSERT_TRUE(quote.has_value());
+  EXPECT_TRUE(quote->publishers) << "the relay says it announces, as asked";
+  PumpRounds(20);
+  EXPECT_TRUE(guest_log.Events().empty()) << "no one publishes yet: the full set is empty";
+
+  ASSERT_TRUE(hop_client_->SendFrame(DataFrame(7, 1, 1))); // the newcomer's signal: data, never audio
+  harness_->PumpUntil([&] { return !guest_log.Events().empty(); }, 400);
+  EXPECT_EQ(guest_log.Events(), std::vector<int64_t>{7});
+  ASSERT_TRUE(hop_client_->SendFrame(DataFrame(7, 1, 2)));
+  PumpRounds(20);
+  EXPECT_EQ(guest_log.Events(), std::vector<int64_t>{7}) << "announced once";
+  {
+    std::lock_guard lock(mu);
+    EXPECT_TRUE(at_guest.empty()) << "not subscribed: announcing does not forward";
+  }
+  ASSERT_TRUE(client_->Subscribe(7, DataChannel(1)));
+  PumpRounds(20);
+  ASSERT_TRUE(client_->RequestRepair(7, DataChannel(1), {1, 2}));
+  harness_->PumpUntil(
+      [&] {
+        std::lock_guard lock(mu);
+        return at_guest.size() >= 2;
+      },
+      400);
+  {
+    std::lock_guard lock(mu);
+    EXPECT_EQ(at_guest, (std::vector<uint32_t>{1, 2})) << "the first frames, back from the window";
+  }
+
+  ASSERT_TRUE(client_->SendFrame(DataFrame(9, 1, 1)));
+  harness_->PumpUntil([&] { return !hop_log.Events().empty(); }, 400);
+  EXPECT_EQ(hop_log.Events(), std::vector<int64_t>{9}) << "the hop's own seat hears the guest, not itself";
+  EXPECT_EQ(guest_log.Events(), std::vector<int64_t>{7}) << "the guest is not told its own stream";
+
+  client_->Detach(); // a remote seat leaving: its stream leaves for the others
+  harness_->PumpUntil([&] { return hop_log.Events().size() >= 2; }, 400);
+  EXPECT_EQ(hop_log.Events(), (std::vector<int64_t>{9, -9}));
+  ASSERT_TRUE(AttachGuest("call-publishers", /*publishers=*/true).has_value());
+  harness_->PumpUntil([&] { return guest_log.Events().size() >= 2; }, 400);
+  EXPECT_EQ(guest_log.Events(), (std::vector<int64_t>{7, 7})) << "back: the full set again, the old one forgotten";
+
+  hop_client_->Detach();
+  harness_->PumpUntil([&] { return guest_log.Events().size() >= 3; }, 400);
+  EXPECT_EQ(guest_log.Events(), (std::vector<int64_t>{7, 7, -7})) << "its streams leave with its seat";
+}
+
+// A seat that attaches after others published hears the full set right after its attach reply.
+TEST_F(MediaRelayServerClientTest, ALateSeatHearsWhoAlreadyPublishes) {
+  ASSERT_TRUE(hop_client_->AttachAsLocalHop("call-late", [](MediaDataFrame) {}));
+  ASSERT_TRUE(hop_client_->SendFrame(DataFrame(3, 1, 1)));
+  ASSERT_TRUE(hop_client_->SendFrame(DataFrame(4, 2, 1)));
+  PumpRounds(10);
+  PublisherLog guest_log;
+  client_->SetPublisherHandler(guest_log.Fn());
+  const auto quote = AttachGuest("call-late", /*publishers=*/true);
+  ASSERT_TRUE(quote.has_value());
+  harness_->PumpUntil([&] { return guest_log.Events().size() >= 2; }, 400);
+  auto events = guest_log.Events();
+  std::sort(events.begin(), events.end());
+  EXPECT_EQ(events, (std::vector<int64_t>{3, 4}));
+}
+
+// Additive: a seat that did not offer `publishers` is told nothing (a released one reads no such op), and its quote
+// says the relay will not tell it.
+TEST_F(MediaRelayServerClientTest, ASeatThatDidNotOfferIsToldNothing) {
+  PublisherLog guest_log;
+  client_->SetPublisherHandler(guest_log.Fn());
+  const auto quote = AttachGuestAndHop(
+      "call-no-publishers", /*data=*/true, [](MediaDataFrame) {}, [](MediaDataFrame) {},
+      /*publishers=*/false);
+  ASSERT_TRUE(quote.has_value());
+  EXPECT_FALSE(quote->publishers);
+  ASSERT_TRUE(hop_client_->SendFrame(DataFrame(7, 1, 1)));
+  PumpRounds(40);
+  EXPECT_TRUE(guest_log.Events().empty());
+}
+
+// The relay announces at most kMediaRelayMaxAnnouncedStreamsPerParticipant streams of one seat; a further one is not
+// announced, and its frames are forwarded as any other's.
+TEST_F(MediaRelayServerClientTest, StreamsPastTheCapAreNotAnnouncedButStillForwarded) {
+  PublisherLog guest_log;
+  client_->SetPublisherHandler(guest_log.Fn());
+  std::mutex mu;
+  std::vector<uint32_t> streams_at_guest;
+  const auto quote = AttachGuestAndHop(
+      "call-cap", /*data=*/true,
+      [&](MediaDataFrame frame) {
+        std::lock_guard lock(mu);
+        streams_at_guest.push_back(frame.stream_id);
+      },
+      [](MediaDataFrame) {}, /*publishers=*/true);
+  ASSERT_TRUE(quote.has_value());
+  const uint32_t past_cap = 100 + static_cast<uint32_t>(kMediaRelayMaxAnnouncedStreamsPerParticipant);
+  ASSERT_TRUE(client_->Subscribe(past_cap, DataChannel(1)));
+  PumpRounds(10);
+  for (uint32_t stream = 100; stream <= past_cap; ++stream) {
+    ASSERT_TRUE(hop_client_->SendFrame(DataFrame(stream, 1, 1)));
+    PumpRounds(2);
+  }
+  harness_->PumpUntil([&] { return guest_log.Events().size() >= kMediaRelayMaxAnnouncedStreamsPerParticipant; }, 800);
+  PumpRounds(20);
+  const auto events = guest_log.Events();
+  EXPECT_EQ(events.size(), kMediaRelayMaxAnnouncedStreamsPerParticipant);
+  EXPECT_EQ(std::count(events.begin(), events.end(), int64_t{past_cap}), 0) << "past the cap: not announced";
+  std::lock_guard lock(mu);
+  EXPECT_EQ(streams_at_guest, std::vector<uint32_t>{past_cap}) << "but forwarded to its subscriber";
 }
 
 } // namespace

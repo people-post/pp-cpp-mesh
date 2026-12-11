@@ -92,6 +92,8 @@ struct MediaRelayQuoteRequest {
   int video_parallel = 1;
   /** Offer: this participant uses data channels (the data track, pp-specs traffic-classes TC009); sent as `data`. */
   bool data = false;
+  /** Offer: tell this participant who publishes in its session (MediaRelayPublishers.h); sent as `publishers`. */
+  bool publishers = false;
 };
 
 struct MediaRelayQuote {
@@ -110,6 +112,11 @@ struct MediaRelayQuote {
   std::vector<uint8_t> video_levels;
   /** Answer: the relay carries this participant's data channels (`data`; a relay before it never says so). */
   bool data = false;
+  /**
+   * Answer: the relay tells this participant who publishes in its session (`publishers`; a relay before it never says
+   * so, and sends none: a client must not wait for one).
+   */
+  bool publishers = false;
 };
 
 struct MediaRelayAttachResult {
