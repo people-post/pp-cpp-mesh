@@ -6,6 +6,7 @@
 #include "common/metrics/MetricsRegistry.h"
 #include "mesh/dht/AmpDhtProtocol.h"
 #include "mesh/discovery/AmpDirectoryProtocol.h"
+#include "mesh/host/DeviceTrafficPolicy.h"
 #include "mesh/host/LocalNetworkChange.h"
 #include "mesh/host/LocalNetworkGate.h"
 #include "mesh/host/AmpLinkConfig.h"
@@ -208,6 +209,14 @@ public:
    */
   void SetLocalNetworkAllowed(bool allowed);
   bool LocalNetworkAllowed() const;
+  /**
+   * What the device is under now (pp-specs traffic-classes TC013): its Amp runtime holds the classes
+   * DecideDeviceTrafficPolicy says (AmpRuntime::SetTrafficPolicy) — held ones wait on every link, and their
+   * TransferBudget says paused. Any thread, before or after Start (kept, and applied when Amp starts); a change is
+   * logged once.
+   */
+  void SetDeviceConditions(const MeshDeviceConditions& conditions);
+  MeshDeviceConditions DeviceConditions() const;
   /** Told every EnsureUdpSocketAlive outcome, on the IO lane (must not block). Set before Start. */
   void SetOnUdpSocketCheck(std::function<void(const UdpSocketCheck&)> on_check);
 
@@ -445,6 +454,9 @@ private:
   /** The bound socket (shared with the stack), for its buffers and kernel drops. */
   std::shared_ptr<pp::adp::DatagramIo> io_;
   /** The switch and the socket's gate it drives (io_ is this gate; null before Start and after Stop). */
+  mutable std::mutex device_conditions_mu_;
+  MeshDeviceConditions device_conditions_;               // device_conditions_mu_
+  pp::amp::AmpRuntime* device_policy_runtime_ = nullptr; // device_conditions_mu_: Amp's runtime while it runs
   mutable std::mutex local_network_mu_;
   bool local_network_allowed_ = true;                      // local_network_mu_
   std::shared_ptr<LocalNetworkGateIo> local_network_gate_; // local_network_mu_

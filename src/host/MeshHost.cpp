@@ -197,6 +197,12 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   ApplyAddressDisclosureToAmp();
   InstallMeshLinkEventLog(amp_->Runtime());
   InstallMeshLinkMetrics(amp_->Runtime(), metrics_);
+  {
+    // The device's conditions told before Amp ran: its policy holds from the start.
+    std::lock_guard lock(device_conditions_mu_);
+    device_policy_runtime_ = &amp_->Runtime();
+    device_policy_runtime_->SetTrafficPolicy(DecideDeviceTrafficPolicy(device_conditions_));
+  }
   chat_links_ = NewAmpChatPeerLinks(amp_->Runtime());
   ApplyAmpAdvertisement(config);
   EnsureAmpL4Coordinators();
@@ -554,6 +560,10 @@ void MeshHost::StopAmp() {
   amp_circuit_server_.reset();
   amp_circuit_hops_.reset();
   if (amp_) {
+    {
+      std::lock_guard lock(device_conditions_mu_);
+      device_policy_runtime_ = nullptr; // the conditions are kept for the next start
+    }
     amp_->Stop();
     amp_.reset();
     io_.reset();
@@ -886,6 +896,23 @@ void MeshHost::SetLocalNetworkAllowed(const bool allowed) {
   if (changed) {
     MeshHostLog().info << "local network " << (allowed ? "allowed" : "not allowed");
   }
+}
+
+void MeshHost::SetDeviceConditions(const MeshDeviceConditions& conditions) {
+  std::lock_guard lock(device_conditions_mu_);
+  if (conditions == device_conditions_) {
+    return;
+  }
+  device_conditions_ = conditions;
+  MeshHostLog().info << "device conditions: " << DescribeDeviceConditions(conditions);
+  if (device_policy_runtime_) {
+    device_policy_runtime_->SetTrafficPolicy(DecideDeviceTrafficPolicy(conditions));
+  }
+}
+
+MeshDeviceConditions MeshHost::DeviceConditions() const {
+  std::lock_guard lock(device_conditions_mu_);
+  return device_conditions_;
 }
 
 bool MeshHost::LocalNetworkAllowed() const {
