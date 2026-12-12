@@ -77,11 +77,18 @@ TEST(MeshHostAmpTest, AttachAmpStackParallelNoMeshHost) {
   EXPECT_EQ(host.AmpListenMultiaddr(), *ma);
   EXPECT_EQ(MeshHostInternal::Amp(host)->Runtime().LocalCapability().listen_multiaddrs, std::vector<std::string>{*ma});
   ASSERT_NE(MeshHostInternal::AmpCircuitClient(host), nullptr);
-  ASSERT_NE(MeshHostInternal::AmpCircuitServer(host), nullptr);
-  ASSERT_NE(MeshHostInternal::AmpMediaRelayServer(host), nullptr);
+  EXPECT_EQ(MeshHostInternal::AmpCircuitServer(host), nullptr) << "it serves no circuit relay: no server (MB006)";
+  ASSERT_NE(MeshHostInternal::AmpMediaRelayServer(host), nullptr) << "a device's own in-call hop";
   ASSERT_NE(MeshHostInternal::AmpMediaRelayClientCoord(host), nullptr);
   EXPECT_TRUE(MeshHostInternal::AmpCircuitClient(host)->IsStarted());
+  // Serving it builds it: started, and taking work.
+  ASSERT_TRUE(host.SetCircuitRelayServeInbound(true));
+  ASSERT_NE(MeshHostInternal::AmpCircuitServer(host), nullptr);
   EXPECT_TRUE(MeshHostInternal::AmpCircuitServer(host)->IsStarted());
+  EXPECT_TRUE(host.Serving().circuit_relay);
+  ASSERT_TRUE(host.SetCircuitRelayServeInbound(false));
+  EXPECT_NE(MeshHostInternal::AmpCircuitServer(host), nullptr) << "turned off, it stays: its circuits finish";
+  EXPECT_FALSE(host.Serving().circuit_relay);
   EXPECT_TRUE(MeshHostInternal::AmpMediaRelayServer(host)->IsStarted());
   EXPECT_TRUE(MeshHostInternal::AmpMediaRelayClientCoord(host)->IsStarted());
   ASSERT_NE(MeshHostInternal::AmpCircuitHops(host), nullptr);
@@ -425,7 +432,8 @@ TEST(MeshHostAmpTest, Ch0CapabilityAdvertisesTheAppsProtocolsBesideTheMeshs) {
     return std::find(protocols.begin(), protocols.end(), id) != protocols.end();
   };
   EXPECT_TRUE(has(app_protocol)) << "the app's protocol";
-  EXPECT_TRUE(has(kDialBackProtocolId)) << "and the mesh's own";
+  EXPECT_TRUE(has(kAmpPunchProtocolId)) << "and the mesh's own";
+  EXPECT_FALSE(has(kDialBackProtocolId)) << "a device answers no dial-back probes (MB006)";
   EXPECT_FALSE(has("/pp/realtime/1.0.0")) << "the mesh names none of the app's protocols itself";
   host.Stop();
 }

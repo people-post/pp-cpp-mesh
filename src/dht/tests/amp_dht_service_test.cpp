@@ -65,6 +65,62 @@ TEST(AmpDhtProtocolTest, FindPeerReturnsBootstrapRecord) {
   seed.Stop();
 }
 
+// A host builds the servers it serves (pp-specs mesh-node-boundary MB006): one that does not serve the DHT answers no
+// lookup (no server, no handler). Serving builds one, started with the protocol; a participant always serves.
+TEST(AmpDhtProtocolTest, AHostNotServingTheDhtAnswersNoLookupUntilItServes) {
+  auto created = pp::mesh::test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto harness = std::move(*created);
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("client", harness->ma_a)));
+  harness->runtime_b->SetRefuseUnhandledOpens(true); // as a product host does: no handler, refused at once
+
+  AmpDhtProtocol seed(*harness->runtime_b);
+  AmpDhtProtocol client(*harness->runtime_a);
+  AmpDhtProtocolConfig seed_cfg;
+  seed_cfg.local_peer_id = harness->peer_id_b;
+  seed_cfg.listen_multiaddrs = {harness->ma_b};
+  seed_cfg.device_signing_secret = harness->bob.ml_dsa_secret_key;
+  seed_cfg.device_signing_public = harness->bob.ml_dsa_public_key;
+  seed_cfg.participate = false;
+  seed.Configure(seed_cfg);
+  AmpDhtProtocolConfig client_cfg;
+  client_cfg.local_peer_id = harness->peer_id_a;
+  client_cfg.query_peer_keys = {"seed"};
+  client.Configure(client_cfg);
+  seed.Start();
+  client.Start();
+  EXPECT_FALSE(seed.IsServing());
+
+  const auto find = [&]() {
+    SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+    client.FindPeer(harness->peer_id_b,
+                    [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
+    harness->PumpUntil([&]() { return wait.IsSettled(); }, 1000);
+    return wait.Wait(std::chrono::seconds(5),
+                     AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::Timeout, "find_peer timed out"));
+  };
+  EXPECT_FALSE(static_cast<bool>(find())) << "nothing answers: the host serves no DHT";
+  EXPECT_EQ(seed.Stats().inbound_find_peer, 0u);
+
+  seed.SetServing(true);
+  EXPECT_TRUE(seed.IsServing()) << "serving builds the server";
+  seed.SetServing(false);
+  EXPECT_FALSE(seed.IsServing());
+
+  seed_cfg.participate = true; // a participant serves, whatever the host said
+  seed.Configure(seed_cfg);
+  EXPECT_TRUE(seed.IsServing());
+  seed.Tick(); // its self record
+  auto found = find();
+  ASSERT_TRUE(static_cast<bool>(found)) << found.error().message;
+  EXPECT_EQ(found->peer_id, harness->peer_id_b);
+  EXPECT_GT(seed.Stats().inbound_find_peer, 0u);
+
+  client.Stop();
+  seed.Stop();
+}
+
 // A lookup whose reply channel ends without an answer (read timeout here) settles with an error.
 // It used to hang: its concurrency slot never came back, and after max_concurrent_lookups (4)
 // such lookups every find_peer failed with ConcurrencyLimit for the process's lifetime.

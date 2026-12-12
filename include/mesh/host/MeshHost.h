@@ -62,7 +62,10 @@ struct MeshHostConfig {
   /**
    * The services this node serves others (v12: one set, as Serving() reports it): the circuit relay, the media relay,
    * the DHT (taking part: answering lookups and storing records) and the directory twin. Any of them asks
-   * for role ServingNode.
+   * for role ServingNode. A host builds the servers it serves (pp-specs mesh-node-boundary MB006, v13.12): the circuit
+   * relay's server only when it serves it (at Start, or when SetCircuitRelayServeInbound first turns it on); the
+   * dial-back server only on a ServingNode. The media relay's server is built on every host (it is also a device's own
+   * in-call hop), and the punch server too (every host is a punch target, and contacts introduce each other).
    */
   MeshServing services{};
   /** Deprecated (never read; goes at the next major): a host pushes its relay terms (MeshHost::SetMediaRelayTerms). */
@@ -317,10 +320,17 @@ public:
   MeshServing Serving() const;
   /** The limits it runs with (v12): its role's preset with its configuration's overrides, every field set. */
   MeshLimits Limits() const;
-  /** Whether the circuit relay / media relay take new work (they stay registered either way). False: not running. */
+  /**
+   * Whether the circuit relay / media relay take new work (they stay registered either way). False: not running.
+   * Turning the circuit relay on builds and starts its server if this run has none (MB006: a host serving no circuit
+   * relay has none); turning it off keeps the server, whose circuits finish.
+   */
   bool SetCircuitRelayServeInbound(bool serve);
   bool SetMediaRelayServeInbound(bool serve);
-  /** Who the circuit relay / media relay admit. False when the service is not running (set it after Start). */
+  /**
+   * Who the circuit relay / media relay admit. False when the service is not running (set it after Start). The circuit
+   * relay's policy is kept and applied to a server built later in the run (SetCircuitRelayServeInbound).
+   */
   bool SetCircuitRelayAdmission(CircuitRelayAdmissionPolicy policy);
   bool SetMediaRelayAdmission(MediaRelayAdmissionPolicy policy);
   /**
@@ -395,7 +405,7 @@ private:
   std::optional<MeshCircuitDeps> CircuitDeps();
   pp::amp::AmpStack* Amp();
   const pp::amp::AmpStack* Amp() const;
-  /** circuit serving side (bridge / reserve for others); gated by services.circuit_relay. */
+  /** circuit serving side (bridge / reserve for others); null while this run serves no circuit relay (MB006). */
   CircuitRelayServer* AmpCircuitServer();
   /** circuit client side (our bridges and reservations on relays). */
   CircuitClientCoordinator* AmpCircuitClient();
@@ -451,6 +461,12 @@ private:
   MeshHostConfig CurrentHosting() const;
   std::vector<std::string> AppProtocols() const;
   void EnsureAmpL4Coordinators();
+  /** Build, configure and start the circuit relay's server if there is none (MB006: only when it is served). */
+  CircuitRelayServer* EnsureCircuitRelayServer();
+  /** The circuit relay's server, read from any thread (null: none built this run). */
+  CircuitRelayServer* CircuitServerNow() const;
+  /** The relays' strangers rule reads it: this node is OutboundOnly or Blocked. */
+  bool Unreachable() const;
   void RefreshAdvertisedListenAddrs();
   /** When `refresh_listen_addrs` is false, keep caller-supplied listen multiaddrs (AttachAmpStack /
    * MemoryDatagramIo tests) instead of expanding from real LAN NICs. */
@@ -487,11 +503,17 @@ private:
   /** The runtime's one driver (Amp's AmpDriver; was this host's own pump thread). After amp_: goes first. */
   std::unique_ptr<pp::amp::AmpDriver> driver_;
   std::unique_ptr<AmpCircuitHopRegistry> amp_circuit_hops_;
+  /** Built only when served (MB006); set and reset under circuit_server_mu_ (Serving and snapshots read it anywhere). */
   std::unique_ptr<CircuitRelayServer> amp_circuit_server_;
+  mutable std::mutex circuit_server_mu_;
+  /** What a circuit relay built later in the run takes (Start's capacity, the last admission policy). */
+  MeshCapacityConfig circuit_capacity_{};
+  std::optional<CircuitRelayAdmissionPolicy> circuit_admission_;
   std::unique_ptr<CircuitClientCoordinator> amp_circuit_client_;
   std::unique_ptr<MediaRelayServer> amp_media_relay_server_;
   /** Holds a pointer to the server (local hop): declared after it, so freed first. */
   std::unique_ptr<MediaRelayClientCoordinator> amp_media_relay_client_;
+  /** Only on a ServingNode (MB006): devices are never probe seeds. */
   std::unique_ptr<DialBackServer> amp_dial_back_server_;
   std::unique_ptr<DialBackClient> amp_dial_back_;
   std::unique_ptr<AmpPunchCoordinator> amp_punch_;

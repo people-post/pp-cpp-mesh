@@ -4,19 +4,44 @@
 namespace pp::mesh {
 
 AmpDhtProtocol::AmpDhtProtocol(pp::amp::AmpRuntime& runtime, WorkerPost post_worker)
-    : server_(
-          runtime, store_, table_,
-          [this](const std::string& peer_id, const std::string& dial_addr) { client_.NoteHeard(peer_id, dial_addr); },
-          std::move(post_worker)),
-      client_(runtime, store_, table_),
-      runtime_(runtime) {}
+    : client_(runtime, store_, table_), post_worker_(std::move(post_worker)), runtime_(runtime) {}
 
 void AmpDhtProtocol::Configure(AmpDhtProtocolConfig config) {
   config_ = std::move(config);
+  configured_ = true;
   table_.Reset(config_.local_peer_id,
                config_.tunables.k_bucket_size > 0 ? static_cast<size_t>(config_.tunables.k_bucket_size) : 0);
-  server_.Configure(config_);
+  if (server_) {
+    server_->Configure(config_);
+  }
   client_.Configure(config_);
+  ApplyServing();
+}
+
+void AmpDhtProtocol::SetServing(const bool serve) {
+  serve_asked_ = serve;
+  ApplyServing();
+}
+
+void AmpDhtProtocol::ApplyServing() {
+  // A participant answers lookups and stores records: it serves, whatever the host said (a participant answering
+  // nothing would sit in others' tables unanswering).
+  const bool serve = serve_asked_ || config_.participate;
+  if (serve && !server_) {
+    auto server = std::make_unique<DhtServer>(
+        runtime_, store_, table_,
+        [this](const std::string& peer_id, const std::string& dial_addr) { client_.NoteHeard(peer_id, dial_addr); },
+        post_worker_);
+    if (configured_) {
+      server->Configure(config_);
+    }
+    if (client_.IsStarted()) {
+      server->Start();
+    }
+    std::lock_guard lock(server_mu_);
+    server_ = std::move(server);
+  }
+  serving_.store(serve && server_ != nullptr, std::memory_order_release);
 }
 
 namespace {
@@ -32,7 +57,9 @@ void AmpDhtProtocol::Start() {
   if (client_.IsStarted()) {
     return;
   }
-  server_.Start();
+  if (server_) {
+    server_->Start();
+  }
   client_.Start();
   pending_.Open();
   if (config_.participate) {
@@ -45,7 +72,9 @@ void AmpDhtProtocol::Stop() {
   client_.Stop();
   // Every lookup not answered yet — queued, or in flight on links that may never call back — answers NotStarted.
   pending_.CloseAndAnswer(RefuseStopped);
-  server_.Stop();
+  if (server_) {
+    server_->Stop();
+  }
 }
 
 void AmpDhtProtocol::FindPeer(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done) {
@@ -69,7 +98,13 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.participate = config_.participate;
   stats.cached_records = store_.Size();
   stats.routing_contacts = table_.Size();
-  const DhtServer::Stats inbound = server_.InboundStats();
+  DhtServer::Stats inbound;
+  {
+    std::lock_guard lock(server_mu_);
+    if (server_) {
+      inbound = server_->InboundStats();
+    }
+  }
   stats.inbound_find_peer = inbound.inbound_find_peer;
   stats.inbound_store = inbound.inbound_store;
   stats.inbound_rate_limited = inbound.inbound_rate_limited;
