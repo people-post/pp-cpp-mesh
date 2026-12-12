@@ -97,8 +97,12 @@ its query peers only and follows no hints (D2).
 ### 4.5 Publish
 
 Gate: reachability ≠ Blocked and at least one dialable ADP multiaddr (contract). MeshHost wires
-both live (`may_publish`, `current_listen_multiaddrs` — the advertised addresses minus those no
-peer can dial); they are looked at no more than once a second. Then: walk to our own key
+both live (`may_publish`, `current_listen_multiaddrs` — `MeshHost::AdvertisedAddresses`, the same list as the
+host's directory row since v13.10: configured addresses first, then usable observed ones, dial-worthy); they are looked
+at no more than once a second. Dial-worthy drops a LAN address beside a public one: a LAN address in a global record is
+a dial nobody outside can use, and private topology in public. A LAN peer finds the node by mDNS; where mDNS does not
+cross (subnets, VLANs, container networks), LAN peers reach each other at the public address or through a relay. A
+node with no public address still publishes its LAN one. Then: walk to our own key
 (`DhtLookup::Limits::WalkToClosest`: past any record, up to 3k asks), STORE our record at the (up
 to) k closest that answered — and at the query peers too, because a Client asks only those (D2).
 Re-publish at `ttl / 2`, and at once when the addresses change. Not while backgrounded (Nodes are

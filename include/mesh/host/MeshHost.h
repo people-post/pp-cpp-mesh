@@ -209,7 +209,9 @@ public:
    * The addresses this host advertises (MB002): the configured MeshHostConfig::advertise_multiaddrs first (the
    * operator's word: a public address behind a load balancer, a name), then its usable observed ones (listen, UPnP,
    * dial-back), dial-worthy (DialWorthyMultiaddrs), each once — never an unusable bind (a wildcard): empty when there
-   * is nothing to dial. Any thread; empty while Amp is down.
+   * is nothing to dial. What this machine can be dialed at, so it depends on the machine (a wildcard bind is read as
+   * its usable interfaces): compare against it, not against fixed values. The DHT's record publishes the same list
+   * (v13.10). Any thread; empty while Amp is down.
    */
   std::vector<std::string> AdvertisedAddresses() const;
   /**
