@@ -2,6 +2,7 @@
 
 #include "amp/link/AmpStack.h"
 #include "common/Error.h"
+#include "common/Lifetime.h"
 #include "common/SerialExecutor.h"
 #include "common/metrics/MetricsRegistry.h"
 #include "mesh/dht/AmpDhtProtocol.h"
@@ -13,6 +14,8 @@
 #include "mesh/host/MeshHostViews.h"
 #include "mesh/host/MeshIdentityConfig.h"
 #include "mesh/host/MeshPorts.h"
+#include "mesh/host/MeshBootstrap.h"
+#include "mesh/host/MeshRegistration.h"
 #include "amp/link/AmpDriver.h"
 #include "amp/link/AmpGuest.h"
 #include "mesh/host/UdpSocketProbe.h"
@@ -171,10 +174,57 @@ public:
   void RefreshAmpDirectoryHosting(bool host_directory);
 
   /**
-   * The protocols the app serves on this mesh's links (an app's chat, history, blobs, announce,
-   * broadcast and call media; a hosted ledger's RPC), advertised beside the mesh's own every time the
-   * advertisement is rebuilt. Set before Start / AttachAmpStack; a later call re-advertises. Any
-   * thread. The mesh does not serve them: the app binds their handlers.
+   * Advertise `protocol_ids` — the protocols one of the host's services serves on this mesh's links (a chat, a
+   * hosted ledger's RPC, a relay's API) — beside the mesh's own, while the returned registration lasts (pp-specs
+   * mesh-node-boundary MB003): each service registers its own, and none replaces another's. Two registrations may
+   * name the same id; it stays while either lasts. Any thread, before or after Start; a change re-advertises, and
+   * reaches links made after it (the offer is sent at the handshake). The mesh does not serve them: the owner binds
+   * their handlers.
+   */
+  [[nodiscard]] MeshRegistration AdvertiseProtocols(std::vector<std::string> protocol_ids);
+  // The mesh's bootstrap (pp-specs mesh-node-boundary MB001, MB002; v13.9). From MeshHostConfig::bootstrap_peers and the
+  // directory rows a host pushes, the mesh registers the seeds' and the nodes' endpoints, derives the effective seeds
+  // and the DHT's and directory's query peers, and keeps them current; a host only pushes what it knows.
+
+  /**
+   * The directory's nodes as the host knows them (its HTTP directory, its cache): the mesh registers their endpoints
+   * (their dial-worthy addresses, ranked), puts them first among the effective seeds and the query peers, and serves
+   * them in its own directory when asked (SetOwnDirectoryRow). Pushed again whenever they change. Any thread.
+   */
+  void SetDirectoryRows(std::vector<MeshDirectoryNode> rows);
+  /**
+   * The effective seeds: the directory's nodes, then the configured seeds, one per PeerId, each with its origin and
+   * whether a host that relays only through trusted relays may use it. What calls' relay ranking and a host's hop
+   * policy read. Any thread.
+   */
+  std::vector<MeshSeed> EffectiveSeeds() const;
+  /** The DHT's and directory's query peers now: a host's first ones, the effective seeds, a host's last ones. */
+  std::vector<std::string> QueryPeerKeys() const;
+  /**
+   * Add query peers of the host's own (an app's configured directory providers before, a feature's extra ones after)
+   * while the returned registration lasts. Any thread.
+   */
+  [[nodiscard]] MeshRegistration AddQueryPeers(std::vector<std::string> peer_keys, MeshQueryPeerRank rank);
+  /**
+   * The addresses this host advertises (MB002): the configured MeshHostConfig::advertise_multiaddrs first (the
+   * operator's word: a public address behind a load balancer, a name), then its usable observed ones (listen, UPnP,
+   * dial-back), dial-worthy (DialWorthyMultiaddrs), each once — never an unusable bind (a wildcard): empty when there
+   * is nothing to dial. Any thread; empty while Amp is down.
+   */
+  std::vector<std::string> AdvertisedAddresses() const;
+  /**
+   * Serve this host's own directory row in the mesh's directory (MB002): what it says of itself (`own`) with its PeerId
+   * and AdvertisedAddresses at each request, and, when `serve_known_rows`, the directory rows it knows
+   * (SetDirectoryRows) after it. Set before or after Start; a later SetDirectoryNodes / SetDirectoryNodesProvider
+   * replaces it. Any thread.
+   */
+  void SetOwnDirectoryRow(MeshOwnRow own, bool serve_known_rows = false);
+  /** This host's own row as the directory would serve it now; none before SetOwnDirectoryRow. */
+  std::optional<MeshNodeHit> OwnDirectoryRow() const;
+
+  /**
+   * Deprecated (v13.9; goes at the next major): one list, replaced whole, advertised before the registrations'
+   * (AdvertiseProtocols). Any thread.
    */
   void SetAppProtocols(std::vector<std::string> protocol_ids);
 
@@ -465,6 +515,23 @@ private:
   bool host_directory_ = false;
   mutable std::mutex app_protocols_mu_;
   std::vector<std::string> app_protocols_;
+  /** The bootstrap's inputs and what the host configured (MB001, MB002), under bootstrap_mu_. */
+  mutable std::mutex bootstrap_mu_;
+  std::vector<MeshDirectoryNode> directory_rows_;
+  std::optional<AmpDhtProtocolConfig> dht_config_;
+  std::optional<AmpDirectoryProtocolConfig> directory_config_;
+  bool dht_derives_keys_ = false;
+  bool directory_derives_keys_ = false;
+  std::optional<MeshOwnRow> own_row_;
+  bool serve_known_rows_ = false;
+  /** Register the seeds' and nodes' endpoints and re-derive the query peers into the DHT's and directory's config. */
+  void ApplyBootstrap();
+  void ApplyOwnDirectoryRow();
+  /** What the host's owners register (AdvertiseProtocols, AddQueryPeers); held weakly by their registrations. */
+  std::shared_ptr<MeshOwnerLists> owner_lists_ = std::make_shared<MeshOwnerLists>();
+  /** Guards the lists' change callback: a registration released on another thread never reaches a host that went. */
+  pp::Lifetime owner_lists_lifetime_;
+  void OnOwnerListChanged(MeshOwnerLists::Kind kind);
   std::unique_ptr<IChatPeerLinks> chat_links_;
   std::shared_ptr<pp::adp::Clock> amp_clock_;
   std::string amp_listen_multiaddr_;

@@ -1,6 +1,7 @@
 #include "mesh/reachability/ReachabilityNetIf.h"
 #include "mesh/host/ChatPeerLinks.h"
 #include "mesh/reachability/AmpObservedAddrs.h"
+#include "mesh/reachability/Reachability.h"
 #include "mesh/host/MeshHost.h"
 
 #include "mesh/host/AmpLinkConfig.h"
@@ -16,6 +17,7 @@
 #include <array>
 
 #include "mesh/host/MeshPorts.h"
+#include "mesh/types/DialWorthyMultiaddrs.h"
 
 #include <utility>
 
@@ -38,10 +40,170 @@ logging::Logger& MeshHostLog() {
 } // namespace
 
 MeshHost::MeshHost(MeshExecutors executors, MetricsRegistry& metrics)
-    : reachability_(std::make_unique<ReachabilityEngine>()), executors_(std::move(executors)), metrics_(metrics) {}
+    : reachability_(std::make_unique<ReachabilityEngine>()), executors_(std::move(executors)), metrics_(metrics) {
+  owner_lists_->SetOnChanged(
+      owner_lists_lifetime_.Bind([this](const MeshOwnerLists::Kind kind) { OnOwnerListChanged(kind); }));
+}
 
 MeshHost::~MeshHost() {
+  owner_lists_->SetOnChanged(nullptr);
+  owner_lists_lifetime_.InvalidateAndWait();
   Stop();
+}
+
+MeshRegistration MeshHost::AdvertiseProtocols(std::vector<std::string> protocol_ids) {
+  const auto kind = MeshOwnerLists::Kind::AppProtocols;
+  return MeshRegistration(owner_lists_, kind, owner_lists_->Add(kind, std::move(protocol_ids)));
+}
+
+void MeshHost::OnOwnerListChanged(const MeshOwnerLists::Kind kind) {
+  if (kind == MeshOwnerLists::Kind::AppProtocols) {
+    if (amp_) {
+      ApplyAmpAdvertisement(CurrentHosting());
+    }
+    return;
+  }
+  ApplyBootstrap(); // query peers
+}
+
+MeshRegistration MeshHost::AddQueryPeers(std::vector<std::string> peer_keys, const MeshQueryPeerRank rank) {
+  const auto kind = rank == MeshQueryPeerRank::BeforeDerived ? MeshOwnerLists::Kind::QueryPeersBefore
+                                                             : MeshOwnerLists::Kind::QueryPeersAfter;
+  return MeshRegistration(owner_lists_, kind, owner_lists_->Add(kind, std::move(peer_keys)));
+}
+
+void MeshHost::SetDirectoryRows(std::vector<MeshDirectoryNode> rows) {
+  {
+    std::lock_guard lock(bootstrap_mu_);
+    directory_rows_ = std::move(rows);
+  }
+  ApplyBootstrap();
+}
+
+std::vector<MeshSeed> MeshHost::EffectiveSeeds() const {
+  std::lock_guard lock(bootstrap_mu_);
+  return EffectiveMeshSeeds(bootstrap_peers_, directory_rows_);
+}
+
+std::vector<std::string> MeshHost::QueryPeerKeys() const {
+  return MeshQueryPeerKeys(owner_lists_->List(MeshOwnerLists::Kind::QueryPeersBefore), EffectiveSeeds(),
+                           owner_lists_->List(MeshOwnerLists::Kind::QueryPeersAfter));
+}
+
+std::vector<std::string> MeshHost::AdvertisedAddresses() const {
+  if (!amp_ || amp_listen_multiaddr_.empty()) {
+    return {};
+  }
+  const auto observed = CollectAmpObservedAddrs(amp_listen_multiaddr_, amp_->LocalPeerId(), reachability_->Snapshot());
+  // The operator's word first, as configured: it knows what no observation can (a public address behind a load
+  // balancer, a name). Then what the host observes, usable only.
+  std::vector<std::string> addresses;
+  for (const std::string& ma : advertise_multiaddrs_) {
+    if (!ma.empty() && std::find(addresses.begin(), addresses.end(), ma) == addresses.end()) {
+      addresses.push_back(ma);
+    }
+  }
+  for (std::string& ma : observed.MergedForAdvertise()) {
+    if (IsUsableAdpListen(ma) && std::find(addresses.begin(), addresses.end(), ma) == addresses.end()) {
+      addresses.push_back(std::move(ma));
+    }
+  }
+  return DialWorthyMultiaddrs(std::move(addresses));
+}
+
+void MeshHost::SetOwnDirectoryRow(MeshOwnRow own, const bool serve_known_rows) {
+  {
+    std::lock_guard lock(bootstrap_mu_);
+    own_row_ = std::move(own);
+    serve_known_rows_ = serve_known_rows;
+  }
+  ApplyOwnDirectoryRow();
+}
+
+std::optional<MeshNodeHit> MeshHost::OwnDirectoryRow() const {
+  std::optional<MeshOwnRow> own;
+  {
+    std::lock_guard lock(bootstrap_mu_);
+    own = own_row_;
+  }
+  if (!own) {
+    return std::nullopt;
+  }
+  return OwnNodeHit(*own, LocalPeerId(), AdvertisedAddresses(), WireVersions().amp_wire);
+}
+
+void MeshHost::ApplyOwnDirectoryRow() {
+  {
+    std::lock_guard lock(bootstrap_mu_);
+    if (!own_row_) {
+      return;
+    }
+  }
+  // At each request, on the `work` executor: this host's row with its addresses now, then the rows it knows. The
+  // directory that calls it is this host's own, stopped (Stop) before the host goes.
+  (void)SetDirectoryNodesProvider([this]() {
+    std::vector<MeshNodeHit> nodes;
+    if (auto own = OwnDirectoryRow()) {
+      nodes.push_back(std::move(*own));
+    }
+    const std::string self = LocalPeerId();
+    std::lock_guard lock(bootstrap_mu_);
+    if (serve_known_rows_) {
+      for (const MeshDirectoryNode& row : directory_rows_) {
+        if (!row.peer_id.empty() && row.peer_id != self) {
+          nodes.push_back(NodeHitFromDirectoryRow(row));
+        }
+      }
+    }
+    return nodes;
+  });
+}
+
+void MeshHost::ApplyBootstrap() {
+  if (!amp_) {
+    return; // applied at the next start
+  }
+  std::vector<std::string> configured;
+  std::vector<MeshDirectoryNode> rows;
+  std::optional<AmpDhtProtocolConfig> dht;
+  std::optional<AmpDirectoryProtocolConfig> directory;
+  {
+    std::lock_guard lock(bootstrap_mu_);
+    configured = bootstrap_peers_;
+    rows = directory_rows_;
+    if (dht_derives_keys_) {
+      dht = dht_config_;
+    }
+    if (directory_derives_keys_) {
+      directory = directory_config_;
+    }
+  }
+  // The seeds' and the nodes' endpoints: a usable ADP address naming a PeerId; a node's dial-worthy ones, best first.
+  for (const std::string& ma : configured) {
+    if (const auto peer_id = PeerIdFromAdpMultiaddr(ma); peer_id && !peer_id->empty() && IsUsableAdpListen(ma)) {
+      (void)RegisterEndpoint(*peer_id, ma);
+    }
+  }
+  const std::string self = LocalPeerId();
+  for (const MeshDirectoryNode& row : rows) {
+    if (row.peer_id.empty() || row.peer_id == self) {
+      continue;
+    }
+    std::vector<std::string> addrs = DialWorthyMultiaddrs(row.multiaddrs);
+    std::erase_if(addrs, [](const std::string& ma) { return IsAdpMultiaddr(ma) && !IsUsableAdpListen(ma); });
+    if (!addrs.empty()) {
+      (void)RegisterEndpoints(row.peer_id, RankAmpDialMultiaddrs(std::move(addrs), CollectAmpDialLocalContext()));
+    }
+  }
+  const std::vector<std::string> keys = QueryPeerKeys();
+  if (dht && amp_dht_) {
+    dht->query_peer_keys = keys;
+    RunOnLane([&]() { amp_dht_->Configure(std::move(*dht)); });
+  }
+  if (directory && amp_directory_) {
+    directory->query_peer_keys = keys;
+    amp_directory_->Configure(std::move(*directory));
+  }
 }
 
 Roe<void> MeshHost::Start(const MeshHostConfig& config) {
@@ -65,7 +227,10 @@ Roe<void> MeshHost::Start(const MeshHostConfig& config) {
     return amp_started.error();
   }
 
-  bootstrap_peers_ = config.bootstrap_peers;
+  {
+    std::lock_guard lock(bootstrap_mu_);
+    bootstrap_peers_ = config.bootstrap_peers;
+  }
   advertise_multiaddrs_ = config.advertise_multiaddrs;
   reachability_ = std::make_unique<ReachabilityEngine>();
   // Always refresh ch0 / punch candidates when dial-back or UPnP lands, then notify product.
@@ -504,6 +669,9 @@ void MeshHost::StartAmpL4Hosting(const bool host_circuit, const bool host_media,
   hosting.services = MeshServing{
       .circuit_relay = host_circuit, .media_relay = host_media, .dht = host_dht, .directory = host_directory};
   ApplyAmpAdvertisement(hosting);
+  // The bootstrap (MB001, MB002): the seeds' and nodes' endpoints, the query peers, this host's own directory row.
+  ApplyBootstrap();
+  ApplyOwnDirectoryRow();
 }
 
 void MeshHost::StopAmp() {
@@ -651,7 +819,14 @@ void MeshHost::Stop() {
     amp_media_relay_server_->AbortInflight();
   }
   StopAmp();
-  bootstrap_peers_.clear();
+  {
+    std::lock_guard lock(bootstrap_mu_);
+    bootstrap_peers_.clear();
+    dht_config_.reset();
+    directory_config_.reset();
+    dht_derives_keys_ = false;
+    directory_derives_keys_ = false;
+  }
   advertise_multiaddrs_.clear();
 }
 
@@ -767,6 +942,18 @@ void MeshHost::ConfigureAmpDht(AmpDhtProtocolConfig config) {
   if (!config.may_publish) {
     config.may_publish = [this]() { return reachability_->Snapshot().status != ReachabilityStatus::Blocked; };
   }
+  if (config.listen_multiaddrs.empty()) {
+    config.listen_multiaddrs = AdvertisedAddresses();
+  }
+  {
+    // No query peers of its own: the mesh's (MB001), kept current as the seeds and the directory change.
+    std::lock_guard lock(bootstrap_mu_);
+    dht_derives_keys_ = config.query_peer_keys.empty();
+    dht_config_ = config;
+  }
+  if (config.query_peer_keys.empty()) {
+    config.query_peer_keys = QueryPeerKeys();
+  }
   RunOnLane([&]() { amp_dht_->Configure(std::move(config)); }); // its tick reads the config there
 }
 
@@ -790,8 +977,17 @@ void MeshHost::SetAppProtocols(std::vector<std::string> protocol_ids) {
 }
 
 std::vector<std::string> MeshHost::AppProtocols() const {
-  std::lock_guard lock(app_protocols_mu_);
-  return app_protocols_;
+  std::vector<std::string> protocols;
+  {
+    std::lock_guard lock(app_protocols_mu_);
+    protocols = app_protocols_;
+  }
+  for (std::string& id : owner_lists_->List(MeshOwnerLists::Kind::AppProtocols)) {
+    if (std::find(protocols.begin(), protocols.end(), id) == protocols.end()) {
+      protocols.push_back(std::move(id));
+    }
+  }
+  return protocols;
 }
 
 void MeshHost::RefreshAmpDhtHosting(const bool host_dht) {
@@ -808,6 +1004,15 @@ void MeshHost::RefreshAmpDhtHosting(const bool host_dht) {
 void MeshHost::ConfigureAmpDirectory(AmpDirectoryProtocolConfig config) {
   if (!amp_directory_) {
     return;
+  }
+  {
+    // No query peers of its own: the mesh's (MB001), kept current as the seeds and the directory change.
+    std::lock_guard lock(bootstrap_mu_);
+    directory_derives_keys_ = config.query_peer_keys.empty();
+    directory_config_ = config;
+  }
+  if (config.query_peer_keys.empty()) {
+    config.query_peer_keys = QueryPeerKeys();
   }
   amp_directory_->Configure(std::move(config));
 }

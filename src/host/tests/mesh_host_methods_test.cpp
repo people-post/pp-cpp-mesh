@@ -1,3 +1,10 @@
+// GCC 13 (Ubuntu 24.04's) reads the error string of a MeshHost::DirectoryNodesRoe, moved into an optional by these tests'
+// list callbacks, as maybe-uninitialized inside libstdc++ — a false positive (clang, GCC 12 and 14 are clean). Before the
+// includes: the warning is reported at a header's line.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
+
 #include "amp/L1/Clock.h"
 #include "mesh/host/MeshHostInternal.h"
 #include "amp/L1/MemoryDatagramIo.h"
@@ -10,7 +17,12 @@
 #include "mesh/testing/host_testing.h"
 #include "mesh/testing/mesh_harness_support.h"
 
+#include "mesh/reachability/AmpObservedAddrs.h"
+#include "mesh/types/DialWorthyMultiaddrs.h"
+#include "mesh/host/MeshPorts.h"
 #include <gtest/gtest.h>
+
+#include <algorithm>
 #include <sodium.h>
 
 #include <atomic>
@@ -240,6 +252,100 @@ TEST(MeshHostMethodsTest, TheDirectoryServesFromAProviderAndListsThroughTheHost)
   ASSERT_EQ((*listed)->value().size(), 1u);
   EXPECT_EQ((*listed)->value().front().account_id, "account:node-b");
   EXPECT_EQ(asked->load(), 1) << "the provider, asked at the request";
+  h.a.Stop();
+  h.b.Stop();
+}
+
+// The mesh's bootstrap (MB001, MB002): A knows B only as a directory row; the mesh registers B's endpoint, derives the
+// directory's query peers from it, and lists B's directory — which serves B's own row, assembled with its PeerId and
+// addresses at the request, then the rows B knows (but A's own).
+TEST(MeshHostMethodsTest, TheMeshFindsItsQueryPeersAndServesAHostsOwnRow) {
+  TwoHosts h;
+  ASSERT_TRUE(h.Attach());
+  AmpDirectoryProtocolConfig served;
+  served.local_peer_id = h.peer_b;
+  h.b.ConfigureAmpDirectory(served);
+  MeshOwnRow own;
+  own.account_id = "account:node-b";
+  own.node_version = "13.9.0";
+  own.capabilities.dht = true;
+  MeshDirectoryNode known;
+  known.peer_id = "12D3KooWKnownToB";
+  known.account_id = "account:known";
+  known.multiaddrs = {"/ip4/54.0.0.7/udp/443/adp/2/p2p/12D3KooWKnownToB"};
+  MeshDirectoryNode self_row;
+  self_row.peer_id = h.peer_b; // B in its own directory: served once, as its own row
+  self_row.multiaddrs = {h.ma_b};
+  h.b.SetDirectoryRows({known, self_row});
+  h.b.SetOwnDirectoryRow(own, /*serve_known_rows=*/true);
+  const auto b_row = h.b.OwnDirectoryRow();
+  ASSERT_TRUE(b_row.has_value());
+  ASSERT_EQ(b_row->endpoints.size(), 1u);
+  EXPECT_EQ(b_row->endpoints[0].peer_id, h.peer_b);
+  // Its addresses: usable and dial-worthy, never a wildcard bind (which ones depends on this machine's interfaces).
+  const auto addresses = h.b.AdvertisedAddresses();
+  EXPECT_EQ(b_row->endpoints[0].multiaddrs, addresses);
+  ASSERT_FALSE(addresses.empty());
+  for (const std::string& ma : addresses) {
+    EXPECT_TRUE(IsUsableAdpListen(ma)) << ma;
+    EXPECT_EQ(PeerIdFromAdpMultiaddr(ma), std::optional<std::string>(h.peer_b)) << ma;
+  }
+  EXPECT_EQ(DialWorthyMultiaddrs(addresses), addresses);
+
+  MeshDirectoryNode b_as_row;
+  b_as_row.peer_id = h.peer_b;
+  b_as_row.multiaddrs = {h.ma_b};
+  h.a.SetDirectoryRows({b_as_row});
+  ASSERT_EQ(h.a.EffectiveSeeds().size(), 1u);
+  EXPECT_EQ(h.a.EffectiveSeeds()[0].origin, MeshSeedOrigin::DirectoryNode);
+  EXPECT_EQ(h.a.QueryPeerKeys(), (std::vector<std::string>{h.peer_b}));
+  AmpDirectoryProtocolConfig client;
+  client.local_peer_id = h.peer_a; // no query peers of its own: the mesh's
+  h.a.ConfigureAmpDirectory(client);
+
+  auto listed = std::make_shared<std::optional<MeshHost::DirectoryNodesRoe>>();
+  h.a.ListDirectoryNodes([listed](MeshHost::DirectoryNodesRoe r) { *listed = std::move(r); });
+  h.RunUntil([&] { return listed->has_value(); });
+  ASSERT_TRUE(listed->has_value());
+  ASSERT_TRUE(**listed) << (*listed)->error().message;
+  const auto& nodes = (*listed)->value();
+  ASSERT_EQ(nodes.size(), 2u);
+  EXPECT_EQ(nodes[0].account_id, "account:node-b");
+  EXPECT_EQ(nodes[0].node_version, "13.9.0");
+  EXPECT_TRUE(nodes[0].capabilities.dht);
+  EXPECT_EQ(nodes[1].account_id, "account:known");
+
+  // A host's own query peers, ranked before the derived ones while their registration lasts.
+  {
+    const MeshRegistration providers = h.a.AddQueryPeers({"provider-key"}, MeshQueryPeerRank::BeforeDerived);
+    EXPECT_EQ(h.a.QueryPeerKeys(), (std::vector<std::string>{"provider-key", h.peer_b}));
+  }
+  EXPECT_EQ(h.a.QueryPeerKeys(), (std::vector<std::string>{h.peer_b}));
+  h.a.Stop();
+  h.b.Stop();
+}
+
+// App protocols by owner (MB003): each service's registration adds its own to the advertisement, and taking one back
+// leaves the others'; the whole-list setter (deprecated) still works beside them.
+TEST(MeshHostMethodsTest, EachOwnerAdvertisesItsOwnProtocols) {
+  TwoHosts h;
+  ASSERT_TRUE(h.Attach());
+  const auto advertised = [&h] { return MeshHostInternal::Amp(h.a)->Runtime().LocalCapability().protocols; };
+  const auto has = [&](const std::string& id) {
+    const auto protocols = advertised();
+    return std::find(protocols.begin(), protocols.end(), id) != protocols.end();
+  };
+  h.a.SetAppProtocols({"/test/legacy/1"});
+  MeshRegistration ledger = h.a.AdvertiseProtocols({"/test/ledger/1", "/test/shared/1"});
+  MeshRegistration relay = h.a.AdvertiseProtocols({"/test/relay/1", "/test/shared/1"});
+  EXPECT_TRUE(has("/test/legacy/1") && has("/test/ledger/1") && has("/test/relay/1") && has("/test/shared/1"));
+  ledger.Release();
+  EXPECT_FALSE(has("/test/ledger/1"));
+  EXPECT_TRUE(has("/test/shared/1")) << "the relay still holds it";
+  EXPECT_TRUE(has("/test/legacy/1"));
+  relay.Release();
+  EXPECT_FALSE(has("/test/shared/1"));
+  EXPECT_TRUE(has(kDialBackProtocolId)) << "the mesh's own stay";
   h.a.Stop();
   h.b.Stop();
 }
