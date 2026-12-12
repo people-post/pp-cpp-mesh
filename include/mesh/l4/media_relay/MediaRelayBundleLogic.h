@@ -55,6 +55,9 @@ struct MediaRelayOpAdmitContext {
   bool session_exists_for_call = false;
   RelayScopeMask serve_scope_mask = kRelayScopeVolunteerServe;
   std::unordered_set<std::string> contact_peer_ids;
+  /** The policy's strangers rule, and whether this node is unreachable from outside now (RelayAdmitsDialer). */
+  std::optional<RelayStrangers> strangers;
+  bool unreachable = false;
 };
 
 MediaRelayOpAdmitDecision DecideMediaRelayOpAdmit(const MediaRelayOpAdmitContext& ctx);
@@ -102,7 +105,13 @@ MediaRelayBundleCloseDecision DecideMediaRelayBundleClose(const MediaRelayBundle
 
 bool MediaRelayBundlePhaseIsActive(MediaRelayBundlePhase phase);
 
-/** Default volunteer quote (parity with the former relay runtime's quote defaults). */
+/**
+ * A quote from `terms` (v13.11): their bandwidth (no more than the request wants), price and ceilings; the mode label is
+ * the rate's (0: "volunteer", else "paid").
+ */
+MediaRelayQuote BuildMediaRelayQuote(const MediaRelayQuoteRequest& req, const MediaRelayTerms& terms);
+
+/** Deprecated (goes at the next major): BuildMediaRelayQuote with the default terms and this rate. */
 MediaRelayQuote BuildDefaultMediaRelayQuote(const MediaRelayQuoteRequest& req, double rate = 0.0,
                                             const std::string& mode = "volunteer");
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mesh/l4/circuit/CircuitBridgeTarget.h"
+#include "mesh/l4/shared/RelayAdmission.h"
 #include "mesh/types/RelayScope.h"
 
 #include <cstdint>
@@ -84,6 +85,9 @@ struct CircuitAdmitContext {
   std::string op;
   RelayScopeMask serve_scope_mask = kRelayScopeVolunteerServe;
   std::unordered_set<std::string> contact_peer_ids;
+  /** The policy's strangers rule, and whether this node is unreachable from outside now (RelayAdmitsDialer). */
+  std::optional<RelayStrangers> strangers;
+  bool unreachable = false;
   /** Standby admission: this request's priority and the relay's live standby circuits. */
   CircuitStandbyPriority standby_priority = CircuitStandbyPriority::None;
   size_t standby_total = 0;

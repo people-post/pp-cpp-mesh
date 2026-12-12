@@ -1477,5 +1477,72 @@ TEST_F(MediaRelayServerClientTest, StreamsPastTheCapAreNotAnnouncedButStillForwa
   EXPECT_EQ(streams_at_guest, std::vector<uint32_t>{past_cap}) << "but forwarded to its subscriber";
 }
 
+// The relay's quotes state the host's terms (MB005): the pushed ones, or a hook's per quote (the hook sees the asker).
+TEST_F(MediaRelayServerClientTest, QuotesStateTheHostsTerms) {
+  const auto quote_once = [&](const std::string& call_id) -> std::optional<MediaRelayQuote> {
+    MediaRelayQuoteRequest req;
+    req.session_id = call_id;
+    req.participants = 2;
+    Wait<MediaRelayQuote> wait;
+    if (!client_->StartQuote("hop", req, wait.Fn(), 8000)) {
+      return std::nullopt;
+    }
+    wait.PumpUntilDone(*harness_);
+    if (!wait.result) {
+      return std::nullopt;
+    }
+    return *wait.result;
+  };
+  auto plain = quote_once("call-terms-default");
+  ASSERT_TRUE(plain.has_value());
+  EXPECT_EQ(plain->pricing_mode, "volunteer");
+  EXPECT_EQ(plain->rate, 0.0);
+
+  MediaRelayTerms paid;
+  paid.rate = 1.5;
+  hop_->SetTerms(paid);
+  auto priced = quote_once("call-terms-paid");
+  ASSERT_TRUE(priced.has_value());
+  EXPECT_EQ(priced->pricing_mode, "paid");
+  EXPECT_EQ(priced->rate, 1.5);
+
+  std::string asked_by;
+  hop_->SetQuoteHook([&asked_by](const MediaRelayQuoteContext& context) -> std::optional<MediaRelayTerms> {
+    asked_by = context.peer_id;
+    return MediaRelayTerms{}; // this asker: free
+  });
+  auto hooked = quote_once("call-terms-hook");
+  ASSERT_TRUE(hooked.has_value());
+  EXPECT_EQ(hooked->pricing_mode, "volunteer");
+  EXPECT_EQ(asked_by, harness_->peer_id_a) << "the asker's PeerId";
+}
+
+// The strangers rule (MB005): evaluated against the node's reachability at each admission.
+TEST_F(MediaRelayServerClientTest, AStrangerIsServedAsTheRuleSays) {
+  auto unreachable = std::make_shared<std::atomic<bool>>(true);
+  hop_->SetUnreachable([unreachable]() { return unreachable->load(); });
+  MediaRelayAdmissionPolicy policy;
+  policy.contact_peer_ids = {"someone-else"};
+  policy.strangers = RelayStrangers::UnlessUnreachable;
+  hop_->SetAdmissionPolicy(policy);
+  const auto quoted = [&](const std::string& call_id) {
+    MediaRelayQuoteRequest req;
+    req.session_id = call_id;
+    req.participants = 2;
+    Wait<MediaRelayQuote> wait;
+    if (!client_->StartQuote("hop", req, wait.Fn(), 8000)) {
+      return false;
+    }
+    wait.PumpUntilDone(*harness_);
+    return static_cast<bool>(wait.result);
+  };
+  EXPECT_FALSE(quoted("call-strangers-1")) << "unreachable: refused";
+  unreachable->store(false);
+  EXPECT_TRUE(quoted("call-strangers-2")) << "reachable again: served, nothing pushed";
+  policy.strangers = RelayStrangers::Never;
+  hop_->SetAdmissionPolicy(policy);
+  EXPECT_FALSE(quoted("call-strangers-3"));
+}
+
 } // namespace
 } // namespace pp::mesh

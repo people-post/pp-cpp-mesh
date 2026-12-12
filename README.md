@@ -130,6 +130,15 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
   - `AdvertiseProtocols(ids)`: each service advertises its own protocols while its `MeshRegistration` lasts; a shared
     id stays while any owner holds it. `SetAppProtocols` (one list, replaced whole) is deprecated, gone at the next
     major.
+- **Relay admission and terms** (v13.11; pp-specs mesh-node-boundary MB005): policy pushed in, mechanism here.
+  - `CircuitRelayAdmissionPolicy` / `MediaRelayAdmissionPolicy::strangers` (`RelayStrangers`: Always, UnlessUnreachable,
+    Never; each policy its own): whom a relay serves beyond its contacts, evaluated at each admission against this
+    node's reachability — UnlessUnreachable refuses strangers only while OutboundOnly or Blocked. Unset: the Public bit,
+    as before (one major).
+  - `SetMediaRelayTerms(MediaRelayTerms)`: what the media relay's quotes state — rate, ceilings, the per-user and
+    per-session bandwidth; the defaults are the quote every relay gave before; the mode label is the rate's.
+    `SetMediaRelayQuoteHook`: terms per quote (on the io lane, never blocking). `MeshHostConfig::media_relay_pricing`
+    and `media_relay_budget` were never read: deprecated, gone at the next major.
 - **A call's paths** (`LivePaths`, v11.4): the path mechanics a call needs, on one port of the product's
   protocol — [§ A call's paths](#a-calls-paths-the-live-paths).
 - **The guest view** (`AmpGuest()`): pp-cpp-amp's `AmpGuest` of this node's Amp — ports, the lane, the clock, dial

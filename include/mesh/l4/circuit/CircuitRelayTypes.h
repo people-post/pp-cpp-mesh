@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mesh/l4/shared/RelayAdmission.h"
 #include "mesh/types/RelayScope.h"
 #include "mesh/l4/shared/L4ProtocolIds.h"
 
@@ -15,6 +16,8 @@ namespace pp::mesh {
 struct CircuitRelayAdmissionPolicy {
   RelayScopeMask serve_scope_mask = kRelayScopeVolunteerServe;
   std::unordered_set<std::string> contact_peer_ids;
+  /** Whom it serves beyond its contacts (v13.11; RelayAdmission.h); none: the Public bit, as before (one major). */
+  std::optional<RelayStrangers> strangers;
 };
 
 /** The `v` circuit requests and acks carry; a request with a higher one is refused `bad_version` (docs/ERRORS.md). */

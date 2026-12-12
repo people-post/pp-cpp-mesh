@@ -7,7 +7,10 @@
 #include "common/Error.h"
 #include "mesh/l4/shared/L4ProtocolIds.h"
 #include "mesh/l4/shared/MediaFrame.h"
+#include "mesh/l4/shared/RelayAdmission.h"
 #include <cstdint>
+#include <optional>
+#include <functional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -125,10 +128,47 @@ struct MediaRelayAttachResult {
   std::string session_token;
 };
 
+/**
+ * What a media relay's quote offers (pp-specs mesh-node-boundary MB005; v13.11): pushed by its host
+ * (MeshHost::SetMediaRelayTerms), the product's policy — the mesh only states it in the quote. The defaults are the quote
+ * every relay gave before. No mode: the quote's label is the rate's (0: "volunteer", else "paid").
+ */
+struct MediaRelayTerms {
+  /** Price per unit the protocol bills in; 0: free. */
+  double rate = 0.0;
+  /** The most a session is billed for: bytes, and an amount (0: none). */
+  int64_t ceiling_bytes = 50'000'000;
+  double ceiling_amount = 0.0;
+  /** The bandwidth the quote states for a participant (a request may ask for less) and for the session. */
+  int64_t user_up_bps = 500'000;
+  int64_t user_down_bps = 2'000'000;
+  int64_t session_up_bps = 4'000'000;
+  int64_t session_down_bps = 8'000'000;
+};
+
+/** What a per-quote hook is told of the quote it may price (MeshHost::SetMediaRelayQuoteHook). */
+struct MediaRelayQuoteContext {
+  /** The asker's PeerId (its link's, authenticated). */
+  std::string peer_id;
+  std::string session_id;
+  int participants = 1;
+  int64_t want_up_bps = 0;
+  int64_t want_down_bps = 0;
+};
+
+/**
+ * Terms for one quote (contacts free, strangers at a rate …), or none for the pushed terms. On the io lane, at each quote:
+ * it must not block, and must not call back into the mesh (read a snapshot the host pushed).
+ */
+using MediaRelayQuoteHook = std::function<std::optional<MediaRelayTerms>(const MediaRelayQuoteContext& context)>;
+
 struct MediaRelayAdmissionPolicy {
+  /** Deprecated (never read; goes at the next major): `strangers` = Never says it. */
   bool prefer_contacts_only = false;
   RelayScopeMask serve_scope_mask = kRelayScopeVolunteerServe;
   std::unordered_set<std::string> contact_peer_ids;
+  /** Whom it serves beyond its contacts (v13.11; RelayAdmission.h); none: the Public bit, as before (one major). */
+  std::optional<RelayStrangers> strangers;
 };
 
 } // namespace pp::mesh
