@@ -44,15 +44,18 @@ TEST(AmpLinkConfigTest, EachRolesPresetSetsEveryLimitAndTurnsTheBudgetsOn) {
   for (const MeshRole role : {MeshRole::Phone, MeshRole::Desktop, MeshRole::ServingNode}) {
     const MeshLimits preset = PresetFor(role);
     EXPECT_TRUE(preset.max_links && preset.max_pending_inbound && preset.per_source && preset.max_sources &&
-                preset.per_association && preset.opens && preset.min_rekey_interval && preset.turn_budget &&
-                preset.active_heartbeat && preset.standby_heartbeat && preset.active_silence_failover &&
-                preset.active_silence_lost && preset.reconnect_window && preset.migrate_timeout)
+                preset.per_association && preset.opens && preset.min_rekey_interval && preset.unanswered_send_window &&
+                preset.turn_budget && preset.active_heartbeat && preset.standby_heartbeat &&
+                preset.active_silence_failover && preset.active_silence_lost && preset.reconnect_window &&
+                preset.migrate_timeout)
         << pp::mesh::MeshRoleName(role);
     const pp::amp::PeerLinkConfig config = MakeMeshLinkConfig(role);
     EXPECT_GT(config.budgets.pre_session.per_source, 0u) << pp::mesh::MeshRoleName(role);
     EXPECT_GT(config.budgets.pre_session.per_association, 0u) << pp::mesh::MeshRoleName(role);
     EXPECT_GT(config.budgets.opens.per_window, 0u) << pp::mesh::MeshRoleName(role);
     EXPECT_GT(config.budgets.min_rekey_interval.count(), 0) << pp::mesh::MeshRoleName(role);
+    EXPECT_EQ(config.unanswered_send_window, std::chrono::milliseconds(15000))
+        << pp::mesh::MeshRoleName(role) << ": the same for every role (both ends as patient)";
     EXPECT_TRUE(pp::amp::ValidatePeerLinkConfig(config).isOk()) << pp::mesh::MeshRoleName(role);
   }
   const MeshLimits phone = PresetFor(MeshRole::Phone);
@@ -80,6 +83,16 @@ TEST(AmpLinkConfigTest, TheConfigurationOverridesTheRolesPresetFieldByField) {
   EXPECT_TRUE(pp::amp::ValidatePeerLinkConfig(config).isOk());
   EXPECT_EQ(MakeMeshLinkConfig(MeshRole::Phone).budgets.opens.per_window, *PresetFor(MeshRole::Phone).opens)
       << "no overrides: the preset";
+}
+
+// A host's limits tune the unanswered-send window (an operator's or an app's config); 0 turns the probe off.
+TEST(AmpLinkConfigTest, AnOverrideTunesTheUnansweredSendWindow) {
+  MeshLimits overrides;
+  overrides.unanswered_send_window = std::chrono::milliseconds(5000);
+  EXPECT_EQ(MakeMeshLinkConfig(EffectiveLimits(MeshRole::ServingNode, overrides)).unanswered_send_window,
+            std::chrono::milliseconds(5000));
+  overrides.unanswered_send_window = std::chrono::milliseconds(0);
+  EXPECT_EQ(MakeMeshLinkConfig(EffectiveLimits(MeshRole::Phone, overrides)).unanswered_send_window.count(), 0);
 }
 
 } // namespace

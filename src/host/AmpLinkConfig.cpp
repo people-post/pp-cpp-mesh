@@ -45,6 +45,8 @@ MeshLimits PresetFor(const MeshRole role) {
   }
   limits.per_association = 256;
   limits.min_rekey_interval = seconds(10);
+  // The same for every role: both ends of a link must be as patient (an end that let go discards the other's packets).
+  limits.unanswered_send_window = milliseconds(15000);
   limits.turn_budget = milliseconds(10);
   // The live paths' (LivePathLogic.h's kLivePath…Ms, checked equal by its tests).
   limits.active_heartbeat = milliseconds(500);
@@ -74,6 +76,7 @@ MeshLimits EffectiveLimits(const MeshLimits& preset, const MeshLimits& overrides
   over(limits.per_association, overrides.per_association);
   over(limits.opens, overrides.opens);
   over(limits.min_rekey_interval, overrides.min_rekey_interval);
+  over(limits.unanswered_send_window, overrides.unanswered_send_window);
   over(limits.turn_budget, overrides.turn_budget);
   over(limits.active_heartbeat, overrides.active_heartbeat);
   over(limits.standby_heartbeat, overrides.standby_heartbeat);
@@ -102,6 +105,7 @@ pp::amp::PeerLinkConfig MakeMeshLinkConfig(const MeshLimits& limits) {
   config.budgets.opens.per_window = limits.opens.value_or(0);
   config.budgets.opens.window_ms = 1000;
   config.budgets.min_rekey_interval = limits.min_rekey_interval.value_or(std::chrono::milliseconds(0));
+  config.unanswered_send_window = limits.unanswered_send_window.value_or(config.unanswered_send_window);
   return config;
 }
 
