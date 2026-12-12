@@ -227,7 +227,7 @@ scripts/check_layers.sh
 |--------|---------|---|
 | `PP_MESH_BUILD_TESTS` | on as the top-level project, else off | Unit and in-memory integration tests (GoogleTest, from pp-cpp-third-party) |
 | `PP_MESH_BUILD_LAB` | on as the top-level project, else off | The lab node (tools/lab) |
-| `PP_MESH_WARNINGS_AS_ERRORS` | `ON` | `-Werror` / `/WX` on this library's targets |
+| `PP_MESH_WARNINGS_AS_ERRORS` | `PP_WARNINGS_AS_ERRORS` when set, else on as the top-level project | `-Werror` / `/WX` on this library's targets (and on the dependencies it adds) |
 | `PP_MESH_WITH_UPNP` | `OFF` | UPnP port mapping (vendored miniupnpc 2.3.3, or a `miniupnpc::miniupnpc` the build has; never on Android / iOS) |
 | `PP_CPP_{COMMON,CRYPTO,MESH_TYPES,AMP}_SOURCE_DIR`, `PP_SIBLINGS_DIR` | — | Local checkouts instead of the pinned release tags |
 

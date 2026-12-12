@@ -23,7 +23,7 @@ Add the repository's root, at a release tag (pp-specs
 include(FetchContent)
 FetchContent_Declare(pp_cpp_mesh
   GIT_REPOSITORY https://github.com/people-post/pp-cpp-mesh.git
-  GIT_TAG v13.6.0)
+  GIT_TAG v13.7.0)
 FetchContent_MakeAvailable(pp_cpp_mesh)   # or add_subdirectory(<checkout>), or pp_pin + pp_pin_make_available
 target_link_libraries(your_target PRIVATE pp_mesh)
 ```
@@ -42,7 +42,8 @@ What it needs and what it reads:
   applies.
 - **Options:** `PP_MESH_BUILD_TESTS` and `PP_MESH_BUILD_LAB` (default: on only as the top-level project; with the tests
   on, a googletest the build already has, `GTest::gtest`, is used as it is), `PP_MESH_WARNINGS_AS_ERRORS` (its own
-  targets only), `PP_MESH_WITH_UPNP`, and the pins' variables (`PP_CPP_<NAME>_GIT_TAG`, `PP_CPP_<NAME>_SOURCE_DIR`,
+  targets and the dependencies it adds; default: the shared `PP_WARNINGS_AS_ERRORS` when the build sets it, otherwise
+  on only as the top-level project), `PP_MESH_WITH_UPNP`, and the pins' variables (`PP_CPP_<NAME>_GIT_TAG`, `PP_CPP_<NAME>_SOURCE_DIR`,
   `PP_SIBLINGS_DIR`).
 - It sets no cache value of anyone else's and no directory-wide definitions.
 
