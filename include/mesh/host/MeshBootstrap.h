@@ -23,6 +23,7 @@ struct MeshSeed {
   std::string peer_id;
   /** Its address the mesh registered (a directory node's own, preferred for a dial). */
   std::string multiaddr;
+  /** Configured when the host configured its PeerId (whatever entry gave the address); else DirectoryNode. */
   MeshSeedOrigin origin = MeshSeedOrigin::Configured;
   /** A trusted relay where a host relays only through trusted ones (trusted_relays_only): the configured seeds. */
   bool trusted_relay = false;
@@ -39,7 +40,9 @@ enum class MeshQueryPeerRank : uint8_t {
 /**
  * The effective seeds (MB001): the directory's nodes first — one per PeerId, each at its own preferred address (one
  * naming its PeerId, else any; a node with none usable leaves its PeerId to a configured seed) — then the configured
- * seeds not already there. Only ADP addresses with a PeerId count.
+ * seeds not already there. A configured seed's PeerId is Configured and trusted wherever its entry comes from (an org
+ * seed that lists itself in the directory keeps the directory's address and place). Only ADP addresses with a PeerId
+ * count.
  */
 std::vector<MeshSeed> EffectiveMeshSeeds(const std::vector<std::string>& configured,
                                          const std::vector<MeshDirectoryNode>& directory_rows);
