@@ -8,7 +8,11 @@
 #include "amp/link/AmpRuntime.h"
 #include "amp/link/NamedTask.h"
 #include "common/Lifetime.h"
+#include <atomic>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -17,7 +21,8 @@ namespace pp::mesh {
 /**
  * Amp L4 directory twin (`/pp-mesh/directory/1.0.0`) — list_mesh_nodes. One config drives both
  * ends: `serve/DirectoryServer` answers from an injected snapshot, `client/DirectoryClient` fans
- * out to query_peer_keys. MeshHost owns one when Amp is up.
+ * out to query_peer_keys. MeshHost owns one when Amp is up. The server is built only once the host serves the
+ * directory (SetServing; pp-specs mesh-node-boundary MB006): a host that does not answers no list requests at all.
  */
 class AmpDirectoryProtocol {
 public:
@@ -34,12 +39,20 @@ public:
   AmpDirectoryProtocol& operator=(const AmpDirectoryProtocol&) = delete;
 
   void Configure(AmpDirectoryProtocolConfig config);
-  void SetNodesProvider(AmpDirectoryNodesProvider provider) { server_.SetNodesProvider(std::move(provider)); }
-  void SetNodesSnapshot(std::vector<MeshNodeHit> nodes) { server_.SetNodesSnapshot(std::move(nodes)); }
+  /** What the server lists: kept, and handed to a server built later (SetServing). Any thread. */
+  void SetNodesProvider(AmpDirectoryNodesProvider provider);
+  void SetNodesSnapshot(std::vector<MeshNodeHit> nodes);
 
   void Start();
   void Stop();
-  bool IsStarted() const { return server_.IsStarted(); }
+  bool IsStarted() const { return client_.IsStarted(); }
+  /**
+   * Whether this host serves the directory. The first `true` builds the server (started with the protocol); `false`
+   * keeps one built. The thread that starts and stops it.
+   */
+  void SetServing(bool serve);
+  /** A server is built and this host serves the directory. Any thread. */
+  bool IsServing() const { return serving_.load(std::memory_order_acquire); }
 
   /** Blocking list against configured query_peer_keys (first success wins). */
   ListRoe ListMeshNodes() { return client_.ListMeshNodes(); }
@@ -52,9 +65,19 @@ public:
   void ListMeshNodesAsync(std::function<void(ListRoe)> on_done);
 
 private:
-  DirectoryServer server_;
+  DirectoryServer* Server() const;
+
   DirectoryClient client_;
   pp::amp::AmpRuntime& runtime_;
+  WorkerPost post_worker_;
+  AmpDirectoryProtocolConfig config_;
+  bool configured_ = false;
+  /** Built by SetServing; it and what it lists are under mu_ (set from any thread). */
+  mutable std::mutex mu_;
+  std::unique_ptr<DirectoryServer> server_;
+  AmpDirectoryNodesProvider provider_;
+  std::optional<std::vector<MeshNodeHit>> snapshot_;
+  std::atomic<bool> serving_{false};
   /** ListMeshNodesAsync's posts: dropped once Stop has run (their requests answered there). */
   pp::Lifetime lane_calls_;
   /** ListMeshNodesAsync's requests not answered yet: Stop answers them. */

@@ -24,6 +24,7 @@ TEST(AmpDirectoryProtocolTest, ListMeshNodesReturnsSeedSnapshot) {
   auto pump = [&]() { harness->PumpBoth(); };
 
   AmpDirectoryProtocol seed(*harness->runtime_b);
+  seed.SetServing(true); // it serves (MB006: a host builds the servers it serves)
   AmpDirectoryProtocol client(*harness->runtime_a);
 
   AmpDirectoryProtocolConfig seed_cfg;
@@ -104,6 +105,7 @@ TEST(AmpDirectoryProtocolTest, AListAsksOnlyTheChosenQueryPeers) {
   ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("client", harness->ma_a)));
   auto pump = [&]() { harness->PumpBoth(); };
   AmpDirectoryProtocol seed(*harness->runtime_b);
+  seed.SetServing(true); // it serves (MB006: a host builds the servers it serves)
   AmpDirectoryProtocol client(*harness->runtime_a);
   AmpDirectoryProtocolConfig seed_cfg;
   seed_cfg.local_peer_id = harness->peer_id_b;

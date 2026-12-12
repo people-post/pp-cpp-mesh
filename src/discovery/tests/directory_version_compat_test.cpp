@@ -43,6 +43,7 @@ protected:
 
 TEST_F(DirectoryVersionCompatTest, AV9RequestIsServedAndAMismatchNamesOurVersions) {
   AmpDirectoryProtocol seed(*h_->runtime_b);
+  seed.SetServing(true); // it serves (MB006: a host builds the servers it serves)
   AmpDirectoryProtocolConfig seed_cfg;
   seed_cfg.local_peer_id = h_->peer_id_b;
   seed.Configure(seed_cfg);

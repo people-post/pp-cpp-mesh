@@ -10,8 +10,11 @@
 #include "amp/link/AmpRuntime.h"
 #include "amp/link/NamedTask.h"
 #include "common/Lifetime.h"
+#include <atomic>
 #include <chrono>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -22,7 +25,8 @@ namespace pp::mesh {
  * Amp L4 mesh DHT (`/pp-mesh/dht/1.0.0`) — FIND_PEER + self STORE. Owns the record store both
  * ends share: `serve/DhtServer` answers find_peer / store from it, `client/DhtClient` looks peers
  * up (caching what it finds) and publishes the self record while participating. MeshHost owns one
- * when Amp is up.
+ * when Amp is up. The server is built only once the host serves the DHT (SetServing; pp-specs mesh-node-boundary
+ * MB006): a host that does not answers no DHT requests at all.
  */
 class AmpDhtProtocol {
 public:
@@ -44,6 +48,14 @@ public:
   void Start();
   void Stop();
   bool IsStarted() const { return client_.IsStarted(); }
+  /**
+   * Whether this host serves the DHT (answers find_peer and store); a participant (Configure's `participate`) serves
+   * whatever this says. Serving builds the server (started with the protocol); not serving keeps one built, answering
+   * as `participate` says. Io lane, as Configure.
+   */
+  void SetServing(bool serve);
+  /** A server is built and this host serves the DHT. Any thread. */
+  bool IsServing() const { return serving_.load(std::memory_order_acquire); }
 
   /** Periodic, on the io lane: publish the self record when due, refresh stale buckets, and drop
    * contacts the reach record holds down. */
@@ -84,8 +96,15 @@ private:
   DhtRecordStore store_;
   DhtRoutingTable table_;
   AmpDhtProtocolConfig config_;
-  DhtServer server_;
+  bool configured_ = false;
+  bool serve_asked_ = false;
+  void ApplyServing();
   DhtClient client_;
+  WorkerPost post_worker_;
+  /** Built by SetServing (io lane); Stats reads it from any thread, under server_mu_. */
+  std::unique_ptr<DhtServer> server_;
+  mutable std::mutex server_mu_;
+  std::atomic<bool> serving_{false};
   pp::amp::AmpRuntime& runtime_;
   /** FindPeer's posts: dropped once Stop has run (their lookups answered there). */
   pp::Lifetime lane_calls_;

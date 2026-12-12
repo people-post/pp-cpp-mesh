@@ -121,9 +121,8 @@ pp::Roe<std::string> ParkHarness::AddRelay(const RelayKind kind, const bool seed
       return host.error();
     }
     relay.host = std::move(*host);
-    if (auto* server = MeshHostInternal::AmpCircuitServer(*relay.host)) {
-      server->SetServeInbound(true); // a relay node (AttachAmpStack hosts no relay services on its own)
-    }
+    // A relay node: AttachAmpStack hosts no relay services on its own, and builds no circuit relay's server (MB006).
+    (void)relay.host->SetCircuitRelayServeInbound(true);
   } else {
     // An identity nobody holds, at an address nothing reads: the phone's handshakes go unanswered.
     auto keys = crypto::MlDsa::GenerateKeyPair();

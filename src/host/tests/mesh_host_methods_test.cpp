@@ -230,6 +230,7 @@ TEST(MeshHostMethodsTest, TheDirectoryServesFromAProviderAndListsThroughTheHost)
   AmpDirectoryProtocolConfig served;
   served.local_peer_id = h.peer_b;
   h.b.ConfigureAmpDirectory(served);
+  h.b.RefreshAmpDirectoryHosting(true); // it serves the directory (MB006: a host builds the servers it serves)
   auto asked = std::make_shared<std::atomic<int>>(0);
   ASSERT_TRUE(h.b.SetDirectoryNodesProvider([asked]() {
     ++*asked;
@@ -265,6 +266,7 @@ TEST(MeshHostMethodsTest, TheMeshFindsItsQueryPeersAndServesAHostsOwnRow) {
   AmpDirectoryProtocolConfig served;
   served.local_peer_id = h.peer_b;
   h.b.ConfigureAmpDirectory(served);
+  h.b.RefreshAmpDirectoryHosting(true); // it serves the directory (MB006: a host builds the servers it serves)
   MeshOwnRow own;
   own.account_id = "account:node-b";
   own.node_version = "13.9.0";
@@ -345,7 +347,8 @@ TEST(MeshHostMethodsTest, EachOwnerAdvertisesItsOwnProtocols) {
   EXPECT_TRUE(has("/test/legacy/1"));
   relay.Release();
   EXPECT_FALSE(has("/test/shared/1"));
-  EXPECT_TRUE(has(kDialBackProtocolId)) << "the mesh's own stay";
+  EXPECT_TRUE(has(kAmpPunchProtocolId)) << "the mesh's own stay";
+  EXPECT_FALSE(has(kDialBackProtocolId)) << "a device answers no dial-back probes (MB006)";
   h.a.Stop();
   h.b.Stop();
 }
@@ -574,15 +577,33 @@ TEST(MeshHostMethodsTest, AHostRunsAsItsRoleAndAServingHostMustSaySo) {
     return host.Start(config);
   };
 
+  // What it advertises: a host serves the protocols it built servers for (MB006).
+  const auto advertises = [](MeshHost& host, const std::string& id) {
+    const auto protocols = MeshHostInternal::Amp(host)->Runtime().LocalCapability().protocols;
+    return std::find(protocols.begin(), protocols.end(), id) != protocols.end();
+  };
+
   MeshHost phone{MeshExecutors{}, MetricsRegistry::Global()};
   ASSERT_TRUE(start(phone, MeshRole::Phone, {}).isOk());
   EXPECT_EQ(phone.OperatorSnapshot().role, MeshRole::Phone);
+  // A host builds the servers it serves (MB006): a phone builds no circuit relay and answers no dial-back probes; it
+  // keeps its media relay (its own in-call hop) and the punch (it is a target, and introduces its contacts).
+  EXPECT_EQ(MeshHostInternal::AmpCircuitServer(phone), nullptr);
+  EXPECT_NE(MeshHostInternal::AmpMediaRelayServer(phone), nullptr);
+  EXPECT_FALSE(advertises(phone, kDialBackProtocolId));
+  EXPECT_TRUE(advertises(phone, kAmpPunchProtocolId));
+  EXPECT_FALSE(phone.Serving().dht) << "its DHT and directory are clients only";
+  EXPECT_FALSE(phone.Serving().directory);
   phone.Stop();
 
   MeshHost relay{MeshExecutors{}, MetricsRegistry::Global()};
   ASSERT_TRUE(start(relay, MeshRole::ServingNode, MeshServing{.circuit_relay = true}).isOk());
   EXPECT_EQ(relay.OperatorSnapshot().role, MeshRole::ServingNode);
   EXPECT_TRUE(relay.Serving().circuit_relay);
+  EXPECT_NE(MeshHostInternal::AmpCircuitServer(relay), nullptr);
+  EXPECT_TRUE(advertises(relay, kDialBackProtocolId)) << "a node answers its clients' dial-back probes";
+  EXPECT_TRUE(advertises(relay, kCircuitRelayProtocolId));
+  EXPECT_FALSE(relay.Serving().dht) << "a relay serving no DHT builds no DHT server";
   EXPECT_EQ(relay.Limits().max_links, pp::mesh::kServerMaxLinks) << "a serving node's table";
   relay.Stop();
 

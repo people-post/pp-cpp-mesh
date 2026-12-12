@@ -370,6 +370,7 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   }
   chat_links_ = NewAmpChatPeerLinks(amp_->Runtime());
   ApplyAmpAdvertisement(config);
+  circuit_capacity_ = config.capacity; // for its circuit relay's server, built with the hosting (MB006)
   EnsureAmpL4Coordinators();
   host_dht_ = services.dht;
   host_directory_ = services.directory;
@@ -378,9 +379,6 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
     amp_media_relay_server_->SetVideoPolicy(config.media_relay_video);
     amp_media_relay_server_->SetDataPolicy(config.media_relay_data);
     amp_media_relay_server_->SetMaxSessions(config.capacity.group_calls);
-  }
-  if (amp_circuit_server_) {
-    amp_circuit_server_->SetCapacity(config.capacity.reservations, config.capacity.bridges);
   }
   StartOwnedThreads();
   return Roe<void>();
@@ -495,9 +493,6 @@ void MeshHost::EnsureAmpL4Coordinators() {
   if (!amp_circuit_hops_) {
     amp_circuit_hops_ = std::make_unique<AmpCircuitHopRegistry>();
   }
-  if (!amp_circuit_server_) {
-    amp_circuit_server_ = std::make_unique<CircuitRelayServer>(amp_->Runtime(), metrics_);
-  }
   if (!amp_circuit_client_) {
     amp_circuit_client_ = std::make_unique<CircuitClientCoordinator>(amp_->Runtime());
   }
@@ -508,15 +503,8 @@ void MeshHost::EnsureAmpL4Coordinators() {
     amp_media_relay_client_ =
         std::make_unique<MediaRelayClientCoordinator>(amp_->Runtime(), amp_media_relay_server_.get());
   }
-  amp_circuit_server_->SetLoadMonitor(&own_load_);
   amp_media_relay_server_->SetLoadMonitor(&own_load_);
-  // The relays' strangers rule (RelayStrangers::UnlessUnreachable) reads this node's reachability at each admission.
-  const auto unreachable = [this]() {
-    const ReachabilityStatus status = reachability_->Snapshot().status;
-    return status == ReachabilityStatus::OutboundOnly || status == ReachabilityStatus::Blocked;
-  };
-  amp_circuit_server_->SetUnreachable(unreachable);
-  amp_media_relay_server_->SetUnreachable(unreachable);
+  amp_media_relay_server_->SetUnreachable([this]() { return Unreachable(); });
   {
     std::lock_guard lock(relay_terms_mu_);
     amp_media_relay_server_->SetTerms(media_relay_terms_);
@@ -604,7 +592,8 @@ void MeshHost::EnsureAmpL4Coordinators() {
         });
   }
   auto post_worker = MakeL4WorkerPost(executors_.work);
-  if (!amp_dial_back_server_) {
+  if (!amp_dial_back_server_ && serves_others_) {
+    // Probes go to seeds, and a seed is a node: a device answers none (MB006).
     amp_dial_back_server_ = std::make_unique<DialBackServer>(amp_->Runtime());
   }
   if (!amp_dial_back_) {
@@ -636,9 +625,9 @@ void MeshHost::StartAmpL4Hosting(const bool host_circuit, const bool host_media,
   if (amp_) {
     amp_->Runtime().EnableNestedCarrierAccept(true);
   }
-  // Always Start so soft migration guests / circuit clients can dial; inbound hosting is gated.
-  if (amp_circuit_server_ && !amp_circuit_server_->IsStarted()) {
-    amp_circuit_server_->Start();
+  // The circuit relay's server only when it is served (MB006); a server already built keeps running, gated below.
+  if (host_circuit) {
+    (void)EnsureCircuitRelayServer();
   }
   if (amp_circuit_client_ && !amp_circuit_client_->IsStarted()) {
     amp_circuit_client_->Start();
@@ -661,14 +650,23 @@ void MeshHost::StartAmpL4Hosting(const bool host_circuit, const bool host_media,
   if (refresh_listen_addrs) {
     RefreshAdvertisedListenAddrs();
   }
-  if (amp_dht_ && !amp_dht_->IsStarted()) {
-    RunOnLane([this]() { amp_dht_->Start(); });
+  // The DHT's and the directory's servers only when they are served (MB006); their clients on every host.
+  if (amp_dht_) {
+    RunOnLane([this, host_dht]() {
+      amp_dht_->SetServing(host_dht);
+      if (!amp_dht_->IsStarted()) {
+        amp_dht_->Start();
+      }
+    });
   }
-  if (amp_directory_ && !amp_directory_->IsStarted()) {
-    amp_directory_->Start();
+  if (amp_directory_) {
+    amp_directory_->SetServing(host_directory);
+    if (!amp_directory_->IsStarted()) {
+      amp_directory_->Start();
+    }
   }
-  if (amp_circuit_server_) {
-    amp_circuit_server_->SetServeInbound(host_circuit);
+  if (CircuitRelayServer* circuit = CircuitServerNow()) {
+    circuit->SetServeInbound(host_circuit);
   }
   if (amp_media_relay_server_) {
     amp_media_relay_server_->SetServeInbound(host_media);
@@ -737,7 +735,12 @@ void MeshHost::StopAmp() {
   amp_media_relay_client_.reset();
   amp_media_relay_server_.reset();
   amp_circuit_client_.reset();
-  amp_circuit_server_.reset();
+  {
+    std::lock_guard lock(circuit_server_mu_);
+    amp_circuit_server_.reset();
+    circuit_admission_.reset(); // per run, as the server's own policy was
+  }
+  circuit_capacity_ = {};
   amp_circuit_hops_.reset();
   if (amp_) {
     {
@@ -797,7 +800,9 @@ void MeshHost::ApplyAmpAdvertisement(const MeshHostConfig& config) {
   }
   // The app's protocols (SetAppProtocols), then the mesh's own.
   std::vector<std::string> protocols = AppProtocols();
-  protocols.push_back(kDialBackProtocolId);
+  if (amp_dial_back_server_) {
+    protocols.push_back(kDialBackProtocolId);
+  }
   protocols.push_back(kAmpPunchProtocolId);
   if (config.services.circuit_relay) {
     protocols.push_back(kCircuitRelayProtocolId);
@@ -821,8 +826,8 @@ void MeshHost::Stop() {
   if (amp_circuit_client_) {
     amp_circuit_client_->AbortInflight();
   }
-  if (amp_circuit_server_) {
-    amp_circuit_server_->AbortInflight();
+  if (CircuitRelayServer* circuit = CircuitServerNow()) {
+    circuit->AbortInflight();
   }
   if (amp_media_relay_client_) {
     amp_media_relay_client_->AbortInflight();
@@ -969,7 +974,8 @@ void MeshHost::ConfigureAmpDht(AmpDhtProtocolConfig config) {
 
 MeshHostConfig MeshHost::CurrentHosting() const {
   MeshHostConfig hosting;
-  hosting.services.circuit_relay = amp_circuit_server_ && amp_circuit_server_->ServeInbound();
+  const CircuitRelayServer* circuit = CircuitServerNow();
+  hosting.services.circuit_relay = circuit && circuit->ServeInbound();
   hosting.services.media_relay = amp_media_relay_server_ && amp_media_relay_server_->ServeInbound();
   hosting.services.dht = host_dht_;
   hosting.services.directory = host_directory_;
@@ -1005,10 +1011,15 @@ void MeshHost::RefreshAmpDhtHosting(const bool host_dht) {
   if (!amp_) {
     return;
   }
-  ApplyAmpAdvertisement(CurrentHosting());
-  if (amp_dht_ && host_dht) {
-    RunOnLane([this]() { amp_dht_->Tick(); });
+  if (amp_dht_) {
+    RunOnLane([this, host_dht]() {
+      amp_dht_->SetServing(host_dht);
+      if (host_dht) {
+        amp_dht_->Tick();
+      }
+    });
   }
+  ApplyAmpAdvertisement(CurrentHosting());
 }
 
 void MeshHost::ConfigureAmpDirectory(AmpDirectoryProtocolConfig config) {
@@ -1031,6 +1042,9 @@ void MeshHost::RefreshAmpDirectoryHosting(const bool host_directory) {
   host_directory_ = host_directory;
   if (!amp_) {
     return;
+  }
+  if (amp_directory_) {
+    amp_directory_->SetServing(host_directory);
   }
   ApplyAmpAdvertisement(CurrentHosting());
 }
@@ -1208,20 +1222,23 @@ MeshServing MeshHost::Serving() const {
   if (!amp_) {
     return serving;
   }
-  serving.circuit_relay =
-      amp_circuit_server_ && amp_circuit_server_->IsStarted() && amp_circuit_server_->ServeInbound();
+  const CircuitRelayServer* circuit = CircuitServerNow();
+  serving.circuit_relay = circuit && circuit->IsStarted() && circuit->ServeInbound();
   serving.media_relay =
       amp_media_relay_server_ && amp_media_relay_server_->IsStarted() && amp_media_relay_server_->ServeInbound();
-  serving.dht = amp_dht_ && amp_dht_->IsStarted();
-  serving.directory = amp_directory_ && amp_directory_->IsStarted();
+  serving.dht = amp_dht_ && amp_dht_->IsStarted() && amp_dht_->IsServing();
+  serving.directory = amp_directory_ && amp_directory_->IsStarted() && amp_directory_->IsServing();
   return serving;
 }
 
 bool MeshHost::SetCircuitRelayServeInbound(const bool serve) {
-  if (!amp_circuit_server_) {
+  if (!amp_) {
     return false;
   }
-  amp_circuit_server_->SetServeInbound(serve);
+  CircuitRelayServer* circuit = serve ? EnsureCircuitRelayServer() : CircuitServerNow();
+  if (circuit) {
+    circuit->SetServeInbound(serve);
+  }
   return true;
 }
 
@@ -1234,11 +1251,56 @@ bool MeshHost::SetMediaRelayServeInbound(const bool serve) {
 }
 
 bool MeshHost::SetCircuitRelayAdmission(CircuitRelayAdmissionPolicy policy) {
-  if (!amp_circuit_server_) {
+  CircuitRelayServer* circuit = nullptr;
+  {
+    std::lock_guard lock(circuit_server_mu_);
+    circuit_admission_ = policy; // a server built later in the run takes it
+    circuit = amp_circuit_server_.get();
+  }
+  if (!circuit) {
     return false;
   }
-  amp_circuit_server_->SetAdmissionPolicy(std::move(policy));
+  circuit->SetAdmissionPolicy(std::move(policy));
   return true;
+}
+
+CircuitRelayServer* MeshHost::CircuitServerNow() const {
+  std::lock_guard lock(circuit_server_mu_);
+  return amp_circuit_server_.get();
+}
+
+CircuitRelayServer* MeshHost::EnsureCircuitRelayServer() {
+  if (!amp_) {
+    return nullptr;
+  }
+  // Built and published on the control thread (Start, SetCircuitRelayServeInbound); the lock is only for readers on
+  // other threads, and is not held while the server registers with the runtime.
+  std::optional<CircuitRelayAdmissionPolicy> admission;
+  {
+    std::lock_guard lock(circuit_server_mu_);
+    if (amp_circuit_server_) {
+      return amp_circuit_server_.get();
+    }
+    admission = circuit_admission_;
+  }
+  auto server = std::make_unique<CircuitRelayServer>(amp_->Runtime(), metrics_);
+  server->SetLoadMonitor(&own_load_);
+  // The strangers rule (RelayStrangers::UnlessUnreachable) reads this node's reachability at each admission.
+  server->SetUnreachable([this]() { return Unreachable(); });
+  server->SetCapacity(circuit_capacity_.reservations, circuit_capacity_.bridges);
+  if (admission) {
+    server->SetAdmissionPolicy(std::move(*admission));
+  }
+  server->SetServeInbound(false); // its caller says whether it takes work
+  server->Start();
+  std::lock_guard lock(circuit_server_mu_);
+  amp_circuit_server_ = std::move(server);
+  return amp_circuit_server_.get();
+}
+
+bool MeshHost::Unreachable() const {
+  const ReachabilityStatus status = reachability_->Snapshot().status;
+  return status == ReachabilityStatus::OutboundOnly || status == ReachabilityStatus::Blocked;
 }
 
 void MeshHost::SetMediaRelayTerms(MediaRelayTerms terms) {
@@ -1422,8 +1484,8 @@ MeshOperatorSnapshot MeshHost::OperatorSnapshot() {
   if (amp_circuit_client_) {
     snap.parked_relays = amp_circuit_client_->ParkedRelayCount();
   }
-  if (amp_circuit_server_) {
-    snap.circuit_relay = amp_circuit_server_->RuntimeStats();
+  if (const CircuitRelayServer* circuit = CircuitServerNow()) {
+    snap.circuit_relay = circuit->RuntimeStats();
   }
   if (amp_media_relay_server_) {
     snap.media_relay = amp_media_relay_server_->RuntimeStats();
@@ -1469,7 +1531,7 @@ const pp::amp::AmpStack* MeshHost::Amp() const {
 }
 
 CircuitRelayServer* MeshHost::AmpCircuitServer() {
-  return amp_circuit_server_.get();
+  return CircuitServerNow();
 }
 CircuitClientCoordinator* MeshHost::AmpCircuitClient() {
   return amp_circuit_client_.get();
