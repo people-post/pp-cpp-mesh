@@ -43,8 +43,8 @@ TEST(MeshBootstrapTest, EffectiveSeedsPutTheDirectoryFirstAndTellEachOrigin) {
   ASSERT_EQ(seeds.size(), 2u);
   EXPECT_EQ(seeds[0].peer_id, kNode1);
   EXPECT_EQ(seeds[0].multiaddr, Adp("54.0.0.1", kNode1)) << "its own address, not another PeerId's";
-  EXPECT_EQ(seeds[0].origin, MeshSeedOrigin::DirectoryNode);
-  EXPECT_FALSE(seeds[0].trusted_relay);
+  EXPECT_EQ(seeds[0].origin, MeshSeedOrigin::Configured) << "configured too: the host's choice";
+  EXPECT_TRUE(seeds[0].trusted_relay);
   EXPECT_EQ(seeds[1].peer_id, kSeed);
   EXPECT_EQ(seeds[1].origin, MeshSeedOrigin::Configured);
   EXPECT_TRUE(seeds[1].trusted_relay) << "a configured seed is a trusted relay";
@@ -53,6 +53,23 @@ TEST(MeshBootstrapTest, EffectiveSeedsPutTheDirectoryFirstAndTellEachOrigin) {
   const auto filled = EffectiveMeshSeeds({Adp("54.0.0.8", kNode2)}, {Row(kNode2, {})});
   ASSERT_EQ(filled.size(), 1u);
   EXPECT_EQ(filled[0].origin, MeshSeedOrigin::Configured);
+}
+
+// An org seed that lists itself in the directory stays a configured, trusted seed: the directory's address and place,
+// the host's trust (a relay-only-through-trusted call must not lose it).
+TEST(MeshBootstrapTest, AConfiguredSeedInTheDirectoryStaysConfiguredAndTrusted) {
+  const std::vector<std::string> configured = {Adp("54.0.0.9", kSeed)};
+  const std::vector<MeshDirectoryNode> rows = {Row(kNode1, {Adp("54.0.0.1", kNode1)}),
+                                               Row(kSeed, {Adp("54.0.0.10", kSeed)})};
+  const auto seeds = EffectiveMeshSeeds(configured, rows);
+  ASSERT_EQ(seeds.size(), 2u);
+  EXPECT_EQ(seeds[0].peer_id, kNode1);
+  EXPECT_EQ(seeds[0].origin, MeshSeedOrigin::DirectoryNode);
+  EXPECT_FALSE(seeds[0].trusted_relay);
+  EXPECT_EQ(seeds[1].peer_id, kSeed);
+  EXPECT_EQ(seeds[1].multiaddr, Adp("54.0.0.10", kSeed)) << "the directory's address and place";
+  EXPECT_EQ(seeds[1].origin, MeshSeedOrigin::Configured) << "the host configured it";
+  EXPECT_TRUE(seeds[1].trusted_relay);
 }
 
 // A host's first query peers, the seeds', then its last; each once.

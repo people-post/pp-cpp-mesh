@@ -11,6 +11,14 @@ std::vector<MeshSeed> EffectiveMeshSeeds(const std::vector<std::string>& configu
                                          const std::vector<MeshDirectoryNode>& directory_rows) {
   std::vector<MeshSeed> seeds;
   std::unordered_set<std::string> seen;
+  // A configured seed is the host's own choice wherever its address comes from: Configured and trusted, even when a
+  // directory row (an org seed lists itself) gives the address and the place.
+  std::unordered_set<std::string> configured_ids;
+  for (const std::string& ma : configured) {
+    if (const auto peer_id = PeerIdFromAdpMultiaddr(ma); peer_id && !peer_id->empty()) {
+      configured_ids.insert(*peer_id);
+    }
+  }
   for (const MeshDirectoryNode& row : directory_rows) {
     if (row.peer_id.empty() || seen.contains(row.peer_id)) {
       continue;
@@ -27,7 +35,9 @@ std::vector<MeshSeed> EffectiveMeshSeeds(const std::vector<std::string>& configu
       continue; // nothing to dial it at: a configured seed with that PeerId may stand in
     }
     seen.insert(row.peer_id);
-    seeds.push_back({row.peer_id, std::move(ma), MeshSeedOrigin::DirectoryNode, false});
+    const bool is_configured = configured_ids.contains(row.peer_id);
+    seeds.push_back({row.peer_id, std::move(ma),
+                     is_configured ? MeshSeedOrigin::Configured : MeshSeedOrigin::DirectoryNode, is_configured});
   }
   for (const std::string& ma : configured) {
     const auto peer_id = PeerIdFromAdpMultiaddr(ma);
