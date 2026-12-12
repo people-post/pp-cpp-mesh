@@ -1,6 +1,6 @@
 #include "mesh/discovery/serve/DirectoryServer.h"
 
-#include "mesh/l4/shared/InboundReply.h"
+#include "amp/link/InboundReply.h"
 #include "mesh/l4/shared/WireVersion.h"
 
 #include "amp/L3/ChannelPolicy.h"
@@ -49,8 +49,8 @@ struct DirectoryServer::Impl {
   AmpDirectoryNodesProvider nodes_provider;
   std::vector<MeshNodeHit> nodes_snapshot;
 
-  /** IO lane for InboundReply. */
-  InboundReply::IoPost IoPost() {
+  /** IO lane for pp::amp::InboundReply. */
+  pp::amp::InboundReply::IoPost IoPost() {
     return [rt = runtime](std::function<void()> task) { rt->PostToIo(std::move(task)); };
   }
 
@@ -74,15 +74,15 @@ struct DirectoryServer::Impl {
     const std::string remote_peer = remote_peer_id;
     auto session_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
     *session_holder = runtime->BindChannel(
-        handle, channel_id, InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy()),
+        handle, channel_id, pp::amp::InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy()),
         [this, session_holder, remote_peer](Roe<std::vector<uint8_t>> frame) {
           auto session = *session_holder;
           if (!session || !frame || stopped.load(std::memory_order_acquire)) {
             return false;
           }
           auto body = std::move(*frame);
-          // Keep the channel open for the worker's reply (InboundReply.h); `reply` closes it.
-          auto reply = MakeInboundReply(session, IoPost());
+          // Keep the channel open for the worker's reply (pp::amp::InboundReply.h); `reply` closes it.
+          auto reply = pp::amp::MakeInboundReply(session, IoPost());
           RunWorker(post_worker, [this, reply, body = std::move(body), remote_peer]() mutable {
             if (stopped.load(std::memory_order_acquire)) {
               return;

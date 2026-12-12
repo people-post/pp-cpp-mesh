@@ -1,6 +1,6 @@
 #include "mesh/reachability/dial_back/serve/DialBackServer.h"
 
-#include "mesh/l4/shared/InboundReply.h"
+#include "amp/link/InboundReply.h"
 #include "mesh/l4/shared/WireVersion.h"
 
 #include "amp/L3/ChannelPolicy.h"
@@ -180,8 +180,8 @@ struct DialBackServer::Impl {
   /** Guards protocol-handler raw Impl* past Stop — OWNERSHIP.md § Lifetime. */
   pp::Lifetime deferred;
 
-  /** IO lane for InboundReply. */
-  InboundReply::IoPost IoPost() {
+  /** IO lane for pp::amp::InboundReply. */
+  pp::amp::InboundReply::IoPost IoPost() {
     return [rt = runtime](std::function<void()> task) { rt->PostToIo(std::move(task)); };
   }
 
@@ -212,7 +212,7 @@ struct DialBackServer::Impl {
   /** Coarse per-peer throttle: reject a probe while the same peer's previous one is still running. */
   std::shared_ptr<InflightProbes> inflight = std::make_shared<InflightProbes>();
 
-  static void SendProbeResult(const std::shared_ptr<InboundReply>& reply, const DialBackProbeResult& result) {
+  static void SendProbeResult(const std::shared_ptr<pp::amp::InboundReply>& reply, const DialBackProbeResult& result) {
     common::Object response;
     response.set("v", int64_t{kDialBackWireVersion});
     response.set("ok", result.ok);
@@ -229,7 +229,7 @@ struct DialBackServer::Impl {
     reply->Send(JsonToBody(common::DumpJson(response)));
   }
 
-  static void Refuse(const std::shared_ptr<InboundReply>& reply, DialBackProbeResult result,
+  static void Refuse(const std::shared_ptr<pp::amp::InboundReply>& reply, DialBackProbeResult result,
                      const DialBackRefusal refusal, std::string error) {
     result.ok = false;
     result.refusal = refusal;
@@ -238,7 +238,8 @@ struct DialBackServer::Impl {
   }
 
   /** Frame handler (IO): parse, then walk the targets from a fresh IO task (mux stack unwound). */
-  void ServeProbe(std::shared_ptr<InboundReply> reply, const std::string& remote_peer_id, std::vector<uint8_t> body) {
+  void ServeProbe(std::shared_ptr<pp::amp::InboundReply> reply, const std::string& remote_peer_id,
+                  std::vector<uint8_t> body) {
     DialBackProbeResult result;
     result.observed = ObservedMultiaddrOnIo(remote_peer_id);
     const std::string json_utf8(body.begin(), body.end());
@@ -312,14 +313,14 @@ struct DialBackServer::Impl {
     }
     auto session_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
     *session_holder = runtime->BindChannel(
-        handle, channel_id, InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy(kDialBackServeReadTimeout)),
+        handle, channel_id, pp::amp::InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy(kDialBackServeReadTimeout)),
         [this, session_holder, remote_peer_id](Roe<std::vector<uint8_t>> frame) {
           auto session = *session_holder;
           if (!session || !frame || stopped.load(std::memory_order_acquire)) {
             return false;
           }
-          // Keep the channel open for the worker's reply (InboundReply.h); `reply` closes it.
-          ServeProbe(MakeInboundReply(session, IoPost()), remote_peer_id, std::move(*frame));
+          // Keep the channel open for the worker's reply (pp::amp::InboundReply.h); `reply` closes it.
+          ServeProbe(pp::amp::MakeInboundReply(session, IoPost()), remote_peer_id, std::move(*frame));
           return true;
         });
   }
