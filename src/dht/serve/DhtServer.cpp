@@ -1,6 +1,6 @@
 #include "mesh/dht/serve/DhtServer.h"
 
-#include "mesh/l4/shared/InboundReply.h"
+#include "amp/link/InboundReply.h"
 #include "mesh/l4/shared/WireVersion.h"
 
 #include "amp/L3/ChannelPolicy.h"
@@ -81,8 +81,8 @@ struct DhtServer::Impl {
   mutable std::mutex stats_mutex;
   Stats stats;
 
-  /** IO lane for InboundReply. */
-  InboundReply::IoPost IoPost() {
+  /** IO lane for pp::amp::InboundReply. */
+  pp::amp::InboundReply::IoPost IoPost() {
     return [rt = runtime](std::function<void()> task) { rt->PostToIo(std::move(task)); };
   }
 
@@ -93,7 +93,7 @@ struct DhtServer::Impl {
     pp::amp::ByteVector remote_pk = runtime->RemoteIdentity(handle);
     auto session_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
     *session_holder = runtime->BindChannel(
-        handle, channel_id, InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy()),
+        handle, channel_id, pp::amp::InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy()),
         [this, session_holder, remote_pk = std::move(remote_pk),
          remote_peer = remote_peer_id](Roe<std::vector<uint8_t>> frame) mutable {
           auto session = *session_holder;
@@ -101,8 +101,8 @@ struct DhtServer::Impl {
             return false;
           }
           auto body = std::move(*frame);
-          // Keep the channel open for the worker's reply (InboundReply.h); `reply` closes it.
-          auto reply = MakeInboundReply(session, IoPost());
+          // Keep the channel open for the worker's reply (pp::amp::InboundReply.h); `reply` closes it.
+          auto reply = pp::amp::MakeInboundReply(session, IoPost());
           RunWorker(post_worker, [this, reply, body = std::move(body), remote_pk = std::move(remote_pk),
                                   remote_peer = std::move(remote_peer)]() mutable {
             if (stopped.load(std::memory_order_acquire)) {

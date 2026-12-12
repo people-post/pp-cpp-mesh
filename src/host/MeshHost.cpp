@@ -933,11 +933,9 @@ void MeshHost::ConfigureAmpDht(AmpDhtProtocolConfig config) {
   }
   // The publish gate and the published addresses follow the network (docs/DHT.md § 4.5).
   if (!config.current_listen_multiaddrs) {
-    config.current_listen_multiaddrs = [this]() {
-      auto addrs = AdvertisedListenMultiaddrs();
-      std::erase_if(addrs, [](const std::string& ma) { return !IsUsableAdpListen(ma); });
-      return addrs;
-    };
+    // The same addresses as the host's directory row (AdvertisedAddresses: configured first, then usable observed,
+    // dial-worthy), read at each publish (v13.10; before, the usable observed ones alone).
+    config.current_listen_multiaddrs = [this]() { return AdvertisedAddresses(); };
   }
   if (!config.may_publish) {
     config.may_publish = [this]() { return reachability_->Snapshot().status != ReachabilityStatus::Blocked; };

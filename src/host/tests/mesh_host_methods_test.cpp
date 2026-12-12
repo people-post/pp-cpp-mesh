@@ -385,6 +385,42 @@ TEST(MeshHostMethodsTest, DhtNodesHoldsTheRecordsThisNodeStores) {
   EXPECT_TRUE(h.a.DhtNodes().empty()) << "Amp down: none";
 }
 
+// v13.10: with no addresses of its own, a host's DHT record publishes what its directory row does — AdvertisedAddresses,
+// read at the publish.
+TEST(MeshHostMethodsTest, TheDhtRecordPublishesTheAdvertisedAddresses) {
+  TwoHosts h;
+  ASSERT_TRUE(h.Attach());
+  const auto configure = [](MeshHost& host, const std::string& peer_id, const pp::amp::MshIdentity& identity,
+                            std::vector<std::string> query) {
+    AmpDhtProtocolConfig config; // no listen addresses: the mesh's
+    config.local_peer_id = peer_id;
+    config.device_signing_secret = identity.ml_dsa_secret_key;
+    config.device_signing_public = identity.ml_dsa_public_key;
+    config.query_peer_keys = std::move(query);
+    config.participate = true;
+    host.ConfigureAmpDht(std::move(config));
+  };
+  configure(h.a, h.peer_a, h.id_a, {});
+  ASSERT_TRUE(h.b.RegisterEndpoint("a", h.ma_a).isOk());
+  configure(h.b, h.peer_b, h.id_b, {"a"});
+  const auto b_record = [&]() -> std::optional<PeerRoutingRecord> {
+    for (const PeerRoutingRecord& record : h.a.DhtNodes()) {
+      if (record.peer_id == h.peer_b) {
+        return record;
+      }
+    }
+    return std::nullopt;
+  };
+  h.RunUntil([&] { return b_record().has_value(); });
+  const auto record = b_record();
+  ASSERT_TRUE(record.has_value());
+  const auto advertised = h.b.AdvertisedAddresses();
+  ASSERT_FALSE(advertised.empty());
+  EXPECT_EQ(record->multiaddrs, advertised) << "the row's list (which depends on this machine's interfaces)";
+  h.a.Stop();
+  h.b.Stop();
+}
+
 // The slow-turn observers (v11.3): the host owns Amp's one reporter and tells each observer the turns that reached its
 // threshold. One added while Amp is down applies when it starts, and keeps applying after a stop and a new start.
 TEST(MeshHostMethodsTest, SlowTurnObserversFanOutAndSurviveARestart) {
