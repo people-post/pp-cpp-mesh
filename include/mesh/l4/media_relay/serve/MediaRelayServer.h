@@ -46,6 +46,15 @@ public:
   void SetServeInbound(bool serve);
   bool ServeInbound() const;
   void SetAdmissionPolicy(MediaRelayAdmissionPolicy policy);
+  /** What its quotes offer (MB005, v13.11): the host's terms; the defaults are the quote it gave before. Any thread. */
+  void SetTerms(MediaRelayTerms terms);
+  /** Terms per quote, or none for SetTerms' (MediaRelayQuoteHook: on the io lane, never blocking). Any thread. */
+  void SetQuoteHook(MediaRelayQuoteHook hook);
+  /**
+   * Whether this node is unreachable from outside now (reachability OutboundOnly or Blocked), for a policy's
+   * RelayStrangers::UnlessUnreachable; read at each admission. Unset: reachable. Any thread.
+   */
+  void SetUnreachable(std::function<bool()> unreachable);
   /** Hosted sessions with participants, and those participants (aggregates only). Any thread. */
   MediaRelayRuntimeStats RuntimeStats() const;
   /** Which video levels this relay carries per publisher (from the operator's config). */

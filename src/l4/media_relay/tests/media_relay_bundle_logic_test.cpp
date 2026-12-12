@@ -26,6 +26,33 @@ TEST(MediaRelayBundleLogicTest, AdmitRefusesStrangerUnlessCallScoped) {
   EXPECT_EQ(DecideMediaRelayOpAdmit(ctx), MediaRelayOpAdmitDecision::Allow);
 }
 
+// A quote from the host's terms (MB005): their bandwidth (capped by the request), price and ceilings; the mode label is
+// the rate's. The default terms quote what every relay quoted before.
+TEST(MediaRelayBundleLogicTest, AQuoteStatesTheTerms) {
+  MediaRelayQuoteRequest req;
+  req.want_up_bps = 100'000;
+  const MediaRelayQuote before = BuildDefaultMediaRelayQuote(req);
+  const MediaRelayQuote now = BuildMediaRelayQuote(req, MediaRelayTerms{});
+  EXPECT_EQ(now.a_up_bps, before.a_up_bps);
+  EXPECT_EQ(now.a_down_bps, before.a_down_bps);
+  EXPECT_EQ(now.b_up_bps, before.b_up_bps);
+  EXPECT_EQ(now.b_down_bps, before.b_down_bps);
+  EXPECT_EQ(now.ceiling_bytes, before.ceiling_bytes);
+  EXPECT_EQ(now.rate, 0.0);
+  EXPECT_EQ(now.pricing_mode, "volunteer");
+  EXPECT_EQ(now.a_up_bps, 100'000) << "no more than the request wants";
+
+  MediaRelayTerms paid;
+  paid.rate = 2.5;
+  paid.ceiling_amount = 10.0;
+  paid.user_down_bps = 3'000'000;
+  const MediaRelayQuote q = BuildMediaRelayQuote(req, paid);
+  EXPECT_EQ(q.rate, 2.5);
+  EXPECT_EQ(q.pricing_mode, "paid");
+  EXPECT_EQ(q.ceiling_amount, 10.0);
+  EXPECT_EQ(q.a_down_bps, 3'000'000);
+}
+
 TEST(MediaRelayBundleLogicTest, QuoteAndAttachAck) {
   EXPECT_EQ(DecideMediaRelayQuoteAck({.phase = MediaRelayBundlePhase::WaitQuote, .ack_ok = true}),
             MediaRelayQuoteAckDecision::Succeed);

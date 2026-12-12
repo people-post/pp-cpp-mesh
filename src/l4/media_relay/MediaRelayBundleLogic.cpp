@@ -31,7 +31,8 @@ MediaRelayOpAdmitDecision DecideMediaRelayOpAdmit(const MediaRelayOpAdmitContext
   if (ctx.op != "quote" && ctx.op != "accept" && ctx.op != "attach") {
     return MediaRelayOpAdmitDecision::RefuseBadOp;
   }
-  const bool contact_ok = RelayAdmissionAllowsDialer(ctx.serve_scope_mask, ctx.dialer_peer_id, ctx.contact_peer_ids);
+  const bool contact_ok =
+      RelayAdmitsDialer(ctx.serve_scope_mask, ctx.strangers, ctx.unreachable, ctx.dialer_peer_id, ctx.contact_peer_ids);
   if (!MediaRelayCallScopedAdmit(ctx.session_exists_for_call, contact_ok)) {
     return MediaRelayOpAdmitDecision::RefuseStranger;
   }
@@ -81,6 +82,27 @@ bool MediaRelayBundlePhaseIsActive(const MediaRelayBundlePhase phase) {
       return false;
   }
   return false;
+}
+
+MediaRelayQuote BuildMediaRelayQuote(const MediaRelayQuoteRequest& req, const MediaRelayTerms& terms) {
+  MediaRelayQuote q;
+  q.ok = true;
+  q.quote_id = MakeQuoteId();
+  q.a_up_bps = terms.user_up_bps;
+  q.a_down_bps = terms.user_down_bps;
+  q.b_up_bps = terms.session_up_bps;
+  q.b_down_bps = terms.session_down_bps;
+  if (req.want_up_bps > 0) {
+    q.a_up_bps = std::min(q.a_up_bps, req.want_up_bps);
+  }
+  if (req.want_down_bps > 0) {
+    q.a_down_bps = std::min(q.a_down_bps, req.want_down_bps);
+  }
+  q.rate = terms.rate > 0.0 ? terms.rate : 0.0;
+  q.pricing_mode = q.rate > 0.0 ? "paid" : "volunteer";
+  q.ceiling_bytes = terms.ceiling_bytes;
+  q.ceiling_amount = terms.ceiling_amount;
+  return q;
 }
 
 MediaRelayQuote BuildDefaultMediaRelayQuote(const MediaRelayQuoteRequest& req, const double rate,

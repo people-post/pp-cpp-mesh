@@ -127,6 +127,11 @@ struct MediaRelayServer::Impl {
   MediaRelayMetrics metrics;
   mutable std::mutex mu;
   MediaRelayAdmissionPolicy admission;
+  /** What quotes offer (SetTerms), and per quote (SetQuoteHook); under `mu`. */
+  MediaRelayTerms terms;
+  MediaRelayQuoteHook quote_hook;
+  /** Whether this node is unreachable from outside now (SetUnreachable); under `mu`. */
+  std::function<bool()> unreachable;
   MediaRelayVideoPolicy video_policy;
   MediaRelayDataPolicy data_policy;
   /** The node's service levels (MeshHost's); null: none said. */
@@ -959,7 +964,15 @@ struct MediaRelayServer::Impl {
              MediaRelayAttachEvent::AdmitFail);
       return false;
     }
-    auto q = BuildDefaultMediaRelayQuote(req);
+    // The host's terms, or this quote's (its hook: on the lane, never blocking, never calling the mesh).
+    MediaRelayTerms quote_terms = terms;
+    if (quote_hook) {
+      MediaRelayQuoteContext context{sm.remote, req.session_id, req.participants, req.want_up_bps, req.want_down_bps};
+      if (auto own = quote_hook(context)) {
+        quote_terms = *own;
+      }
+    }
+    auto q = BuildMediaRelayQuote(req, quote_terms);
     q.video_levels = *carried;
     q.data = req.data && data_policy.carry;
     q.publishers = req.publishers;
@@ -1144,6 +1157,8 @@ struct MediaRelayServer::Impl {
     admit.session_exists_for_call = !admit.call_id.empty() && hosts_by_call.contains(admit.call_id);
     admit.serve_scope_mask = admission.serve_scope_mask;
     admit.contact_peer_ids = admission.contact_peer_ids;
+    admit.strangers = admission.strangers;
+    admit.unreachable = unreachable && unreachable();
 
     if (op == "quote") {
       return HandleQuote(*channel, sm, *root, admit);
@@ -1309,6 +1324,21 @@ void MediaRelayServer::SetVideoPolicy(MediaRelayVideoPolicy policy) {
 void MediaRelayServer::SetAdmissionPolicy(MediaRelayAdmissionPolicy policy) {
   std::lock_guard lock(impl_->mu);
   impl_->admission = std::move(policy);
+}
+
+void MediaRelayServer::SetTerms(MediaRelayTerms terms) {
+  std::lock_guard lock(impl_->mu);
+  impl_->terms = terms;
+}
+
+void MediaRelayServer::SetQuoteHook(MediaRelayQuoteHook hook) {
+  std::lock_guard lock(impl_->mu);
+  impl_->quote_hook = std::move(hook);
+}
+
+void MediaRelayServer::SetUnreachable(std::function<bool()> unreachable) {
+  std::lock_guard lock(impl_->mu);
+  impl_->unreachable = std::move(unreachable);
 }
 
 void MediaRelayServer::AbortInflight() {

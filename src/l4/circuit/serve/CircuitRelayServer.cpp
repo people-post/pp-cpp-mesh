@@ -173,6 +173,8 @@ struct CircuitRelayServer::Impl {
   CircuitRelayMetrics metrics;
   std::mutex mu;
   CircuitRelayAdmissionPolicy admission;
+  /** Whether this node is unreachable from outside now (SetUnreachable); under `mu`. */
+  std::function<bool()> unreachable;
   /** The node's service levels (MeshHost's); null: none said. */
   std::atomic<ServiceLoadMonitor*> load{nullptr};
   std::atomic<bool> started{false};
@@ -708,6 +710,8 @@ struct CircuitRelayServer::Impl {
       std::lock_guard lock(mu);
       admit.serve_scope_mask = admission.serve_scope_mask;
       admit.contact_peer_ids = admission.contact_peer_ids;
+      admit.strangers = admission.strangers;
+      admit.unreachable = unreachable && unreachable();
     }
     return DecideCircuitAdmit(admit);
   }
@@ -845,6 +849,8 @@ struct CircuitRelayServer::Impl {
       std::lock_guard lock(mu);
       admit.serve_scope_mask = admission.serve_scope_mask;
       admit.contact_peer_ids = admission.contact_peer_ids;
+      admit.strangers = admission.strangers;
+      admit.unreachable = unreachable && unreachable();
       CountStandbyLocked(remote, admit);
     }
     const auto decision = DecideCircuitAdmit(admit);
@@ -1097,6 +1103,11 @@ bool CircuitRelayServer::IsStarted() const {
 void CircuitRelayServer::SetAdmissionPolicy(CircuitRelayAdmissionPolicy policy) {
   std::lock_guard lock(impl_->mu);
   impl_->admission = std::move(policy);
+}
+
+void CircuitRelayServer::SetUnreachable(std::function<bool()> unreachable) {
+  std::lock_guard lock(impl_->mu);
+  impl_->unreachable = std::move(unreachable);
 }
 
 void CircuitRelayServer::SetLoadMonitor(ServiceLoadMonitor* monitor) {

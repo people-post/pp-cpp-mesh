@@ -65,6 +65,7 @@ struct MeshHostConfig {
    * for role ServingNode.
    */
   MeshServing services{};
+  /** Deprecated (never read; goes at the next major): a host pushes its relay terms (MeshHost::SetMediaRelayTerms). */
   MediaRelayBudgetConfig media_relay_budget{};
   /**
    * What the host is for: its preset limits (PresetFor). Said, never inferred (v12): a host serving any of `services`
@@ -83,6 +84,7 @@ struct MeshHostConfig {
    * a configuration that still sets it.
    */
   MeshCapacityConfig capacity{};
+  /** Deprecated (never read; goes at the next major): a host pushes its relay terms (MeshHost::SetMediaRelayTerms). */
   RelayPricingConfig media_relay_pricing{};
   /** Video levels the hosted media_relay carries per publisher. */
   MediaRelayVideoPolicy media_relay_video{};
@@ -321,6 +323,17 @@ public:
   /** Who the circuit relay / media relay admit. False when the service is not running (set it after Start). */
   bool SetCircuitRelayAdmission(CircuitRelayAdmissionPolicy policy);
   bool SetMediaRelayAdmission(MediaRelayAdmissionPolicy policy);
+  /**
+   * What the media relay's quotes offer (pp-specs mesh-node-boundary MB005; v13.11): the host's terms (its pricing and
+   * bandwidth policy), stated in each quote; the defaults are the quote every relay gave before. Kept across Stop and
+   * Start; any thread.
+   */
+  void SetMediaRelayTerms(MediaRelayTerms terms);
+  /**
+   * Terms per quote — contacts free, strangers at a rate — or none for SetMediaRelayTerms'. On the io lane at each quote:
+   * must not block or call back into the mesh. Kept across Stop and Start; any thread. Empty: the pushed terms for all.
+   */
+  void SetMediaRelayQuoteHook(MediaRelayQuoteHook hook);
   /** The node list this directory serves. False when it is not running. */
   bool SetDirectoryNodes(std::vector<MeshNodeHit> nodes);
   /**
@@ -517,6 +530,10 @@ private:
   bool host_directory_ = false;
   mutable std::mutex app_protocols_mu_;
   std::vector<std::string> app_protocols_;
+  /** The media relay's terms and quote hook (SetMediaRelayTerms / SetMediaRelayQuoteHook), under relay_terms_mu_. */
+  mutable std::mutex relay_terms_mu_;
+  MediaRelayTerms media_relay_terms_;
+  MediaRelayQuoteHook media_relay_quote_hook_;
   /** The bootstrap's inputs and what the host configured (MB001, MB002), under bootstrap_mu_. */
   mutable std::mutex bootstrap_mu_;
   std::vector<MeshDirectoryNode> directory_rows_;

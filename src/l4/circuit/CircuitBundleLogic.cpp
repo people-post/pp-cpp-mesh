@@ -24,7 +24,8 @@ CircuitAdmitDecision DecideCircuitAdmit(const CircuitAdmitContext& ctx) {
   if (ctx.op != "bridge" && ctx.op != "reserve") {
     return CircuitAdmitDecision::RefuseBadOp;
   }
-  if (!RelayAdmissionAllowsDialer(ctx.serve_scope_mask, ctx.dialer_peer_id, ctx.contact_peer_ids)) {
+  if (!RelayAdmitsDialer(ctx.serve_scope_mask, ctx.strangers, ctx.unreachable, ctx.dialer_peer_id,
+                         ctx.contact_peer_ids)) {
     return CircuitAdmitDecision::RefuseStranger;
   }
   if (ctx.op == "bridge" && ctx.standby_priority != CircuitStandbyPriority::None) {

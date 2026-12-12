@@ -30,6 +30,11 @@ public:
   bool IsStarted() const;
 
   void SetAdmissionPolicy(CircuitRelayAdmissionPolicy policy);
+  /**
+   * Whether this node is unreachable from outside now (reachability OutboundOnly or Blocked), for a policy's
+   * RelayStrangers::UnlessUnreachable; read at each admission. Unset: reachable. Any thread.
+   */
+  void SetUnreachable(std::function<bool()> unreachable);
   /** When false, inbound bridges / reserves are refused. */
   void SetServeInbound(bool serve);
   bool ServeInbound() const;

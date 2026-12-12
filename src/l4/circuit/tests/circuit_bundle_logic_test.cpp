@@ -67,6 +67,24 @@ TEST(CircuitBundleLogicTest, AdmitAllowsReserveOp) {
   EXPECT_EQ(DecideCircuitAdmit(ctx), CircuitAdmitDecision::Allow);
 }
 
+// The strangers rule (MB005) decides a bridge's stranger, against the node's reachability now.
+TEST(CircuitBundleLogicTest, AdmitFollowsTheStrangersRule) {
+  CircuitAdmitContext ctx;
+  ctx.service_started = true;
+  ctx.op = "bridge";
+  ctx.dialer_peer_id = "stranger";
+  ctx.contact_peer_ids = {"friend"};
+  ctx.strangers = RelayStrangers::UnlessUnreachable;
+  ctx.unreachable = true;
+  EXPECT_EQ(DecideCircuitAdmit(ctx), CircuitAdmitDecision::RefuseStranger);
+  ctx.unreachable = false;
+  EXPECT_EQ(DecideCircuitAdmit(ctx), CircuitAdmitDecision::Allow);
+  ctx.strangers = RelayStrangers::Never;
+  EXPECT_EQ(DecideCircuitAdmit(ctx), CircuitAdmitDecision::RefuseStranger);
+  ctx.dialer_peer_id = "friend";
+  EXPECT_EQ(DecideCircuitAdmit(ctx), CircuitAdmitDecision::Allow);
+}
+
 TEST(CircuitBundleLogicTest, AdmitAllowsStrangerWhenPublicScope) {
   CircuitAdmitContext ctx;
   ctx.service_started = true;

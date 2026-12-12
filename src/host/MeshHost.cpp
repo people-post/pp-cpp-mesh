@@ -510,6 +510,18 @@ void MeshHost::EnsureAmpL4Coordinators() {
   }
   amp_circuit_server_->SetLoadMonitor(&own_load_);
   amp_media_relay_server_->SetLoadMonitor(&own_load_);
+  // The relays' strangers rule (RelayStrangers::UnlessUnreachable) reads this node's reachability at each admission.
+  const auto unreachable = [this]() {
+    const ReachabilityStatus status = reachability_->Snapshot().status;
+    return status == ReachabilityStatus::OutboundOnly || status == ReachabilityStatus::Blocked;
+  };
+  amp_circuit_server_->SetUnreachable(unreachable);
+  amp_media_relay_server_->SetUnreachable(unreachable);
+  {
+    std::lock_guard lock(relay_terms_mu_);
+    amp_media_relay_server_->SetTerms(media_relay_terms_);
+    amp_media_relay_server_->SetQuoteHook(media_relay_quote_hook_);
+  }
   amp_circuit_client_->SetPeerLoadBook(&peer_loads_);
   amp_media_relay_client_->SetPeerLoadBook(&peer_loads_);
   if (load_tick_ == 0 && max_links_ > 0) {
@@ -1227,6 +1239,22 @@ bool MeshHost::SetCircuitRelayAdmission(CircuitRelayAdmissionPolicy policy) {
   }
   amp_circuit_server_->SetAdmissionPolicy(std::move(policy));
   return true;
+}
+
+void MeshHost::SetMediaRelayTerms(MediaRelayTerms terms) {
+  std::lock_guard lock(relay_terms_mu_);
+  media_relay_terms_ = terms;
+  if (amp_media_relay_server_) {
+    amp_media_relay_server_->SetTerms(terms);
+  }
+}
+
+void MeshHost::SetMediaRelayQuoteHook(MediaRelayQuoteHook hook) {
+  std::lock_guard lock(relay_terms_mu_);
+  media_relay_quote_hook_ = std::move(hook);
+  if (amp_media_relay_server_) {
+    amp_media_relay_server_->SetQuoteHook(media_relay_quote_hook_);
+  }
 }
 
 bool MeshHost::SetMediaRelayAdmission(MediaRelayAdmissionPolicy policy) {
