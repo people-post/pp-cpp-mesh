@@ -113,6 +113,23 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
   - **A probe's verbs** in a testing header (`mesh/testing/host_testing.h`, `pp_mesh_testing`): `AttachAmpStack`,
     `EnsureAssociation`, `AbortInflightDial`, `MarkHot`, `SetPunchLocalCandidateAddrs` — what an app's call probe
     and benches do that no product does.
+- **The bootstrap, the host's own row, its protocols** (v13.9; pp-specs mesh-node-boundary MB001–MB003): what every
+  host wrote for itself, now the mesh's.
+  - `SetDirectoryRows(rows)`: the directory's nodes the host knows. The mesh registers their endpoints (dial-worthy,
+    ranked) and the configured seeds' (`bootstrap_peers`), and derives the effective seeds — the directory's nodes,
+    then the configured seeds, one per PeerId: `EffectiveSeeds()`, each with its origin and whether a host relaying
+    only through trusted relays may use it — and the DHT's and directory's query peers (`QueryPeerKeys()`): used by
+    `ConfigureAmpDht` / `ConfigureAmpDirectory` when a host gives none, and kept current as they change.
+  - `AddQueryPeers(keys, rank)`: a host's own query peers, before or after the derived ones, while the returned
+    `MeshRegistration` lasts.
+  - `AdvertisedAddresses()`: the configured `advertise_multiaddrs` first, then usable observed addresses, dial-worthy
+    (pp-cpp-mesh-types `DialWorthyMultiaddrs`) — never a wildcard bind; empty when there is nothing to dial.
+  - `SetOwnDirectoryRow(own, serve_known_rows)`: the mesh's directory serves this host's row — what it says of itself
+    (`MeshOwnRow`: the account and its keys, services, version) with its PeerId and addresses at each request — and
+    the rows it knows after it (`NodeHitFromDirectoryRow`). `OwnDirectoryRow()` reads it.
+  - `AdvertiseProtocols(ids)`: each service advertises its own protocols while its `MeshRegistration` lasts; a shared
+    id stays while any owner holds it. `SetAppProtocols` (one list, replaced whole) is deprecated, gone at the next
+    major.
 - **A call's paths** (`LivePaths`, v11.4): the path mechanics a call needs, on one port of the product's
   protocol — [§ A call's paths](#a-calls-paths-the-live-paths).
 - **The guest view** (`AmpGuest()`): pp-cpp-amp's `AmpGuest` of this node's Amp — ports, the lane, the clock, dial
