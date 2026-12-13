@@ -7,6 +7,7 @@
 #include "common/Error.h"
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <future>
 #include <memory>
@@ -35,18 +36,28 @@ pp::Roe<std::unique_ptr<pp::amp::AmpStack>> MakeHarnessStack(std::shared_ptr<pp:
  * the lane, so the call runs on a thread of its own while this one drives (`pump`) — the product's threading, the test
  * thread as the driver. Returns the call's answer.
  *
- * Each round waits up to kWhilePumpingPace for the answer before it pumps. A harness pump moves virtual time on, so a
- * driver that spun with no wait ran it seconds ahead in the few milliseconds a loaded machine left the call's thread
- * unscheduled: idle links went dead by their liveness window under the test's feet (punch tests failing about one
- * full-suite run in 35). Paced, virtual time runs at most about five times real time.
+ * At most kWhilePumpingRoundsPerMs rounds per real millisecond: ahead of that, it waits for the answer instead. A
+ * harness pump moves virtual time on, so a driver that spun freely ran it seconds ahead in the few milliseconds a loaded
+ * machine left the call's thread unscheduled: idle links went dead by their liveness window under the test's feet
+ * (punch tests failing about one full-suite run in 35). A budget, not a sleep per round: a sleep rounds up to the
+ * system timer (about 15 ms on Windows), and the call's own real-time deadlines then end it first.
  */
-inline constexpr std::chrono::microseconds kWhilePumpingPace{200};
+inline constexpr int64_t kWhilePumpingRoundsPerMs = 5;
 
 template <typename Call>
 auto WhilePumping(Call&& call, const std::function<void()>& pump) -> decltype(call()) {
+  using Steady = std::chrono::steady_clock;
+  const auto start = Steady::now();
+  int64_t rounds = 0;
   auto answer = std::async(std::launch::async, std::forward<Call>(call));
-  while (answer.wait_for(kWhilePumpingPace) != std::future_status::ready) {
+  while (answer.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+    const int64_t real_ms = std::chrono::duration_cast<std::chrono::milliseconds>(Steady::now() - start).count();
+    if (rounds >= (real_ms + 1) * kWhilePumpingRoundsPerMs) {
+      (void)answer.wait_for(std::chrono::milliseconds(1)); // ahead of real time: the call's turn
+      continue;
+    }
     pump();
+    ++rounds;
   }
   return answer.get();
 }
