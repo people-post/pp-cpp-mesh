@@ -12,7 +12,11 @@
 
 #include <chrono>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
+#include <sstream>
+#include <string>
 #include <vector>
 namespace pp::mesh {
 namespace {
@@ -52,6 +56,42 @@ struct PunchExpiryStageFixture {
     harness->PumpUntil([&] { return a_ready && b_ready; }, 2000);
     return a_ready && b_ready;
   }
+};
+
+/**
+ * Link events of the punching peers, kept in memory and printed only when a check fails: a punched
+ * link lost under full-suite load says which end dropped what, and why (I/O during the run hides it).
+ */
+class LinkEventLog {
+public:
+  /** The listener shares the lines, so a runtime outliving the log (torn down after it) stays safe. */
+  void Watch(pp::amp::AmpRuntime& runtime, const std::string& who, std::shared_ptr<pp::adp::VirtualClock> clock) {
+    runtime.AddLinkEventListener([lines = lines_, who, clock](const pp::amp::LinkEvent& e) {
+      std::ostringstream line;
+      line << "t=" << clock->NowMs() << " " << who << " " << pp::amp::LinkEventKindName(e.kind) << " key=" << e.dial_key
+           << " peer=" << e.peer_id.substr(0, 12) << " outbound=" << e.outbound
+           << " reason=" << pp::amp::LinkDropReasonName(e.reason) << " was_connected=" << e.was_connected
+           << " rx_age_ms=" << e.last_rx_age_ms;
+      const std::lock_guard lock(lines->mu);
+      lines->text.push_back(line.str());
+    });
+  }
+
+  std::string Text() const {
+    const std::lock_guard lock(lines_->mu);
+    std::string text = "link events:";
+    for (const auto& line : lines_->text) {
+      text += "\n  " + line;
+    }
+    return text;
+  }
+
+private:
+  struct Lines {
+    std::mutex mu;
+    std::vector<std::string> text;
+  };
+  std::shared_ptr<Lines> lines_ = std::make_shared<Lines>();
 };
 
 /** The harness drive a test pumps while a sync punch blocks (test::WhilePumping). */
@@ -308,6 +348,9 @@ TEST(AmpPunchCoordinatorTest, DualDialRaceElectsSingleConnectedSession) {
   punch_a.SetLocalCandidateAddrs({harness->ma_a});
   punch_i.SetLocalCandidateAddrs({harness->ma_r});
   punch_b.SetLocalCandidateAddrs({harness->ma_b});
+  LinkEventLog events;
+  events.Watch(*harness->runtime_a, "A", harness->clock);
+  events.Watch(*harness->runtime_b, "B", harness->clock);
   punch_a.Start();
   punch_i.Start();
   punch_b.Start();
@@ -336,8 +379,8 @@ TEST(AmpPunchCoordinatorTest, DualDialRaceElectsSingleConnectedSession) {
     harness->PumpAll();
   }
 
-  EXPECT_EQ(harness->runtime_a->LinksOfPeer(harness->peer_id_b).size(), 1u);
-  EXPECT_EQ(harness->runtime_b->LinksOfPeer(harness->peer_id_a).size(), 1u);
+  EXPECT_EQ(harness->runtime_a->LinksOfPeer(harness->peer_id_b).size(), 1u) << events.Text();
+  EXPECT_EQ(harness->runtime_b->LinksOfPeer(harness->peer_id_a).size(), 1u) << events.Text();
 
   // Winner may live under peer_id or a provisional punch:burst:* key after A026 elect —
   // only one Connected Session per PeerId either way.
@@ -522,6 +565,7 @@ struct BlackholePunchOutcome {
   AmpPunchCoordinator::PunchRoe punched = AmpPunchCoordinator::PunchRoe::error(
       AmpPunchCoordinator::Failure::Of(AmpPunchCoordinator::Err::PunchFailed, "not run"));
   bool a_connected_to_b = false;
+  std::string events;
 };
 
 BlackholePunchOutcome RunBlackholeCandidatePunch(const bool a_b_reachable) {
@@ -556,6 +600,9 @@ BlackholePunchOutcome RunBlackholeCandidatePunch(const bool a_b_reachable) {
   punch_a.SetLocalCandidateAddrs({blackhole_a});
   punch_i.SetLocalCandidateAddrs({harness->ma_r});
   punch_b.SetLocalCandidateAddrs({blackhole_b});
+  LinkEventLog events;
+  events.Watch(*harness->runtime_a, "A", harness->clock);
+  events.Watch(*harness->runtime_b, "B", harness->clock);
   punch_a.Start();
   punch_i.Start();
   punch_b.Start();
@@ -576,6 +623,7 @@ BlackholePunchOutcome RunBlackholeCandidatePunch(const bool a_b_reachable) {
       [&] { return punch_a.TryColdPunch("introducer", harness->peer_id_b, {blackhole_a}, a_b_reachable ? 2000 : 200); },
       pump_bridge);
   out.a_connected_to_b = harness->runtime_a->LinksOfPeer(harness->peer_id_b).size() > 0;
+  out.events = events.Text();
   punch_a.Stop();
   punch_i.Stop();
   punch_b.Stop();
@@ -602,7 +650,7 @@ TEST(AmpPunchCoordinatorTest, SyncWindowExpiryReturnsPunchFailed) {
 TEST(AmpPunchCoordinatorTest, IntroducerObservedEndpointsLetThePunchLand) {
   const auto out = RunBlackholeCandidatePunch(/*a_b_reachable=*/true);
   ASSERT_TRUE(static_cast<bool>(out.punched)) << out.punched.error().message;
-  EXPECT_TRUE(out.a_connected_to_b);
+  EXPECT_TRUE(out.a_connected_to_b) << out.events;
 }
 
 } // namespace
