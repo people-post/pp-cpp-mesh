@@ -163,8 +163,6 @@ struct MediaRelayQuoteContext {
 using MediaRelayQuoteHook = std::function<std::optional<MediaRelayTerms>(const MediaRelayQuoteContext& context)>;
 
 struct MediaRelayAdmissionPolicy {
-  /** Deprecated (never read; goes at the next major): `strangers` = Never says it. */
-  bool prefer_contacts_only = false;
   RelayScopeMask serve_scope_mask = kRelayScopeVolunteerServe;
   std::unordered_set<std::string> contact_peer_ids;
   /** Whom it serves beyond its contacts (v13.11; RelayAdmission.h); none: the Public bit, as before (one major). */

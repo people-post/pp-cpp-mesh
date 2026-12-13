@@ -68,7 +68,10 @@ struct MeshHostConfig {
    * in-call hop), and the punch server too (every host is a punch target, and contacts introduce each other).
    */
   MeshServing services{};
-  /** Deprecated (never read; goes at the next major): a host pushes its relay terms (MeshHost::SetMediaRelayTerms). */
+  /**
+   * Deprecated (never read): a host pushes its relay terms (MeshHost::SetMediaRelayTerms). Kept while hosts' configs
+   * still carry it; it goes in a later major.
+   */
   MediaRelayBudgetConfig media_relay_budget{};
   /**
    * What the host is for: its preset limits (PresetFor). Said, never inferred (v12): a host serving any of `services`
@@ -87,8 +90,6 @@ struct MeshHostConfig {
    * a configuration that still sets it.
    */
   MeshCapacityConfig capacity{};
-  /** Deprecated (never read; goes at the next major): a host pushes its relay terms (MeshHost::SetMediaRelayTerms). */
-  RelayPricingConfig media_relay_pricing{};
   /** Video levels the hosted media_relay carries per publisher. */
   MediaRelayVideoPolicy media_relay_video{};
   /** Whether the media relay carries data channels, and its repair window per seat (pp-specs traffic-classes TC009). */
@@ -222,18 +223,11 @@ public:
   /**
    * Serve this host's own directory row in the mesh's directory (MB002): what it says of itself (`own`) with its PeerId
    * and AdvertisedAddresses at each request, and, when `serve_known_rows`, the directory rows it knows
-   * (SetDirectoryRows) after it. Set before or after Start; a later SetDirectoryNodes / SetDirectoryNodesProvider
-   * replaces it. Any thread.
+   * (SetDirectoryRows) after it. Set before or after Start; a later SetDirectoryNodes replaces it. Any thread.
    */
   void SetOwnDirectoryRow(MeshOwnRow own, bool serve_known_rows = false);
   /** This host's own row as the directory would serve it now; none before SetOwnDirectoryRow. */
   std::optional<MeshNodeHit> OwnDirectoryRow() const;
-
-  /**
-   * Deprecated (v13.9; goes at the next major): one list, replaced whole, advertised before the registrations'
-   * (AdvertiseProtocols). Any thread.
-   */
-  void SetAppProtocols(std::vector<std::string> protocol_ids);
 
   const std::string& LastError() const { return last_error_; }
 
@@ -346,13 +340,6 @@ public:
   void SetMediaRelayQuoteHook(MediaRelayQuoteHook hook);
   /** The node list this directory serves. False when it is not running. */
   bool SetDirectoryNodes(std::vector<MeshNodeHit> nodes);
-  /**
-   * The node list this directory serves, pulled at each request instead (v11.3; it wins over SetDirectoryNodes'): the
-   * node role lists itself, then the nodes its directory knows. Called for each request on the mesh's `work` executor
-   * (inline on the io lane for a manually driven host): quick, thread-safe, never waiting on the mesh. Empty: back to
-   * the pushed list. False when the directory is not running (set it after Start).
-   */
-  bool SetDirectoryNodesProvider(AmpDirectoryNodesProvider provider);
   /** What a directory answer holds: the nodes, or why not (AmpDirectoryProtocol's ListRoe). */
   using DirectoryNodesRoe = AmpDirectoryProtocol::ListRoe;
   /**
@@ -550,8 +537,6 @@ private:
   std::unique_ptr<AmpDirectoryProtocol> amp_directory_;
   bool host_dht_ = false;
   bool host_directory_ = false;
-  mutable std::mutex app_protocols_mu_;
-  std::vector<std::string> app_protocols_;
   /** The media relay's terms and quote hook (SetMediaRelayTerms / SetMediaRelayQuoteHook), under relay_terms_mu_. */
   mutable std::mutex relay_terms_mu_;
   MediaRelayTerms media_relay_terms_;

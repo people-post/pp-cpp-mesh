@@ -393,7 +393,7 @@ TEST(MeshHostAmpTest, Ch0CapabilityKeepsOurAddressesFromAPeerOutsideTheAudience)
   host.Stop();
 }
 
-// The app's protocols are advertised beside the mesh's own (MeshHost::SetAppProtocols): the mesh
+// The app's protocols are advertised beside the mesh's own (MeshHost::AdvertiseProtocols): the mesh
 // names none of the app's — a host that registers none (a plain node) advertises only its own.
 TEST(MeshHostAmpTest, Ch0CapabilityAdvertisesTheAppsProtocolsBesideTheMeshs) {
   ASSERT_GE(sodium_init(), 0);
@@ -414,7 +414,7 @@ TEST(MeshHostAmpTest, Ch0CapabilityAdvertisesTheAppsProtocolsBesideTheMeshs) {
 
   const std::string app_protocol = "/test-app/rpc/1.0.0";
   MeshHost host{MeshExecutors{}, MetricsRegistry::Global()}; // manual drive: L4 work inline
-  host.SetAppProtocols({app_protocol});
+  MeshRegistration app = host.AdvertiseProtocols({app_protocol});
   ASSERT_TRUE(static_cast<bool>(MeshHostInternal::AttachAmpStack(host, std::move(stack_a), *ma_a)));
   auto& links = MeshHostInternal::Amp(host)->Runtime();
   ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint("b", *ma_b)));

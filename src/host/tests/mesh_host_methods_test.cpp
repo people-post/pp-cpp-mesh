@@ -128,7 +128,6 @@ TEST(MeshHostMethodsTest, WhileAmpIsDownEachAnswersSafely) {
   EXPECT_FALSE(host.AmpGuest().has_value());
   // v11.3.
   EXPECT_TRUE(host.DhtNodes().empty());
-  EXPECT_FALSE(host.SetDirectoryNodesProvider([]() { return std::vector<MeshNodeHit>{}; }));
   std::optional<MeshHost::DirectoryNodesRoe> listed;
   host.ListDirectoryNodes([&listed](MeshHost::DirectoryNodesRoe r) { listed = std::move(r); });
   ASSERT_TRUE(listed.has_value()) << "answered at once";
@@ -222,23 +221,19 @@ TEST(MeshHostMethodsTest, AHostedLibraryServesAndOpensThroughTheGuest) {
   h.b.Stop();
 }
 
-// The directory by pull and by request (v11.3): B's node role serves its list from a provider, asked at each request;
-// A lists the nodes through the host, the Amp twin of the relay's phone book.
-TEST(MeshHostMethodsTest, TheDirectoryServesFromAProviderAndListsThroughTheHost) {
+// The directory by request (v11.3): B serves the list it was given; A lists the nodes through the host, the Amp twin of
+// the relay's phone book. (A host's own row, pulled at each request, is the next test's.)
+TEST(MeshHostMethodsTest, TheDirectoryServesItsListAndListsThroughTheHost) {
   TwoHosts h;
   ASSERT_TRUE(h.Attach());
   AmpDirectoryProtocolConfig served;
   served.local_peer_id = h.peer_b;
   h.b.ConfigureAmpDirectory(served);
   h.b.RefreshAmpDirectoryHosting(true); // it serves the directory (MB006: a host builds the servers it serves)
-  auto asked = std::make_shared<std::atomic<int>>(0);
-  ASSERT_TRUE(h.b.SetDirectoryNodesProvider([asked]() {
-    ++*asked;
-    MeshNodeHit node;
-    node.account_id = "account:node-b";
-    node.entity_kind = "mesh_node";
-    return std::vector<MeshNodeHit>{node};
-  }));
+  MeshNodeHit node;
+  node.account_id = "account:node-b";
+  node.entity_kind = "mesh_node";
+  ASSERT_TRUE(h.b.SetDirectoryNodes({node}));
   ASSERT_TRUE(h.a.RegisterEndpoint("b", h.ma_b).isOk());
   AmpDirectoryProtocolConfig client;
   client.local_peer_id = h.peer_a;
@@ -252,7 +247,6 @@ TEST(MeshHostMethodsTest, TheDirectoryServesFromAProviderAndListsThroughTheHost)
   ASSERT_TRUE(**listed) << (*listed)->error().message;
   ASSERT_EQ((*listed)->value().size(), 1u);
   EXPECT_EQ((*listed)->value().front().account_id, "account:node-b");
-  EXPECT_EQ(asked->load(), 1) << "the provider, asked at the request";
   h.a.Stop();
   h.b.Stop();
 }
@@ -328,7 +322,7 @@ TEST(MeshHostMethodsTest, TheMeshFindsItsQueryPeersAndServesAHostsOwnRow) {
 }
 
 // App protocols by owner (MB003): each service's registration adds its own to the advertisement, and taking one back
-// leaves the others'; the whole-list setter (deprecated) still works beside them.
+// leaves the others'.
 TEST(MeshHostMethodsTest, EachOwnerAdvertisesItsOwnProtocols) {
   TwoHosts h;
   ASSERT_TRUE(h.Attach());
@@ -337,14 +331,12 @@ TEST(MeshHostMethodsTest, EachOwnerAdvertisesItsOwnProtocols) {
     const auto protocols = advertised();
     return std::find(protocols.begin(), protocols.end(), id) != protocols.end();
   };
-  h.a.SetAppProtocols({"/test/legacy/1"});
   MeshRegistration ledger = h.a.AdvertiseProtocols({"/test/ledger/1", "/test/shared/1"});
   MeshRegistration relay = h.a.AdvertiseProtocols({"/test/relay/1", "/test/shared/1"});
-  EXPECT_TRUE(has("/test/legacy/1") && has("/test/ledger/1") && has("/test/relay/1") && has("/test/shared/1"));
+  EXPECT_TRUE(has("/test/ledger/1") && has("/test/relay/1") && has("/test/shared/1"));
   ledger.Release();
   EXPECT_FALSE(has("/test/ledger/1"));
   EXPECT_TRUE(has("/test/shared/1")) << "the relay still holds it";
-  EXPECT_TRUE(has("/test/legacy/1"));
   relay.Release();
   EXPECT_FALSE(has("/test/shared/1"));
   EXPECT_TRUE(has(kAmpPunchProtocolId)) << "the mesh's own stay";

@@ -139,9 +139,12 @@ void MeshHost::ApplyOwnDirectoryRow() {
       return;
     }
   }
+  if (!amp_directory_ || !amp_directory_->IsStarted()) {
+    return;
+  }
   // At each request, on the `work` executor: this host's row with its addresses now, then the rows it knows. The
   // directory that calls it is this host's own, stopped (Stop) before the host goes.
-  (void)SetDirectoryNodesProvider([this]() {
+  amp_directory_->SetNodesProvider([this]() {
     std::vector<MeshNodeHit> nodes;
     if (auto own = OwnDirectoryRow()) {
       nodes.push_back(std::move(*own));
@@ -798,7 +801,7 @@ void MeshHost::ApplyAmpAdvertisement(const MeshHostConfig& config) {
   if (!amp_) {
     return;
   }
-  // The app's protocols (SetAppProtocols), then the mesh's own.
+  // The app's protocols (AdvertiseProtocols), then the mesh's own.
   std::vector<std::string> protocols = AppProtocols();
   if (amp_dial_back_server_) {
     protocols.push_back(kDialBackProtocolId);
@@ -982,28 +985,8 @@ MeshHostConfig MeshHost::CurrentHosting() const {
   return hosting;
 }
 
-void MeshHost::SetAppProtocols(std::vector<std::string> protocol_ids) {
-  {
-    std::lock_guard lock(app_protocols_mu_);
-    app_protocols_ = std::move(protocol_ids);
-  }
-  if (amp_) {
-    ApplyAmpAdvertisement(CurrentHosting());
-  }
-}
-
 std::vector<std::string> MeshHost::AppProtocols() const {
-  std::vector<std::string> protocols;
-  {
-    std::lock_guard lock(app_protocols_mu_);
-    protocols = app_protocols_;
-  }
-  for (std::string& id : owner_lists_->List(MeshOwnerLists::Kind::AppProtocols)) {
-    if (std::find(protocols.begin(), protocols.end(), id) == protocols.end()) {
-      protocols.push_back(std::move(id));
-    }
-  }
-  return protocols;
+  return owner_lists_->List(MeshOwnerLists::Kind::AppProtocols); // registration order, each once
 }
 
 void MeshHost::RefreshAmpDhtHosting(const bool host_dht) {
@@ -1332,14 +1315,6 @@ bool MeshHost::SetDirectoryNodes(std::vector<MeshNodeHit> nodes) {
     return false;
   }
   amp_directory_->SetNodesSnapshot(std::move(nodes));
-  return true;
-}
-
-bool MeshHost::SetDirectoryNodesProvider(AmpDirectoryNodesProvider provider) {
-  if (!amp_directory_ || !amp_directory_->IsStarted()) {
-    return false;
-  }
-  amp_directory_->SetNodesProvider(std::move(provider));
   return true;
 }
 

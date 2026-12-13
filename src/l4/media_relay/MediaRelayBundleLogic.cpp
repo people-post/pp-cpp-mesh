@@ -9,12 +9,6 @@
 namespace pp::mesh {
 namespace {
 
-constexpr int64_t kDefaultUserUpBps = 500'000;
-constexpr int64_t kDefaultUserDownBps = 2'000'000;
-constexpr int64_t kDefaultSessionUpBps = 4'000'000;
-constexpr int64_t kDefaultSessionDownBps = 8'000'000;
-constexpr int64_t kDefaultCeilingBytes = 50'000'000;
-
 std::string MakeQuoteId() {
   static std::atomic<uint64_t> seq{1};
   std::ostringstream oss;
@@ -102,28 +96,6 @@ MediaRelayQuote BuildMediaRelayQuote(const MediaRelayQuoteRequest& req, const Me
   q.pricing_mode = q.rate > 0.0 ? "paid" : "volunteer";
   q.ceiling_bytes = terms.ceiling_bytes;
   q.ceiling_amount = terms.ceiling_amount;
-  return q;
-}
-
-MediaRelayQuote BuildDefaultMediaRelayQuote(const MediaRelayQuoteRequest& req, const double rate,
-                                            const std::string& mode) {
-  MediaRelayQuote q;
-  q.ok = true;
-  q.quote_id = MakeQuoteId();
-  q.a_up_bps = kDefaultUserUpBps;
-  q.a_down_bps = kDefaultUserDownBps;
-  q.b_up_bps = kDefaultSessionUpBps;
-  q.b_down_bps = kDefaultSessionDownBps;
-  if (req.want_up_bps > 0) {
-    q.a_up_bps = std::min(q.a_up_bps, req.want_up_bps);
-  }
-  if (req.want_down_bps > 0) {
-    q.a_down_bps = std::min(q.a_down_bps, req.want_down_bps);
-  }
-  q.rate = (mode == "volunteer") ? 0.0 : rate;
-  q.pricing_mode = (q.rate <= 0.0) ? "volunteer" : (mode.empty() ? "paid" : mode);
-  q.ceiling_bytes = kDefaultCeilingBytes;
-  q.ceiling_amount = 0.0;
   return q;
 }
 

@@ -69,9 +69,8 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
 - **Identity and peers:** `LocalPeerId`, `RegisterEndpoint`, `SetAdvertisedNodeInfo`, `RemoteCapability`,
   `AddLinkEventListener` / `RemoveLinkEventListener`, `WireVersions`.
 - **Services:** `Serving` (circuit relay, media relay, DHT, directory), `SetCircuitRelayServeInbound` /
-  `SetMediaRelayServeInbound`, `SetCircuitRelayAdmission` / `SetMediaRelayAdmission`, `SetDirectoryNodes` (a list
-  pushed) or `SetDirectoryNodesProvider` (pulled at each request, on the `work` executor; false until the directory
-  runs).
+  `SetMediaRelayServeInbound`, `SetCircuitRelayAdmission` / `SetMediaRelayAdmission`, `SetDirectoryNodes` (the list
+  it serves; false until the directory runs; a host's own row is `SetOwnDirectoryRow`'s, below).
 - **What the mesh knows of others** (v11.3): `DhtNodes()` — the DHT records this node holds (`PeerRoutingRecord`;
   candidate relays and hops); `ListDirectoryNodes(done)` — the directory's query peers' node list (`done` on the io
   lane; NotStarted at once while down; v11.4.1: NotStarted at the stop for a request still queued or in flight when
@@ -128,8 +127,7 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
     (`MeshOwnRow`: the account and its keys, services, version) with its PeerId and addresses at each request — and
     the rows it knows after it (`NodeHitFromDirectoryRow`). `OwnDirectoryRow()` reads it.
   - `AdvertiseProtocols(ids)`: each service advertises its own protocols while its `MeshRegistration` lasts; a shared
-    id stays while any owner holds it. `SetAppProtocols` (one list, replaced whole) is deprecated, gone at the next
-    major.
+    id stays while any owner holds it. (`SetAppProtocols`, one list replaced whole, went in v14.)
 - **Relay admission and terms** (v13.11; pp-specs mesh-node-boundary MB005): policy pushed in, mechanism here.
   - `CircuitRelayAdmissionPolicy` / `MediaRelayAdmissionPolicy::strangers` (`RelayStrangers`: Always, UnlessUnreachable,
     Never; each policy its own): whom a relay serves beyond its contacts, evaluated at each admission against this
@@ -137,8 +135,8 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
     as before (one major).
   - `SetMediaRelayTerms(MediaRelayTerms)`: what the media relay's quotes state — rate, ceilings, the per-user and
     per-session bandwidth; the defaults are the quote every relay gave before; the mode label is the rate's.
-    `SetMediaRelayQuoteHook`: terms per quote (on the io lane, never blocking). `MeshHostConfig::media_relay_pricing`
-    and `media_relay_budget` were never read: deprecated, gone at the next major.
+    `SetMediaRelayQuoteHook`: terms per quote (on the io lane, never blocking). `MeshHostConfig::media_relay_budget` is
+    never read: deprecated, kept while hosts' configs carry it (`media_relay_pricing` went in v14).
 - **A call's paths** (`LivePaths`, v11.4): the path mechanics a call needs, on one port of the product's
   protocol — [§ A call's paths](#a-calls-paths-the-live-paths).
 - **The guest view** (`AmpGuest()`): pp-cpp-amp's `AmpGuest` of this node's Amp — ports, the lane, the clock, dial

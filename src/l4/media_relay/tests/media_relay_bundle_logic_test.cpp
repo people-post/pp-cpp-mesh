@@ -31,13 +31,11 @@ TEST(MediaRelayBundleLogicTest, AdmitRefusesStrangerUnlessCallScoped) {
 TEST(MediaRelayBundleLogicTest, AQuoteStatesTheTerms) {
   MediaRelayQuoteRequest req;
   req.want_up_bps = 100'000;
-  const MediaRelayQuote before = BuildDefaultMediaRelayQuote(req);
   const MediaRelayQuote now = BuildMediaRelayQuote(req, MediaRelayTerms{});
-  EXPECT_EQ(now.a_up_bps, before.a_up_bps);
-  EXPECT_EQ(now.a_down_bps, before.a_down_bps);
-  EXPECT_EQ(now.b_up_bps, before.b_up_bps);
-  EXPECT_EQ(now.b_down_bps, before.b_down_bps);
-  EXPECT_EQ(now.ceiling_bytes, before.ceiling_bytes);
+  EXPECT_EQ(now.a_down_bps, 2'000'000);
+  EXPECT_EQ(now.b_up_bps, 4'000'000);
+  EXPECT_EQ(now.b_down_bps, 8'000'000);
+  EXPECT_EQ(now.ceiling_bytes, 50'000'000);
   EXPECT_EQ(now.rate, 0.0);
   EXPECT_EQ(now.pricing_mode, "volunteer");
   EXPECT_EQ(now.a_up_bps, 100'000) << "no more than the request wants";
@@ -66,7 +64,7 @@ TEST(MediaRelayBundleLogicTest, BuildDefaultQuote) {
   MediaRelayQuoteRequest req;
   req.session_id = "c1";
   req.want_up_bps = 1000;
-  auto q = BuildDefaultMediaRelayQuote(req);
+  auto q = BuildMediaRelayQuote(req, MediaRelayTerms{});
   EXPECT_TRUE(q.ok);
   EXPECT_FALSE(q.quote_id.empty());
   EXPECT_EQ(q.a_up_bps, 1000);
