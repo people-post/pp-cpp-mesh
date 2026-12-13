@@ -111,10 +111,6 @@ bool MediaRelayBundlePhaseIsActive(MediaRelayBundlePhase phase);
  */
 MediaRelayQuote BuildMediaRelayQuote(const MediaRelayQuoteRequest& req, const MediaRelayTerms& terms);
 
-/** Deprecated (goes at the next major): BuildMediaRelayQuote with the default terms and this rate. */
-MediaRelayQuote BuildDefaultMediaRelayQuote(const MediaRelayQuoteRequest& req, double rate = 0.0,
-                                            const std::string& mode = "volunteer");
-
 /**
  * Host: quotes issued and not yet accepted. The accept may arrive on another channel (a direct
  * quote channel is one-shot), so a quote cannot die with its channel — it expires after `ttl`
