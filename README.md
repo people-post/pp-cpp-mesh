@@ -226,11 +226,13 @@ stamps.
 - **Tests:** `mesh/testing/live_paths_harness.h` (`LiveCallEnd`) is a minimal call on the live paths for tests here and
   consumers'. The lab's L5 is a relayed call that upgrades to direct while media flows ([tools/lab](tools/lab/README.md)).
 
-## Design history
+## Projects
 
-Project notes that moved here from the app keep their decision ids and live under `docs/projects/`:
-[media-hop-reachability](docs/projects/media-hop-reachability/README.md) (dialling a hop by PeerId: the
-address book, punching, circuits, R1 rendezvous; H001–H013).
+What is changing, or was designed as a project, lives under `projects/`, each with its decisions:
+
+- [media-hop-reachability](projects/media-hop-reachability/README.md): dialling a hop by PeerId (the address book,
+  punching, circuits, R1 rendezvous; H001–H013), moved here from the app with its ids.
+- [home-reach](projects/home-reach/README.md): a serving host behind a home router (HR001–HR007).
 
 ## Contracts
 

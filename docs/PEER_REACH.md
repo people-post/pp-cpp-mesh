@@ -373,5 +373,5 @@ Each step ships on its own (unit tests + the app's labs):
 
 - THREADING.md (here) — lanes, and rule 1 (candidate policy is the app's).
 - [contracts/MESH_DIRECTORY_AMP.md](contracts/MESH_DIRECTORY_AMP.md) (here); [DHT.md](DHT.md) (here).
-- [projects/media-hop-reachability/DECISIONS.md](projects/media-hop-reachability/DECISIONS.md) (here)
+- [projects/media-hop-reachability/DECISIONS.md](../projects/media-hop-reachability/DECISIONS.md) (here)
   H010 (seed park gate), H011 (R1 rendezvous).
