@@ -1,12 +1,12 @@
 # Home reach — decisions
 
-Proposed 2026-12-15 for pp-specs first-loop FL008. The design is in [README.md](README.md).
+Accepted (Hongwei, 2026-12-15) for pp-specs first-loop FL008. The design is in [README.md](README.md).
 
 ---
 
 ## HR001 — A serving host climbs direct, mapped, relayed
 
-**Status:** Proposed  
+**Status:** Accepted (Hongwei, 2026-12-15)  
 **Decision:** A serving host tries, in order: its own address dialled back from outside; a router mapping (PCP, NAT-PMP,
 UPnP-IGD), or for a global IPv6 address a firewall pinhole (PCP, UPnP-IGDv2); reservations on reachable nodes. It climbs at start, on each network change and every 30 min, and keeps the
 lower rung until a higher one is verified.  
@@ -19,7 +19,7 @@ home's traffic on public nodes that a mapping would have spared).
 
 ## HR002 — A mapped address is advertised only after a dial-back to it
 
-**Status:** Proposed  
+**Status:** Accepted (Hongwei, 2026-12-15)  
 **Decision:** A router's mapping is a claim, not reach: the mesh dials back to the mapped address before it enters
 `AdvertisedAddresses`, and drops it when a renewal fails or the dial-back stops answering.  
 **Rationale:** A router behind another NAT maps a private address, and some routers accept a mapping they don't honour.
@@ -30,7 +30,7 @@ An advertised address that nobody can reach costs every dialer a timeout.
 
 ## HR003 — One verdict with a reason
 
-**Status:** Proposed  
+**Status:** Accepted (Hongwei, 2026-12-15)  
 **Decision:** Each climb ends in one verdict (path `direct`, `mapped`, `relayed` or `unreachable`, with its address,
 relays and, short of direct, a reason), given to the host as an event and in a snapshot.  
 **Rationale:** FL008: the owner is told plainly when the node can't be reached, and why. The mesh knows the why; the
@@ -41,7 +41,7 @@ host writes the words.
 
 ## HR004 — Any reachable node that admits the host can hold its reservation
 
-**Status:** Proposed  
+**Status:** Accepted (Hongwei, 2026-12-15)  
 **Decision:** A host parks on two reachable nodes from the directory that admit it under their strangers rule (MB005),
 or on nodes its owner names. The host gives the default list (its seeds, say). When one goes, it parks on
 another.  
@@ -52,7 +52,7 @@ another.
 
 ## HR005 — Rows and DHT records name the relays
 
-**Status:** Proposed  
+**Status:** Accepted (Hongwei, 2026-12-15)  
 **Decision:** A relayed host's directory row and own DHT record carry the PeerIds of the relays holding its
 reservations, in a new optional field. The field is one type in pp-cpp-mesh-types, so anything else that hands out a
 host's addresses (a link, another directory) can carry it too. A dialer tries, in order: the addresses it was given,
@@ -67,7 +67,7 @@ and fail to dial it).
 
 ## HR006 — Router protocols on desktop and server builds
 
-**Status:** Proposed  
+**Status:** Accepted (Hongwei, 2026-12-15)  
 **Decision:** The mesh builds PCP and NAT-PMP (its own client, IPv6 pinholes included) and UPnP-IGD (vendored
 miniupnpc, IGDv2 pinholes included) for desktop and server platforms; a host turns mapping on. Android and iOS build none of them.  
 **Rationale:** Home nodes run on desktops and small servers. A phone moves between networks and is not a home node.  
@@ -77,7 +77,7 @@ miniupnpc, IGDv2 pinholes included) for desktop and server platforms; a host tur
 
 ## HR007 — Hosts on released versions reach a relayed-only home node only through their own relay walk
 
-**Status:** Proposed (a stated limit; Hongwei's to accept)  
+**Status:** Accepted (Hongwei, 2026-12-15; a stated limit, accepted by name)  
 **Decision:** The relay names (HR005) are new, and released versions ignore them. A released dialer tries the home
 node's row addresses (none, for a relayed-only home node: it advertises only addresses verified from outside), then its
 own circuit walk: its seeds, its Connected relays and the circuit relays it knows from directory and DHT. It reaches

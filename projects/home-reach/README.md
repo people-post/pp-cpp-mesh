@@ -1,6 +1,7 @@
 # Home reach
 
-**Status:** Proposed (2026-12-15). Decisions: [DECISIONS.md](DECISIONS.md) HR001–HR007.  
+**Status:** Accepted (Hongwei, 2026-12-15). Decisions: [DECISIONS.md](DECISIONS.md) HR001–HR007. Nothing built
+yet: two mesh minors (Costs), and the mixed-version lab that checks HR007 is a condition of landing.  
 **Scope:** the mesh's side of reachability for a serving host behind a home router: how it becomes reachable with nobody
 configuring the router, and the verdict it gives its host when it cannot. What a host serves on each path, which public
 nodes it uses by default and the words its owner reads are the host's.
@@ -89,9 +90,9 @@ the host's address disclosure gate governs.
 the router: PCP and NAT-PMP reach the bridge, and UPnP's discovery (multicast) does not cross it, so the mapped rung
 always ends in `no_router_protocol`. A published port (`-p`) is the host's own forward and does not change that.
 
-## Open for the host and Hongwei
+## Settled with the host and Hongwei
 
-- Which public nodes a home node uses by default (the org's seeds, overridable; any reachable node that admits strangers
-  may serve). The host's call.
-- Whether call media may run through a relay. The host's rule.
-- The released-version limit (HR007): Hongwei's to accept.
+- The default public nodes are the host's (its seeds), and its owner may name others.
+- Call media on the relayed path is the host's rule.
+- The released-version limit (HR007) is accepted.
+- The relay names also go into the host's link contract, in pp-specs.
