@@ -1,11 +1,11 @@
 # Home reach
 
-**Status:** Proposed (2026-12-15). Decisions: [DECISIONS.md](DECISIONS.md) HR001–HR006.  
+**Status:** Proposed (2026-12-15). Decisions: [DECISIONS.md](DECISIONS.md) HR001–HR007.  
 **Scope:** the mesh's side of reachability for a serving host behind a home router: how it becomes reachable with nobody
 configuring the router, and the verdict it gives its host when it cannot. What a host serves on each path, which public
 nodes it uses by default and the words its owner reads are the host's.
 
-Builds on [media-hop-reachability](../media-hop-reachability/README.md) (H002: in-stack addresses, punch, circuit) and
+Builds on [media-hop-reachability](../../docs/projects/media-hop-reachability/README.md) (H002: in-stack addresses, punch, circuit) and
 pp-specs mesh-node-boundary (MB005 relay admission, MB006 servers by role).
 
 ## Today
@@ -52,8 +52,8 @@ The host turns it into its owner's words.
 
 - Router mapping: no wire change.
 - Relay names: a new optional field in the row and the DHT record. Hosts on released mesh versions read rows key by
-  key and ignore it. They reach a direct or mapped home node as before. A relayed-only home node is out of their
-  reach; hosts on the new version reach it.
+  key and ignore it. They reach a direct or mapped home node as before; a relayed-only one only through their own
+  relay walk (HR007).
 - Reservation, bridge, punch upgrade: released protocols, unchanged.
 - Checked before landing by a mixed-version lab (relayed host, released dialer and new dialer).
 
@@ -66,10 +66,14 @@ The host turns it into its owner's words.
 | Parking for serving hosts, relay names in row and record, dialers trying the named relays | one mesh minor |
 | A lab scenario: a router namespace running miniupnpd (UPnP + NAT-PMP + PCP), a double NAT, a carrier NAT | the Amp lab's netlab, about a day |
 
-**On a public node,** per parked home node: one hot link (a keepalive every 10 s), a reservation and its renewals. A
-stress lab held 6k parked clients at about 5% of a core (2026-11-08). It also carries every byte between dialers and the home
-node until a punch takes them direct. Most home NAT pairs punch; a symmetric or carrier NAT on both ends stays relayed,
-within the node's circuit limits (`capacity.reservations`, `bridges`) and its strangers rule (MB005).
+**What a reservation costs the public node holding it:** one link kept hot (a keepalive every 10 s), the reservation
+and its renewals, about 20 KB; a stress lab held 6k parked clients at about 5% of a core (2026-11-08). On top, the
+traffic it bridges: every byte between a dialer and the home node until a punch takes them direct. Most home NAT pairs
+punch; a symmetric or carrier NAT on both ends stays relayed, within the node's circuit limits
+(`capacity.reservations`, `bridges`) and its strangers rule (MB005).
+
+**Call media on the relayed path:** the mechanism carries it. A circuit bridge carries a whole link, call media
+included, until a punch moves the link direct. Whether a home node lets calls run through a relay is the host's rule.
 
 **Privacy:** direct and mapped publish the home's public IP, as a public node does. Relayed hides it until a punch, which
 the host's address disclosure gate governs.
@@ -83,5 +87,4 @@ the host's address disclosure gate governs.
 - Which public nodes a home node uses by default (the org's seeds, overridable; any reachable node that admits strangers
   may serve). The host's call.
 - Whether call media may run through a relay. The host's rule.
-- Hosts on released mesh versions cannot reach a relayed-only home node: proposed as a stated limit (pp-specs
-  first-loop FL007 needs new versions anyway).
+- The released-version limit (HR007): Hongwei's to accept.

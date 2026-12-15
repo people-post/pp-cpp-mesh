@@ -70,3 +70,19 @@ and fail to dial it).
 platforms; a host turns mapping on. Android and iOS build none of them.  
 **Rationale:** Home nodes run on desktops and small servers. A phone moves between networks and is not a home node.  
 **Alternatives:** Vendor libnatpmp (NAT-PMP only, no PCP).
+
+---
+
+## HR007 — Hosts on released versions reach a relayed-only home node only through their own relay walk
+
+**Status:** Proposed (a stated limit; Hongwei's to accept)  
+**Decision:** The relay names (HR005) are new, and released versions ignore them. A released dialer tries the home
+node's row addresses (none, for a relayed-only home node: it advertises only addresses verified from outside), then its
+own circuit walk: its seeds, its Connected relays and the circuit relays it knows from directory and DHT. It reaches
+the home node when the node is parked on one of those (the default relays, if they are the same seeds). Otherwise it
+gets the coded reach failure (unreachable) once its circuit budget ends, about 14 s: a clean failure, never a hang.
+Direct and mapped home nodes are reached as today.  
+**Rationale:** Wire compatibility holds (no released message changes), and the first loop's people run new versions
+(pp-specs first-loop FL007).  
+**Alternatives:** Put the relay into the address list (released versions would read it as an address and fail to dial
+it). Delay relayed reach until released versions age out (leaves most homes unreachable now).
