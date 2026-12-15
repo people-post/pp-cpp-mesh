@@ -1,0 +1,87 @@
+# Home reach
+
+**Status:** Proposed (2026-12-15). Decisions: [DECISIONS.md](DECISIONS.md) HR001–HR006.  
+**Scope:** the mesh's side of reachability for a serving host behind a home router: how it becomes reachable with nobody
+configuring the router, and the verdict it gives its host when it cannot. What a host serves on each path, which public
+nodes it uses by default and the words its owner reads are the host's.
+
+Builds on [media-hop-reachability](../media-hop-reachability/README.md) (H002: in-stack addresses, punch, circuit) and
+pp-specs mesh-node-boundary (MB005 relay admission, MB006 servers by role).
+
+## Today
+
+- **Probe.** `ReachabilityEngine` asks a seed to dial back and reports Reachable, OutboundOnly or Blocked. A host may
+  ask for UPnP first.
+- **Router mapping.** UPnP-IGD only, through vendored miniupnpc, behind `PP_MESH_WITH_UPNP` (off by default; never on
+  Android or iOS). The 24 h lease is not renewed, and nothing releases it on stop. No NAT-PMP, no PCP.
+- **Relayed reach.** A relay serves a dial for a PeerId it holds a reservation for, and a punch through the relay as
+  introducer upgrades the link where the NATs allow it. But nothing tells a dialer which relay holds the reservation,
+  except a call's accept (H013). Rows and DHT records carry no relay.
+
+## The ladder (HR001)
+
+At start, on each network change and every 30 min, a serving host climbs until a rung holds:
+
+1. **Direct.** The dial-back probe from outside reaches the host's own address (a public IPv4, a global IPv6, or a
+   forward its owner set up).
+2. **Mapped.** The host asks the router to map its Amp UDP port: PCP, falling back to NAT-PMP on the same port (5351),
+   then UPnP-IGD. It renews at half the lease and deletes the mapping on stop. The mapped address joins
+   `AdvertisedAddresses` only after a dial-back to it succeeds (HR002).
+3. **Relayed.** The host keeps reservations on two reachable nodes that admit it (HR004). Its row and DHT record name
+   them (HR005). A dialer that reads the names dials a relay by the host's PeerId, then upgrades to direct by a punch
+   through the relay.
+4. **Unreachable.** None held. The verdict says why (HR003).
+
+A rung lower down keeps running while a higher one is checked again, so a router reboot or a lost mapping falls back
+without a gap.
+
+## The verdict (HR003)
+
+Each climb ends in one verdict, given to the host as an event and in a snapshot:
+
+| Field | Values |
+| --- | --- |
+| path | `direct`, `mapped`, `relayed`, `unreachable` |
+| address | the public address dialled back (direct, mapped) |
+| relays | PeerIds holding a reservation (relayed) |
+| reason | why no rung above held: `no_router_protocol`, `mapping_refused`, `double_nat` (the router's external address is private, or the mapping holds but the dial-back fails), `carrier_nat` (external address in 100.64.0.0/10), `no_public_node` (none reachable admitted us), `probe_unanswered` (no node answered the probe) |
+
+The host turns it into its owner's words.
+
+## Wire
+
+- Router mapping: no wire change.
+- Relay names: a new optional field in the row and the DHT record. Hosts on released mesh versions read rows key by
+  key and ignore it. They reach a direct or mapped home node as before. A relayed-only home node is out of their
+  reach; hosts on the new version reach it.
+- Reservation, bridge, punch upgrade: released protocols, unchanged.
+- Checked before landing by a mixed-version lab (relayed host, released dialer and new dialer).
+
+## Costs
+
+| Item | Size |
+| --- | --- |
+| PCP client with NAT-PMP fallback, gateway discovery (Linux, macOS, Windows), renewal and release for all three protocols | one mesh minor; about 600 lines and tests |
+| Verdict with reasons, the 30 min re-climb, the mapped address verified before it is advertised | same minor |
+| Parking for serving hosts, relay names in row and record, dialers trying the named relays | one mesh minor |
+| A lab scenario: a router namespace running miniupnpd (UPnP + NAT-PMP + PCP), a double NAT, a carrier NAT | the Amp lab's netlab, about a day |
+
+**On a public node,** per parked home node: one hot link (a keepalive every 10 s), a reservation and its renewals. A
+stress lab held 6k parked clients at about 5% of a core (2026-11-08). It also carries every byte between dialers and the home
+node until a punch takes them direct. Most home NAT pairs punch; a symmetric or carrier NAT on both ends stays relayed,
+within the node's circuit limits (`capacity.reservations`, `bridges`) and its strangers rule (MB005).
+
+**Privacy:** direct and mapped publish the home's public IP, as a public node does. Relayed hides it until a punch, which
+the host's address disclosure gate governs.
+
+**Security:** a mapping opens the one UDP port the host already listens on, for a bounded lease, deleted on stop.
+
+**Platforms:** router protocols on desktop and server builds only; a phone is not a home node.
+
+## Open for the host and Hongwei
+
+- Which public nodes a home node uses by default (the org's seeds, overridable; any reachable node that admits strangers
+  may serve). The host's call.
+- Whether call media may run through a relay. The host's rule.
+- Hosts on released mesh versions cannot reach a relayed-only home node: proposed as a stated limit (pp-specs
+  first-loop FL007 needs new versions anyway).

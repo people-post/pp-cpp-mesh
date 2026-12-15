@@ -1,0 +1,72 @@
+# Home reach — decisions
+
+Proposed 2026-12-15 for pp-specs first-loop FL008. The design is in [README.md](README.md).
+
+---
+
+## HR001 — A serving host climbs direct, mapped, relayed
+
+**Status:** Proposed  
+**Decision:** A serving host tries, in order: its own address dialled back from outside; a router mapping (PCP, NAT-PMP,
+UPnP-IGD); reservations on reachable nodes. It climbs at start, on each network change and every 30 min, and keeps the
+lower rung until a higher one is verified.  
+**Rationale:** Most homes are behind a router. Some routers map ports, and some homes can't be mapped at all (double NAT,
+carrier NAT). A relayed path covers the rest, and a punch takes most of its traffic direct.  
+**Alternatives:** Mapping only (fails behind carrier NAT and on routers with mapping off). Relayed only (puts every
+home's traffic on public nodes that a mapping would have spared).
+
+---
+
+## HR002 — A mapped address is advertised only after a dial-back to it
+
+**Status:** Proposed  
+**Decision:** A router's mapping is a claim, not reach: the mesh dials back to the mapped address before it enters
+`AdvertisedAddresses`, and drops it when a renewal fails or the dial-back stops answering.  
+**Rationale:** A router behind another NAT maps a private address, and some routers accept a mapping they don't honour.
+An advertised address that nobody can reach costs every dialer a timeout.  
+**Alternatives:** Trust the router's answer (today's UPnP path: the advertised address can be unreachable).
+
+---
+
+## HR003 — One verdict with a reason
+
+**Status:** Proposed  
+**Decision:** Each climb ends in one verdict (path `direct`, `mapped`, `relayed` or `unreachable`, with its address,
+relays and, short of direct, a reason), given to the host as an event and in a snapshot.  
+**Rationale:** FL008: the owner is told plainly when the node can't be reached, and why. The mesh knows the why; the
+host writes the words.  
+**Alternatives:** The current three statuses alone (they don't say why, or what would help).
+
+---
+
+## HR004 — Any reachable node that admits the host can hold its reservation
+
+**Status:** Proposed  
+**Decision:** A host parks on two reachable nodes from the directory that admit it under their strangers rule (MB005),
+or on nodes its owner names. The host gives the default list (its seeds, say). When one goes, it parks on
+another.  
+**Rationale:** FL008: a public node used for reach is a default, not a dependency.  
+**Alternatives:** Fixed org relays (a dependency). One relay (a single point of failure for a home's reach).
+
+---
+
+## HR005 — Rows and DHT records name the relays
+
+**Status:** Proposed  
+**Decision:** A relayed host's directory row and own DHT record carry the PeerIds of the relays holding its
+reservations, in a new optional field. A dialer with no direct address tries them by the host's PeerId, then punches
+through the relay.  
+**Rationale:** Today only a call's accept says where a host is parked (H013). A home node must be found by PeerId alone,
+from a row or record.  
+**Alternatives:** A circuit multiaddr in the address list (hosts on released versions would read it as an address
+and fail to dial it).
+
+---
+
+## HR006 — Router protocols on desktop and server builds
+
+**Status:** Proposed  
+**Decision:** The mesh builds PCP and NAT-PMP (its own client) and UPnP-IGD (vendored miniupnpc) for desktop and server
+platforms; a host turns mapping on. Android and iOS build none of them.  
+**Rationale:** Home nodes run on desktops and small servers. A phone moves between networks and is not a home node.  
+**Alternatives:** Vendor libnatpmp (NAT-PMP only, no PCP).
