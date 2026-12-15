@@ -8,7 +8,7 @@ Proposed 2026-12-15 for pp-specs first-loop FL008. The design is in [README.md](
 
 **Status:** Proposed  
 **Decision:** A serving host tries, in order: its own address dialled back from outside; a router mapping (PCP, NAT-PMP,
-UPnP-IGD); reservations on reachable nodes. It climbs at start, on each network change and every 30 min, and keeps the
+UPnP-IGD), or for a global IPv6 address a firewall pinhole (PCP, UPnP-IGDv2); reservations on reachable nodes. It climbs at start, on each network change and every 30 min, and keeps the
 lower rung until a higher one is verified.  
 **Rationale:** Most homes are behind a router. Some routers map ports, and some homes can't be mapped at all (double NAT,
 carrier NAT). A relayed path covers the rest, and a punch takes most of its traffic direct.  
@@ -54,8 +54,10 @@ another.
 
 **Status:** Proposed  
 **Decision:** A relayed host's directory row and own DHT record carry the PeerIds of the relays holding its
-reservations, in a new optional field. A dialer with no direct address tries them by the host's PeerId, then punches
-through the relay.  
+reservations, in a new optional field. The field is one type in pp-cpp-mesh-types, so anything else that hands out a
+host's addresses (a link, another directory) can carry it too. A dialer tries, in order: the addresses it was given,
+the named relays by the host's PeerId (then a punch through the relay), and once those fail, a lookup of the PeerId for
+a fresh record (a home's address changes when its router restarts).  
 **Rationale:** Today only a call's accept says where a host is parked (H013). A home node must be found by PeerId alone,
 from a row or record.  
 **Alternatives:** A circuit multiaddr in the address list (hosts on released versions would read it as an address
@@ -66,8 +68,8 @@ and fail to dial it).
 ## HR006 — Router protocols on desktop and server builds
 
 **Status:** Proposed  
-**Decision:** The mesh builds PCP and NAT-PMP (its own client) and UPnP-IGD (vendored miniupnpc) for desktop and server
-platforms; a host turns mapping on. Android and iOS build none of them.  
+**Decision:** The mesh builds PCP and NAT-PMP (its own client, IPv6 pinholes included) and UPnP-IGD (vendored
+miniupnpc, IGDv2 pinholes included) for desktop and server platforms; a host turns mapping on. Android and iOS build none of them.  
 **Rationale:** Home nodes run on desktops and small servers. A phone moves between networks and is not a home node.  
 **Alternatives:** Vendor libnatpmp (NAT-PMP only, no PCP).
 

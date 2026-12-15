@@ -25,11 +25,14 @@ At start, on each network change and every 30 min, a serving host climbs until a
 1. **Direct.** The dial-back probe from outside reaches the host's own address (a public IPv4, a global IPv6, or a
    forward its owner set up).
 2. **Mapped.** The host asks the router to map its Amp UDP port: PCP, falling back to NAT-PMP on the same port (5351),
-   then UPnP-IGD. It renews at half the lease and deletes the mapping on stop. The mapped address joins
-   `AdvertisedAddresses` only after a dial-back to it succeeds (HR002).
+   then UPnP-IGD. For a global IPv6 address behind the router's firewall it asks for a pinhole instead (PCP, or
+   UPnP-IGDv2's WANIPv6FirewallControl): on many homes the likeliest way in. It renews at half the lease and deletes
+   the mapping or pinhole on stop. A mapped address joins `AdvertisedAddresses` only after a dial-back to it succeeds
+   (HR002).
 3. **Relayed.** The host keeps reservations on two reachable nodes that admit it (HR004). Its row and DHT record name
    them (HR005). A dialer that reads the names dials a relay by the host's PeerId, then upgrades to direct by a punch
-   through the relay.
+   through the relay. When the addresses and relays it was given fail (a home's address changes when its router
+   restarts), it looks the PeerId up once for a fresh record.
 4. **Unreachable.** None held. The verdict says why (HR003).
 
 A rung lower down keeps running while a higher one is checked again, so a router reboot or a lost mapping falls back
@@ -42,7 +45,7 @@ Each climb ends in one verdict, given to the host as an event and in a snapshot:
 | Field | Values |
 | --- | --- |
 | path | `direct`, `mapped`, `relayed`, `unreachable` |
-| address | the public address dialled back (direct, mapped) |
+| address | the public address dialled back (direct, mapped): the home's IP, now published, which the host may tell its owner |
 | relays | PeerIds holding a reservation (relayed) |
 | reason | why no rung above held: `no_router_protocol`, `mapping_refused`, `double_nat` (the router's external address is private, or the mapping holds but the dial-back fails), `carrier_nat` (external address in 100.64.0.0/10), `no_public_node` (none reachable admitted us), `probe_unanswered` (no node answered the probe) |
 
@@ -61,9 +64,9 @@ The host turns it into its owner's words.
 
 | Item | Size |
 | --- | --- |
-| PCP client with NAT-PMP fallback, gateway discovery (Linux, macOS, Windows), renewal and release for all three protocols | one mesh minor; about 600 lines and tests |
+| PCP client with NAT-PMP fallback, gateway discovery (Linux, macOS, Windows), IPv6 pinholes (PCP, IGDv2), renewal and release for all of them | one mesh minor; about 750 lines and tests |
 | Verdict with reasons, the 30 min re-climb, the mapped address verified before it is advertised | same minor |
-| Parking for serving hosts, relay names in row and record, dialers trying the named relays | one mesh minor |
+| Parking for serving hosts, the relay names (one type in mesh-types) in row and record, dialers trying them, a PeerId lookup after given addresses fail | one mesh minor |
 | A lab scenario: a router namespace running miniupnpd (UPnP + NAT-PMP + PCP), a double NAT, a carrier NAT | the Amp lab's netlab, about a day |
 
 **What a reservation costs the public node holding it:** one link kept hot (a keepalive every 10 s), the reservation
