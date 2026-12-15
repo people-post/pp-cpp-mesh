@@ -85,6 +85,10 @@ the host's address disclosure gate governs.
 
 **Platforms:** router protocols on desktop and server builds only; a phone is not a home node.
 
+**Containers:** a host in a container must use the host's network. On a bridged network its gateway is the bridge, not
+the router: PCP and NAT-PMP reach the bridge, and UPnP's discovery (multicast) does not cross it, so the mapped rung
+always ends in `no_router_protocol`. A published port (`-p`) is the host's own forward and does not change that.
+
 ## Open for the host and Hongwei
 
 - Which public nodes a home node uses by default (the org's seeds, overridable; any reachable node that admits strangers
