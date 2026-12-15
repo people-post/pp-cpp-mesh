@@ -6,7 +6,7 @@ yet: two mesh minors (Costs), and the mixed-version lab that checks HR007 is a c
 configuring the router, and the verdict it gives its host when it cannot. What a host serves on each path, which public
 nodes it uses by default and the words its owner reads are the host's.
 
-Builds on [media-hop-reachability](../../docs/projects/media-hop-reachability/README.md) (H002: in-stack addresses, punch, circuit) and
+Builds on [media-hop-reachability](../media-hop-reachability/README.md) (H002: in-stack addresses, punch, circuit) and
 pp-specs mesh-node-boundary (MB005 relay admission, MB006 servers by role).
 
 ## Today

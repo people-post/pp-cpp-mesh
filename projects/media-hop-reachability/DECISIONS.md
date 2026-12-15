@@ -160,7 +160,7 @@ Answerer remains punch-only + reserve (no reverse StartBridge on first pass). Us
 
 **Peer-id-only ServeDial:** Never fall through to dial-book Preferred. Private Preferred hangs hop `EnsureAssociation` until dialer WaitAck `circuit-relay bridge timed out` (dogfood dual-NAT / Windows dialer). Open call-media via `FindLinkByPeerId` + `OpenChannelOnLink` on the live link. Event-wait for Connected far leg; fail `not registered` on deadline so H010 sticky retry can advance.
 
-**Single policy home:** [`CircuitServeDialPolicy.h`](../../../include/mesh/l4/circuit/CircuitServeDialPolicy.h) — shared by hop `BeginServe` / `NormalizeAmpCircuitTarget` and the app's call media seed-park skip (same dual-NAT rule, one header).
+**Single policy home:** [`CircuitServeDialPolicy.h`](../../include/mesh/l4/circuit/CircuitServeDialPolicy.h) — shared by hop `BeginServe` / `NormalizeAmpCircuitTarget` and the app's call media seed-park skip (same dual-NAT rule, one header).
 
 The app's circuit ensure budget tracks the envelope (~16s with settle slack), not N×20s.
 
