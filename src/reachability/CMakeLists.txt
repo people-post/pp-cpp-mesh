@@ -2,6 +2,7 @@ set(_sources
   Reachability.cpp
   ReachabilityEngine.cpp
   NatTraversal.cpp
+  mapping/PcpWire.cpp
   LanMdnsDiscovery.cpp
   dial_back/DialBackTypes.cpp
   dial_back/serve/DialBackServer.cpp
