@@ -23,7 +23,7 @@ Add the repository's root, at a release tag (pp-specs
 include(FetchContent)
 FetchContent_Declare(pp_cpp_mesh
   GIT_REPOSITORY https://github.com/people-post/pp-cpp-mesh.git
-  GIT_TAG v14.1.0)
+  GIT_TAG v14.1.1)
 FetchContent_MakeAvailable(pp_cpp_mesh)   # or add_subdirectory(<checkout>), or pp_pin + pp_pin_make_available
 target_link_libraries(your_target PRIVATE pp_mesh)
 ```
@@ -36,8 +36,9 @@ What it needs and what it reads:
 - **pp-cpp-common, pp-cpp-crypto, pp-cpp-mesh-types, pp-cpp-amp:** a build that already has `pp_common`, `pp_crypto`,
   `pp_mesh_types`, `pp_amp_link` keeps its own; a build that pinned them first (`pp_pin`) keeps its tags; otherwise
   this repository's pins are fetched.
-- **UPnP** (`PP_MESH_WITH_UPNP`, off): a `miniupnpc::miniupnpc` the build already has is used as it is; otherwise the
-  vendored miniupnpc 2.3.3 comes in under this repository's binary folder.
+- **UPnP** (`PP_MESH_WITH_UPNP`, on except on Android / iOS): a `miniupnpc::miniupnpc` the build already has is used
+  as it is; otherwise the vendored miniupnpc (a 2.3.3 development snapshot, credited in `THIRD_PARTY_NOTICES.md`)
+  comes in under this repository's binary folder.
 - **Windows:** its targets carry `NOMINMAX`. It does not choose the MSVC runtime library: the consumer's setting
   applies.
 - **Options:** `PP_MESH_BUILD_TESTS` and `PP_MESH_BUILD_LAB` (default: on only as the top-level project; with the tests

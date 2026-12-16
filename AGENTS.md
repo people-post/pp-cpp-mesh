@@ -21,7 +21,9 @@ All pinned in `cmake/PpPins.cmake`:
 - pp-specs: the shared contracts' frozen vectors, for tests;
 - pp-cpp-third-party: googletest.
 
-miniupnpc is vendored under `third_party/`, built only with `PP_MESH_WITH_UPNP`.
+miniupnpc is vendored under `third_party/`, built only with `PP_MESH_WITH_UPNP`. `THIRD_PARTY_NOTICES.md` credits it
+(what it is, its licence, what pp changed); `third_party/UPSTREAM.json` records each component, and
+`scripts/check_third_party_notices.py` (pp-cpp-common's) keeps both in step with `third_party/` and the build's fetches (pp-specs cpp-source-layout CS023).
 
 ## Docs
 

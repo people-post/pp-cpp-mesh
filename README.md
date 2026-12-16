@@ -258,7 +258,7 @@ scripts/check_layers.sh
 | `PP_MESH_BUILD_TESTS` | on as the top-level project, else off | Unit and in-memory integration tests (GoogleTest, from pp-cpp-third-party) |
 | `PP_MESH_BUILD_LAB` | on as the top-level project, else off | The lab node (tools/lab) |
 | `PP_MESH_WARNINGS_AS_ERRORS` | `PP_WARNINGS_AS_ERRORS` when set, else on as the top-level project | `-Werror` / `/WX` on this library's targets (and on the dependencies it adds) |
-| `PP_MESH_WITH_UPNP` | `ON` (`OFF` on Android / iOS) | UPnP-IGD mapping besides PCP and NAT-PMP (vendored miniupnpc 2.3.3, or a `miniupnpc::miniupnpc` the build has; never on Android / iOS) |
+| `PP_MESH_WITH_UPNP` | `ON` (`OFF` on Android / iOS) | UPnP-IGD mapping besides PCP and NAT-PMP (vendored miniupnpc, credited in `THIRD_PARTY_NOTICES.md`, or a `miniupnpc::miniupnpc` the build has; never on Android / iOS) |
 | `PP_CPP_{COMMON,CRYPTO,MESH_TYPES,AMP}_SOURCE_DIR`, `PP_SIBLINGS_DIR` | — | Local checkouts instead of the pinned release tags |
 
 Dependencies come at the pins in `cmake/PpPins.cmake` (`cmake/PpFetchPin.cmake`, pp-cpp-common's mechanism): a build
