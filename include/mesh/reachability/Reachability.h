@@ -69,6 +69,13 @@ enum class ReachReason {
   NoPublicNode,
   /** No node answered the probe. */
   ProbeUnanswered,
+  /**
+   * No router mapping held, and the seed got in only at the endpoint the host already talks to it from (HR008): any
+   * port-keeping NAT lets it in there, so a port forward made by hand, or a full-cone NAT, cannot be told from the NAT's
+   * own state. For the owner: if a port was forwarded by hand, configure that address
+   * (MeshHostConfig::advertise_multiaddrs), which is trusted.
+   */
+  ForwardUnverified,
 };
 
 /**
@@ -101,6 +108,8 @@ struct ReachabilitySignals {
   RouterMappingSignals mapping;
   /** The dial-back succeeded to a mapped address or through a pinhole (the mapped rung), not to the host's own. */
   bool dial_back_via_mapping = false;
+  /** A dial-back reached the endpoint the seed observes, which proves nothing (HR008): see ForwardUnverified. */
+  bool dial_back_unproven = false;
 };
 
 struct ReachabilitySnapshot {
@@ -124,7 +133,10 @@ ReachVerdict ClassifyReachVerdict(const ReachabilitySignals& signals);
 
 /** `direct`, `mapped`, `relayed`, `unreachable`; `unknown`. */
 const char* ReachPathKey(ReachPath path);
-/** `no_router_protocol`, `mapping_refused`, `double_nat`, `carrier_nat`, `no_public_node`, `probe_unanswered`; empty. */
+/**
+ * `no_router_protocol`, `mapping_refused`, `double_nat`, `carrier_nat`, `no_public_node`, `probe_unanswered`,
+ * `forward_unverified`; empty.
+ */
 const char* ReachReasonKey(ReachReason reason);
 /** `pcp`, `nat_pmp`, `upnp`; empty. */
 const char* RouterMappingProtocolKey(RouterMappingProtocol protocol);

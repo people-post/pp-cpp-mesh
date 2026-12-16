@@ -284,6 +284,25 @@ TEST(ReachVerdictTest, ReasonsShortOfMapped) {
   EXPECT_EQ(verdict.reason, ReachReason::DoubleNat);
 }
 
+// HR008's cost: a forward made by hand (or a full-cone NAT) the seed got through is named, with its remedy.
+TEST(ReachVerdictTest, AnUnprovenDialBackIsNamedForwardUnverified) {
+  using pp::mesh::ReachReason;
+  auto off = Answered();
+  off.dial_back_unproven = true;
+  EXPECT_EQ(pp::mesh::ClassifyReachVerdict(off).reason, ReachReason::ForwardUnverified);
+  EXPECT_STREQ(pp::mesh::ReachReasonKey(ReachReason::ForwardUnverified), "forward_unverified");
+
+  auto no_protocol = TriedMapping();
+  no_protocol.dial_back_unproven = true;
+  EXPECT_EQ(pp::mesh::ClassifyReachVerdict(no_protocol).reason, ReachReason::ForwardUnverified);
+
+  auto behind_router = TriedMapping(); // what the router said still comes first
+  behind_router.dial_back_unproven = true;
+  behind_router.mapping.protocol = pp::mesh::RouterMappingProtocol::Pcp;
+  behind_router.mapping.external_ip = "10.0.0.7";
+  EXPECT_EQ(pp::mesh::ClassifyReachVerdict(behind_router).reason, ReachReason::DoubleNat);
+}
+
 TEST(ReachVerdictTest, CarrierNatRange) {
   EXPECT_TRUE(pp::mesh::IsCarrierNatIpv4("100.64.0.1"));
   EXPECT_TRUE(pp::mesh::IsCarrierNatIpv4("100.127.255.254"));

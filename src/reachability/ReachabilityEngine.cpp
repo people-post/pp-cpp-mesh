@@ -233,6 +233,7 @@ void ReachabilityEngine::AfterRound(AmpReachabilityProbeDeps deps, ReachabilityS
   }
   if (signals.dial_back_ok && !DialBackProvesReach(signals, public_ipv4, deps.advertised_multiaddrs)) {
     signals.dial_back_ok = false;
+    signals.dial_back_unproven = true;
     signals.dial_back_error = "dialed back through this host's own NAT state for the seed: not reach";
   }
   const bool mapping_on = deps.router_mapping || deps.try_upnp_first;

@@ -8,7 +8,8 @@ import sys
 import time
 
 from labnode import LabNode
-from netlab import run, sh
+import netlab
+from netlab import PORT, run, sh
 
 
 class MeshNode(LabNode):
@@ -302,7 +303,7 @@ def live_call_upgrades(s):
     a.call_close()
 
 
-def home(s, mapping, outer=None):
+def home(s, mapping, outer=None, forward=False, advertise=False):
     """A home node (--map) behind router `r` (192.168.1.0/24) and a seed on the internet (11.0.0.10). `mapping`: the
     router's protocols (netlab's `mapping` keywords) or None for a router that maps nothing. `outer`: None, or the
     WAN subnet ("10.9.0" private, "100.64.0" a carrier's) of a second NAT between `r` and the internet."""
@@ -319,9 +320,14 @@ def home(s, mapping, outer=None):
         n.router("r", "inet0", "11.0.0.2/24", "home", "192.168.1.1/24", "cone")
     if mapping is not None:
         n.mapping("r", s.out, **mapping)
+    if forward:  # the owner forwarded the port by hand
+        rules = ("table ip forward {\n  chain pre {\n    type nat hook prerouting priority -100;\n"
+                 f'    iifname "wan" udp dport {PORT} dnat to 192.168.1.10:{PORT}\n  }}\n}}\n')
+        subprocess.run(["ip", "netns", "exec", "r", "nft", "-f", "-"], input=rules, text=True, check=True)
     n.host("h", "home", "192.168.1.10/24", "192.168.1.1")
     relay = s.node("seed", "seedns", "--relay")
-    h = s.node("h", "h", "--map", "--seed", s.addr(relay, "11.0.0.10"))
+    extra = ["--advertise", f"/ip4/11.0.0.2/udp/{PORT}/adp/2"] if advertise else []
+    h = s.node("h", "h", "--map", "--seed", s.addr(relay, "11.0.0.10"), *extra)
     return h, s.node("c", "c")
 
 
@@ -376,8 +382,34 @@ def carrier_nat(s):
 
 
 def no_mapping(s):
-    """M5 — a router that maps nothing. Expect unreachable, no_router_protocol."""
-    unmapped(s, None, None, "no_router_protocol")
+    """M5 — a router that maps nothing. The seed's dial-back gets in through the NAT's own state, which proves nothing
+    (HR008). Expect unreachable, forward_unverified (no router protocol; a hand-made forward would look the same)."""
+    unmapped(s, None, None, "forward_unverified")
+
+
+def hand_forward(s):
+    """M6 — the owner forwarded the port by hand; the router maps nothing (HR008's cost). Without a configured address:
+    unreachable, forward_unverified, no outside address. With it: direct at that address, reached from outside."""
+    h, _ = home(s, None, forward=True)
+    verdict = h.climbed()
+    s.expect("unconfigured: forward_unverified",
+             verdict.get("path") == "unreachable" and verdict.get("reason") == "forward_unverified", verdict)
+    h.quit()
+    s.nodes.remove(h)
+    for node in list(s.nodes):
+        node.quit()
+        s.nodes.remove(node)
+    s.net.close()
+    s.net = netlab.Topology()
+    h, c = home(s, None, forward=True, advertise=True)
+    verdict = h.climbed()
+    address = verdict.get("address", "")
+    s.expect("configured: direct at it", verdict.get("path") == "direct" and address.startswith("/ip4/11.0.0.2/"),
+             verdict)
+    if address:
+        c.register(h, address)
+        reached = c.reach(h, 20000)
+        s.expect("reached from outside, direct", reached.get("ok") and reached.get("kind") == "direct", reached)
 
 
 SCENARIOS = {
@@ -391,6 +423,7 @@ SCENARIOS = {
     "M3": double_nat,
     "M4": carrier_nat,
     "M5": no_mapping,
+    "M6": hand_forward,
 }
 
 if __name__ == "__main__":

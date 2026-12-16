@@ -13,10 +13,13 @@
   changes.
 - **The verdict (HR003):** `ReachabilitySnapshot::verdict` holds the path, the address and, short of direct, the reason
   (`ReachPathKey`, `ReachReasonKey`). It is also in `ReachabilityOpsStatusJson`.
-- **Dial-back proof (HR008, proposed):** a dial-back to the endpoint the seed already sees is no proof for a host
-  behind a NAT, and rows carry no seed-observed endpoint.
-- **Lab:** `tools/lab` M1–M5 on Amp's netlab mapping (miniupnpd). Mapped by PCP and by UPnP, reached from outside, and
-  deleted on stop; double NAT, carrier NAT, no router protocol.
+- **Dial-back proof (HR008):** a dial-back to the endpoint the seed already sees is no proof for a host behind a NAT,
+  and rows carry no seed-observed endpoint. Such a host, with no mapping held, gets `forward_unverified`: a hand-made
+  forward is trusted once its address is configured.
+- **Lab:** `tools/lab` M1–M6 on Amp's netlab mapping (miniupnpd). Mapped by PCP and by UPnP, reached from outside, and
+  deleted on stop; double NAT, carrier NAT, no router protocol; a hand-made forward without and with its address.
+- **Release note owed (HR008's cost):** minor A without minor B takes the outside address from hosts with a hand-made
+  forward and no configured address; a release carrying it tells their operators to set the address.
 
 **Not yet:**
 

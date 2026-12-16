@@ -125,7 +125,9 @@ ReachVerdict ClassifyReachVerdict(const ReachabilitySignals& signals) {
   verdict.path = ReachPath::Unreachable;
   const RouterMappingSignals& mapping = signals.mapping;
   if (!mapping.tried) {
-    return verdict; // the host keeps mapping off: no rung above was tried for a reason to name
+    // The host keeps mapping off: only an unproven dial-back is a reason to name (HR008).
+    verdict.reason = signals.dial_back_unproven ? ReachReason::ForwardUnverified : ReachReason::None;
+    return verdict;
   }
   if (!mapping.external_ip.empty() && IsCarrierNatIpv4(mapping.external_ip)) {
     verdict.reason = ReachReason::CarrierNat;
@@ -135,6 +137,8 @@ ReachVerdict ClassifyReachVerdict(const ReachabilitySignals& signals) {
     verdict.reason = ReachReason::DoubleNat; // mapped, and nobody outside reaches it
   } else if (mapping.refused) {
     verdict.reason = ReachReason::MappingRefused;
+  } else if (signals.dial_back_unproven) {
+    verdict.reason = ReachReason::ForwardUnverified; // no router protocol, yet the seed got in: a forward by hand
   } else {
     verdict.reason = ReachReason::NoRouterProtocol;
   }
@@ -171,6 +175,8 @@ const char* ReachReasonKey(const ReachReason reason) {
       return "no_public_node";
     case ReachReason::ProbeUnanswered:
       return "probe_unanswered";
+    case ReachReason::ForwardUnverified:
+      return "forward_unverified";
     case ReachReason::None:
     default:
       return "";

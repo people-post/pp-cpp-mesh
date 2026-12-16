@@ -6,6 +6,7 @@
 //   pp-mesh-lab-node [--port N] [--relay] [--map] [--seed <multiaddr>]... [--introducer <multiaddr>]...
 //   --seed: a bootstrap seed that relays (rendezvous, seed, introducer); --introducer: one that only introduces punches.
 //   --map: a serving host that climbs (projects/home-reach): probes its reach and maps on its router.
+//   --advertise <multiaddr>: an address the operator configured (MeshHostConfig::advertise_multiaddrs).
 //
 // In:  {"cmd":"register","peer":"<PeerId>","multiaddr":"..."}
 //      {"cmd":"reach","peer":"<PeerId>","timeout_ms":30000}
@@ -90,6 +91,7 @@ struct Options {
   uint16_t port = 0;
   bool relay = false;
   bool map = false;
+  std::vector<std::string> advertise;
   std::vector<std::string> seeds;
   std::vector<std::string> introducers;
 };
@@ -103,12 +105,15 @@ bool ParseArgs(int argc, char** argv, Options& out) {
       out.relay = true;
     } else if (arg == "--map") {
       out.map = true;
+    } else if (arg == "--advertise" && i + 1 < argc) {
+      out.advertise.emplace_back(argv[++i]);
     } else if (arg == "--seed" && i + 1 < argc) {
       out.seeds.emplace_back(argv[++i]);
     } else if (arg == "--introducer" && i + 1 < argc) {
       out.introducers.emplace_back(argv[++i]);
     } else {
-      std::cerr << "usage: pp-mesh-lab-node [--port N] [--relay] [--map] [--seed <multiaddr>]... [--introducer "
+      std::cerr << "usage: pp-mesh-lab-node [--port N] [--relay] [--map] [--advertise <multiaddr>]... [--seed "
+                   "<multiaddr>]... [--introducer "
                    "<multiaddr>]...\n";
       return false;
     }
@@ -143,6 +148,7 @@ public:
     config.bootstrap_peers = options_.seeds;
     config.start_reachability_probe = options_.map;
     config.router_mapping = options_.map;
+    config.advertise_multiaddrs = options_.advertise;
     if (auto started = host_.Start(config); !started) {
       Fail("ready", "mesh start: " + started.error().message);
       return false;

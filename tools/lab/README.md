@@ -57,7 +57,8 @@ pull requests: run it by hand (`workflow_dispatch`, or `run.sh` locally) for a c
   | M2 | M1 with UPnP-IGD only | `mapped` by UPnP |
   | M3 | The mapping router behind another NAT (10.9.0.0/24) | `unreachable`, `double_nat`; no outside address advertised |
   | M4 | The mapping router behind a carrier NAT (100.64.0.0/10) | `unreachable`, `carrier_nat`; no outside address advertised |
-  | M5 | A router that maps nothing | `unreachable`, `no_router_protocol`; no outside address advertised (the seed's dial-back through the NAT is no proof, HR008) |
+  | M5 | A router that maps nothing | `unreachable`, `forward_unverified` (the seed's dial-back through the NAT is no proof, HR008); no outside address advertised |
+  | M6 | M5 with a port forwarded by hand on the router | Without a configured address: `unreachable`, `forward_unverified`; with `--advertise`: `direct` at it, reached from outside |
 
   L1–L3 also open through the mesh's port (`port_echo`) and expect its channel on the same kind of link. L4 needs
   pp-cpp-amp v7.5 (its port takes a direct link over a relayed one under the key; v7.4 kept opening relayed).
