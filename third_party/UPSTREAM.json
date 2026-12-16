@@ -1,0 +1,25 @@
+[
+  {
+    "name": "miniupnpc",
+    "version": "2.3.3+42965d7e763b4f894986dd8feb19db7920ea0766",
+    "path": "third_party/miniupnpc",
+    "spdx": "BSD-3-Clause",
+    "shipped": true,
+    "licence_files": [
+      "third_party/miniupnpc/LICENSE"
+    ],
+    "repository": "https://github.com/miniupnp/miniupnp.git",
+    "commit": "42965d7e763b4f894986dd8feb19db7920ea0766",
+    "changed": "src/addr_is_reserved.c: IP() casts to uint32_t; LICENSE holds the text upstream links to; Makefile not carried"
+  },
+  {
+    "name": "googletest",
+    "version": "v1.14.0",
+    "spdx": "BSD-3-Clause",
+    "shipped": false,
+    "repository": "https://github.com/google/googletest.git",
+    "fetched_in": [
+      "cmake/consumers/basic/CMakeLists.txt"
+    ]
+  }
+]
