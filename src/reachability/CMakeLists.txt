@@ -3,6 +3,8 @@ set(_sources
   ReachabilityEngine.cpp
   NatTraversal.cpp
   mapping/PcpWire.cpp
+  mapping/RouterNet.cpp
+  mapping/RouterPortMapper.cpp
   LanMdnsDiscovery.cpp
   dial_back/DialBackTypes.cpp
   dial_back/serve/DialBackServer.cpp

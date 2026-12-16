@@ -15,8 +15,8 @@ TEST(PcpWireTest, AddressesRoundTrip) {
   EXPECT_FALSE(pcp::IsIpv4Mapped(*pcp::AddressFromString("2001:db8::1")));
   EXPECT_EQ(pcp::AddressToString(*pcp::AddressFromString("::ffff:1.2.3.4")), "1.2.3.4");
   EXPECT_EQ(pcp::AddressToString(*pcp::AddressFromString("2001:DB8:0:0:0:0:0:A")), "2001:db8::a");
-  for (const char* bad : {"", "1.2.3", "1.2.3.256", "1.2.3.4.5", ":1", "1:", "1:::2", "1::2::3", "12345::", "g::",
-                          "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7"}) {
+  for (const char* bad : {"", "1.2.3", "1.2.3.256", "1.2.3.4.5", ":1", "1:", "1:::2", "1::2::3",
+                          "12345::", "g::", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7"}) {
     EXPECT_FALSE(pcp::AddressFromString(bad)) << bad;
   }
 }
@@ -52,16 +52,16 @@ TEST(PcpWireTest, MapResponseDecodes) {
   std::vector<uint8_t> bytes(60, 0);
   bytes[0] = 2;
   bytes[1] = 0x81;
-  bytes[3] = 0;                                   // success
-  bytes[6] = 0x0e;                                // lifetime 3600
-  bytes[7] = 0x10;                                //
-  bytes[11] = 9;                                  // epoch
-  bytes[24] = 7;                                  // nonce
-  bytes[36] = 17;                                 //
-  bytes[40] = 0x0f, bytes[41] = 0xa1;             // internal 4001
-  bytes[42] = 0xc3, bytes[43] = 0x50;             // external 50000
-  bytes[54] = 0xff, bytes[55] = 0xff;             // ::ffff:
-  bytes[56] = 11, bytes[57] = 0, bytes[59] = 2;   // 11.0.0.2
+  bytes[3] = 0;                                 // success
+  bytes[6] = 0x0e;                              // lifetime 3600
+  bytes[7] = 0x10;                              //
+  bytes[11] = 9;                                // epoch
+  bytes[24] = 7;                                // nonce
+  bytes[36] = 17;                               //
+  bytes[40] = 0x0f, bytes[41] = 0xa1;           // internal 4001
+  bytes[42] = 0xc3, bytes[43] = 0x50;           // external 50000
+  bytes[54] = 0xff, bytes[55] = 0xff;           // ::ffff:
+  bytes[56] = 11, bytes[57] = 0, bytes[59] = 2; // 11.0.0.2
   const auto r = pcp::DecodeMapResponse(bytes);
   ASSERT_TRUE(r);
   EXPECT_EQ(r->result, 0);
@@ -94,8 +94,7 @@ TEST(PcpWireTest, NatPmpMessages) {
   EXPECT_EQ(external->result, 0);
   EXPECT_EQ(external->ip, "100.64.0.9");
 
-  const auto mapped =
-      pcp::natpmp::DecodeMapUdp({0, 129, 0, 2, 0, 0, 0, 3, 0x0f, 0xa1, 0x0f, 0xa2, 0, 0, 0x0e, 0x10});
+  const auto mapped = pcp::natpmp::DecodeMapUdp({0, 129, 0, 2, 0, 0, 0, 3, 0x0f, 0xa1, 0x0f, 0xa2, 0, 0, 0x0e, 0x10});
   ASSERT_TRUE(mapped);
   EXPECT_EQ(mapped->result, 2); // refused
   EXPECT_EQ(mapped->internal_port, 4001);
