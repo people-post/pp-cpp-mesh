@@ -1,25 +1,25 @@
-# Third-party notices
+# Third-party notices: pp-cpp-mesh
 
-What third-party code this repository carries, so that a product that pins it can credit the authors (pp-specs
-cpp-source-layout CS023, README § 11). `third_party/UPSTREAM.json` records each component; pp-cpp-common's
-`scripts/check_third_party_notices.py`, copied here, keeps both in step with what is vendored and fetched. pp's own repositories, pinned in `cmake/PpPins.cmake`, carry their own file.
+pp-cpp-mesh vendors one third-party library that can reach a consumer's binary: miniupnpc, the UPnP-IGD client,
+built and linked when `PP_MESH_WITH_UPNP` is on (the default except on Android and iOS). What it fetches beyond that
+is used only to build its tests.
 
-## Can reach a binary
+A product that pins this repository joins this file to its own notices, as for every repository it pins (pp-specs
+cpp-source-layout CS023). `third_party/UPSTREAM.json` lists the components below, and `scripts/check_third_party_notices.py`
+(pp-cpp-common's, copied unchanged) keeps this file in step with it and with what is vendored and fetched. pp's own
+repositories, pinned in `cmake/PpPins.cmake`, carry their own file.
+
+## Shipped
 
 ### miniupnpc
 
-- **Path:** `third_party/miniupnpc`
-- **Version:** 2.3.3 development snapshot (its `VERSION` file says 2.3.3): upstream commit
-  `42965d7e763b4f894986dd8feb19db7920ea0766` of 2026-06-10, "minixml.c: fix 1-byte out-of-bounds read"
-- **Origin:** <https://github.com/miniupnp/miniupnp>, directory `miniupnpc` (project page
-  <https://miniupnp.tuxfamily.org/>), by Thomas Bernard
-- **Licence:** BSD-3-Clause
-- **In a binary:** when `PP_MESH_WITH_UPNP` is on (the default except on Android and iOS), linked into
-  `pp_mesh_reachability`.
-- **Changed by pp:** yes, in small ways; the code remains its authors' work.
-  - `src/addr_is_reserved.c`: the `IP()` macro casts its result to `uint32_t`.
-  - `LICENSE`: upstream's is a link to its repository's root `LICENSE`; this copy holds that file's text, unchanged.
-  - Upstream's `Makefile` is not carried; the build uses upstream's `CMakeLists.txt`.
+- **Version:** 2.3.3+42965d7e (a development snapshot after 2.3.3: upstream commit `42965d7e763b4f894986dd8feb19db7920ea0766` of 2026-06-10; its `VERSION` file says 2.3.3)
+- **Source:** https://github.com/miniupnp/miniupnp (directory `miniupnpc`; project page https://miniupnp.tuxfamily.org/), by Thomas Bernard
+- **Licence:** `BSD-3-Clause`
+- **In this repository:** `third_party/miniupnpc`: linked into `pp_mesh_reachability` when `PP_MESH_WITH_UPNP` is on
+- **Changed by pp:** yes, slightly; the code remains its authors' work. `src/addr_is_reserved.c`: the `IP()` macro casts its result to `uint32_t`. `LICENSE`: upstream's is a link to its repository's root `LICENSE`; this copy holds that file's text, unchanged. Upstream's `Makefile` is not carried; the build uses upstream's `CMakeLists.txt`.
+
+#### `third_party/miniupnpc/LICENSE`
 
 ```text
 BSD 3-Clause License
@@ -53,9 +53,12 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## Build and test only (not shipped)
+## Build and test only
 
-- **googletest**, BSD-3-Clause, <https://github.com/google/googletest>. This repository's tests take it through the
-  pp-cpp-third-party pin, which lists it.
-  - **Fetched:** `https://github.com/google/googletest.git` at `v1.14.0` by `cmake/consumers/basic` (the
-    consumer build check).
+### GoogleTest
+
+- **Version:** 1.14.0 (tag `v1.14.0`)
+- **Source:** https://github.com/google/googletest
+- **Licence:** `BSD-3-Clause`
+- **In this repository:** `cmake/consumers/basic/CMakeLists.txt`: the CI consumer check's own googletest (this repository's tests take it through the pp-cpp-third-party pin, which lists it)
+- **Changed by pp:** no
