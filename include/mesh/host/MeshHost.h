@@ -94,9 +94,19 @@ struct MeshHostConfig {
   MediaRelayVideoPolicy media_relay_video{};
   /** Whether the media relay carries data channels, and its repair window per seat (pp-specs traffic-classes TC009). */
   MediaRelayDataPolicy media_relay_data{};
-  /** Fire an Amp dial-back reachability probe after start (a serving node). */
+  /**
+   * Fire an Amp dial-back reachability probe after start (a serving node), and climb again every 30 min, sooner to
+   * renew a router mapping before half its lifetime (projects/home-reach HR001).
+   */
   bool start_reachability_probe = false;
+  /** Old name of `router_mapping` (UPnP was the only protocol); either turns mapping on. Read `router_mapping`. */
   bool try_upnp_first = false;
+  /**
+   * Map the Amp port on the router when this host is not reached at its own address (HR001's mapped rung: PCP,
+   * NAT-PMP, UPnP-IGD; an IPv6 pinhole), on every climb, and delete the mapping on Stop. Desktop and server builds;
+   * Android and iOS have no router protocols (HR006). The mapped address is advertised once a dial-back reached it.
+   */
+  bool router_mapping = false;
   /** Optional probe-completion callback (worker thread). */
   std::function<void()> on_reachability_updated;
   /** Bootstrap peers for seed dial (ADP multiaddrs preferred for dial-back). */
@@ -233,7 +243,10 @@ public:
 
   void AbortInflightCircuitRequests();
 
-  /** Build deps and run Amp reachability probe (async). */
+  /**
+   * Build deps and run Amp reachability probe (async): one climb. `try_upnp_first` maps for this climb too (old
+   * name); with MeshHostConfig::router_mapping every climb maps.
+   */
   void StartReachabilityProbe(bool try_upnp_first = false);
   /**
    * The device's network changed (any thread). Per `DecideLocalNetworkReaction`: Amp probes
@@ -480,7 +493,15 @@ private:
   std::atomic<bool> l4_on_workers_{false};
   /** The latest network change; a delayed re-probe for an older one stands down. */
   std::atomic<uint64_t> network_change_gen_{0};
+  /** MeshHostConfig::router_mapping (or its old name), for every climb. */
+  bool router_mapping_ = false;
+  /** Climb again periodically (a serving node: start_reachability_probe). */
+  bool periodic_climb_ = false;
+  /** The scheduled climb's generation: a newer schedule, or Stop, retires the older. */
+  std::atomic<uint64_t> climb_gen_{0};
   void ReprobeAfterNetworkChange(uint64_t gen, int attempts_left);
+  /** The next periodic climb (HR001) `after` from now, replacing any scheduled one. */
+  void ScheduleClimb(std::chrono::seconds after);
   /** Amp's socket check outcomes, on the io lane: after a reopen, re-learn reachability; then the host's observer. */
   void WatchSocketChecks();
   void OnSocketCheck(const pp::amp::SocketCheck& amp_check);

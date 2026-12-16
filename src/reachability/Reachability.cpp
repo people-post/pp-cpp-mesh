@@ -366,6 +366,24 @@ std::vector<std::string> BuildAmpReachabilityProbeTargets(const std::string& amp
   return RankAmpDialMultiaddrs(std::move(targets));
 }
 
+std::vector<std::string> BuildMappedProbeTargets(const RouterMappingSignals& mapping,
+                                                 const std::string& local_peer_id) {
+  std::vector<std::string> targets;
+  if (!mapping.pinhole_ip.empty() && IsGlobalIpv6(mapping.pinhole_ip) && mapping.pinhole_port > 0 &&
+      mapping.pinhole_port <= 65535) {
+    AppendUnique(targets, EnsurePeerIdSuffix("/ip6/" + mapping.pinhole_ip +
+                                                 pp::amp::AdpUdpSegment(static_cast<uint16_t>(mapping.pinhole_port)),
+                                             local_peer_id));
+  }
+  if (mapping.protocol != RouterMappingProtocol::None && IsPublicIpv4(mapping.external_ip) &&
+      !IsCarrierNatIpv4(mapping.external_ip) && mapping.external_port > 0 && mapping.external_port <= 65535) {
+    AppendUnique(targets, EnsurePeerIdSuffix("/ip4/" + mapping.external_ip +
+                                                 pp::amp::AdpUdpSegment(static_cast<uint16_t>(mapping.external_port)),
+                                             local_peer_id));
+  }
+  return targets;
+}
+
 std::string BuildObservedHostProbeTarget(const std::string& observed_multiaddr, const std::string& amp_listen_multiaddr,
                                          const std::string& local_peer_id) {
   const auto port = UdpPortFromMultiaddr(amp_listen_multiaddr);

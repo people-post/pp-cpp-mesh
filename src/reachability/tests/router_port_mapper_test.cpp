@@ -141,7 +141,8 @@ private:
       return {0, 128, 0, 0, 0, 0, 0, 1, 100, 64, 0, 9};
     }
     // Map UDP: echo the internal port, give the suggested one (or 40001), the asked lifetime.
-    std::vector<uint8_t> answer = {0, 129, 0, 0, 0, 0, 0, 1, request[4], request[5], request[6], request[7],
+    std::vector<uint8_t> answer = {0,          129,        0,           0,          0,          0,
+                                   0,          1,          request[4],  request[5], request[6], request[7],
                                    request[8], request[9], request[10], request[11]};
     if (request[6] == 0 && request[7] == 0 && (request[8] | request[9] | request[10] | request[11]) != 0) {
       answer[10] = 0x9c;

@@ -50,5 +50,58 @@ TEST(ReachabilityEngineProbeTest, ItUsesTheLinkToTheSeedThatIsAlreadyUp) {
   seed.Stop();
 }
 
+// projects/home-reach HR001–HR003: not reached at its own address, the host maps on its router and asks again for the
+// mapped address; a mapping nobody outside can reach (a private external address) ends unreachable, saying why.
+TEST(ReachabilityEngineProbeTest, ItClimbsToTheMappedRungAndSaysWhyNot) {
+  auto created = pp::mesh::test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto h = std::move(*created);
+  ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_b, h->ma_b)));
+  // The seed answers no dial-back (its server is not started): the direct round fails.
+  DialBackClient dial_back(*h->runtime_a);
+  dial_back.Start();
+  const auto port = UdpPortFromMultiaddr(h->ma_a);
+  ASSERT_TRUE(port);
+
+  int asked = 0;
+  uint16_t asked_port = 0;
+  ReachabilityEngine engine;
+  AmpReachabilityProbeDeps deps;
+  deps.links = h->runtime_a;
+  deps.dial_back = &dial_back;
+  deps.amp_listen_multiaddr = h->ma_a;
+  deps.local_peer_id = h->peer_id_a;
+  deps.bootstrap_peers = {h->ma_b};
+  deps.router_mapping = true;
+  deps.map_router = [&](uint16_t mapped_port, const std::string&, uint32_t lifetime_s) {
+    ++asked;
+    asked_port = mapped_port;
+    RouterMappingSignals signals;
+    signals.tried = true;
+    signals.protocol = RouterMappingProtocol::Pcp;
+    signals.external_ip = "192.168.0.7"; // a router behind another router
+    signals.external_port = mapped_port;
+    signals.lifetime_s = lifetime_s / 4;
+    return signals;
+  };
+  engine.StartProbe(deps);
+  h->PumpUntil([&] { return !engine.IsProbing(); }, 30000);
+  ASSERT_FALSE(engine.IsProbing());
+
+  const ReachabilitySnapshot snap = engine.Snapshot();
+  EXPECT_TRUE(snap.signals.seed_dial_ok) << snap.signals.seed_dial_error;
+  EXPECT_FALSE(snap.signals.dial_back_ok);
+  EXPECT_EQ(asked, 1);
+  EXPECT_EQ(asked_port, *port);
+  EXPECT_EQ(snap.signals.mapping.protocol, RouterMappingProtocol::Pcp);
+  EXPECT_EQ(snap.verdict.path, ReachPath::Unreachable);
+  EXPECT_EQ(snap.verdict.reason, ReachReason::DoubleNat);
+  EXPECT_EQ(engine.NextClimbIn(), std::chrono::seconds(7200 / 4 / 2)); // renew before half the granted lifetime
+  EXPECT_NE(engine.FormatOpsStatusJson().find("\"reason\":\"double_nat\""), std::string::npos)
+      << engine.FormatOpsStatusJson();
+
+  dial_back.Stop();
+}
+
 } // namespace
 } // namespace pp::mesh

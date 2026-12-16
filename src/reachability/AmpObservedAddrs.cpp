@@ -82,16 +82,10 @@ AmpObservedAddrSet CollectAmpObservedAddrs(const std::string& amp_listen_multiad
     out.listen.push_back(amp_listen_multiaddr);
   }
 
-  if (snapshot.signals.upnp_mapped && !snapshot.signals.upnp_external_ip.empty()) {
-    const auto targets =
-        BuildAmpReachabilityProbeTargets(amp_listen_multiaddr, local_peer_id, snapshot.signals.upnp_external_ip);
-    for (const std::string& ma : targets) {
-      const std::string host = IpHostFromMultiaddrPrefix(ma);
-      if (host == snapshot.signals.upnp_external_ip && IsUsableAdpListen(ma)) {
-        out.upnp.push_back(ma);
-        break;
-      }
-    }
+  // A router mapping is a claim, not reach (projects/home-reach HR002): only the mapped address a dial-back reached.
+  if (snapshot.verdict.path == ReachPath::Mapped && !snapshot.verdict.address.empty() &&
+      IsUsableAdpListen(snapshot.verdict.address)) {
+    out.upnp.push_back(snapshot.verdict.address);
   }
 
   if (snapshot.signals.dial_back_ok && !snapshot.signals.dial_back_dialed.empty() &&

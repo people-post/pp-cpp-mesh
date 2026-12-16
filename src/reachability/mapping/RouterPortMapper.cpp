@@ -116,8 +116,15 @@ void RouterPortMapper::MapIpv4(const router_net::Gateways& gateways, const Route
         map.lifetime_s = request.lifetime_s;
         if (const auto response = PcpMap(socket, map, request.wait, natpmp)) {
           if (response->result == static_cast<uint8_t>(pcp::Result::Success)) {
-            v4_ = {RouterMappingProtocol::Pcp, gateways.ipv4, 0, map.nonce, socket.LocalIp(), request.internal_port,
-                   response->external_port, pcp::AddressToString(response->external), {}};
+            v4_ = {RouterMappingProtocol::Pcp,
+                   gateways.ipv4,
+                   0,
+                   map.nonce,
+                   socket.LocalIp(),
+                   request.internal_port,
+                   response->external_port,
+                   pcp::AddressToString(response->external),
+                   {}};
             out.protocol = RouterMappingProtocol::Pcp;
             out.external_ip = v4_.external_ip;
             out.external_port = v4_.external_port;
@@ -143,16 +150,15 @@ void RouterPortMapper::MapIpv4(const router_net::Gateways& gateways, const Route
         const uint16_t suggested =
             held.protocol == RouterMappingProtocol::NatPmp ? held.external_port : request.internal_port;
         const uint16_t internal = request.internal_port;
-        if (const auto answer =
-                socket.Exchange(pcp::natpmp::EncodeMapUdp(internal, suggested, request.lifetime_s), request.wait,
-                                [internal](const std::vector<uint8_t>& bytes) {
-                                  const auto mapped = pcp::natpmp::DecodeMapUdp(bytes);
-                                  return mapped && mapped->internal_port == internal;
-                                })) {
+        if (const auto answer = socket.Exchange(pcp::natpmp::EncodeMapUdp(internal, suggested, request.lifetime_s),
+                                                request.wait, [internal](const std::vector<uint8_t>& bytes) {
+                                                  const auto mapped = pcp::natpmp::DecodeMapUdp(bytes);
+                                                  return mapped && mapped->internal_port == internal;
+                                                })) {
           const auto mapped = pcp::natpmp::DecodeMapUdp(*answer);
           if (mapped->result == 0) {
-            v4_ = {RouterMappingProtocol::NatPmp, gateways.ipv4, 0, {}, socket.LocalIp(), internal,
-                   mapped->external_port, out.external_ip, {}};
+            v4_ = {RouterMappingProtocol::NatPmp, gateways.ipv4,   0, {}, socket.LocalIp(), internal,
+                   mapped->external_port,         out.external_ip, {}};
             out.protocol = RouterMappingProtocol::NatPmp;
             out.external_port = mapped->external_port;
             out.lifetime_s = Shorter(out.lifetime_s, mapped->lifetime_s);
@@ -175,8 +181,15 @@ void RouterPortMapper::MapIpv4(const router_net::Gateways& gateways, const Route
   const int suggested = held.protocol == RouterMappingProtocol::Upnp ? held.external_port : request.internal_port;
   const UpnpMappingResult upnp = TryUpnpUdpPortMapping(request.internal_port, suggested, request.lifetime_s);
   if (upnp.ok) {
-    v4_ = {RouterMappingProtocol::Upnp, gateways.ipv4, 0, {}, {}, request.internal_port,
-           static_cast<uint16_t>(upnp.external_port), upnp.external_ip, {}};
+    v4_ = {RouterMappingProtocol::Upnp,
+           gateways.ipv4,
+           0,
+           {},
+           {},
+           request.internal_port,
+           static_cast<uint16_t>(upnp.external_port),
+           upnp.external_ip,
+           {}};
     out.protocol = RouterMappingProtocol::Upnp;
     out.external_ip = upnp.external_ip;
     out.external_port = upnp.external_port;

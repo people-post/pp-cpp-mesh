@@ -146,16 +146,16 @@ void AppleGateway(int family, Gateways& out) {
     }
     bool default_route = false;
     if (family == AF_INET) {
-      default_route = reinterpret_cast<const sockaddr_in*>(dst)->sin_addr.s_addr == 0 &&
-                      (mask == nullptr || mask->sa_len == 0 ||
-                       (mask->sa_len >= sizeof(sockaddr_in) &&
-                        reinterpret_cast<const sockaddr_in*>(mask)->sin_addr.s_addr == 0));
+      default_route =
+          reinterpret_cast<const sockaddr_in*>(dst)->sin_addr.s_addr == 0 &&
+          (mask == nullptr || mask->sa_len == 0 ||
+           (mask->sa_len >= sizeof(sockaddr_in) && reinterpret_cast<const sockaddr_in*>(mask)->sin_addr.s_addr == 0));
     } else {
       const auto& d6 = reinterpret_cast<const sockaddr_in6*>(dst)->sin6_addr;
-      default_route = IN6_IS_ADDR_UNSPECIFIED(&d6) && (mask == nullptr || mask->sa_len == 0 ||
-                                                       (mask->sa_len >= sizeof(sockaddr_in6) &&
-                                                        IN6_IS_ADDR_UNSPECIFIED(
-                                                            &reinterpret_cast<const sockaddr_in6*>(mask)->sin6_addr)));
+      default_route = IN6_IS_ADDR_UNSPECIFIED(&d6) &&
+                      (mask == nullptr || mask->sa_len == 0 ||
+                       (mask->sa_len >= sizeof(sockaddr_in6) &&
+                        IN6_IS_ADDR_UNSPECIFIED(&reinterpret_cast<const sockaddr_in6*>(mask)->sin6_addr)));
     }
     if (!default_route) {
       continue;

@@ -160,6 +160,12 @@ std::vector<std::string> BuildAmpReachabilityProbeTargets(const std::string& amp
                                                           const std::vector<std::string>& advertised_multiaddrs = {});
 
 /**
+ * Dial-back targets for a router mapping (HR002): the mapped public IPv4 address and port, and the pinholed global
+ * IPv6 address. A private or carrier-NAT external address gives none: nobody outside could dial it.
+ */
+std::vector<std::string> BuildMappedProbeTargets(const RouterMappingSignals& mapping, const std::string& local_peer_id);
+
+/**
  * Retry target from the seed's observed endpoint: observed public host + our listen UDP port.
  * Empty when the observed host is not public or the listen multiaddr has no port.
  */

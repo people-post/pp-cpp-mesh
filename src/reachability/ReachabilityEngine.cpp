@@ -5,6 +5,9 @@
 #include "amp/link/PeerId.h"
 #include "mesh/reachability/dial_back/client/DialBackClient.h"
 #include "mesh/reachability/NatTraversal.h"
+#if defined(PP_MESH_ROUTER_MAPPING)
+#include "mesh/reachability/RouterPortMapper.h"
+#endif
 #include "mesh/reachability/ReachabilityNetIf.h"
 #include "mesh/shared/AmpUntilSettled.h"
 #include "common/ValueJson.h"
@@ -84,7 +87,34 @@ void ApplyDialBackResult(ReachabilitySnapshot& result, DialBackClient::ProbeRoe&
   }
 }
 
+constexpr auto kClimbEvery = std::chrono::minutes(30);
+
 } // namespace
+
+struct ReachabilityEngine::Mapping {
+  std::mutex mu;
+#if defined(PP_MESH_ROUTER_MAPPING)
+  RouterPortMapper mapper;
+#endif
+};
+
+ReachabilityEngine::ReachabilityEngine() : mapping_(std::make_shared<Mapping>()) {}
+
+void ReachabilityEngine::ReleaseRouterMapping() {
+  std::lock_guard lock(mapping_->mu);
+#if defined(PP_MESH_ROUTER_MAPPING)
+  mapping_->mapper.Release();
+#endif
+}
+
+std::chrono::seconds ReachabilityEngine::NextClimbIn() const {
+  const uint32_t lifetime_s = Snapshot().signals.mapping.lifetime_s;
+  std::chrono::seconds next = kClimbEvery;
+  if (lifetime_s > 0) {
+    next = std::min(next, std::chrono::seconds(std::max<uint32_t>(lifetime_s / 2, 60)));
+  }
+  return next;
+}
 
 ReachabilitySnapshot ReachabilityEngine::Snapshot() const {
   std::lock_guard lock(mutex_);
@@ -158,6 +188,7 @@ void ReachabilityEngine::Complete(ReachabilitySnapshot result, const bool classi
   PostStep([this, result = std::move(result), classify]() mutable {
     if (classify) {
       result.status = ClassifyReachability(result.signals);
+      result.verdict = ClassifyReachVerdict(result.signals);
     }
     Publish(std::move(result));
     probing_.store(false);
@@ -177,49 +208,84 @@ void ReachabilityEngine::RunProbe(AmpReachabilityProbeDeps deps) {
 
   result.signals = AnalyzeAmpListen(deps.amp_listen_multiaddr, reachability_netif::GlobalIpv6Addresses());
 
-  const auto udp_port = UdpPortFromMultiaddr(deps.amp_listen_multiaddr);
-  // Prefer IPv6 advertise over UPnP when a global address is already present.
-  if (deps.try_upnp_first && udp_port && !ShouldSkipUpnpForListen(deps.amp_listen_multiaddr) &&
-      !result.signals.has_global_ipv6) {
-    // UPnP discovery blocks on a socket (~2 s): a `blocking` step, then back onto the lane. The step
-    // holds no `this` — only the continuation, a no-op once the engine is gone (its destructor never
-    // waits on UPnP).
-    auto next = self_.Bind([this](AmpReachabilityProbeDeps probe_deps, ReachabilitySnapshot probe_result) {
-      ProbeSeed(std::move(probe_deps), std::move(probe_result));
-    });
-    auto upnp = [next, lane = deps.lane, port = *udp_port, deps, result]() mutable {
-      auto mapped = TryUpnpUdpPortMapping(port);
-      if (mapped.ok) {
-        result.signals.upnp_mapped = true;
-        result.signals.upnp_external_ip = mapped.external_ip;
-        result.signals.upnp_external_port = mapped.external_port;
-      }
-      auto step = [next, deps = std::move(deps), result = std::move(result)]() mutable {
-        next(std::move(deps), std::move(result));
-      };
-      if (lane) {
-        lane->Post(std::move(step));
-      } else {
-        step();
-      }
-    };
-    if (deps.post_worker) {
-      auto post_worker = deps.post_worker;
-      post_worker(std::move(upnp));
-    } else {
-      upnp();
-    }
-    return;
-  }
-  ProbeSeed(std::move(deps), std::move(result));
+  ProbeSeed(std::move(deps), std::move(result), Round::Direct);
 }
 
-void ReachabilityEngine::ProbeSeed(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result) {
+void ReachabilityEngine::AfterRound(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result, const Round round) {
   assert(OnLane());
-  if (result.signals.upnp_mapped) {
-    upnp_external_ip_ = result.signals.upnp_external_ip;
-    upnp_external_port_ = result.signals.upnp_external_port;
+  if (round == Round::Mapped) {
+    result.signals.dial_back_via_mapping = result.signals.dial_back_ok;
+    Complete(std::move(result), /*classify=*/true);
+    return;
   }
+  const bool mapping_on = deps.router_mapping || deps.try_upnp_first;
+#if !defined(PP_MESH_ROUTER_MAPPING)
+  if (!deps.map_router) {
+    Complete(std::move(result), /*classify=*/true); // this build has no router protocols (HR006)
+    return;
+  }
+#endif
+  if (!result.signals.seed_dial_ok || result.signals.dial_back_ok || !mapping_on ||
+      ShouldSkipUpnpForListen(deps.amp_listen_multiaddr) || !UdpPortFromMultiaddr(deps.amp_listen_multiaddr)) {
+    Complete(std::move(result), /*classify=*/true);
+    return;
+  }
+  ClimbMapped(std::move(deps), std::move(result));
+}
+
+void ReachabilityEngine::ClimbMapped(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result) {
+  // The router's answer blocks on sockets (seconds): a `blocking` step, then back onto the lane. The step holds
+  // the mapping (not `this`) and the continuation, a no-op once the engine is gone.
+  auto next = self_.Bind([this](AmpReachabilityProbeDeps probe_deps, ReachabilitySnapshot probe_result) {
+    ProbeSeed(std::move(probe_deps), std::move(probe_result), Round::Mapped);
+  });
+  const auto port = static_cast<uint16_t>(*UdpPortFromMultiaddr(deps.amp_listen_multiaddr));
+  std::string global_ipv6;
+  if (const auto v6 = reachability_netif::GlobalIpv6Addresses(); !v6.empty()) {
+    global_ipv6 = v6.front();
+  }
+  auto map = [next, mapping = mapping_, port, global_ipv6, deps, result]() mutable {
+    RouterMappingSignals signals;
+    {
+      std::lock_guard lock(mapping->mu);
+      if (deps.map_router) {
+        signals = deps.map_router(port, global_ipv6, deps.mapping_lifetime_s);
+      } else {
+#if defined(PP_MESH_ROUTER_MAPPING)
+        RouterMapRequest request;
+        request.internal_port = port;
+        request.global_ipv6 = global_ipv6;
+        request.lifetime_s = deps.mapping_lifetime_s;
+        signals = mapping->mapper.Map(request);
+#endif
+      }
+    }
+    result.signals.mapping = signals;
+    if (signals.protocol == RouterMappingProtocol::Upnp && signals.external_port > 0) {
+      result.signals.upnp_mapped = true; // the old fields, for a UPnP mapping
+      result.signals.upnp_external_ip = signals.external_ip;
+      result.signals.upnp_external_port = signals.external_port;
+    }
+    auto lane = deps.lane;
+    auto step = [next, deps = std::move(deps), result = std::move(result)]() mutable {
+      next(std::move(deps), std::move(result));
+    };
+    if (lane) {
+      lane->Post(std::move(step));
+    } else {
+      step();
+    }
+  };
+  if (deps.post_worker) {
+    auto post_worker = deps.post_worker;
+    post_worker(std::move(map));
+  } else {
+    map();
+  }
+}
+
+void ReachabilityEngine::ProbeSeed(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result, const Round round) {
+  assert(OnLane());
   auto seed_ma = FirstAdpBootstrap(deps.bootstrap_peers);
   if (!seed_ma) {
     result.signals.seed_dial_error = "no ADP bootstrap peers (dial-back needs /udp/…/adp/<wire>/p2p/…)";
@@ -244,18 +310,18 @@ void ReachabilityEngine::ProbeSeed(AmpReachabilityProbeDeps deps, ReachabilitySn
   // Link work completes on Amp IO; the result is completed on the lane (Complete).
   auto probe_finished = std::make_shared<std::atomic<bool>>(false);
   // Bound: a link completion arriving after the engine is gone touches nothing.
-  auto finish_once = self_.Bind([this, probe_finished](ReachabilitySnapshot snap) {
+  auto finish_once = self_.Bind([this, probe_finished, deps, round](ReachabilitySnapshot snap) {
     if (probe_finished->exchange(true, std::memory_order_acq_rel)) {
       return;
     }
-    Complete(std::move(snap), /*classify=*/true);
+    PostStep([this, deps, round, snap = std::move(snap)]() mutable { AfterRound(deps, std::move(snap), round); });
   });
 
   // Settles when seed dial callback runs or seed dial times out (not when ProbeAsync ends).
   auto seed_settled = std::make_shared<std::atomic<bool>>(false);
   const auto seed_deadline = Clock::now() + std::chrono::milliseconds(10000);
   deps.links->EnsureAssociation(seed_key, [deps, result, seed_key, seed_settled, finish_once,
-                                           upnp_ip = upnp_external_ip_](pp::amp::LinkRoe dial_result) mutable {
+                                           round](pp::amp::LinkRoe dial_result) mutable {
     if (seed_settled->exchange(true, std::memory_order_acq_rel)) {
       return; // seed dial already timed out
     }
@@ -273,16 +339,26 @@ void ReachabilityEngine::ProbeSeed(AmpReachabilityProbeDeps deps, ReachabilitySn
       return;
     }
 
-    const auto targets = BuildAmpReachabilityProbeTargets(deps.amp_listen_multiaddr, deps.local_peer_id, upnp_ip,
-                                                          deps.advertised_multiaddrs);
+    // Direct: the host's own addresses only, so a mapped address is never taken for direct reach. Mapped: the
+    // mapping's addresses (HR002: verified before advertised).
+    const auto targets = round == Round::Direct
+                             ? BuildAmpReachabilityProbeTargets(deps.amp_listen_multiaddr, deps.local_peer_id, {},
+                                                                deps.advertised_multiaddrs)
+                             : BuildMappedProbeTargets(result.signals.mapping, deps.local_peer_id);
+    if (targets.empty()) {
+      result.signals.dial_back_ok = false;
+      result.signals.dial_back_error = "no public address to dial back";
+      finish_once(std::move(result));
+      return;
+    }
     auto first_targets = targets;
     deps.dial_back->ProbeAsync(
         seed_key, targets,
-        [deps, seed_key, first_targets = std::move(first_targets), result = std::move(result),
-         finish_once](DialBackClient::ProbeRoe probed) mutable {
-          // One retry per round: the seed's observed host is what it will agree to dial back, which
+        [deps, seed_key, first_targets = std::move(first_targets), result = std::move(result), finish_once,
+         round](DialBackClient::ProbeRoe probed) mutable {
+          // One retry per direct round: the seed's observed host is what it will agree to dial back, which
           // covers NAT hosts with no advertised address.
-          if (probed && !probed->ok) {
+          if (round == Round::Direct && probed && !probed->ok) {
             const std::string retry =
                 BuildObservedHostProbeTarget(probed->observed, deps.amp_listen_multiaddr, deps.local_peer_id);
             if (!retry.empty() && std::find(first_targets.begin(), first_targets.end(), retry) == first_targets.end()) {
@@ -319,6 +395,19 @@ std::string ReachabilityEngine::FormatOpsStatusJson() const {
   const ReachabilitySnapshot snap = Snapshot();
   common::Object j;
   j.set("status", ReachabilityStatusKey(snap.status));
+  j.set("path", ReachPathKey(snap.verdict.path));
+  if (snap.verdict.reason != ReachReason::None) {
+    j.set("reason", ReachReasonKey(snap.verdict.reason));
+  }
+  if (!snap.verdict.address.empty()) {
+    j.set("address", snap.verdict.address);
+  }
+  if (snap.signals.mapping.protocol != RouterMappingProtocol::None) {
+    j.set("mapping", RouterMappingProtocolKey(snap.signals.mapping.protocol));
+  }
+  if (!snap.signals.mapping.error.empty()) {
+    j.set("mapping_error", snap.signals.mapping.error);
+  }
   j.set("seed_dial_ok", snap.signals.seed_dial_ok);
   j.set("dial_back_ok", snap.signals.dial_back_ok);
   j.set("upnp_mapped", snap.signals.upnp_mapped);

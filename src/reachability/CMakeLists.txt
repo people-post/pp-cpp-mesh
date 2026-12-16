@@ -2,9 +2,6 @@ set(_sources
   Reachability.cpp
   ReachabilityEngine.cpp
   NatTraversal.cpp
-  mapping/PcpWire.cpp
-  mapping/RouterNet.cpp
-  mapping/RouterPortMapper.cpp
   LanMdnsDiscovery.cpp
   dial_back/DialBackTypes.cpp
   dial_back/serve/DialBackServer.cpp
@@ -16,6 +13,10 @@ set(_sources
   punch/serve/PunchServer.cpp
   punch/client/PunchClientCoordinator.cpp
   MobileEphemeralListenGate.cpp)
+# Router mapping (projects/home-reach HR006): desktop and server builds only.
+if(NOT (ANDROID OR IOS))
+  list(APPEND _sources mapping/PcpWire.cpp mapping/RouterNet.cpp mapping/RouterPortMapper.cpp)
+endif()
 if(WIN32)
   list(APPEND _sources LanMdnsSocket_Win32.cpp ReachabilityNetIf_Win32.cpp)
 else()
@@ -26,6 +27,9 @@ pp_mesh_add_folder_library(reachability
   DEPS shared)
 if(WIN32)
   target_link_libraries(pp_mesh_reachability PUBLIC ws2_32 iphlpapi)
+endif()
+if(NOT (ANDROID OR IOS))
+  target_compile_definitions(pp_mesh_reachability PRIVATE PP_MESH_ROUTER_MAPPING)
 endif()
 if(PP_MESH_WITH_UPNP AND TARGET miniupnpc::miniupnpc)
   target_link_libraries(pp_mesh_reachability PRIVATE miniupnpc::miniupnpc)

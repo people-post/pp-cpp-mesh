@@ -31,6 +31,29 @@ TEST(AmpObservedAddrsTest, MergesLanUpnpAndDialBackWithoutWildcard) {
   EXPECT_TRUE(saw_dial_back);
 }
 
+// projects/home-reach HR002: a router's mapping is advertised only once a dial-back reached it.
+TEST(AmpObservedAddrsTest, AdvertisesAMappedAddressOnlyOnceVerified) {
+  const std::string listen = "/ip4/192.168.1.50/udp/19001/adp/2/p2p/12D3KooWObservedPeer";
+  const std::string mapped = "/ip4/203.0.113.10/udp/40001/adp/2/p2p/12D3KooWObservedPeer";
+  ReachabilitySnapshot claimed;
+  claimed.signals.upnp_mapped = true;
+  claimed.signals.upnp_external_ip = "203.0.113.10";
+  claimed.signals.upnp_external_port = 40001;
+  claimed.signals.mapping.protocol = RouterMappingProtocol::Upnp;
+  claimed.signals.mapping.external_ip = "203.0.113.10";
+  claimed.signals.mapping.external_port = 40001;
+  for (const std::string& ma : CollectAmpObservedAddrs(listen, "12D3KooWObservedPeer", claimed).MergedForAdvertise()) {
+    EXPECT_EQ(ma.find("203.0.113.10"), std::string::npos) << ma;
+  }
+
+  ReachabilitySnapshot verified = claimed;
+  verified.verdict.path = ReachPath::Mapped;
+  verified.verdict.address = mapped;
+  const auto set = CollectAmpObservedAddrs(listen, "12D3KooWObservedPeer", verified);
+  ASSERT_EQ(set.upnp.size(), 1u);
+  EXPECT_EQ(set.upnp.front(), mapped);
+}
+
 TEST(AmpObservedAddrsTest, SkipsUnusableDialBack) {
   ReachabilitySnapshot snap;
   snap.signals.dial_back_ok = true;
