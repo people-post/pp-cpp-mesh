@@ -88,3 +88,30 @@ Direct and mapped home nodes are reached as today.
 (pp-specs first-loop FL007).  
 **Alternatives:** Put the relay into the address list (released versions would read it as an address and fail to dial
 it). Delay relayed reach until released versions age out (leaves most homes unreachable now).
+
+---
+
+## HR008 — A dial-back through the host's own NAT is no proof
+
+**Status:** Accepted (Hongwei, 2026-12-16)  
+**Decision:** The seed dials back from the socket the host already talks to, so a dial-back to exactly the endpoint the
+seed observes passes the host's own NAT as a reply, reachable or not. For a host without a public IPv4 address on its
+interfaces, such a dial-back proves nothing; the operator's configured addresses are still trusted. The mapped rung asks
+the router for an external port other than that endpoint's, so its dial-back tests the mapping itself. Rows and records
+(`AdvertisedAddresses`) carry no seed-observed endpoint: it only answers peers already in touch (HR007's "verified from
+outside"); ch0 and the punch keep it.  
+**Rationale:** The lab's home node behind a plain cone NAT, mapping nothing, was told `direct` and advertised its NAT's
+address; a node outside could not reach it there. Released versions do the same: a serving host behind a NAT reports
+reachable.  
+**Cost:** Two kinds of host that were reachable are now told otherwise, and their rows lose that address:
+- **A port forward made by hand,** with no address configured and a router that answers no mapping protocol. The host
+  falls to relayed, and until the relayed rung is built (minor B) its row holds no outside address at all.
+- **A full-cone NAT with its router protocols off,** which does answer at the observed endpoint.
+For both, the remedy is the configured address (`MeshHostConfig::advertise_multiaddrs`), which is still trusted. The
+verdict names the case: `forward_unverified` (no router mapping held, and the seed got in only where the host already
+talks to it). The true fix for both is the other-socket dial-back below. A release of minor A without minor B
+needs a note for operators with a hand-made forward: set the address.  
+**Alternatives:** The seed dials back from another socket or another node (a true outside view, also for a stateful
+firewall in front of a host's own address; a server change on every seed, later if needed; it only widens `direct`).
+Keep trusting the dial-back (the verdict and the rows would be wrong for most homes).
+

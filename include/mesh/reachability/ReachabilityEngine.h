@@ -33,20 +33,38 @@ struct AmpReachabilityProbeDeps {
   std::function<void(std::chrono::milliseconds, std::function<void()>)> post_after;
   /** The mesh's io lane: where the probe's steps run (null: inline — no Amp, nothing to probe). */
   std::shared_ptr<pp::SerialExecutor> lane;
+  /** Old name of `router_mapping` (UPnP was the only protocol); either turns mapping on. Read `router_mapping`. */
   bool try_upnp_first = false;
+  /**
+   * Climb the mapped rung (projects/home-reach HR001): when the host is not reached at its own address, ask the router
+   * for a mapping (PCP, NAT-PMP, UPnP-IGD; an IPv6 pinhole) and dial back to it. Desktop and server builds (HR006).
+   */
+  bool router_mapping = false;
+  /** The mapping lifetime asked of the router (s); the climb renews before half of what it grants. */
+  uint32_t mapping_lifetime_s = 7200;
+  /**
+   * The router mapping to ask instead of the mesh's own (tests); none: PCP, NAT-PMP, then UPnP-IGD. `avoid_port`: the
+   * external port of the host's conversation with the seed, which a dial-back cannot test.
+   */
+  std::function<RouterMappingSignals(uint16_t port, const std::string& global_ipv6, uint32_t lifetime_s,
+                                     uint16_t avoid_port)>
+      map_router;
   /** Configured public ADP multiaddrs; the seed can only dial back a target on our observed host. */
   std::vector<std::string> advertised_multiaddrs;
 };
 
 /**
- * Async reachability probe orchestration (docs/THREADING.md). The probe's steps, its
- * result and `on_updated` run on the mesh's io lane (inline without one); UPnP discovery (a blocking
- * ~2 s socket wait) is a `blocking` step that hops back. Snapshot reads are thread-safe. Destroy from
- * off the lane: the destructor drops queued steps and waits for one running.
+ * Async reachability probe orchestration (docs/THREADING.md): one climb (projects/home-reach HR001) per probe. It
+ * asks a seed to dial back to the host's own addresses (direct); short of that, with `router_mapping`, it maps the
+ * port on the router and asks again for the mapped address (mapped, HR002: verified before it is advertised); the
+ * verdict says which held and why not (HR003). The probe's steps, its result and `on_updated` run on the mesh's io
+ * lane (inline without one); the router mapping (blocking socket waits, a few seconds) is a `blocking` step that hops
+ * back. Snapshot reads are thread-safe. Destroy from off the lane: the destructor drops queued steps and waits for one
+ * running.
  */
 class ReachabilityEngine {
 public:
-  ReachabilityEngine() = default;
+  ReachabilityEngine();
   ~ReachabilityEngine();
   ReachabilityEngine(const ReachabilityEngine&) = delete;
   ReachabilityEngine& operator=(const ReachabilityEngine&) = delete;
@@ -67,10 +85,26 @@ public:
   /** Subscribe to probe completion. Runs on the mesh's io lane — consumers hop to their own thread. */
   void SetOnUpdated(std::function<void()> callback);
 
+  /**
+   * Delete the router mapping and pinhole this engine holds (blocking: up to a few seconds; waits for a mapping step
+   * that runs). Off the lane, on stop.
+   */
+  void ReleaseRouterMapping();
+
+  /** When the next climb is due (HR001): 30 min, or sooner to renew the mapping before half its lifetime. */
+  std::chrono::seconds NextClimbIn() const;
+
 private:
+  struct Mapping;
+  enum class Round { Direct, Mapped };
+
   void RunProbe(AmpReachabilityProbeDeps deps);
-  /** After the (optional) UPnP step: seed dial → dial-back probe. On the lane. */
-  void ProbeSeed(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result);
+  /** Seed dial → dial-back probe for one round's targets. On the lane. */
+  void ProbeSeed(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result, Round round);
+  /** A round ended: complete, or climb to the mapped rung. On the lane. */
+  void AfterRound(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result, Round round);
+  /** Map on the router (a blocking step), then the mapped round. */
+  void ClimbMapped(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result);
   /** Classify, publish, clear `probing_` — on the lane, whatever thread the probe ended on. */
   void Complete(ReachabilitySnapshot result, bool classify);
   /** `step` on the probe's lane, or now without one; dropped once this engine is gone. */
@@ -84,9 +118,8 @@ private:
   std::atomic<bool> probing_{false};
   /** The running probe's lane (mutex_). */
   std::shared_ptr<pp::SerialExecutor> lane_;
-  /** Last UPnP mapping (lane): later probes still offer it as a dial-back target. */
-  std::string upnp_external_ip_;
-  int upnp_external_port_ = 0;
+  /** The router mapping (one RouterPortMapper behind a mutex): shared with its blocking step. */
+  std::shared_ptr<Mapping> mapping_;
   /** Posted steps: the destructor drops them and waits for one running. */
   pp::Lifetime self_;
 };

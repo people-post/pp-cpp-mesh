@@ -3,6 +3,7 @@
 #include "common/Error.h"
 
 #include <chrono>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -15,6 +16,77 @@ enum class ReachabilityStatus {
   Reachable,
   OutboundOnly,
   Blocked,
+};
+
+/** The router protocol that holds this host's mapping (projects/home-reach HR001). */
+enum class RouterMappingProtocol {
+  None,
+  Pcp,
+  NatPmp,
+  Upnp,
+};
+
+/** What the router said to this climb's mapping request (HR001's mapped rung); `tried` false when mapping is off. */
+struct RouterMappingSignals {
+  bool tried = false;
+  /** The protocol holding the mapping; None when no router mapped. */
+  RouterMappingProtocol protocol = RouterMappingProtocol::None;
+  /** A router answered and refused (its error, not silence). */
+  bool refused = false;
+  /** The router's external IPv4 address, when it told (also on a refusal): private or 100.64.0.0/10 says why. */
+  std::string external_ip;
+  /** The mapped external port (IPv4); 0 when none. */
+  int external_port = 0;
+  /** The global IPv6 address a firewall pinhole opened, and its port; empty when none. */
+  std::string pinhole_ip;
+  int pinhole_port = 0;
+  /** Lifetimes the router granted (s); the climb renews before half of the shorter. 0 when none. */
+  uint32_t lifetime_s = 0;
+  std::string error;
+};
+
+/** The rung a serving host's last climb held (HR001). */
+enum class ReachPath {
+  Unknown,
+  Direct,
+  Mapped,
+  Relayed,
+  Unreachable,
+};
+
+/** Why no rung above the verdict's path held (HR003). */
+enum class ReachReason {
+  None,
+  /** No router answered PCP, NAT-PMP or UPnP. */
+  NoRouterProtocol,
+  /** A router answered and refused the mapping. */
+  MappingRefused,
+  /** The router's external address is private, or its mapping holds and the dial-back to it fails. */
+  DoubleNat,
+  /** The router's external address is in 100.64.0.0/10. */
+  CarrierNat,
+  /** No reachable node admitted this host's reservation. */
+  NoPublicNode,
+  /** No node answered the probe. */
+  ProbeUnanswered,
+  /**
+   * No router mapping held, and the seed got in only at the endpoint the host already talks to it from (HR008): any
+   * port-keeping NAT lets it in there, so a port forward made by hand, or a full-cone NAT, cannot be told from the NAT's
+   * own state. For the owner: if a port was forwarded by hand, configure that address
+   * (MeshHostConfig::advertise_multiaddrs), which is trusted.
+   */
+  ForwardUnverified,
+};
+
+/**
+ * One climb's verdict (HR003): the path, the public address dialled back (direct, mapped), the relays holding a
+ * reservation (relayed) and, short of direct, the reason. The host turns it into its owner's words.
+ */
+struct ReachVerdict {
+  ReachPath path = ReachPath::Unknown;
+  std::string address;
+  std::vector<std::string> relays;
+  ReachReason reason = ReachReason::None;
 };
 
 struct ReachabilitySignals {
@@ -32,11 +104,19 @@ struct ReachabilitySignals {
   std::string dial_back_observed;
   std::string seed_dial_error;
   std::string dial_back_error;
+  /** The router mapping (HR001). The `upnp_*` fields above stay for a UPnP mapping alone; read this. */
+  RouterMappingSignals mapping;
+  /** The dial-back succeeded to a mapped address or through a pinhole (the mapped rung), not to the host's own. */
+  bool dial_back_via_mapping = false;
+  /** A dial-back reached the endpoint the seed observes, which proves nothing (HR008): see ForwardUnverified. */
+  bool dial_back_unproven = false;
 };
 
 struct ReachabilitySnapshot {
   ReachabilityStatus status = ReachabilityStatus::Unknown;
   ReachabilitySignals signals;
+  /** The climb's verdict (HR003); Unknown while checking or before the first climb. */
+  ReachVerdict verdict;
   std::chrono::steady_clock::time_point measured_at{};
 };
 
@@ -47,6 +127,22 @@ const char* ReachabilityStatusKey(ReachabilityStatus status);
 const char* ReachabilityHelpKey(ReachabilityStatus status);
 
 ReachabilityStatus ClassifyReachability(const ReachabilitySignals& signals);
+
+/** The verdict for a climb's signals (HR003). The relayed rung is not climbed yet: short of mapped, Unreachable. */
+ReachVerdict ClassifyReachVerdict(const ReachabilitySignals& signals);
+
+/** `direct`, `mapped`, `relayed`, `unreachable`; `unknown`. */
+const char* ReachPathKey(ReachPath path);
+/**
+ * `no_router_protocol`, `mapping_refused`, `double_nat`, `carrier_nat`, `no_public_node`, `probe_unanswered`,
+ * `forward_unverified`; empty.
+ */
+const char* ReachReasonKey(ReachReason reason);
+/** `pcp`, `nat_pmp`, `upnp`; empty. */
+const char* RouterMappingProtocolKey(RouterMappingProtocol protocol);
+
+/** True for 100.64.0.0/10, a carrier NAT's shared space (RFC 6598). */
+bool IsCarrierNatIpv4(const std::string& dotted_quad);
 
 bool IsPrivateIpv4(const std::string& dotted_quad);
 bool IsPublicIpv4(const std::string& dotted_quad);
@@ -74,6 +170,21 @@ std::vector<std::string> BuildAmpReachabilityProbeTargets(const std::string& amp
                                                           const std::string& local_peer_id,
                                                           const std::string& upnp_external_ip,
                                                           const std::vector<std::string>& advertised_multiaddrs = {});
+
+/**
+ * Whether a dial-back that succeeded proves inbound reach (HR001, HR002). Not when it went to exactly the endpoint the
+ * seed already sees this host at: the host's own NAT or firewall lets the seed's packets in on that endpoint, as the
+ * replies of the conversation they already hold, mapped or not. Trusted: a host with a public IPv4 address on its own
+ * interfaces (no NAT in front), and an address the operator configured (`configured`, multiaddrs).
+ */
+bool DialBackProvesReach(const ReachabilitySignals& signals, bool host_has_public_ipv4,
+                         const std::vector<std::string>& configured);
+
+/**
+ * Dial-back targets for a router mapping (HR002): the mapped public IPv4 address and port, and the pinholed global
+ * IPv6 address. A private or carrier-NAT external address gives none: nobody outside could dial it.
+ */
+std::vector<std::string> BuildMappedProbeTargets(const RouterMappingSignals& mapping, const std::string& local_peer_id);
 
 /**
  * Retry target from the seed's observed endpoint: observed public host + our listen UDP port.

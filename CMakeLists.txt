@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(pp-cpp-mesh VERSION 14.0.0 LANGUAGES C CXX)
+project(pp-cpp-mesh VERSION 14.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,10 +18,15 @@ else()
 endif()
 option(PP_MESH_WARNINGS_AS_ERRORS "Treat compiler warnings as errors for pp-cpp-mesh targets" ${_pp_mesh_werror_default})
 
-# UPnP port mapping (reachability) through the vendored miniupnpc. Off: the app the mesh came from never built it
-# in (its CMake looked for a target name miniupnpc does not define), so on is a product decision, not a move. No UPnP
-# on mobile either way.
-option(PP_MESH_WITH_UPNP "Map ports with UPnP (vendored miniupnpc; not on Android / iOS)" OFF)
+# Router mapping (projects/home-reach HR006): PCP and NAT-PMP (the mesh's own client) on desktop and server builds,
+# and UPnP-IGD through the vendored miniupnpc there by default; Android and iOS build none of them. A host still turns
+# mapping on (MeshHostConfig::router_mapping).
+if(ANDROID OR IOS)
+  set(_pp_mesh_upnp_default OFF)
+else()
+  set(_pp_mesh_upnp_default ON)
+endif()
+option(PP_MESH_WITH_UPNP "Map ports with UPnP-IGD too (vendored miniupnpc; not on Android / iOS)" ${_pp_mesh_upnp_default})
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 set(PP_MESH_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")

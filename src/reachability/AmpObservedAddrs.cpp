@@ -37,9 +37,16 @@ bool IsUsableAdpListen(const std::string& ma) {
 
 namespace {
 
-std::vector<std::string> MergeAll(const AmpObservedAddrSet& set) {
+std::vector<std::string> MergeAll(const AmpObservedAddrSet& set, const bool with_reflexive = true) {
   std::vector<std::string> out;
   std::unordered_set<std::string> seen;
+  if (with_reflexive) {
+    for (const std::string& ma : set.reflexive) {
+      if (IsUsableAdpListen(ma)) {
+        AppendUnique(out, seen, ma);
+      }
+    }
+  }
   for (const std::string& ma : set.listen) {
     if (IsUsableAdpListen(ma)) {
       AppendUnique(out, seen, ma);
@@ -68,6 +75,10 @@ std::vector<std::string> AmpObservedAddrSet::MergedForPunch() const {
   return RankAmpDialMultiaddrs(MergeAll(*this));
 }
 
+std::vector<std::string> AmpObservedAddrSet::MergedVerified() const {
+  return RankAmpDialMultiaddrs(MergeAll(*this, /*with_reflexive=*/false));
+}
+
 AmpObservedAddrSet CollectAmpObservedAddrs(const std::string& amp_listen_multiaddr, const std::string& local_peer_id,
                                            const ReachabilitySnapshot& snapshot) {
   AmpObservedAddrSet out;
@@ -82,16 +93,10 @@ AmpObservedAddrSet CollectAmpObservedAddrs(const std::string& amp_listen_multiad
     out.listen.push_back(amp_listen_multiaddr);
   }
 
-  if (snapshot.signals.upnp_mapped && !snapshot.signals.upnp_external_ip.empty()) {
-    const auto targets =
-        BuildAmpReachabilityProbeTargets(amp_listen_multiaddr, local_peer_id, snapshot.signals.upnp_external_ip);
-    for (const std::string& ma : targets) {
-      const std::string host = IpHostFromMultiaddrPrefix(ma);
-      if (host == snapshot.signals.upnp_external_ip && IsUsableAdpListen(ma)) {
-        out.upnp.push_back(ma);
-        break;
-      }
-    }
+  // A router mapping is a claim, not reach (projects/home-reach HR002): only the mapped address a dial-back reached.
+  if (snapshot.verdict.path == ReachPath::Mapped && !snapshot.verdict.address.empty() &&
+      IsUsableAdpListen(snapshot.verdict.address)) {
+    out.upnp.push_back(snapshot.verdict.address);
   }
 
   if (snapshot.signals.dial_back_ok && !snapshot.signals.dial_back_dialed.empty() &&
@@ -107,8 +112,7 @@ AmpObservedAddrSet CollectAmpObservedAddrs(const std::string& amp_listen_multiad
     if (usable_public_v4 || usable_global_v6) {
       if (std::find(out.dial_back.begin(), out.dial_back.end(), snapshot.signals.dial_back_observed) ==
           out.dial_back.end()) {
-        // Reflexive first so MergedForAdvertise ranks public before LAN.
-        out.dial_back.insert(out.dial_back.begin(), snapshot.signals.dial_back_observed);
+        out.reflexive.push_back(snapshot.signals.dial_back_observed);
       }
     }
   }

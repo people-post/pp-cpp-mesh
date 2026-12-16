@@ -103,7 +103,9 @@ std::vector<std::string> MeshHost::AdvertisedAddresses() const {
       addresses.push_back(ma);
     }
   }
-  for (std::string& ma : observed.MergedForAdvertise()) {
+  // Verified only (projects/home-reach HR002, HR007): a dialer reading the row was not in touch with this host, so the
+  // seed-observed endpoint of a NAT would cost it a timeout.
+  for (std::string& ma : observed.MergedVerified()) {
     if (IsUsableAdpListen(ma) && std::find(addresses.begin(), addresses.end(), ma) == addresses.end()) {
       addresses.push_back(std::move(ma));
     }
@@ -238,14 +240,19 @@ Roe<void> MeshHost::Start(const MeshHostConfig& config) {
   reachability_ = std::make_unique<ReachabilityEngine>();
   // Always refresh ch0 / punch candidates when dial-back or UPnP lands, then notify product.
   // Runs on the io lane (the probe's): the link / punch updates belong there too, after it.
-  reachability_->SetOnUpdated([this, product_cb = config.on_reachability_updated]() {
+  router_mapping_ = config.router_mapping || config.try_upnp_first;
+  periodic_climb_ = config.start_reachability_probe;
+  reachability_->SetOnUpdated([this, engine = reachability_.get(), product_cb = config.on_reachability_updated]() {
     MakeL4IoPost()([this]() { RefreshAdvertisedListenAddrs(); });
+    if (periodic_climb_ && engine->Snapshot().status != ReachabilityStatus::Checking) {
+      ScheduleClimb(engine->NextClimbIn()); // the climb ended: the next one, timed by what it holds
+    }
     if (product_cb) {
       product_cb();
     }
   });
   if (config.start_reachability_probe) {
-    StartReachabilityProbe(config.try_upnp_first);
+    StartReachabilityProbe(router_mapping_);
   }
   return {};
 }
@@ -823,8 +830,11 @@ void MeshHost::ApplyAmpAdvertisement(const MeshHostConfig& config) {
 }
 
 void MeshHost::Stop() {
-  // Retire the probe first (its destructor waits for a step running on the lane), so no `on_updated`
-  // runs while the Amp stack below goes away. Reachability() stays valid (a fresh engine).
+  climb_gen_.fetch_add(1, std::memory_order_acq_rel); // no more periodic climbs
+  // The router mapping goes with the host (HR001): deleted, not left to its lease. Then retire the probe (its
+  // destructor waits for a step running on the lane), so no `on_updated` runs while the Amp stack below goes away.
+  // Reachability() stays valid (a fresh engine).
+  reachability_->ReleaseRouterMapping();
   reachability_ = std::make_unique<ReachabilityEngine>();
   if (amp_circuit_client_) {
     amp_circuit_client_->AbortInflight();
@@ -1047,7 +1057,7 @@ AmpReachabilityProbeDeps MeshHost::MakeReachabilityDeps(bool try_upnp_first) con
   deps.post_io = MakeL4IoPost();
   deps.post_after = MakeL4IoAfter();
   deps.lane = IoLane();
-  deps.try_upnp_first = try_upnp_first;
+  deps.router_mapping = try_upnp_first;
   return deps;
 }
 
@@ -1055,7 +1065,17 @@ void MeshHost::StartReachabilityProbe(bool try_upnp_first) {
   if (!amp_ || !amp_dial_back_) {
     return;
   }
-  reachability_->StartProbe(MakeReachabilityDeps(try_upnp_first));
+  reachability_->StartProbe(MakeReachabilityDeps(try_upnp_first || router_mapping_));
+}
+
+void MeshHost::ScheduleClimb(const std::chrono::seconds after) {
+  const uint64_t gen = climb_gen_.fetch_add(1, std::memory_order_acq_rel) + 1;
+  MakeL4IoAfter()(std::chrono::duration_cast<std::chrono::milliseconds>(after), [this, gen]() {
+    if (gen != climb_gen_.load(std::memory_order_acquire) || !amp_) {
+      return; // superseded, or stopped
+    }
+    StartReachabilityProbe(router_mapping_);
+  });
 }
 
 void MeshHost::OnLocalNetworkChanged(const LocalNetworkChange& change) {

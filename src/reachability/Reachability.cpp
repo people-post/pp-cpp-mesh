@@ -110,6 +110,98 @@ ReachabilityStatus ClassifyReachability(const ReachabilitySignals& signals) {
   return ReachabilityStatus::OutboundOnly;
 }
 
+ReachVerdict ClassifyReachVerdict(const ReachabilitySignals& signals) {
+  ReachVerdict verdict;
+  if (!signals.seed_dial_ok) {
+    verdict.path = ReachPath::Unreachable;
+    verdict.reason = ReachReason::ProbeUnanswered;
+    return verdict;
+  }
+  if (signals.dial_back_ok) {
+    verdict.path = signals.dial_back_via_mapping ? ReachPath::Mapped : ReachPath::Direct;
+    verdict.address = signals.dial_back_dialed;
+    return verdict;
+  }
+  verdict.path = ReachPath::Unreachable;
+  const RouterMappingSignals& mapping = signals.mapping;
+  if (!mapping.tried) {
+    // The host keeps mapping off: only an unproven dial-back is a reason to name (HR008).
+    verdict.reason = signals.dial_back_unproven ? ReachReason::ForwardUnverified : ReachReason::None;
+    return verdict;
+  }
+  if (!mapping.external_ip.empty() && IsCarrierNatIpv4(mapping.external_ip)) {
+    verdict.reason = ReachReason::CarrierNat;
+  } else if (!mapping.external_ip.empty() && IsPrivateIpv4(mapping.external_ip)) {
+    verdict.reason = ReachReason::DoubleNat;
+  } else if (mapping.protocol != RouterMappingProtocol::None) {
+    verdict.reason = ReachReason::DoubleNat; // mapped, and nobody outside reaches it
+  } else if (mapping.refused) {
+    verdict.reason = ReachReason::MappingRefused;
+  } else if (signals.dial_back_unproven) {
+    verdict.reason = ReachReason::ForwardUnverified; // no router protocol, yet the seed got in: a forward by hand
+  } else {
+    verdict.reason = ReachReason::NoRouterProtocol;
+  }
+  return verdict;
+}
+
+const char* ReachPathKey(const ReachPath path) {
+  switch (path) {
+    case ReachPath::Direct:
+      return "direct";
+    case ReachPath::Mapped:
+      return "mapped";
+    case ReachPath::Relayed:
+      return "relayed";
+    case ReachPath::Unreachable:
+      return "unreachable";
+    case ReachPath::Unknown:
+    default:
+      return "unknown";
+  }
+}
+
+const char* ReachReasonKey(const ReachReason reason) {
+  switch (reason) {
+    case ReachReason::NoRouterProtocol:
+      return "no_router_protocol";
+    case ReachReason::MappingRefused:
+      return "mapping_refused";
+    case ReachReason::DoubleNat:
+      return "double_nat";
+    case ReachReason::CarrierNat:
+      return "carrier_nat";
+    case ReachReason::NoPublicNode:
+      return "no_public_node";
+    case ReachReason::ProbeUnanswered:
+      return "probe_unanswered";
+    case ReachReason::ForwardUnverified:
+      return "forward_unverified";
+    case ReachReason::None:
+    default:
+      return "";
+  }
+}
+
+const char* RouterMappingProtocolKey(const RouterMappingProtocol protocol) {
+  switch (protocol) {
+    case RouterMappingProtocol::Pcp:
+      return "pcp";
+    case RouterMappingProtocol::NatPmp:
+      return "nat_pmp";
+    case RouterMappingProtocol::Upnp:
+      return "upnp";
+    case RouterMappingProtocol::None:
+    default:
+      return "";
+  }
+}
+
+bool IsCarrierNatIpv4(const std::string& dotted_quad) {
+  std::array<int, 4> octets{};
+  return ParseIpv4Octets(dotted_quad, octets) && octets[0] == 100 && octets[1] >= 64 && octets[1] <= 127;
+}
+
 bool IsPrivateIpv4(const std::string& dotted_quad) {
   if (dotted_quad == "0.0.0.0" || dotted_quad == "127.0.0.1") {
     return true;
@@ -278,6 +370,45 @@ std::vector<std::string> BuildAmpReachabilityProbeTargets(const std::string& amp
   }
   AppendUnique(targets, EnsurePeerIdSuffix(amp_listen_multiaddr, local_peer_id));
   return RankAmpDialMultiaddrs(std::move(targets));
+}
+
+bool DialBackProvesReach(const ReachabilitySignals& signals, const bool host_has_public_ipv4,
+                         const std::vector<std::string>& configured) {
+  if (!signals.dial_back_ok) {
+    return false;
+  }
+  const std::string host = IpHostFromMultiaddrPrefix(signals.dial_back_dialed);
+  const auto port = UdpPortFromMultiaddr(signals.dial_back_dialed);
+  for (const std::string& ma : configured) {
+    if (IpHostFromMultiaddrPrefix(ma) == host && UdpPortFromMultiaddr(ma) == port) {
+      return true; // the operator's word
+    }
+  }
+  if (host_has_public_ipv4) {
+    return true;
+  }
+  const bool seed_flow = !signals.dial_back_observed.empty() &&
+                         IpHostFromMultiaddrPrefix(signals.dial_back_observed) == host &&
+                         UdpPortFromMultiaddr(signals.dial_back_observed) == port;
+  return !seed_flow;
+}
+
+std::vector<std::string> BuildMappedProbeTargets(const RouterMappingSignals& mapping,
+                                                 const std::string& local_peer_id) {
+  std::vector<std::string> targets;
+  if (!mapping.pinhole_ip.empty() && IsGlobalIpv6(mapping.pinhole_ip) && mapping.pinhole_port > 0 &&
+      mapping.pinhole_port <= 65535) {
+    AppendUnique(targets, EnsurePeerIdSuffix("/ip6/" + mapping.pinhole_ip +
+                                                 pp::amp::AdpUdpSegment(static_cast<uint16_t>(mapping.pinhole_port)),
+                                             local_peer_id));
+  }
+  if (mapping.protocol != RouterMappingProtocol::None && IsPublicIpv4(mapping.external_ip) &&
+      !IsCarrierNatIpv4(mapping.external_ip) && mapping.external_port > 0 && mapping.external_port <= 65535) {
+    AppendUnique(targets, EnsurePeerIdSuffix("/ip4/" + mapping.external_ip +
+                                                 pp::amp::AdpUdpSegment(static_cast<uint16_t>(mapping.external_port)),
+                                             local_peer_id));
+  }
+  return targets;
 }
 
 std::string BuildObservedHostProbeTarget(const std::string& observed_multiaddr, const std::string& amp_listen_multiaddr,

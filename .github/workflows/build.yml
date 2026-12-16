@@ -223,6 +223,8 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ runner.os }}-ccache-v1-${{ env.PP_RUNNER_IMAGE }}-${{ github.run_id }}
 
+  # UPnP-IGD is on by default on desktop and server builds (projects/home-reach HR006): this job builds the other
+  # setting, PCP and NAT-PMP alone.
   upnp:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -230,7 +232,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure
-        run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DPP_MESH_WITH_UPNP=ON -DPP_MESH_BUILD_TESTS=OFF -DPP_MESH_BUILD_LAB=OFF
+        run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DPP_MESH_WITH_UPNP=OFF -DPP_MESH_BUILD_TESTS=OFF -DPP_MESH_BUILD_LAB=OFF
       - name: Build
         run: cmake --build build -j 2 --target pp_mesh_reachability
 

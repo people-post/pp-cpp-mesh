@@ -3,11 +3,13 @@
 privileged container on pp-cpp-amp's lab machinery (netlab.py, labnode.py — run.sh mounts them); exits non-zero when a
 scenario fails."""
 
+import subprocess
 import sys
 import time
 
 from labnode import LabNode
-from netlab import run, sh
+import netlab
+from netlab import PORT, run, sh
 
 
 class MeshNode(LabNode):
@@ -52,6 +54,21 @@ class MeshNode(LabNode):
 
     def snapshot(self):
         return self.command("snapshot", 10, cmd="snapshot")
+
+    def reachability(self):
+        """The last climb's verdict (projects/home-reach): path, reason, address, mapping, advertised."""
+        return self.command("reachability", 10, cmd="reachability")
+
+    def climbed(self, timeout_s=90):
+        """The verdict once a climb has ended (a --map node climbs at start)."""
+        verdict = {}
+        end = time.monotonic() + timeout_s
+        while time.monotonic() < end:
+            verdict = self.reachability()
+            if not verdict.get("probing") and verdict.get("path") not in (None, "unknown"):
+                break
+            time.sleep(1)
+        return verdict
 
     # A call on the mesh's live paths (L5): one held at a time, placed or answered.
     def call(self, peer, timeout_ms=45000):
@@ -286,7 +303,128 @@ def live_call_upgrades(s):
     a.call_close()
 
 
-SCENARIOS = {"L1": same_lan, "L2": punched, "L3": relayed, "L4": relayed_then_direct, "L5": live_call_upgrades}
+def home(s, mapping, outer=None, forward=False, advertise=False):
+    """A home node (--map) behind router `r` (192.168.1.0/24) and a seed on the internet (11.0.0.10). `mapping`: the
+    router's protocols (netlab's `mapping` keywords) or None for a router that maps nothing. `outer`: None, or the
+    WAN subnet ("10.9.0" private, "100.64.0" a carrier's) of a second NAT between `r` and the internet."""
+    n = s.net
+    n.bridge("inet0")
+    n.bridge("home")
+    n.host("seedns", "inet0", "11.0.0.10/24")
+    n.host("c", "inet0", "11.0.0.20/24")
+    if outer:
+        n.bridge("outer")
+        n.router("isp", "inet0", "11.0.0.2/24", "outer", f"{outer}.1/24", "cone")
+        n.router("r", "outer", f"{outer}.2/24", "home", "192.168.1.1/24", "cone", wan_gateway=f"{outer}.1")
+    else:
+        n.router("r", "inet0", "11.0.0.2/24", "home", "192.168.1.1/24", "cone")
+    if mapping is not None:
+        n.mapping("r", s.out, **mapping)
+    if forward:  # the owner forwarded the port by hand
+        rules = ("table ip forward {\n  chain pre {\n    type nat hook prerouting priority -100;\n"
+                 f'    iifname "wan" udp dport {PORT} dnat to 192.168.1.10:{PORT}\n  }}\n}}\n')
+        subprocess.run(["ip", "netns", "exec", "r", "nft", "-f", "-"], input=rules, text=True, check=True)
+    n.host("h", "home", "192.168.1.10/24", "192.168.1.1")
+    relay = s.node("seed", "seedns", "--relay")
+    extra = ["--advertise", f"/ip4/11.0.0.2/udp/{PORT}/adp/2"] if advertise else []
+    h = s.node("h", "h", "--map", "--seed", s.addr(relay, "11.0.0.10"), *extra)
+    return h, s.node("c", "c")
+
+
+def mapped_rules(s):
+    out = subprocess.run(["ip", "netns", "exec", "r", "nft", "list", "chain", "inet", "filter", "prerouting_miniupnpd"],
+                         capture_output=True, text=True).stdout
+    return [line.strip() for line in out.splitlines() if "dnat" in line]
+
+
+def mapped(s, protocol="pcp", **mapping):
+    """M1 — a home node behind a router that maps (PCP first). Expect the mapped path at the router's address, verified
+    and advertised; another node outside reaches it there, direct; the mapping deleted when the node stops."""
+    h, c = home(s, mapping)
+    verdict = h.climbed()
+    s.expect("mapped", verdict.get("path") == "mapped" and verdict.get("mapping") == protocol, verdict)
+    address = verdict.get("address", "")
+    s.expect("at the router's address", address.startswith("/ip4/11.0.0.2/udp/"), verdict)
+    s.expect("advertised", address in verdict.get("advertised", []), verdict)
+    if address:
+        c.register(h, address)
+        reached = c.reach(h, 20000)
+        s.expect("reached from outside, direct", reached.get("ok") and reached.get("kind") == "direct", reached)
+    s.expect("the router holds the mapping", len(mapped_rules(s)) >= 1, mapped_rules(s))
+    h.quit()
+    s.nodes.remove(h)  # stopped: the scenario's close has nothing left to quit
+    s.expect("deleted on stop", mapped_rules(s) == [], mapped_rules(s))
+
+
+def mapped_upnp(s):
+    """M2 — a router that maps by UPnP-IGD only. Expect the mapped path by UPnP."""
+    mapped(s, protocol="upnp", pcp=False)
+
+
+def unmapped(s, mapping, outer, reason):
+    h, _ = home(s, mapping, outer)
+    verdict = h.climbed()
+    s.expect(f"unreachable: {reason}", verdict.get("path") == "unreachable" and verdict.get("reason") == reason,
+             verdict)
+    s.expect("nothing advertised from outside", not any("/ip4/11.0.0." in a or "/ip4/10.9.0." in a or
+                                                         "/ip4/100.64.0." in a for a in verdict.get("advertised", [])),
+             verdict)
+
+
+def double_nat(s):
+    """M3 — the mapping router sits behind another NAT (10.9.0.0/24). Expect unreachable, double_nat."""
+    unmapped(s, {}, "10.9.0", "double_nat")
+
+
+def carrier_nat(s):
+    """M4 — the mapping router's WAN is a carrier NAT's (100.64.0.0/10). Expect unreachable, carrier_nat."""
+    unmapped(s, {}, "100.64.0", "carrier_nat")
+
+
+def no_mapping(s):
+    """M5 — a router that maps nothing. The seed's dial-back gets in through the NAT's own state, which proves nothing
+    (HR008). Expect unreachable, forward_unverified (no router protocol; a hand-made forward would look the same)."""
+    unmapped(s, None, None, "forward_unverified")
+
+
+def hand_forward(s):
+    """M6 — the owner forwarded the port by hand; the router maps nothing (HR008's cost). Without a configured address:
+    unreachable, forward_unverified, no outside address. With it: direct at that address, reached from outside."""
+    h, _ = home(s, None, forward=True)
+    verdict = h.climbed()
+    s.expect("unconfigured: forward_unverified",
+             verdict.get("path") == "unreachable" and verdict.get("reason") == "forward_unverified", verdict)
+    h.quit()
+    s.nodes.remove(h)
+    for node in list(s.nodes):
+        node.quit()
+        s.nodes.remove(node)
+    s.net.close()
+    s.net = netlab.Topology()
+    h, c = home(s, None, forward=True, advertise=True)
+    verdict = h.climbed()
+    address = verdict.get("address", "")
+    s.expect("configured: direct at it", verdict.get("path") == "direct" and address.startswith("/ip4/11.0.0.2/"),
+             verdict)
+    if address:
+        c.register(h, address)
+        reached = c.reach(h, 20000)
+        s.expect("reached from outside, direct", reached.get("ok") and reached.get("kind") == "direct", reached)
+
+
+SCENARIOS = {
+    "L1": same_lan,
+    "L2": punched,
+    "L3": relayed,
+    "L4": relayed_then_direct,
+    "L5": live_call_upgrades,
+    "M1": mapped,
+    "M2": mapped_upnp,
+    "M3": double_nat,
+    "M4": carrier_nat,
+    "M5": no_mapping,
+    "M6": hand_forward,
+}
 
 if __name__ == "__main__":
     sys.exit(run(SCENARIOS, MeshNode))

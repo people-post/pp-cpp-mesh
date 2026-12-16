@@ -1,7 +1,7 @@
 # Home reach
 
-**Status:** Accepted (Hongwei, 2026-12-15). Decisions: [DECISIONS.md](DECISIONS.md) HR001–HR007. Nothing built
-yet: two mesh minors (Costs), and the mixed-version lab that checks HR007 is a condition of landing.  
+**Status:** Accepted (Hongwei, 2026-12-15; HR008 2026-12-16). Decisions: [DECISIONS.md](DECISIONS.md) HR001–HR008.
+What is built: [CURRENT_STATE.md](CURRENT_STATE.md).  
 **Scope:** the mesh's side of reachability for a serving host behind a home router: how it becomes reachable with nobody
 configuring the router, and the verdict it gives its host when it cannot. What a host serves on each path, which public
 nodes it uses by default and the words its owner reads are the host's.
@@ -48,7 +48,7 @@ Each climb ends in one verdict, given to the host as an event and in a snapshot:
 | path | `direct`, `mapped`, `relayed`, `unreachable` |
 | address | the public address dialled back (direct, mapped): the home's IP, now published, which the host may tell its owner |
 | relays | PeerIds holding a reservation (relayed) |
-| reason | why no rung above held: `no_router_protocol`, `mapping_refused`, `double_nat` (the router's external address is private, or the mapping holds but the dial-back fails), `carrier_nat` (external address in 100.64.0.0/10), `no_public_node` (none reachable admitted us), `probe_unanswered` (no node answered the probe) |
+| reason | why no rung above held: `no_router_protocol`, `mapping_refused`, `double_nat` (the router's external address is private, or the mapping holds but the dial-back fails), `carrier_nat` (external address in 100.64.0.0/10), `no_public_node` (none reachable admitted us), `probe_unanswered` (no node answered the probe), `forward_unverified` (no mapping held, and the seed got in only where the host already talks to it: a hand-made forward looks the same, so its owner configures the address; HR008) |
 
 The host turns it into its owner's words.
 

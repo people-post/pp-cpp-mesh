@@ -2,7 +2,7 @@
 
 The mesh layer on [pp-cpp-amp](https://github.com/people-post/pp-cpp-amp): a mesh host and the
 services it composes — connectivity (dial registry, listen book), reach and rendezvous, reachability
-(dial-back, hole punching, LAN mDNS, UPnP), a DHT, a directory, and circuit and media relays (both
+(dial-back, hole punching, LAN mDNS, router mapping), a DHT, a directory, and circuit and media relays (both
 ends). Namespace `pp::mesh`, includes `mesh/…`.
 
 It moved here, with its history, from the app it was written in; apps and
@@ -12,7 +12,7 @@ serving nodes are its consumers.
 
 - **Dependencies:** [pp-cpp-common](https://github.com/people-post/pp-cpp-common),
   [pp-cpp-crypto](https://github.com/people-post/pp-cpp-crypto) and pp-cpp-amp only (plus the
-  vendored miniupnpc, off by default). No application code: quoted includes are `mesh/…` or a
+  vendored miniupnpc, on by default on desktop and server builds). No application code: quoted includes are `mesh/…` or a
   dependency's (`common/…`, `crypto/…`, `amp/…`) — `scripts/check_layers.sh` holds the line.
 - **Protocols and bytes, not product types.** Product policy (which peers make good hops, contacts,
   UI) stays with the app and is pushed in as snapshots.
@@ -29,7 +29,7 @@ serving nodes are its consumers.
 |----------------------------------|---------|------|
 | `types/` (not here) | `pp_mesh_types` | Vocabulary shared with app code: directory rows, hops, relay scope, address disclosure, public address, media channel, config, the executors a host gives a mesh (`MeshExecutors`). Its own repo since v11.1, [pp-cpp-mesh-types](https://github.com/people-post/pp-cpp-mesh-types) (pinned in `cmake/PpMeshDeps.cmake`): pp-cpp-common only, so an app's lower layers use it without Amp or the mesh |
 | `shared/`, `l4/shared/` | `pp_mesh_shared` | Protocol IDs, channel policies, frame bodies |
-| `reachability/` | `pp_mesh_reachability` | Reachability engine, dial-back, punch, LAN mDNS, UPnP |
+| `reachability/` | `pp_mesh_reachability` | Reachability engine (the climb), dial-back, punch, LAN mDNS, router mapping (PCP, NAT-PMP, UPnP) |
 | `dht/` | `pp_mesh_dht` | DHT records, store, server and client |
 | `discovery/` | `pp_mesh_discovery` | Directory protocol, name directory, directory cache; the row: [docs/DIRECTORY.md](docs/DIRECTORY.md); the protocol: [MESH_DIRECTORY_AMP](docs/contracts/MESH_DIRECTORY_AMP.md) |
 | `l4/circuit/` | `pp_mesh_circuit` | Circuit relay (serve / client) |
@@ -80,6 +80,10 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
   driver thread after the turn. Kept across `Stop` and `Start`: one added while Amp is down applies when it starts.
 - **Operators:** `OperatorSnapshot` (`MeshOperatorSnapshot`: links, open channels by protocol, datagrams, budgets,
   relay and DHT stats, reachability, the pump's busy share), `DhtOpsStatusJson`, `ReachabilityOpsStatusJson`.
+- **Reach of a serving host** (v14.1, projects/home-reach): `MeshHostConfig::router_mapping` maps the Amp port on the
+  router (PCP, NAT-PMP, UPnP-IGD; IPv6 pinholes) when the host is not reached directly, deletes it on `Stop`, and
+  climbs every 30 min; the reachability snapshot's `verdict` says `direct`, `mapped` or `unreachable` and, short of
+  direct, why.
 - **The protocol port, a protocol to a peer** (`MeshConnectivity::Port(protocol_id, policy)` → `MeshPort`;
   Amp's `ProtocolPort` is the other half, a protocol on a link): `Serve`, `StopServing`, `Open(peer_id, within,
   handlers, done)`, `Warm` / `ClearWarm`. An open reaches the peer first (dial, punch or relay, with the bootstrap-seed
@@ -232,7 +236,7 @@ What is changing, or was designed as a project, lives under `projects/`, each wi
 
 - [media-hop-reachability](projects/media-hop-reachability/README.md): dialling a hop by PeerId (the address book,
   punching, circuits, R1 rendezvous; H001–H013), moved here from the app with its ids.
-- [home-reach](projects/home-reach/README.md): a serving host behind a home router (HR001–HR007).
+- [home-reach](projects/home-reach/README.md): a serving host behind a home router (HR001–HR008).
 
 ## Contracts
 
@@ -254,7 +258,7 @@ scripts/check_layers.sh
 | `PP_MESH_BUILD_TESTS` | on as the top-level project, else off | Unit and in-memory integration tests (GoogleTest, from pp-cpp-third-party) |
 | `PP_MESH_BUILD_LAB` | on as the top-level project, else off | The lab node (tools/lab) |
 | `PP_MESH_WARNINGS_AS_ERRORS` | `PP_WARNINGS_AS_ERRORS` when set, else on as the top-level project | `-Werror` / `/WX` on this library's targets (and on the dependencies it adds) |
-| `PP_MESH_WITH_UPNP` | `OFF` | UPnP port mapping (vendored miniupnpc 2.3.3, or a `miniupnpc::miniupnpc` the build has; never on Android / iOS) |
+| `PP_MESH_WITH_UPNP` | `ON` (`OFF` on Android / iOS) | UPnP-IGD mapping besides PCP and NAT-PMP (vendored miniupnpc 2.3.3, or a `miniupnpc::miniupnpc` the build has; never on Android / iOS) |
 | `PP_CPP_{COMMON,CRYPTO,MESH_TYPES,AMP}_SOURCE_DIR`, `PP_SIBLINGS_DIR` | — | Local checkouts instead of the pinned release tags |
 
 Dependencies come at the pins in `cmake/PpPins.cmake` (`cmake/PpFetchPin.cmake`, pp-cpp-common's mechanism): a build
