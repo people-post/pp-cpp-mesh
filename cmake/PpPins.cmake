@@ -5,7 +5,7 @@
 include(PpFetchPin)
 
 #      repo                 tag             used by
-pp_pin(pp-cpp-common        TAG v1.10.0)    # the runtime, JSON, executors, metrics
+pp_pin(pp-cpp-common        TAG v1.11.1)    # the runtime, JSON, executors, metrics
 pp_pin(pp-cpp-crypto        TAG v2.1.0)     # keys and PeerIds, signatures
 pp_pin(pp-cpp-mesh-types    TAG v2.5.0)     # the vocabulary (mesh/types/): rows, hops, limits, executors
 pp_pin(pp-cpp-amp           TAG v9.9.1)     # the transport: links, channels, ports
