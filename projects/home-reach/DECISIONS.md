@@ -88,3 +88,22 @@ Direct and mapped home nodes are reached as today.
 (pp-specs first-loop FL007).  
 **Alternatives:** Put the relay into the address list (released versions would read it as an address and fail to dial
 it). Delay relayed reach until released versions age out (leaves most homes unreachable now).
+
+---
+
+## HR008 — A dial-back through the host's own NAT is no proof
+
+**Status:** Proposed (pp-cpp-mesh, 2026-12-16; found by the mapping lab)  
+**Decision:** The seed dials back from the socket the host already talks to, so a dial-back to exactly the endpoint the
+seed observes passes the host's own NAT as a reply, reachable or not. For a host without a public IPv4 address on its
+interfaces, such a dial-back proves nothing; the operator's configured addresses are still trusted. The mapped rung asks
+the router for an external port other than that endpoint's, so its dial-back tests the mapping itself. Rows and records
+(`AdvertisedAddresses`) carry no seed-observed endpoint: it only answers peers already in touch (HR007's "verified from
+outside"); ch0 and the punch keep it.  
+**Rationale:** The lab's home node behind a plain cone NAT, mapping nothing, was told `direct` and advertised its NAT's
+address; a node outside could not reach it there. Released versions do the same: a serving host behind a NAT reports
+reachable.  
+**Alternatives:** The seed dials back from another socket or another node (a true outside view, also for a stateful
+firewall in front of a host's own address; a server change on every seed, later if needed). Keep trusting the dial-back
+(the verdict and the rows would be wrong for most homes).
+

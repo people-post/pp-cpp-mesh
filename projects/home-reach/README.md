@@ -1,7 +1,7 @@
 # Home reach
 
-**Status:** Accepted (Hongwei, 2026-12-15). Decisions: [DECISIONS.md](DECISIONS.md) HR001–HR007. Nothing built
-yet: two mesh minors (Costs), and the mixed-version lab that checks HR007 is a condition of landing.  
+**Status:** Accepted (Hongwei, 2026-12-15); HR008 proposed. Decisions: [DECISIONS.md](DECISIONS.md) HR001–HR008.
+What is built: [CURRENT_STATE.md](CURRENT_STATE.md).  
 **Scope:** the mesh's side of reachability for a serving host behind a home router: how it becomes reachable with nobody
 configuring the router, and the verdict it gives its host when it cannot. What a host serves on each path, which public
 nodes it uses by default and the words its owner reads are the host's.

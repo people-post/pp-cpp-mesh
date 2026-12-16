@@ -53,6 +53,11 @@ pull requests: run it by hand (`workflow_dispatch`, or `run.sh` locally) for a c
   | L3 | Each peer behind its own symmetric NAT; a relay seed | A relayed link (the target parked on the relay) |
   | L4 | L2's shape with a relay seed in the middle; each peer drops the other's NAT's UDP, then stops | A port's channel opens relayed; once a direct link lands (the relay introduces a punch) the open channel stays on its relayed link and a new open goes direct |
   | L5 | L4's shape; a call on the live paths carrying media both ways (a frame every 20 ms) | The call opens relayed; once the drops go and the relay introduces a punch, the call (auto-upgrade) migrates onto the direct link make-before-break: at both ends on it, frames arriving there, no gap past 250 ms, no frame missing |
+  | M1 | A home node (`--map`) behind a router running miniupnpd (Amp's netlab `mapping`), a relay seed and another node outside | The climb ends `mapped` by PCP at the router's address, advertised; the node outside reaches it there, direct; the router's mapping is gone once the node stops |
+  | M2 | M1 with UPnP-IGD only | `mapped` by UPnP |
+  | M3 | The mapping router behind another NAT (10.9.0.0/24) | `unreachable`, `double_nat`; no outside address advertised |
+  | M4 | The mapping router behind a carrier NAT (100.64.0.0/10) | `unreachable`, `carrier_nat`; no outside address advertised |
+  | M5 | A router that maps nothing | `unreachable`, `no_router_protocol`; no outside address advertised (the seed's dial-back through the NAT is no proof, HR008) |
 
   L1–L3 also open through the mesh's port (`port_echo`) and expect its channel on the same kind of link. L4 needs
   pp-cpp-amp v7.5 (its port takes a direct link over a relayed one under the key; v7.4 kept opening relayed).
