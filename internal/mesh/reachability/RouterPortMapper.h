@@ -18,6 +18,11 @@ struct RouterMapRequest {
   std::string global_ipv6;
   /** The lifetime asked for (s); the climb renews before half of what the router grants. */
   uint32_t lifetime_s = 7200;
+  /**
+   * An external port not to ask for: the one the router's NAT already gives this host's conversation with the seed. A
+   * dial-back from the seed to that port passes through the NAT's own state, mapping or not, and proves nothing.
+   */
+  uint16_t avoid_external_port = 0;
   /** How long each of PCP / NAT-PMP waits for the router (UPnP's discovery has its own ~2 s). */
   std::chrono::milliseconds wait{2000};
 };
@@ -69,6 +74,8 @@ private:
   std::optional<pcp::MapResponse> PcpMap(router_net::RouterSocket& socket, const pcp::MapRequest& request,
                                          std::chrono::milliseconds wait, bool& natpmp_answer);
   void ReleaseHeld(Held& held, bool ipv6);
+  /** The external port to ask for: the one held when renewing, else the internal port unless it is to be avoided. */
+  static uint16_t Suggested(const RouterMapRequest& request, const Held& held, RouterMappingProtocol protocol);
 
   RouterMapperDeps deps_;
   Held v4_;

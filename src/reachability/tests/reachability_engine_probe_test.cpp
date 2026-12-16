@@ -73,7 +73,7 @@ TEST(ReachabilityEngineProbeTest, ItClimbsToTheMappedRungAndSaysWhyNot) {
   deps.local_peer_id = h->peer_id_a;
   deps.bootstrap_peers = {h->ma_b};
   deps.router_mapping = true;
-  deps.map_router = [&](uint16_t mapped_port, const std::string&, uint32_t lifetime_s) {
+  deps.map_router = [&](uint16_t mapped_port, const std::string&, uint32_t lifetime_s, uint16_t) {
     ++asked;
     asked_port = mapped_port;
     RouterMappingSignals signals;

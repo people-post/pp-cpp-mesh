@@ -291,3 +291,19 @@ TEST(ReachVerdictTest, CarrierNatRange) {
   EXPECT_FALSE(pp::mesh::IsCarrierNatIpv4("100.63.255.255"));
   EXPECT_FALSE(pp::mesh::IsCarrierNatIpv4("not an address"));
 }
+
+// The seed's dial-back to the endpoint it already talks to passes the host's own NAT: no proof (HR001, HR002).
+TEST(ReachVerdictTest, DialBackToTheSeedFlowIsNoProof) {
+  pp::mesh::ReachabilitySignals signals;
+  signals.dial_back_ok = true;
+  signals.dial_back_dialed = "/ip4/11.0.0.2/udp/4001/adp/2/p2p/A";
+  signals.dial_back_observed = "/ip4/11.0.0.2/udp/4001/adp/2/p2p/A";
+  EXPECT_FALSE(pp::mesh::DialBackProvesReach(signals, /*host_has_public_ipv4=*/false, {}));
+  EXPECT_TRUE(pp::mesh::DialBackProvesReach(signals, /*host_has_public_ipv4=*/true, {}));       // no NAT in front
+  EXPECT_TRUE(pp::mesh::DialBackProvesReach(signals, false, {"/ip4/11.0.0.2/udp/4001/adp/2"})); // configured
+
+  signals.dial_back_dialed = "/ip4/11.0.0.2/udp/4002/adp/2/p2p/A"; // a mapping on another port: tested
+  EXPECT_TRUE(pp::mesh::DialBackProvesReach(signals, false, {}));
+  signals.dial_back_ok = false;
+  EXPECT_FALSE(pp::mesh::DialBackProvesReach(signals, true, {}));
+}

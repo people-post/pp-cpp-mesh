@@ -42,8 +42,13 @@ struct AmpReachabilityProbeDeps {
   bool router_mapping = false;
   /** The mapping lifetime asked of the router (s); the climb renews before half of what it grants. */
   uint32_t mapping_lifetime_s = 7200;
-  /** The router mapping to ask instead of the mesh's own (tests); none: PCP, NAT-PMP, then UPnP-IGD. */
-  std::function<RouterMappingSignals(uint16_t port, const std::string& global_ipv6, uint32_t lifetime_s)> map_router;
+  /**
+   * The router mapping to ask instead of the mesh's own (tests); none: PCP, NAT-PMP, then UPnP-IGD. `avoid_port`: the
+   * external port of the host's conversation with the seed, which a dial-back cannot test.
+   */
+  std::function<RouterMappingSignals(uint16_t port, const std::string& global_ipv6, uint32_t lifetime_s,
+                                     uint16_t avoid_port)>
+      map_router;
   /** Configured public ADP multiaddrs; the seed can only dial back a target on our observed host. */
   std::vector<std::string> advertised_multiaddrs;
 };

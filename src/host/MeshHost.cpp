@@ -103,7 +103,9 @@ std::vector<std::string> MeshHost::AdvertisedAddresses() const {
       addresses.push_back(ma);
     }
   }
-  for (std::string& ma : observed.MergedForAdvertise()) {
+  // Verified only (projects/home-reach HR002, HR007): a dialer reading the row was not in touch with this host, so the
+  // seed-observed endpoint of a NAT would cost it a timeout.
+  for (std::string& ma : observed.MergedVerified()) {
     if (IsUsableAdpListen(ma) && std::find(addresses.begin(), addresses.end(), ma) == addresses.end()) {
       addresses.push_back(std::move(ma));
     }

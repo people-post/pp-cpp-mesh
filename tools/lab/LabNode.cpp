@@ -3,8 +3,9 @@
 // and reports its operator snapshot. One JSON object per line in and out, so a scenario driver can run it in a network
 // namespace and assert on what it says.
 //
-//   pp-mesh-lab-node [--port N] [--relay] [--seed <multiaddr>]... [--introducer <multiaddr>]...
+//   pp-mesh-lab-node [--port N] [--relay] [--map] [--seed <multiaddr>]... [--introducer <multiaddr>]...
 //   --seed: a bootstrap seed that relays (rendezvous, seed, introducer); --introducer: one that only introduces punches.
+//   --map: a serving host that climbs (projects/home-reach): probes its reach and maps on its router.
 //
 // In:  {"cmd":"register","peer":"<PeerId>","multiaddr":"..."}
 //      {"cmd":"reach","peer":"<PeerId>","timeout_ms":30000}
@@ -21,6 +22,8 @@
 //      {"cmd":"call_upgrade","on":true}   {"cmd":"call_stream","interval_ms":20}   {"cmd":"call_stream_stop"}
 //      {"cmd":"call_state"}   {"cmd":"call_stats"}   {"cmd":"call_close"}
 //      {"cmd":"snapshot"}   {"cmd":"quit"}
+//      {"cmd":"reachability"}   (the last climb's verdict: path, reason, address, mapping; `probing` while one runs)
+//      {"cmd":"climb"}          (climb again now)
 // Out: {"event":"ready","peer_id":...,"listen":[...]}, then one answer per command (`"event"` names it; `"ok"`).
 
 #include "amp/L3/ChannelPolicy.h"
@@ -86,6 +89,7 @@ void Fail(const std::string& event, const std::string& message) {
 struct Options {
   uint16_t port = 0;
   bool relay = false;
+  bool map = false;
   std::vector<std::string> seeds;
   std::vector<std::string> introducers;
 };
@@ -97,13 +101,15 @@ bool ParseArgs(int argc, char** argv, Options& out) {
       out.port = static_cast<uint16_t>(std::atoi(argv[++i]));
     } else if (arg == "--relay") {
       out.relay = true;
+    } else if (arg == "--map") {
+      out.map = true;
     } else if (arg == "--seed" && i + 1 < argc) {
       out.seeds.emplace_back(argv[++i]);
     } else if (arg == "--introducer" && i + 1 < argc) {
       out.introducers.emplace_back(argv[++i]);
     } else {
-      std::cerr
-          << "usage: pp-mesh-lab-node [--port N] [--relay] [--seed <multiaddr>]... [--introducer <multiaddr>]...\n";
+      std::cerr << "usage: pp-mesh-lab-node [--port N] [--relay] [--map] [--seed <multiaddr>]... [--introducer "
+                   "<multiaddr>]...\n";
       return false;
     }
   }
@@ -132,8 +138,11 @@ public:
     config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
     config.host.device_ml_dsa_public_key = std::move(keys->public_key);
     config.services.circuit_relay = options_.relay;
-    config.role = options_.relay ? pp::mesh::MeshRole::ServingNode : pp::mesh::MeshRole::Desktop; // said (v12)
+    config.role =
+        options_.relay || options_.map ? pp::mesh::MeshRole::ServingNode : pp::mesh::MeshRole::Desktop; // said (v12)
     config.bootstrap_peers = options_.seeds;
+    config.start_reachability_probe = options_.map;
+    config.router_mapping = options_.map;
     if (auto started = host_.Start(config); !started) {
       Fail("ready", "mesh start: " + started.error().message);
       return false;
@@ -305,6 +314,13 @@ public:
       Emit(o);
     } else if (name == "snapshot") {
       Snapshot();
+    } else if (name == "reachability") {
+      Reachability();
+    } else if (name == "climb") {
+      host_.StartReachabilityProbe();
+      Object o = Event("climb");
+      o.set("ok", true);
+      Emit(o);
     } else {
       Fail("error", "unknown command: " + name);
     }
@@ -915,6 +931,30 @@ private:
     if (held) {
       held->set->Close(/*say_bye=*/true);
     }
+  }
+
+  void Reachability() {
+    const pp::mesh::ReachabilitySnapshot snap = pp::mesh::MeshHostInternal::Reachability(host_).Snapshot();
+    Object o = Event("reachability");
+    o.set("ok", true);
+    o.set("probing", pp::mesh::MeshHostInternal::Reachability(host_).IsProbing());
+    o.set("status", pp::mesh::ReachabilityStatusKey(snap.status));
+    o.set("path", pp::mesh::ReachPathKey(snap.verdict.path));
+    o.set("reason", pp::mesh::ReachReasonKey(snap.verdict.reason));
+    o.set("address", snap.verdict.address);
+    o.set("mapping", pp::mesh::RouterMappingProtocolKey(snap.signals.mapping.protocol));
+    o.set("external_ip", snap.signals.mapping.external_ip);
+    o.set("external_port", static_cast<int64_t>(snap.signals.mapping.external_port));
+    o.set("mapping_error", snap.signals.mapping.error);
+    o.set("dial_back_error", snap.signals.dial_back_error);
+    o.set("dial_back_dialed", snap.signals.dial_back_dialed);
+    o.set("dial_back_observed", snap.signals.dial_back_observed);
+    auto advertised = std::make_shared<pp::common::Array>();
+    for (const std::string& ma : host_.AdvertisedAddresses()) {
+      advertised->elements.emplace_back(ma);
+    }
+    o.set("advertised", pp::common::Value(advertised));
+    Emit(o);
   }
 
   void Snapshot() {

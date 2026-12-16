@@ -221,6 +221,21 @@ TEST(RouterPortMapperTest, PcpMapsRenewsWithTheSameNonceAndReleases) {
   EXPECT_TRUE(std::equal(requests[0].begin() + 24, requests[0].begin() + 36, requests[2].begin() + 24));
 }
 
+TEST(RouterPortMapperTest, ItAsksForAnotherPortThanTheSeedFlows) {
+  FakeRouter router(FakeRouter::Kind::NatPmp);
+  ASSERT_TRUE(router.ok());
+  pp::mesh::RouterPortMapper mapper(Deps(router));
+  auto request = Request();
+  request.avoid_external_port = 4001; // the NAT already gives the seed's conversation 4001
+  const auto signals = mapper.Map(request);
+  EXPECT_EQ(signals.protocol, RouterMappingProtocol::NatPmp);
+  EXPECT_EQ(signals.external_port, 4002);
+  const auto requests = router.Requests();
+  ASSERT_GE(requests.size(), 3u);
+  EXPECT_EQ(requests[0][42], 0x0f); // PCP's suggestion: 4002
+  EXPECT_EQ(requests[0][43], 0xa2);
+}
+
 TEST(RouterPortMapperTest, NatPmpRouterAnswersPcpAndMapsInNatPmp) {
   FakeRouter router(FakeRouter::Kind::NatPmp);
   ASSERT_TRUE(router.ok());

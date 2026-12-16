@@ -213,10 +213,27 @@ void ReachabilityEngine::RunProbe(AmpReachabilityProbeDeps deps) {
 
 void ReachabilityEngine::AfterRound(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result, const Round round) {
   assert(OnLane());
+  // A dial-back the host's own NAT or firewall let in proves nothing (DialBackProvesReach).
+  bool public_ipv4 = IsPublicIpv4(IpHostFromMultiaddrPrefix(deps.amp_listen_multiaddr));
+  for (const std::string& ip : reachability_netif::PublicIpv4Addresses()) { // every IPv4 address: filter
+    public_ipv4 = public_ipv4 || (IsPublicIpv4(ip) && ip.rfind("127.", 0) != 0);
+  }
+  ReachabilitySignals& signals = result.signals;
   if (round == Round::Mapped) {
-    result.signals.dial_back_via_mapping = result.signals.dial_back_ok;
+    // A pinhole granted and reached counts: it has no other port to test by.
+    const bool pinhole = !signals.mapping.pinhole_ip.empty() &&
+                         IpHostFromMultiaddrPrefix(signals.dial_back_dialed) == signals.mapping.pinhole_ip;
+    if (signals.dial_back_ok && !pinhole && !DialBackProvesReach(signals, public_ipv4, deps.advertised_multiaddrs)) {
+      signals.dial_back_ok = false;
+      signals.dial_back_error = "the router mapped the port the NAT already gives the seed: a dial-back cannot test it";
+    }
+    signals.dial_back_via_mapping = signals.dial_back_ok;
     Complete(std::move(result), /*classify=*/true);
     return;
+  }
+  if (signals.dial_back_ok && !DialBackProvesReach(signals, public_ipv4, deps.advertised_multiaddrs)) {
+    signals.dial_back_ok = false;
+    signals.dial_back_error = "dialed back through this host's own NAT state for the seed: not reach";
   }
   const bool mapping_on = deps.router_mapping || deps.try_upnp_first;
 #if !defined(PP_MESH_ROUTER_MAPPING)
@@ -244,18 +261,24 @@ void ReachabilityEngine::ClimbMapped(AmpReachabilityProbeDeps deps, Reachability
   if (const auto v6 = reachability_netif::GlobalIpv6Addresses(); !v6.empty()) {
     global_ipv6 = v6.front();
   }
-  auto map = [next, mapping = mapping_, port, global_ipv6, deps, result]() mutable {
+  // The external port of the host's conversation with the seed: a mapping there could not be tested.
+  uint16_t avoid_port = 0;
+  if (const auto observed = UdpPortFromMultiaddr(result.signals.dial_back_observed); observed && *observed > 0) {
+    avoid_port = static_cast<uint16_t>(*observed);
+  }
+  auto map = [next, mapping = mapping_, port, global_ipv6, avoid_port, deps, result]() mutable {
     RouterMappingSignals signals;
     {
       std::lock_guard lock(mapping->mu);
       if (deps.map_router) {
-        signals = deps.map_router(port, global_ipv6, deps.mapping_lifetime_s);
+        signals = deps.map_router(port, global_ipv6, deps.mapping_lifetime_s, avoid_port);
       } else {
 #if defined(PP_MESH_ROUTER_MAPPING)
         RouterMapRequest request;
         request.internal_port = port;
         request.global_ipv6 = global_ipv6;
         request.lifetime_s = deps.mapping_lifetime_s;
+        request.avoid_external_port = avoid_port;
         signals = mapping->mapper.Map(request);
 #endif
       }

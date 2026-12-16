@@ -37,9 +37,16 @@ bool IsUsableAdpListen(const std::string& ma) {
 
 namespace {
 
-std::vector<std::string> MergeAll(const AmpObservedAddrSet& set) {
+std::vector<std::string> MergeAll(const AmpObservedAddrSet& set, const bool with_reflexive = true) {
   std::vector<std::string> out;
   std::unordered_set<std::string> seen;
+  if (with_reflexive) {
+    for (const std::string& ma : set.reflexive) {
+      if (IsUsableAdpListen(ma)) {
+        AppendUnique(out, seen, ma);
+      }
+    }
+  }
   for (const std::string& ma : set.listen) {
     if (IsUsableAdpListen(ma)) {
       AppendUnique(out, seen, ma);
@@ -66,6 +73,10 @@ std::vector<std::string> AmpObservedAddrSet::MergedForAdvertise() const {
 
 std::vector<std::string> AmpObservedAddrSet::MergedForPunch() const {
   return RankAmpDialMultiaddrs(MergeAll(*this));
+}
+
+std::vector<std::string> AmpObservedAddrSet::MergedVerified() const {
+  return RankAmpDialMultiaddrs(MergeAll(*this, /*with_reflexive=*/false));
 }
 
 AmpObservedAddrSet CollectAmpObservedAddrs(const std::string& amp_listen_multiaddr, const std::string& local_peer_id,
@@ -101,8 +112,7 @@ AmpObservedAddrSet CollectAmpObservedAddrs(const std::string& amp_listen_multiad
     if (usable_public_v4 || usable_global_v6) {
       if (std::find(out.dial_back.begin(), out.dial_back.end(), snapshot.signals.dial_back_observed) ==
           out.dial_back.end()) {
-        // Reflexive first so MergedForAdvertise ranks public before LAN.
-        out.dial_back.insert(out.dial_back.begin(), snapshot.signals.dial_back_observed);
+        out.reflexive.push_back(snapshot.signals.dial_back_observed);
       }
     }
   }

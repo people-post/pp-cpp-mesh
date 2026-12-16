@@ -160,6 +160,15 @@ std::vector<std::string> BuildAmpReachabilityProbeTargets(const std::string& amp
                                                           const std::vector<std::string>& advertised_multiaddrs = {});
 
 /**
+ * Whether a dial-back that succeeded proves inbound reach (HR001, HR002). Not when it went to exactly the endpoint the
+ * seed already sees this host at: the host's own NAT or firewall lets the seed's packets in on that endpoint, as the
+ * replies of the conversation they already hold, mapped or not. Trusted: a host with a public IPv4 address on its own
+ * interfaces (no NAT in front), and an address the operator configured (`configured`, multiaddrs).
+ */
+bool DialBackProvesReach(const ReachabilitySignals& signals, bool host_has_public_ipv4,
+                         const std::vector<std::string>& configured);
+
+/**
  * Dial-back targets for a router mapping (HR002): the mapped public IPv4 address and port, and the pinholed global
  * IPv6 address. A private or carrier-NAT external address gives none: nobody outside could dial it.
  */

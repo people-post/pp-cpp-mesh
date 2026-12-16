@@ -366,6 +366,27 @@ std::vector<std::string> BuildAmpReachabilityProbeTargets(const std::string& amp
   return RankAmpDialMultiaddrs(std::move(targets));
 }
 
+bool DialBackProvesReach(const ReachabilitySignals& signals, const bool host_has_public_ipv4,
+                         const std::vector<std::string>& configured) {
+  if (!signals.dial_back_ok) {
+    return false;
+  }
+  const std::string host = IpHostFromMultiaddrPrefix(signals.dial_back_dialed);
+  const auto port = UdpPortFromMultiaddr(signals.dial_back_dialed);
+  for (const std::string& ma : configured) {
+    if (IpHostFromMultiaddrPrefix(ma) == host && UdpPortFromMultiaddr(ma) == port) {
+      return true; // the operator's word
+    }
+  }
+  if (host_has_public_ipv4) {
+    return true;
+  }
+  const bool seed_flow = !signals.dial_back_observed.empty() &&
+                         IpHostFromMultiaddrPrefix(signals.dial_back_observed) == host &&
+                         UdpPortFromMultiaddr(signals.dial_back_observed) == port;
+  return !seed_flow;
+}
+
 std::vector<std::string> BuildMappedProbeTargets(const RouterMappingSignals& mapping,
                                                  const std::string& local_peer_id) {
   std::vector<std::string> targets;
