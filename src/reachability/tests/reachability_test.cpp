@@ -215,3 +215,79 @@ TEST(ReachabilityTest, SkipUpnpForGlobalIpv6Listen) {
   EXPECT_FALSE(pp::mesh::ShouldSkipUpnpForListen("/ip6/::/udp/18517/adp/2"));
   EXPECT_FALSE(pp::mesh::ShouldSkipUpnpForListen("/ip6/fe80::1/udp/18517/adp/2"));
 }
+
+namespace {
+
+pp::mesh::ReachabilitySignals Answered() {
+  pp::mesh::ReachabilitySignals signals;
+  signals.seed_dial_ok = true;
+  return signals;
+}
+
+pp::mesh::ReachabilitySignals TriedMapping() {
+  auto signals = Answered();
+  signals.mapping.tried = true;
+  return signals;
+}
+
+} // namespace
+
+TEST(ReachVerdictTest, NoProbeAnswerIsUnreachable) {
+  const auto verdict = pp::mesh::ClassifyReachVerdict({});
+  EXPECT_EQ(verdict.path, pp::mesh::ReachPath::Unreachable);
+  EXPECT_EQ(verdict.reason, pp::mesh::ReachReason::ProbeUnanswered);
+  EXPECT_STREQ(pp::mesh::ReachReasonKey(verdict.reason), "probe_unanswered");
+}
+
+TEST(ReachVerdictTest, DialBackToOwnAddressIsDirectToMappedIsMapped) {
+  auto signals = Answered();
+  signals.dial_back_ok = true;
+  signals.dial_back_dialed = "/ip4/8.8.8.8/udp/4001/adp/2/p2p/A";
+  auto verdict = pp::mesh::ClassifyReachVerdict(signals);
+  EXPECT_EQ(verdict.path, pp::mesh::ReachPath::Direct);
+  EXPECT_EQ(verdict.address, signals.dial_back_dialed);
+  EXPECT_EQ(verdict.reason, pp::mesh::ReachReason::None);
+
+  signals.dial_back_via_mapping = true;
+  verdict = pp::mesh::ClassifyReachVerdict(signals);
+  EXPECT_EQ(verdict.path, pp::mesh::ReachPath::Mapped);
+  EXPECT_STREQ(pp::mesh::ReachPathKey(verdict.path), "mapped");
+}
+
+TEST(ReachVerdictTest, ReasonsShortOfMapped) {
+  using pp::mesh::ReachReason;
+  // Mapping off: unreachable, no reason to name.
+  EXPECT_EQ(pp::mesh::ClassifyReachVerdict(Answered()).reason, ReachReason::None);
+
+  auto silent = TriedMapping();
+  EXPECT_EQ(pp::mesh::ClassifyReachVerdict(silent).reason, ReachReason::NoRouterProtocol);
+
+  auto refused = TriedMapping();
+  refused.mapping.refused = true;
+  EXPECT_EQ(pp::mesh::ClassifyReachVerdict(refused).reason, ReachReason::MappingRefused);
+
+  auto behind_router = TriedMapping();
+  behind_router.mapping.protocol = pp::mesh::RouterMappingProtocol::Pcp;
+  behind_router.mapping.external_ip = "192.168.0.7";
+  EXPECT_EQ(pp::mesh::ClassifyReachVerdict(behind_router).reason, ReachReason::DoubleNat);
+
+  auto carrier = TriedMapping();
+  carrier.mapping.refused = true; // a refusal that told its external address still names the carrier NAT
+  carrier.mapping.external_ip = "100.72.1.9";
+  EXPECT_EQ(pp::mesh::ClassifyReachVerdict(carrier).reason, ReachReason::CarrierNat);
+
+  auto unanswered_mapping = TriedMapping();
+  unanswered_mapping.mapping.protocol = pp::mesh::RouterMappingProtocol::Upnp;
+  unanswered_mapping.mapping.external_ip = "8.8.4.4";
+  const auto verdict = pp::mesh::ClassifyReachVerdict(unanswered_mapping);
+  EXPECT_EQ(verdict.path, pp::mesh::ReachPath::Unreachable);
+  EXPECT_EQ(verdict.reason, ReachReason::DoubleNat);
+}
+
+TEST(ReachVerdictTest, CarrierNatRange) {
+  EXPECT_TRUE(pp::mesh::IsCarrierNatIpv4("100.64.0.1"));
+  EXPECT_TRUE(pp::mesh::IsCarrierNatIpv4("100.127.255.254"));
+  EXPECT_FALSE(pp::mesh::IsCarrierNatIpv4("100.128.0.1"));
+  EXPECT_FALSE(pp::mesh::IsCarrierNatIpv4("100.63.255.255"));
+  EXPECT_FALSE(pp::mesh::IsCarrierNatIpv4("not an address"));
+}
