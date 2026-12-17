@@ -178,6 +178,36 @@ TEST(MeshDirectoryCacheTest, PersistAndLoadLastGood) {
   std::filesystem::remove(path);
 }
 
+// A row's relays reach the node it flattens to, and the last-good list keeps them.
+TEST(MeshDirectoryCacheTest, ARowsRelaysReachItsNodeAndPersist) {
+  const std::string home = "QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco";
+  const std::string relay = "QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP";
+  MeshNodeHit hit;
+  hit.account_id = "account:home";
+  hit.endpoints.push_back(DirectoryEndpoint{home, {}, 1, {relay}});
+  const auto nodes = MeshDirectoryNodesFromHits({hit});
+  ASSERT_EQ(nodes.size(), 1u);
+  EXPECT_EQ(nodes[0].relays, (std::vector<std::string>{relay}));
+
+  const auto* info = ::testing::UnitTest::GetInstance();
+  const std::string path = (std::filesystem::temp_directory_path() /
+                            ("pp_mesh_dir_cache_relays_" + std::to_string(info->random_seed()) + ".json"))
+                               .string();
+  std::filesystem::remove(path);
+  auto blocking = std::make_shared<QueueExecutor>();
+  MeshDirectoryCache saved([nodes]() -> Roe<std::vector<MeshDirectoryNode>> { return nodes; }, blocking);
+  saved.SetPersistPath(path);
+  saved.RequestRefresh();
+  ASSERT_EQ(blocking->RunAll(), 1u);
+  MeshDirectoryCache loaded([]() -> Roe<std::vector<MeshDirectoryNode>> { return Error("no net"); }, nullptr);
+  loaded.SetPersistPath(path);
+  loaded.LoadPersisted();
+  const auto snap = loaded.Snapshot();
+  ASSERT_EQ(snap.size(), 1u);
+  EXPECT_EQ(snap[0].relays, (std::vector<std::string>{relay}));
+  std::filesystem::remove(path);
+}
+
 // 10.2.0: the list is saved with its source, and a list saved from another source is not loaded; a file without a
 // source (saved before) is loaded as before.
 TEST(MeshDirectoryCacheTest, AListSavedFromAnotherSourceIsNotLoaded) {

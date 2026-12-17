@@ -1,6 +1,7 @@
 #include "mesh/dht/DhtRecordCodec.h"
 
 #include "mesh/dht/DhtKey.h"
+#include "mesh/types/RelayNames.h"
 
 #include "amp/link/PeerId.h"
 #include "common/Utilities.h"
@@ -382,10 +383,55 @@ bool PeerRoutingRecordExpired(const PeerRoutingRecord& record, const int64_t now
   return now_seconds > expiry + grace_seconds;
 }
 
+std::vector<std::string> PeerRoutingRecordRelays(const PeerRoutingRecord& record) {
+  const pp::ExtArea::Entry* entry = record.ext.Find(kPeerRoutingExtRelays);
+  if (!entry || entry->value.empty()) {
+    return {};
+  }
+  const std::vector<uint8_t>& value = entry->value;
+  std::vector<std::string> relays;
+  size_t at = 1;
+  for (size_t i = 0; i < value[0] && at < value.size(); ++i) {
+    const size_t length = value[at++];
+    if (at + length > value.size()) {
+      break; // a truncated entry: keep what came before it
+    }
+    relays.emplace_back(value.begin() + static_cast<std::ptrdiff_t>(at),
+                        value.begin() + static_cast<std::ptrdiff_t>(at + length));
+    at += length;
+  }
+  return NamedRelays(relays, record.peer_id);
+}
+
+void SetPeerRoutingRecordRelays(PeerRoutingRecord& record, const std::vector<std::string>& relays) {
+  const std::vector<std::string> kept = NamedRelays(relays, record.peer_id);
+  std::vector<pp::ExtArea::Entry> entries;
+  for (const pp::ExtArea::Entry& entry : record.ext.entries()) {
+    if (entry.type != kPeerRoutingExtRelays) {
+      entries.push_back(entry);
+    }
+  }
+  if (!kept.empty()) {
+    pp::ExtArea::Entry entry{kPeerRoutingExtRelays, {static_cast<uint8_t>(kept.size())}};
+    for (const std::string& relay : kept) { // a PeerId is 46 bytes: within a u8 length
+      entry.value.push_back(static_cast<uint8_t>(relay.size()));
+      entry.value.insert(entry.value.end(), relay.begin(), relay.end());
+    }
+    entries.push_back(std::move(entry));
+    std::sort(entries.begin(), entries.end(),
+              [](const pp::ExtArea::Entry& a, const pp::ExtArea::Entry& b) { return a.type < b.type; });
+  }
+  // At most 189 bytes of a valid type, among entries that already made a valid area: FromEntries cannot refuse it.
+  if (auto area = pp::ExtArea::FromEntries(std::move(entries))) {
+    record.ext = std::move(*area);
+  }
+}
+
 MeshDirectoryNode MeshDirectoryNodeFromDhtRecord(const PeerRoutingRecord& record) {
   MeshDirectoryNode node;
   node.peer_id = record.peer_id;
   node.multiaddrs = record.multiaddrs;
+  node.relays = PeerRoutingRecordRelays(record);
   if (record.capabilities) {
     node.circuit_relay = record.capabilities->circuit_relay;
     node.media_relay = record.capabilities->media_relay;
