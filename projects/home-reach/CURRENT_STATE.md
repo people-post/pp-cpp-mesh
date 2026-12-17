@@ -21,10 +21,30 @@
 - **Release note owed (HR008's cost):** minor A without minor B takes the outside address from hosts with a hand-made
   forward and no configured address; a release carrying it tells their operators to set the address.
 
+**Built (minor B, pp-cpp-mesh v14.2.0, with pp-cpp-mesh-types v2.6.0):**
+
+- **The relayed rung (HR004):** a serving host whose climb found neither direct nor mapped parks on the reachable
+  nodes its hop policy offers (`CircuitRendezvousCoordinator::ReserveOnBootstrapSeeds`: two live), again every 10 s
+  to renew each 15 s lease. Its verdict is then `relayed` with the relays and the reason no rung above held
+  (`WithRelayedRung`, `ReachabilityEngine::SetRelayPark`). If no node will hold it after a park round, the verdict is
+  `unreachable`, `no_public_node`. A climb under way keeps the last verdict, so the relays stay named meanwhile.
+- **Naming the relays (HR005):** `MeshHost::AdvertisedRelays`. The host's own directory row carries them in the
+  endpoint's `relays` (mesh-types `DirectoryEndpoint::relays`). Its DHT record carries them in the signed `0x0001`
+  entry and publishes again when they change (docs/DHT.md § 4.5, § 4.5b). A relayed host publishes even while its
+  status is Blocked. Rows, the directory cache and DHT reads keep the relays a node names
+  (`MeshDirectoryNode::relays`).
+- **Dialers (HR005):** `MeshConnectivity::RegisterPeerRelays` keeps what a peer names (rows, links, a DHT lookup). A
+  mesh port's open tries the peer's addresses, then the relays it names, as a circuit by PeerId, even when they are
+  not on the dialer's own surface. When those fail it looks the PeerId up once, then tries again.
+- **Released dialers (HR007):** they read a row with `relays` (the field is ignored) and a record with the entry (an
+  unknown non-critical entry, kept and signed). They reach a relayed host by their own circuit walk over their seeds.
+- **Lab:** M3–M5 now end relayed on the seed; M7 (a dialer knowing only the named relays), M8 (`no_public_node`), M9
+  (a v14.1.1 lab node and a new one both reach a relayed home).
+
 **Not yet:**
 
-- The relayed rung (HR004, HR005): parking, the `relays` field (mesh-types), dialers trying them, the PeerId lookup.
-  `no_public_node` and `relays` stay empty until then. This is minor B, with the mixed-version lab that checks HR007.
+- A row from a directory outside the mesh carries `relays` once that directory stores and serves them, and a host
+  that publishes its own row there names them once it sends `AdvertisedRelays`. Both are the consumers' changes.
 - Known limits:
   - A host with a public IPv4 address behind a stateful firewall is still taken at its word (HR008).
   - IPv6 is the same when the host talks to the seed over IPv6 and has no pinhole.

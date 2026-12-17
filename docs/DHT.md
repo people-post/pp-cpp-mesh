@@ -96,7 +96,8 @@ its query peers only and follows no hints (D2).
 
 ### 4.5 Publish
 
-Gate: reachability ≠ Blocked and at least one dialable ADP multiaddr (contract). MeshHost wires
+Gate: reachability ≠ Blocked (or relayed: parked on relays the record names, home-reach HR005) and at least one
+dialable ADP multiaddr (contract). MeshHost wires
 both live (`may_publish`, `current_listen_multiaddrs` — `MeshHost::AdvertisedAddresses`, the same list as the
 host's directory row since v13.10: configured addresses first, then usable observed ones, dial-worthy); they are looked
 at no more than once a second. Dial-worthy drops a LAN address beside a public one: a LAN address in a global record is
@@ -105,8 +106,13 @@ cross (subnets, VLANs, container networks), LAN peers reach each other at the pu
 node with no public address still publishes its LAN one. Then: walk to our own key
 (`DhtLookup::Limits::WalkToClosest`: past any record, up to 3k asks), STORE our record at the (up
 to) k closest that answered — and at the query peers too, because a Client asks only those (D2).
-Re-publish at `ttl / 2`, and at once when the addresses change. Not while backgrounded (Nodes are
-desktop today).
+Re-publish at `ttl / 2`, and at once when the addresses or the named relays change. Not while backgrounded (Nodes
+are desktop today).
+
+A relayed host's record names its relays (`current_relays` — `MeshHost::AdvertisedRelays`, those it is parked on while
+its verdict is relayed) in the relays entry (§ 4.5b). Its multiaddrs are its LAN ones, so the record stays valid for
+readers that require one. A dialer that looks the PeerId up registers the relays it names
+(`MeshConnectivity::RegisterPeerRelays`), and its port's open tries them.
 
 A publish nobody answered is tried again in 10 s (`kPublishRetrySeconds`) — a network blip. One
 that every peer asked *refused* — each answered `bad_version` (it does not read our version) or
@@ -166,9 +172,17 @@ floor: a v1 record is not read (pre-release cutover, no reader for older forms).
   verifies only with a key of the same id, and the PeerId (key type 4: ML-DSA-65) is derived
   from the raw key, as before. `public_key_b64` is not signed (the PeerId binds it).
 - `ext_b64` is the signed extension area's entries (pp-cpp-common `ExtArea`), standard base64;
-  absent means empty, and writers omit it when empty. No entry type is defined for the record:
-  unknown non-critical entries are ignored and kept (a stored record is served with them, so it
-  still verifies), an unknown critical one makes the record "update needed" once it verifies.
+  absent means empty, and writers omit it when empty. Unknown non-critical entries are ignored and
+  kept (a stored record is served with them, so it still verifies), an unknown critical one makes
+  the record "update needed" once it verifies. Defined entries:
+
+  | Type | Critical | Value | Since |
+  |---|---|---|---|
+  | `0x0001` relays (`kPeerRoutingExtRelays`) | no | u8 count ‖ count × (u8 len ‖ PeerId text): the relays the host is parked on, best first, at most 4 (mesh-types `RelayNames.h`). A reader keeps the whole names it reads, then drops non-PeerIds, the host itself and repeats (`PeerRoutingRecordRelays`) | v14.2.0 |
+
+  Readers before v14.2.0 treat `0x0001` as unknown non-critical: kept, signed, ignored. The frozen
+  vectors' non-critical entry is type `0x0001` with the value `01 02 03`. For a v14.2.0 reader that
+  is a relays entry cut short, read as naming none: the record still verifies.
 
 The signed bytes (`BuildPeerRoutingSignBytes`): the header (domain, 00, version byte), v1's fields from
 `type=peer_routing` on unchanged, and the extension area last. `Len(x)` is a u32 big-endian
