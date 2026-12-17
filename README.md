@@ -80,10 +80,12 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
   driver thread after the turn. Kept across `Stop` and `Start`: one added while Amp is down applies when it starts.
 - **Operators:** `OperatorSnapshot` (`MeshOperatorSnapshot`: links, open channels by protocol, datagrams, budgets,
   relay and DHT stats, reachability, the pump's busy share), `DhtOpsStatusJson`, `ReachabilityOpsStatusJson`.
-- **Reach of a serving host** (v14.1, projects/home-reach): `MeshHostConfig::router_mapping` maps the Amp port on the
-  router (PCP, NAT-PMP, UPnP-IGD; IPv6 pinholes) when the host is not reached directly, deletes it on `Stop`, and
-  climbs every 30 min; the reachability snapshot's `verdict` says `direct`, `mapped` or `unreachable` and, short of
-  direct, why.
+- **Reach of a serving host** (v14.1–v14.2, projects/home-reach): `MeshHostConfig::router_mapping` maps the Amp port
+  on the router (PCP, NAT-PMP, UPnP-IGD; IPv6 pinholes) when the host is not reached directly, deletes it on `Stop`,
+  and climbs every 30 min. Short of mapped, the host parks on relays and names them (`AdvertisedRelays`) in its
+  directory row and DHT record. The reachability snapshot's `verdict` says `direct`, `mapped`, `relayed` (with the
+  relays) or `unreachable` and, short of direct, why. A dialer tries the relays a peer names
+  (`MeshConnectivity::RegisterPeerRelays`, a DHT lookup), then looks the PeerId up once.
 - **The protocol port, a protocol to a peer** (`MeshConnectivity::Port(protocol_id, policy)` → `MeshPort`;
   Amp's `ProtocolPort` is the other half, a protocol on a link): `Serve`, `StopServing`, `Open(peer_id, within,
   handlers, done)`, `Warm` / `ClearWarm`. An open reaches the peer first (dial, punch or relay, with the bootstrap-seed

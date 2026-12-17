@@ -1,4 +1,6 @@
 #include "mesh/reachability/Reachability.h"
+
+#include "mesh/types/RelayNames.h"
 #include "mesh/reachability/ReachabilityNetIf.h"
 #include "amp/link/AdpMultiaddr.h"
 
@@ -143,6 +145,24 @@ ReachVerdict ClassifyReachVerdict(const ReachabilitySignals& signals) {
     verdict.reason = ReachReason::NoRouterProtocol;
   }
   return verdict;
+}
+
+ReachVerdict WithRelayedRung(ReachVerdict climbed, const RelayParkSignals& park) {
+  if (climbed.path != ReachPath::Unreachable) {
+    return climbed;
+  }
+  if (!park.relays.empty()) {
+    climbed.path = ReachPath::Relayed;
+    climbed.relays = park.relays;
+    if (climbed.relays.size() > kMaxNamedRelays) {
+      climbed.relays.resize(kMaxNamedRelays);
+    }
+    return climbed;
+  }
+  if (park.tried && climbed.reason != ReachReason::ProbeUnanswered) {
+    climbed.reason = ReachReason::NoPublicNode;
+  }
+  return climbed;
 }
 
 const char* ReachPathKey(const ReachPath path) {

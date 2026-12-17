@@ -1,5 +1,7 @@
 #include "mesh/discovery/MeshDirectoryCache.h"
 
+#include "mesh/types/RelayNames.h"
+
 #include "amp/L1/Types.h"
 
 #include "mesh/discovery/NameDirectory.h"
@@ -38,6 +40,10 @@ common::Object NodeToObject(const MeshDirectoryNode& node) {
     mas.emplace_back(ma);
   }
   o.set("multiaddrs", common::makeArray(std::move(mas)));
+  if (!node.relays.empty()) {
+    std::vector<common::Value> relays(node.relays.begin(), node.relays.end());
+    o.set("relays", common::makeArray(std::move(relays)));
+  }
   if (node.amp_wire > 0) {
     o.set("amp_wire", static_cast<int64_t>(node.amp_wire));
   }
@@ -86,6 +92,14 @@ std::optional<MeshDirectoryNode> NodeFromObject(const common::Object& o) {
         }
       }
     }
+  }
+  if (const common::Array* relays = o.getArray("relays")) {
+    for (const common::Value& v : relays->elements) {
+      if (auto s = common::asString(v)) {
+        node.relays.push_back(*s);
+      }
+    }
+    node.relays = NamedRelays(node.relays, node.peer_id);
   }
   return node;
 }

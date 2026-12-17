@@ -226,6 +226,14 @@ public:
    * those still pending, inside their edge). Any thread.
    */
   void LookUpPeer(const std::string& peer_id, std::function<void(bool known)> done = {});
+  /**
+   * Remember the relays `peer_id` names (a directory row's endpoint, a node's link: mesh-types RelayNames.h), kept as
+   * NamedRelays keeps them; none forgets them. A mesh port's open to the peer tries them after the peer's addresses,
+   * and before a DHT lookup (home-reach HR005). A DHT lookup registers what the peer's record names itself. Any thread.
+   */
+  void RegisterPeerRelays(const std::string& peer_id, const std::vector<std::string>& relays);
+  /** On the lane: the relays known for `peer_id`, best first; none: empty. */
+  std::vector<std::string> PeerRelaysOnLane(const std::string& peer_id) const;
   /** LAN-confirmed: a connected Amp link (mDNS / LAN dial). */
   bool PeerLanConfirmed(const std::string& peer_id) const;
 
@@ -265,6 +273,11 @@ private:
   void Post(std::function<void()> task);
   std::string RegisterPeerListenMultiaddrsOnLane(const std::string& key, const std::vector<std::string>& multiaddrs);
   void RefreshLocalViewOnLane();
+  /**
+   * HR004: a serving host the climb found no public way to keeps parked on relays (a park now and then, renewing its
+   * leases), and its reachability hears where it is parked — the relayed rung. On the local view's refresh.
+   */
+  void KeepHomeParkedOnLane(MeshHost& m, const std::vector<std::string>& parked);
   void PublishLocalView(MeshLocalView view);
   /** Refresh the local view periodically while wired (the mesh's addrs change without notice). */
   void ArmLocalViewRefresh();
@@ -284,12 +297,19 @@ private:
   MeshConnectivityDeps deps_;
   std::function<void(const std::string&)> on_relay_chosen_;
   ListenBook peer_listen_mas_; // state lane
+  /** The relays peers name, by PeerId (state lane); at most kMaxPeerRelaysBook peers. */
+  std::unordered_map<std::string, std::vector<std::string>> peer_relays_;
+  static constexpr size_t kMaxPeerRelaysBook = 4096;
+  void RegisterPeerRelaysOnLane(const std::string& peer_id, const std::vector<std::string>& relays);
   mutable std::mutex listen_book_mu_;
   std::shared_ptr<const ListenBook> listen_book_ = std::make_shared<const ListenBook>();
   mutable std::mutex hop_policy_mu_;
   std::shared_ptr<const MeshHopPolicy> hop_policy_ = std::make_shared<const MeshHopPolicy>();
   uint64_t local_view_timer_ = 0; // state lane
   bool wired_ = false;            // state lane: between Wire and InvalidateAsyncOps
+  /** KeepHomeParkedOnLane (state lane): the last park asked, and whether one was since the host wanted parking. */
+  std::chrono::steady_clock::time_point home_parked_at_{};
+  bool home_park_asked_ = false;
   /** Serializes edges (they nest: Clear runs InvalidateAsyncOps). Never taken on the lane. */
   std::recursive_mutex edge_mu_;
   /** Guards `lane_` only: a leaf, never held while running anything. */

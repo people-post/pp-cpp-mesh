@@ -122,6 +122,8 @@ struct MeshPort::Attempt {
   PeerReachId reach_id = 0;
   bool reached = false;
   bool looked_up = false;
+  /** The lane's: `request.advertised_relays` came from the relays the mesh knows for the peer (refreshed on a retry). */
+  bool relays_from_book = false;
 
   /** False when it was answered already. */
   bool Answer(MeshPortOpenRoe result) {
@@ -367,6 +369,41 @@ pp::amp::PeerLinkSnapshot MeshPort::LinkSnapshot(const std::string& key) const {
   return guest && !key.empty() ? guest->GetLinkSnapshot(key) : pp::amp::PeerLinkSnapshot{};
 }
 
+bool MeshPort::LookUpAfterMiss(const AttemptPtr& attempt, const PeerReachCoordinator::Failure& failure) {
+  using Err = PeerReachCoordinator::Err;
+  const Err code = failure.GetCode();
+  const bool missed = code == Err::NoEndpoint || code == Err::NoAnswer || code == Err::CircuitFailed ||
+                      code == Err::NotConnected || code == Err::TransportFailed;
+  if (attempt->looked_up || !missed || attempt->request.mode != PeerReachMode::Reach) {
+    return false;
+  }
+  MeshConnectivity* connectivity = nullptr;
+  {
+    std::lock_guard lock(mu_);
+    connectivity = connectivity_;
+  }
+  if (!connectivity || !connectivity->HopPolicy()->dht_peer_lookup) {
+    return false;
+  }
+  attempt->looked_up = true;
+  attempt->reach_id = 0;
+  connectivity->LookUpPeer(attempt->peer_id, [weak = weak_from_this(), attempt, failure](const bool known) {
+    auto self = weak.lock();
+    if (!self) {
+      (void)attempt->Answer(Gone());
+      return;
+    }
+    if (known) {
+      self->OpenOnLane(attempt);
+      return;
+    }
+    self->Forget(attempt);
+    (void)attempt->Answer(
+        Fail(PortOpenErrOf(failure.GetCode()), failure.message + " [" + PeerReachErrName(failure.GetCode()) + "]"));
+  });
+  return true;
+}
+
 bool MeshPort::ShouldLookUp(const std::string& peer_id) const {
   MeshConnectivity* connectivity = nullptr;
   {
@@ -395,8 +432,22 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
     return;
   }
   const std::string& peer_id = attempt->peer_id;
-  // ExistingLinkOnly finds no address of its own: a lookup would register one for a peer it may not reach.
-  if (!attempt->looked_up && !ExistingLinkOnly(attempt->request) && ShouldLookUp(peer_id)) {
+  // The relays the peer names (a row, a link, its DHT record: HR005), unless the caller gave its own.
+  if (attempt->request.advertised_relays.empty() || attempt->relays_from_book) {
+    MeshConnectivity* connectivity = nullptr;
+    {
+      std::lock_guard lock(mu_);
+      connectivity = connectivity_;
+    }
+    if (connectivity) {
+      attempt->request.advertised_relays = connectivity->PeerRelaysOnLane(peer_id);
+      attempt->relays_from_book = !attempt->request.advertised_relays.empty();
+    }
+  }
+  const bool relays_named = !attempt->request.advertised_relays.empty();
+  // ExistingLinkOnly finds no address of its own: a lookup would register one for a peer it may not reach. Named
+  // relays come before a lookup (HR005): the lookup is for when they and the addresses fail.
+  if (!attempt->looked_up && !ExistingLinkOnly(attempt->request) && !relays_named && ShouldLookUp(peer_id)) {
     // No address for the peer: ask the DHT first (what a product did before an invite), then go on either way.
     attempt->looked_up = true;
     MeshConnectivity* connectivity = nullptr;
@@ -411,7 +462,7 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
     });
     return;
   }
-  if (attempt->request.mode == PeerReachMode::Reach && NothingToTry(peer_id)) {
+  if (attempt->request.mode == PeerReachMode::Reach && !relays_named && NothingToTry(peer_id)) {
     // The reach would try its circuit and punch, miss both at once, then wait out its budget for the peer to call.
     Forget(attempt);
     (void)attempt->Answer(Fail(PortOpenErr::NoAddress,
@@ -431,6 +482,9 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
         }
         if (!reached) {
           const auto& failure = reached.error();
+          if (self->LookUpAfterMiss(attempt, failure)) {
+            return; // the addresses and relays given failed: one lookup for a fresh record, then one more reach
+          }
           self->Forget(attempt);
           (void)attempt->Answer(Fail(PortOpenErrOf(failure.GetCode()),
                                      failure.message + " [" + PeerReachErrName(failure.GetCode()) + "]"));

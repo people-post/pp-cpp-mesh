@@ -312,6 +312,11 @@ TEST(AmpDhtProtocolTest, ARecordIsPublishedAtTheClosestBehindTheGate) {
     std::lock_guard lock(b_addrs_mu);
     return b_addrs;
   };
+  std::vector<std::string> b_relays;
+  cfg_b.current_relays = [&]() {
+    std::lock_guard lock(b_addrs_mu);
+    return b_relays;
+  };
   node_b.Configure(cfg_b);
   node_b.Start();
   h->PumpUntil([]() { return false; }, 200);
@@ -342,6 +347,20 @@ TEST(AmpDhtProtocolTest, ARecordIsPublishedAtTheClosestBehindTheGate) {
   ASSERT_TRUE(republished.has_value());
   EXPECT_GT(republished->seq, first_seq);
   EXPECT_EQ(republished->multiaddrs.size(), 2u);
+  EXPECT_TRUE(PeerRoutingRecordRelays(*republished).empty());
+
+  // Parked (HR005): the relays it names go out at once, in the signed record.
+  {
+    std::lock_guard lock(b_addrs_mu);
+    b_relays = {h->peer_id_r};
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(DhtClient::kGateCheckMs + 50));
+  node_b.Tick();
+  h->PumpUntil([&]() { return node_r.LocalRecord(h->peer_id_b)->seq > republished->seq; }, 4000);
+  const auto named = node_r.LocalRecord(h->peer_id_b);
+  ASSERT_TRUE(named.has_value());
+  EXPECT_GT(named->seq, republished->seq);
+  EXPECT_EQ(PeerRoutingRecordRelays(*named), (std::vector<std::string>{h->peer_id_r}));
 
   node_a.Stop();
   node_b.Stop();

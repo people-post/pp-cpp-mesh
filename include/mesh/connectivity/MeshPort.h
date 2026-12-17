@@ -166,6 +166,12 @@ private:
   void OpenOnLane(const AttemptPtr& attempt);
   /** On the lane: the reach is done (`attempt` not answered yet); open by PeerId (or link) within what is left. */
   void OpenThroughAmp(const AttemptPtr& attempt);
+  /**
+   * On the lane: a reach missed with what was given (addresses, named relays) and the DHT was not asked yet: ask it
+   * once for a fresh record (a home's address changes when its router restarts; HR005), then reach once more. False
+   * when that is not due (the caller answers the failure).
+   */
+  bool LookUpAfterMiss(const AttemptPtr& attempt, const PeerReachCoordinator::Failure& failure);
   /** On the lane: the peer has no address and the app's policy allows a DHT lookup (MeshHopPolicy). */
   bool ShouldLookUp(const std::string& peer_id) const;
   /** On the lane: the kind of `link` to `peer_id` now (Unknown: it went). */

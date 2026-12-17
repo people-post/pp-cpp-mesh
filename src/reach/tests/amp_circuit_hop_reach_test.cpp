@@ -364,6 +364,24 @@ TEST_F(AmpCircuitHopReachPolicyTest, RelayedReachBuildsACircuitBesideADirectLink
   EXPECT_TRUE(harness_->runtime_a->ConnectedLinkFor("b-direct").has_value()) << "the direct link is untouched";
 }
 
+// HR005: a home node names the relay it parked on; a dialer whose own surface lacks that relay (no seeds of its own,
+// or others) still walks it, since it can dial it. One it cannot dial is no relay to it.
+TEST_F(AmpCircuitHopReachPolicyTest, ARelayThePeerNamesIsWalkedOffOurOwnSurface) {
+  WarmAnswererAndOfferer("relay");
+  auto reach = MakeReach(*recording_, Relays({}), PunchMisses("no punch here"));
+
+  ReachWait undialable;
+  reach->TryEnsurePeerReachableViaAsync(harness_->peer_id_b, undialable.Fn(), true, {"relay-nobody-knows"});
+  undialable.PumpUntilDone(*harness_);
+  EXPECT_FALSE(undialable.Ok());
+
+  ReachWait named;
+  reach->TryEnsurePeerReachableViaAsync(harness_->peer_id_b, named.Fn(), true, {"relay"});
+  named.PumpUntilDone(*harness_);
+  ASSERT_TRUE(named.Ok()) << named.Message();
+  EXPECT_TRUE(recording_->IsConnectedRelayed(harness_->peer_id_b));
+}
+
 TEST_F(AmpCircuitHopReachPolicyTest, CallMediaEnsureAcceptsHopPeerIdRelayKey) {
   WarmAnswererAndOfferer(harness_->peer_id_r);
   ASSERT_TRUE(recording_->GetLinkSnapshot(harness_->peer_id_r).has_endpoint);

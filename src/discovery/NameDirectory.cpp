@@ -111,6 +111,7 @@ std::vector<MeshDirectoryNode> MeshDirectoryNodesFromNameRecords(const std::vect
         MeshDirectoryNode node;
         node.peer_id = ep.peer_id;
         node.multiaddrs = ep.multiaddrs;
+        node.relays = ep.relays;
         node.circuit_relay = record.capabilities.circuit_relay;
         node.media_relay = record.capabilities.media_relay;
         node.dht = record.capabilities.dht;

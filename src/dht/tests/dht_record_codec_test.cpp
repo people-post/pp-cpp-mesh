@@ -187,6 +187,59 @@ TEST(DhtRecordCodecTest, TheExtensionAreaIsSignedAndKept) {
 }
 
 // closer_peers are hints from a stranger: only well-formed ones that bind their PeerId pass.
+// The relays a home node names travel in the signed extension area (entry 0x0001, not critical): kept through the JSON,
+// read back as the link contract reads them, and nobody passing the record on can change them.
+TEST(DhtRecordCodecTest, NamedRelaysAreASignedExtensionEntry) {
+  auto keys = crypto::MlDsa::GenerateKeyPair();
+  ASSERT_TRUE(static_cast<bool>(keys));
+  const std::string relay_a = "QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP";
+  const std::string relay_b = "QmeKYz9h9AozszFqAkRzwxx4xGheEMYRVrLHuh7EMG7Bie";
+
+  PeerRoutingRecord record;
+  record.peer_id = pp::amp::PeerIdFromIdentityKey(keys->public_key);
+  record.seq = 1;
+  record.issued_at = 1'700'000'000;
+  // A home node behind a NAT: its LAN address only (a released reader refuses a record with none).
+  record.multiaddrs = {"/ip4/192.168.1.20/udp/443/adp/2/p2p/" + record.peer_id};
+  SetPeerRoutingRecordRelays(record, {relay_a, "not-a-peer", relay_b, relay_a, record.peer_id});
+  EXPECT_EQ(PeerRoutingRecordRelays(record), (std::vector<std::string>{relay_a, relay_b}));
+  ASSERT_NE(record.ext.Find(kPeerRoutingExtRelays), nullptr);
+  EXPECT_FALSE(record.ext.Find(kPeerRoutingExtRelays)->IsCritical());
+
+  auto signed_record = SignPeerRoutingRecord(record, keys->secret_key);
+  ASSERT_TRUE(static_cast<bool>(signed_record));
+  signed_record->public_key_b64 = PeerRoutingPublicKeyB64(keys->public_key).valueOr("");
+  auto parsed = ReadPeerRoutingRecord(PeerRoutingRecordToObject(*signed_record));
+  ASSERT_TRUE(static_cast<bool>(parsed));
+  EXPECT_TRUE(VerifyPeerRoutingRecordStandalone(*parsed));
+  EXPECT_EQ(PeerRoutingRecordRelays(*parsed), (std::vector<std::string>{relay_a, relay_b}));
+  EXPECT_EQ(MeshDirectoryNodeFromDhtRecord(*parsed).relays, (std::vector<std::string>{relay_a, relay_b}));
+
+  PeerRoutingRecord swapped = *parsed; // a server or relay that names its own relay instead
+  SetPeerRoutingRecordRelays(swapped, {relay_b});
+  EXPECT_FALSE(VerifyPeerRoutingRecordStandalone(swapped));
+
+  PeerRoutingRecord none = record; // setting none removes the entry: the area is empty again, as before relays
+  SetPeerRoutingRecordRelays(none, {});
+  EXPECT_TRUE(none.ext.empty());
+  EXPECT_TRUE(PeerRoutingRecordRelays(none).empty());
+}
+
+// A relays entry cut short keeps what came before the cut, and never reads past the entry.
+TEST(DhtRecordCodecTest, ATruncatedRelaysEntryKeepsItsWholeNames) {
+  const std::string relay_a = "QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP";
+  std::vector<uint8_t> value{3, static_cast<uint8_t>(relay_a.size())};
+  value.insert(value.end(), relay_a.begin(), relay_a.end());
+  value.push_back(46);
+  value.push_back('Q'); // the second name is cut after one byte; the third is missing
+  auto area = pp::ExtArea::FromEntries({pp::ExtArea::Entry{kPeerRoutingExtRelays, value}});
+  ASSERT_TRUE(static_cast<bool>(area));
+  PeerRoutingRecord record;
+  record.peer_id = "QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco";
+  record.ext = std::move(*area);
+  EXPECT_EQ(PeerRoutingRecordRelays(record), (std::vector<std::string>{relay_a}));
+}
+
 TEST(DhtRecordCodecTest, CloserPeersKeepOnlyWellFormedHints) {
   const std::string a = "QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP";
   const std::string b = "QmeKYz9h9AozszFqAkRzwxx4xGheEMYRVrLHuh7EMG7Bie";

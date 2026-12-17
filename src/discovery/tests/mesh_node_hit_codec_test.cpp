@@ -169,6 +169,30 @@ TEST(MeshNodeHitCodecTest, WhatANodeSaysItRunsRoundTripsAndIsOptional) {
   EXPECT_TRUE(old->features.empty());
 }
 
+// A home node nothing dials directly: its endpoint names the relays holding its reservations and has no address.
+// Written only when there are some; read as the link contract reads them.
+TEST(MeshNodeHitCodecTest, AnEndpointsRelaysRoundTripWithoutAddresses) {
+  const std::string home = "QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco";
+  const std::string relay_a = "QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP";
+  const std::string relay_b = "QmeKYz9h9AozszFqAkRzwxx4xGheEMYRVrLHuh7EMG7Bie";
+  MeshNodeHit hit;
+  hit.account_id = "account:home";
+  hit.endpoints.push_back(DirectoryEndpoint{home, {}, 1'700'000'000'000, {relay_a, home, "x", relay_b, relay_a}});
+  auto decoded = MeshNodeHitFromObject(MeshNodeHitToObject(hit));
+  ASSERT_TRUE(decoded) << decoded.error().message;
+  ASSERT_EQ(decoded->endpoints.size(), 1u);
+  EXPECT_TRUE(decoded->endpoints[0].multiaddrs.empty());
+  EXPECT_EQ(decoded->endpoints[0].relays, (std::vector<std::string>{relay_a, relay_b}));
+
+  MeshNodeHit plain;
+  plain.account_id = "account:public";
+  plain.endpoints.push_back(DirectoryEndpoint{relay_a, {"/ip4/203.0.113.1/udp/443/adp/2/p2p/" + relay_a}, 1, {}});
+  const common::Object object = MeshNodeHitToObject(plain);
+  const common::Array* endpoints = object.getArray("endpoints");
+  ASSERT_TRUE(endpoints && endpoints->elements.size() == 1);
+  EXPECT_FALSE(common::asObject(endpoints->elements[0])->contains("relays")) << "none named, none written";
+}
+
 // The Account ID is the row's key: a row without one is refused.
 TEST(MeshNodeHitCodecTest, ARowWithoutAnAccountIdIsRefused) {
   MeshNodeHit hit;

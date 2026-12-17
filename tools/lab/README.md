@@ -26,6 +26,9 @@ the lab should be green (its nightly, or a run by hand).
   | `{"cmd":"call_stats"}` | `{"event":"call_stats","received":…,"missing":…,"max_gap_ms":…,"on_relayed":…,"on_direct":…,"kind":…}` (the frames this end received, the longest wait between two, the path each came on) |
   | `{"cmd":"call_close"}` | `{"event":"call_close","ok":true}` (with the call's bye) |
   | `{"cmd":"snapshot"}` | `{"event":"snapshot",…}` (the operator snapshot: links, datagrams, relay) |
+  | `{"cmd":"reachability"}` | `{"event":"reachability","path":…,"reason":…,"address":…,"relays":[…],"advertised":[…],…}` (the verdict; `probing` while a climb runs) |
+  | `{"cmd":"climb"}` | `{"event":"climb","ok":true}` (climb again now) |
+  | `{"cmd":"relays","peer":P,"relays":[R…]}` | `{"event":"relays","ok":true}` (the relays P names, as its row says: a port's open tries them) |
   | `{"cmd":"quit"}` | exits 0 |
 
   Flags: `--port N`, `--relay` (serve circuit relay), `--seed <multiaddr>` (repeatable: a bootstrap seed, rendezvous
@@ -42,8 +45,9 @@ the lab should be green (its nightly, or a run by hand).
   beside the nodes' logs.
 
   `tools/lab/run.sh <pp-mesh-lab-node> [--repeat N] [scenario …]` (needs Docker; logs and `summary.json` in `LAB_OUT`,
-  default `./lab-out`). **Nightly** on `main` (`.github/workflows/lab-nightly.yml`): every scenario three
-times; a failing scenario opens or updates an issue labelled `lab-nightly`, and one that passes again closes it. Not on
+  default `./lab-out`; `LAB_RELEASED_NODE`: a released lab node, for M9). **Nightly** on `main` (`.github/workflows/lab-nightly.yml`): every scenario three
+times, M9 against v14.1.1's lab node (built beside this one); a failing scenario opens or updates an issue labelled
+`lab-nightly`, and one that passes again closes it. Not on
 pull requests: run it by hand (`workflow_dispatch`, or `run.sh` locally) for a change to reach, punch, relay or the host.
 
   | Scenario | Shape | Expect |
@@ -55,10 +59,13 @@ pull requests: run it by hand (`workflow_dispatch`, or `run.sh` locally) for a c
   | L5 | L4's shape; a call on the live paths carrying media both ways (a frame every 20 ms) | The call opens relayed; once the drops go and the relay introduces a punch, the call (auto-upgrade) migrates onto the direct link make-before-break: at both ends on it, frames arriving there, no gap past 250 ms, no frame missing |
   | M1 | A home node (`--map`) behind a router running miniupnpd (Amp's netlab `mapping`), a relay seed and another node outside | The climb ends `mapped` by PCP at the router's address, advertised; the node outside reaches it there, direct; the router's mapping is gone once the node stops |
   | M2 | M1 with UPnP-IGD only | `mapped` by UPnP |
-  | M3 | The mapping router behind another NAT (10.9.0.0/24) | `unreachable`, `double_nat`; no outside address advertised |
-  | M4 | The mapping router behind a carrier NAT (100.64.0.0/10) | `unreachable`, `carrier_nat`; no outside address advertised |
-  | M5 | A router that maps nothing | `unreachable`, `forward_unverified` (the seed's dial-back through the NAT is no proof, HR008); no outside address advertised |
-  | M6 | M5 with a port forwarded by hand on the router | Without a configured address: `unreachable`, `forward_unverified`; with `--advertise`: `direct` at it, reached from outside |
+  | M3 | The mapping router behind another NAT (10.9.0.0/24) | The climb short of mapped, `double_nat`; then `relayed`, parked on the seed and naming it; no outside address advertised |
+  | M4 | The mapping router behind a carrier NAT (100.64.0.0/10) | As M3, `carrier_nat` |
+  | M5 | A router that maps nothing | As M3, `forward_unverified` (the seed's dial-back through the NAT is no proof, HR008) |
+  | M6 | M5 with a port forwarded by hand on the router | Without a configured address: `forward_unverified`, no outside address; with `--advertise`: `direct` at it, reached from outside |
+  | M7 | M5; the node outside knows no address of the home, only the relays it names (and the relay's address) | A port opens to it through the named relay; frames both ways (HR005) |
+  | M8 | M5 with a seed that relays for nobody | `unreachable`, `no_public_node`, no relays named (HR004) |
+  | M9 | M5, with a released node's lab node outside too (`LAB_RELEASED_NODE`) | The released dialer, given the home's own addresses, reaches it by its own circuit walk over its seed; the new dialer by the relays the home names (HR007) |
 
   L1–L3 also open through the mesh's port (`port_echo`) and expect its channel on the same kind of link. L4 needs
   pp-cpp-amp v7.5 (its port takes a direct link over a relayed one under the key; v7.4 kept opening relayed).

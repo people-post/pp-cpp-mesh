@@ -179,6 +179,7 @@ private:
   std::chrono::steady_clock::time_point next_self_publish_{};
   std::chrono::steady_clock::time_point next_gate_check_{};
   std::vector<std::string> published_addrs_;
+  std::vector<std::string> published_relays_;
   std::atomic<bool> publishing_{false};
   std::atomic<bool> retry_publish_{false};
   /** How soon a `retry_publish_` publish goes: kPublishRetrySeconds, or the refused backoff. */

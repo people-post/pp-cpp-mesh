@@ -1,5 +1,7 @@
 #include "mesh/discovery/MeshNodeHitCodec.h"
 
+#include "mesh/types/RelayNames.h"
+
 #include "common/ExtArea.h"
 #include "common/ValueJson.h"
 #include "crypto/AlgId.h"
@@ -86,6 +88,10 @@ common::Object EndpointToObject(const DirectoryEndpoint& endpoint) {
     addrs.emplace_back(ma);
   }
   object.set("multiaddrs", common::makeArray(std::move(addrs)));
+  if (const std::vector<std::string> relays = NamedRelays(endpoint.relays, endpoint.peer_id); !relays.empty()) {
+    std::vector<common::Value> names(relays.begin(), relays.end());
+    object.set("relays", common::makeArray(std::move(names))); // writers omit none: older readers' rows unchanged
+  }
   return object;
 }
 
@@ -199,6 +205,14 @@ Roe<MeshNodeHit> MeshNodeHitFromObject(const common::Object& object) {
             row.multiaddrs.push_back(*s);
           }
         }
+      }
+      if (const common::Array* relays = ep->getArray("relays")) {
+        for (const common::Value& relay : relays->elements) {
+          if (auto s = common::asString(relay)) {
+            row.relays.push_back(*s);
+          }
+        }
+        row.relays = NamedRelays(row.relays, row.peer_id);
       }
       hit.endpoints.push_back(std::move(row));
     }

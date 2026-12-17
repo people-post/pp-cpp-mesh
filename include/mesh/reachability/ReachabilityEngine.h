@@ -91,6 +91,12 @@ public:
    */
   void ReleaseRouterMapping();
 
+  /**
+   * The relayed rung's state (HR004), from whoever keeps this host parked: the verdict becomes Relayed with these
+   * relays while the climb found nothing above, and `on_updated` runs when the verdict changes. Any thread.
+   */
+  void SetRelayPark(RelayParkSignals park);
+
   /** When the next climb is due (HR001): 30 min, or sooner to renew the mapping before half its lifetime. */
   std::chrono::seconds NextClimbIn() const;
 
@@ -114,6 +120,9 @@ private:
 
   mutable std::mutex mutex_;
   ReachabilitySnapshot snapshot_;
+  /** The climb's own verdict, and the park the relayed rung reads (mutex_): `snapshot_.verdict` is both together. */
+  ReachVerdict climbed_;
+  RelayParkSignals park_;
   std::function<void()> on_updated_;
   std::atomic<bool> probing_{false};
   /** The running probe's lane (mutex_). */

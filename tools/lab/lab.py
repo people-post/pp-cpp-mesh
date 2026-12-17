@@ -3,6 +3,7 @@
 privileged container on pp-cpp-amp's lab machinery (netlab.py, labnode.py — run.sh mounts them); exits non-zero when a
 scenario fails."""
 
+import os
 import subprocess
 import sys
 import time
@@ -66,6 +67,21 @@ class MeshNode(LabNode):
         while time.monotonic() < end:
             verdict = self.reachability()
             if not verdict.get("probing") and verdict.get("path") not in (None, "unknown"):
+                break
+            time.sleep(1)
+        return verdict
+
+    def relays(self, peer, relays):
+        """The relays `peer` names (HR005), as a product registers them from its row: a port's open tries them."""
+        return self.command("relays", 10, cmd="relays", peer=peer.peer_id, relays=[r.peer_id for r in relays])
+
+    def verdict_until(self, holds, timeout_s=60):
+        """The verdict once `holds(verdict)` (the relayed rung follows the climb by a park), else the last one read."""
+        verdict = {}
+        end = time.monotonic() + timeout_s
+        while time.monotonic() < end:
+            verdict = self.reachability()
+            if not verdict.get("probing") and holds(verdict):
                 break
             time.sleep(1)
         return verdict
@@ -303,10 +319,11 @@ def live_call_upgrades(s):
     a.call_close()
 
 
-def home(s, mapping, outer=None, forward=False, advertise=False):
-    """A home node (--map) behind router `r` (192.168.1.0/24) and a seed on the internet (11.0.0.10). `mapping`: the
-    router's protocols (netlab's `mapping` keywords) or None for a router that maps nothing. `outer`: None, or the
-    WAN subnet ("10.9.0" private, "100.64.0" a carrier's) of a second NAT between `r` and the internet."""
+def home(s, mapping, outer=None, forward=False, advertise=False, seed_relays=True):
+    """A home node (--map) behind router `r` (192.168.1.0/24) and a seed on the internet (11.0.0.10); returns the home
+    node and another node outside (11.0.0.20). `mapping`: the router's protocols (netlab's `mapping` keywords) or None
+    for a router that maps nothing. `outer`: None, or the WAN subnet ("10.9.0" private, "100.64.0" a carrier's) of a
+    second NAT between `r` and the internet. `seed_relays`: the seed serves circuit relay (the home parks there)."""
     n = s.net
     n.bridge("inet0")
     n.bridge("home")
@@ -325,9 +342,9 @@ def home(s, mapping, outer=None, forward=False, advertise=False):
                  f'    iifname "wan" udp dport {PORT} dnat to 192.168.1.10:{PORT}\n  }}\n}}\n')
         subprocess.run(["ip", "netns", "exec", "r", "nft", "-f", "-"], input=rules, text=True, check=True)
     n.host("h", "home", "192.168.1.10/24", "192.168.1.1")
-    relay = s.node("seed", "seedns", "--relay")
+    s.seed = s.node("seed", "seedns", "--relay" if seed_relays else "--map")  # --map: serving, no relay
     extra = ["--advertise", f"/ip4/11.0.0.2/udp/{PORT}/adp/2"] if advertise else []
-    h = s.node("h", "h", "--map", "--seed", s.addr(relay, "11.0.0.10"), *extra)
+    h = s.node("h", "h", "--map", "--seed", s.addr(s.seed, "11.0.0.10"), *extra)
     return h, s.node("c", "c")
 
 
@@ -361,29 +378,38 @@ def mapped_upnp(s):
     mapped(s, protocol="upnp", pcp=False)
 
 
+def outside_advertised(verdict):
+    return [a for a in verdict.get("advertised", []) if any(f"/ip4/{net}." in a for net in ("11.0.0", "10.9.0",
+                                                                                              "100.64.0"))]
+
+
 def unmapped(s, mapping, outer, reason):
-    h, _ = home(s, mapping, outer)
+    """No rung above relayed holds (`reason`): the home parks on the seed, and its verdict names it (HR004, HR005)."""
+    h, c = home(s, mapping, outer)
     verdict = h.climbed()
-    s.expect(f"unreachable: {reason}", verdict.get("path") == "unreachable" and verdict.get("reason") == reason,
-             verdict)
-    s.expect("nothing advertised from outside", not any("/ip4/11.0.0." in a or "/ip4/10.9.0." in a or
-                                                         "/ip4/100.64.0." in a for a in verdict.get("advertised", [])),
-             verdict)
+    s.expect(f"climbed short of mapped: {reason}", verdict.get("reason") == reason and
+             verdict.get("path") in ("unreachable", "relayed"), verdict)
+    verdict = h.verdict_until(lambda v: v.get("path") == "relayed")
+    s.expect(f"relayed on the seed, still saying {reason}", verdict.get("path") == "relayed" and
+             verdict.get("reason") == reason and verdict.get("relays") == [s.seed.peer_id], verdict)
+    s.expect("nothing advertised from outside", not outside_advertised(verdict), verdict)
+    return h, c
 
 
 def double_nat(s):
-    """M3 — the mapping router sits behind another NAT (10.9.0.0/24). Expect unreachable, double_nat."""
+    """M3 — the mapping router sits behind another NAT (10.9.0.0/24). Expect relayed on the seed, double_nat."""
     unmapped(s, {}, "10.9.0", "double_nat")
 
 
 def carrier_nat(s):
-    """M4 — the mapping router's WAN is a carrier NAT's (100.64.0.0/10). Expect unreachable, carrier_nat."""
+    """M4 — the mapping router's WAN is a carrier NAT's (100.64.0.0/10). Expect relayed on the seed, carrier_nat."""
     unmapped(s, {}, "100.64.0", "carrier_nat")
 
 
 def no_mapping(s):
     """M5 — a router that maps nothing. The seed's dial-back gets in through the NAT's own state, which proves nothing
-    (HR008). Expect unreachable, forward_unverified (no router protocol; a hand-made forward would look the same)."""
+    (HR008). Expect relayed on the seed, forward_unverified (no router protocol; a hand-made forward would look the
+    same)."""
     unmapped(s, None, None, "forward_unverified")
 
 
@@ -392,8 +418,8 @@ def hand_forward(s):
     unreachable, forward_unverified, no outside address. With it: direct at that address, reached from outside."""
     h, _ = home(s, None, forward=True)
     verdict = h.climbed()
-    s.expect("unconfigured: forward_unverified",
-             verdict.get("path") == "unreachable" and verdict.get("reason") == "forward_unverified", verdict)
+    s.expect("unconfigured: forward_unverified", verdict.get("path") in ("unreachable", "relayed") and
+             verdict.get("reason") == "forward_unverified" and not outside_advertised(verdict), verdict)
     h.quit()
     s.nodes.remove(h)
     for node in list(s.nodes):
@@ -412,6 +438,63 @@ def hand_forward(s):
         s.expect("reached from outside, direct", reached.get("ok") and reached.get("kind") == "direct", reached)
 
 
+def reached_by_its_relays(s, dialer, h, what):
+    """`dialer` opens a port to `h` knowing no address of it, only the relays it names; frames go both ways."""
+    opened = dialer.port_open(h, 45000)
+    s.expect(f"{what}: opened through the relay it names", opened.get("ok") and
+             opened.get("kind") in ("relayed", "punched"), opened)
+    if opened.get("ok"):
+        sent = dialer.port_send(20)
+        s.expect(f"{what}: frames both ways", sent.get("received") == 20, sent)
+        dialer.port_close()
+
+
+def relayed_home(s):
+    """M7 — M5's home, parked on the seed (HR004). A node outside that knows no address of it, only the relays its
+    row names (HR005), reaches it through them."""
+    h, c = unmapped(s, None, None, "forward_unverified")
+    c.register(s.seed, s.addr(s.seed, "11.0.0.10"))  # a relay is a reachable node: its row gives its address
+    c.relays(h, [s.seed])
+    reached_by_its_relays(s, c, h, "the new dialer")
+
+
+def no_public_node(s):
+    """M8 — M5's home with a seed that relays for nobody: its park finds no node. Expect unreachable, no_public_node,
+    no relays named."""
+    h, _ = home(s, None, seed_relays=False)
+    verdict = h.verdict_until(lambda v: v.get("reason") == "no_public_node")
+    s.expect("unreachable: no_public_node", verdict.get("path") == "unreachable" and
+             verdict.get("reason") == "no_public_node" and not verdict.get("relays"), verdict)
+
+
+def mixed_versions(s):
+    """M9 — HR007: a released node (LAB_RELEASED_NODE: its lab node, mounted by run.sh) and a new one both reach a
+    relayed home. The released dialer knows nothing of relays: it is given the home's row addresses (its LAN ones)
+    and walks its own seed for a circuit, as released apps do. The new dialer uses the relays the home names."""
+    released = os.environ.get("LAB_RELEASED")
+    if not released:
+        s.expect("a released node to run (LAB_RELEASED_NODE)", False, "unset")
+        return
+    h, c = unmapped(s, None, None, "forward_unverified")
+    seed = s.addr(s.seed, "11.0.0.10")
+    s.net.host("old", "inet0", "11.0.0.30/24")
+    binary, s.binary = s.binary, released
+    try:
+        old = s.node("old", "old", "--seed", seed)
+    finally:
+        s.binary = binary
+    old.register(h, s.addr(h, "192.168.1.10"))  # what its row gives a released reader: the home's own addresses
+    reached = old.reach(h, 45000)
+    s.expect("the released dialer: reached by its own circuit walk", reached.get("ok") and
+             reached.get("kind") in ("relayed", "punched"), reached)
+    if reached.get("ok"):
+        echoed = old.echo(h, 20)
+        s.expect("the released dialer: echo", echoed.get("received") == 20, echoed)
+    c.register(s.seed, seed)
+    c.relays(h, [s.seed])
+    reached_by_its_relays(s, c, h, "the new dialer")
+
+
 SCENARIOS = {
     "L1": same_lan,
     "L2": punched,
@@ -424,6 +507,9 @@ SCENARIOS = {
     "M4": carrier_nat,
     "M5": no_mapping,
     "M6": hand_forward,
+    "M7": relayed_home,
+    "M8": no_public_node,
+    "M9": mixed_versions,
 }
 
 if __name__ == "__main__":

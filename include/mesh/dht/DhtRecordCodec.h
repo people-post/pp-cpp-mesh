@@ -118,6 +118,18 @@ PeerRoutingRecordRoe<PeerRoutingRecord> ReadPeerRoutingRecord(const common::Obje
 
 bool PeerRoutingRecordExpired(const PeerRoutingRecord& record, int64_t now_seconds, int64_t grace_seconds = 60);
 
+/**
+ * The relays the record's peer names (home-reach HR005; mesh-types RelayNames.h): an extension entry of type
+ * kPeerRoutingExtRelays, not critical, so a reader that does not know it keeps it and the record still verifies.
+ * Value: u8 count ‖ count × (u8 length ‖ PeerId as UTF-8). Signed with the rest: whoever passes the record on cannot
+ * change them.
+ */
+inline constexpr uint16_t kPeerRoutingExtRelays = 0x0001;
+/** The record's named relays as a reader keeps them (NamedRelays, the record's own PeerId dropped); none: empty. */
+std::vector<std::string> PeerRoutingRecordRelays(const PeerRoutingRecord& record);
+/** Set (or, with none, remove) the relays entry, before signing. Kept as NamedRelays keeps them. */
+void SetPeerRoutingRecordRelays(PeerRoutingRecord& record, const std::vector<std::string>& relays);
+
 /** Where a DHT contact is dialled: the record's first ADP multiaddr, else its first; empty if none. */
 std::string PeerRoutingRecordDialAddr(const PeerRoutingRecord& record);
 
