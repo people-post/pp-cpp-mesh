@@ -20,6 +20,8 @@ public:
   static pp::amp::AmpStack* Amp(MeshHost& host) { return host.Amp(); }
   static const pp::amp::AmpStack* Amp(const MeshHost& host) { return host.Amp(); }
   static ReachabilityEngine& Reachability(MeshHost& host) { return host.Reachability(); }
+  /** A serving host: it climbs again periodically (start_reachability_probe), and parks when nothing above holds. */
+  static bool ClimbsReach(const MeshHost& host) { return host.periodic_climb_; }
   static std::optional<MeshChatDeps> ChatDeps(MeshHost& host) { return host.ChatDeps(); }
   static std::optional<MeshCircuitDeps> CircuitDeps(MeshHost& host) { return host.CircuitDeps(); }
   static CircuitRelayServer* AmpCircuitServer(MeshHost& host) { return host.AmpCircuitServer(); }

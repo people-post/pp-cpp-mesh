@@ -319,7 +319,9 @@ void DhtClient::PublishSelfIfDue() {
                                   now + std::chrono::seconds(publish_retry_seconds_.load(std::memory_order_acquire)));
   }
   std::vector<std::string> addrs = PublishableAddrs();
-  const bool moved = !published_addrs_.empty() && addrs != published_addrs_; // a network change
+  std::vector<std::string> relays = config_.current_relays ? config_.current_relays() : std::vector<std::string>{};
+  // A network change, or other relays named.
+  const bool moved = !published_addrs_.empty() && (addrs != published_addrs_ || relays != published_relays_);
   if (now < next_self_publish_ && !moved) {
     return;
   }
@@ -333,6 +335,7 @@ void DhtClient::PublishSelfIfDue() {
   const int ttl = config_.tunables.record_ttl_seconds > 0 ? config_.tunables.record_ttl_seconds : 3600;
   next_self_publish_ = now + std::chrono::seconds(std::max(30, ttl / 2));
   published_addrs_ = addrs;
+  published_relays_ = relays;
 
   PeerRoutingRecord record;
   record.peer_id = config_.local_peer_id;
@@ -346,6 +349,7 @@ void DhtClient::PublishSelfIfDue() {
     caps.media_relay = config_.publish_media_relay;
     record.capabilities = caps;
   }
+  SetPeerRoutingRecordRelays(record, relays);
   auto signed_record = SignPeerRoutingRecord(record, config_.device_signing_secret);
   if (!signed_record) {
     publishing_.store(false, std::memory_order_release);

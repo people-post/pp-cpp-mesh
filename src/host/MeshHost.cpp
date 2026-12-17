@@ -90,6 +90,14 @@ std::vector<std::string> MeshHost::QueryPeerKeys() const {
                            owner_lists_->List(MeshOwnerLists::Kind::QueryPeersAfter));
 }
 
+std::vector<std::string> MeshHost::AdvertisedRelays() const {
+  if (!reachability_) {
+    return {};
+  }
+  ReachVerdict verdict = reachability_->Snapshot().verdict;
+  return verdict.path == ReachPath::Relayed ? std::move(verdict.relays) : std::vector<std::string>{};
+}
+
 std::vector<std::string> MeshHost::AdvertisedAddresses() const {
   if (!amp_ || amp_listen_multiaddr_.empty()) {
     return {};
@@ -131,7 +139,11 @@ std::optional<MeshNodeHit> MeshHost::OwnDirectoryRow() const {
   if (!own) {
     return std::nullopt;
   }
-  return OwnNodeHit(*own, LocalPeerId(), AdvertisedAddresses(), WireVersions().amp_wire);
+  MeshNodeHit hit = OwnNodeHit(*own, LocalPeerId(), AdvertisedAddresses(), WireVersions().amp_wire);
+  if (!hit.endpoints.empty()) {
+    hit.endpoints.front().relays = AdvertisedRelays(); // HR005
+  }
+  return hit;
 }
 
 void MeshHost::ApplyOwnDirectoryRow() {
@@ -244,7 +256,10 @@ Roe<void> MeshHost::Start(const MeshHostConfig& config) {
   periodic_climb_ = config.start_reachability_probe;
   reachability_->SetOnUpdated([this, engine = reachability_.get(), product_cb = config.on_reachability_updated]() {
     MakeL4IoPost()([this]() { RefreshAdvertisedListenAddrs(); });
-    if (periodic_climb_ && engine->Snapshot().status != ReachabilityStatus::Checking) {
+    const ReachabilitySnapshot snap = engine->Snapshot();
+    const int64_t measured = snap.measured_at.time_since_epoch().count();
+    if (periodic_climb_ && snap.status != ReachabilityStatus::Checking &&
+        climb_timed_from_.exchange(measured) != measured) {
       ScheduleClimb(engine->NextClimbIn()); // the climb ended: the next one, timed by what it holds
     }
     if (product_cb) {
@@ -967,8 +982,15 @@ void MeshHost::ConfigureAmpDht(AmpDhtProtocolConfig config) {
     // dial-worthy), read at each publish (v13.10; before, the usable observed ones alone).
     config.current_listen_multiaddrs = [this]() { return AdvertisedAddresses(); };
   }
+  if (!config.current_relays) {
+    config.current_relays = [this]() { return AdvertisedRelays(); }; // HR005: the record names them, signed
+  }
   if (!config.may_publish) {
-    config.may_publish = [this]() { return reachability_->Snapshot().status != ReachabilityStatus::Blocked; };
+    // Not while Blocked, unless parked: a relayed host is dialable through the relays its record names (HR005).
+    config.may_publish = [this]() {
+      const ReachabilitySnapshot snap = reachability_->Snapshot();
+      return snap.status != ReachabilityStatus::Blocked || snap.verdict.path == ReachPath::Relayed;
+    };
   }
   if (config.listen_multiaddrs.empty()) {
     config.listen_multiaddrs = AdvertisedAddresses();

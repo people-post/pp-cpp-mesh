@@ -232,6 +232,11 @@ public:
    */
   std::vector<std::string> AdvertisedAddresses() const;
   /**
+   * The relays this host names (HR005), best first, at most kMaxNamedRelays: those it is parked on while its verdict is
+   * relayed, else none. Its directory row and DHT record carry them beside AdvertisedAddresses. Any thread.
+   */
+  std::vector<std::string> AdvertisedRelays() const;
+  /**
    * Serve this host's own directory row in the mesh's directory (MB002): what it says of itself (`own`) with its PeerId
    * and AdvertisedAddresses at each request, and, when `serve_known_rows`, the directory rows it knows
    * (SetDirectoryRows) after it. Set before or after Start; a later SetDirectoryNodes replaces it. Any thread.
@@ -500,6 +505,8 @@ private:
   bool periodic_climb_ = false;
   /** The scheduled climb's generation: a newer schedule, or Stop, retires the older. */
   std::atomic<uint64_t> climb_gen_{0};
+  /** The last climb `on_updated` timed the next one from (its measured_at, in steady ticks): a park change is not one. */
+  std::atomic<int64_t> climb_timed_from_{0};
   void ReprobeAfterNetworkChange(uint64_t gen, int attempts_left);
   /** The next periodic climb (HR001) `after` from now, replacing any scheduled one. */
   void ScheduleClimb(std::chrono::seconds after);

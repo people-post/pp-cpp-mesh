@@ -303,6 +303,41 @@ TEST(ReachVerdictTest, AnUnprovenDialBackIsNamedForwardUnverified) {
   EXPECT_EQ(pp::mesh::ClassifyReachVerdict(behind_router).reason, ReachReason::DoubleNat);
 }
 
+// HR004: short of direct and mapped, a parked host is relayed — its relays (at most four) and why no rung above held.
+TEST(ReachVerdictTest, TheRelayedRungNamesWhereTheHostIsParked) {
+  using pp::mesh::ReachPath;
+  using pp::mesh::ReachReason;
+  pp::mesh::ReachVerdict climbed;
+  climbed.path = ReachPath::Unreachable;
+  climbed.reason = ReachReason::DoubleNat;
+
+  pp::mesh::RelayParkSignals park;
+  park.relays = {"R1", "R2", "R3", "R4", "R5"};
+  const auto relayed = pp::mesh::WithRelayedRung(climbed, park);
+  EXPECT_EQ(relayed.path, ReachPath::Relayed);
+  EXPECT_EQ(relayed.relays, (std::vector<std::string>{"R1", "R2", "R3", "R4"}));
+  EXPECT_EQ(relayed.reason, ReachReason::DoubleNat);
+
+  // Parked nowhere: unreachable still; after a park round, because no node would have it.
+  pp::mesh::RelayParkSignals none;
+  EXPECT_EQ(pp::mesh::WithRelayedRung(climbed, none).reason, ReachReason::DoubleNat);
+  none.tried = true;
+  const auto unparked = pp::mesh::WithRelayedRung(climbed, none);
+  EXPECT_EQ(unparked.path, ReachPath::Unreachable);
+  EXPECT_EQ(unparked.reason, ReachReason::NoPublicNode);
+  climbed.reason = ReachReason::ProbeUnanswered; // no node answered at all: that stays the reason
+  EXPECT_EQ(pp::mesh::WithRelayedRung(climbed, none).reason, ReachReason::ProbeUnanswered);
+
+  // A rung above holds, or no climb has ended: the park changes nothing.
+  pp::mesh::ReachVerdict mapped;
+  mapped.path = ReachPath::Mapped;
+  mapped.address = "/ip4/203.0.113.7/udp/4001";
+  const auto still_mapped = pp::mesh::WithRelayedRung(mapped, park);
+  EXPECT_EQ(still_mapped.path, ReachPath::Mapped);
+  EXPECT_TRUE(still_mapped.relays.empty());
+  EXPECT_EQ(pp::mesh::WithRelayedRung(pp::mesh::ReachVerdict{}, park).path, ReachPath::Unknown);
+}
+
 TEST(ReachVerdictTest, CarrierNatRange) {
   EXPECT_TRUE(pp::mesh::IsCarrierNatIpv4("100.64.0.1"));
   EXPECT_TRUE(pp::mesh::IsCarrierNatIpv4("100.127.255.254"));

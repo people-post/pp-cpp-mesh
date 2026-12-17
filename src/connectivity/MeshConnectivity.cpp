@@ -9,6 +9,7 @@
 #include "mesh/reach/AmpCircuitHopReach.h"
 #include "mesh/reachability/punch/AmpPunchCoordinator.h"
 #include "mesh/reachability/Reachability.h"
+#include "mesh/reachability/ReachabilityEngine.h"
 #include "mesh/dht/DhtRecordCodec.h"
 #include "mesh/types/RelayNames.h"
 
@@ -38,6 +39,8 @@ logging::Logger& PeerReachLog() {
 
 /** The mesh's own addrs (advertised, punch candidates) change without notice: re-read. */
 constexpr std::chrono::milliseconds kLocalViewRefresh{5000};
+/** A parked home host parks again this often: each relay's lease is 15 s (docs/PEER_REACH.md § 1.3). */
+constexpr std::chrono::milliseconds kHomeParkEvery{10000};
 
 /** A lookup its wiring outlived: no address learned. */
 void AnswerNotKnown(std::function<void(bool)>& done) {
@@ -333,8 +336,33 @@ void MeshConnectivity::RefreshLocalViewOnLane() {
     if (CircuitClientCoordinator* circuit = MeshHostInternal::AmpCircuitClient(*m)) {
       view.parked_relays = circuit->ParkedRelays();
     }
+    KeepHomeParkedOnLane(*m, view.parked_relays);
   }
   PublishLocalView(std::move(view));
+}
+
+void MeshConnectivity::KeepHomeParkedOnLane(MeshHost& m, const std::vector<std::string>& parked) {
+  CircuitClientCoordinator* circuit = MeshHostInternal::AmpCircuitClient(m);
+  if (!MeshHostInternal::ClimbsReach(m) || !circuit || !circuit->IsStarted()) {
+    return; // not a serving host (parking is its owner's, around calls), or no circuit client to park with
+  }
+  ReachabilityEngine& reach = MeshHostInternal::Reachability(m);
+  const ReachPath path = reach.Snapshot().verdict.path;
+  if (path != ReachPath::Unreachable && path != ReachPath::Relayed) {
+    home_park_asked_ = false; // direct or mapped (or not climbed yet): no park of its own
+    reach.SetRelayPark({});
+    return;
+  }
+  const std::string self = MeshHostInternal::Amp(m) ? MeshHostInternal::Amp(m)->LocalPeerId() : std::string{};
+  // `tried`: a park was asked a round ago and none holds — no node would have it (`no_public_node`).
+  reach.SetRelayPark({NamedRelays(parked, self), home_park_asked_});
+  const auto now = std::chrono::steady_clock::now();
+  if (home_park_asked_ && now - home_parked_at_ < kHomeParkEvery) {
+    return;
+  }
+  home_parked_at_ = now;
+  home_park_asked_ = true;
+  rendezvous_.ReserveOnBootstrapSeeds(); // two live relays, the leases renewed
 }
 
 void MeshConnectivity::ArmLocalViewRefresh() {

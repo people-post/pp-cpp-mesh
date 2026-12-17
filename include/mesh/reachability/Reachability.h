@@ -128,8 +128,23 @@ const char* ReachabilityHelpKey(ReachabilityStatus status);
 
 ReachabilityStatus ClassifyReachability(const ReachabilitySignals& signals);
 
-/** The verdict for a climb's signals (HR003). The relayed rung is not climbed yet: short of mapped, Unreachable. */
+/** The verdict for a climb's signals (HR003): direct, mapped, or short of both Unreachable and why. */
 ReachVerdict ClassifyReachVerdict(const ReachabilitySignals& signals);
+
+/** The relayed rung (HR004): the relays holding this host's reservations now, and whether a park round has ended. */
+struct RelayParkSignals {
+  std::vector<std::string> relays;
+  bool tried = false;
+  bool operator==(const RelayParkSignals&) const = default;
+};
+
+/**
+ * The climb's verdict with the relayed rung on top (HR001, HR003). Short of direct and mapped, a host parked on a
+ * relay is Relayed: its relays (at most kMaxNamedRelays, in the park's order), and the reason no rung above held. A
+ * host whose park found none stays Unreachable, `no_public_node`, unless no node answered its probe at all. Direct,
+ * mapped and a climb still under way are left as they are.
+ */
+ReachVerdict WithRelayedRung(ReachVerdict climbed, const RelayParkSignals& park);
 
 /** `direct`, `mapped`, `relayed`, `unreachable`; `unknown`. */
 const char* ReachPathKey(ReachPath path);

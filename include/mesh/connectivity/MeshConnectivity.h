@@ -273,6 +273,11 @@ private:
   void Post(std::function<void()> task);
   std::string RegisterPeerListenMultiaddrsOnLane(const std::string& key, const std::vector<std::string>& multiaddrs);
   void RefreshLocalViewOnLane();
+  /**
+   * HR004: a serving host the climb found no public way to keeps parked on relays (a park now and then, renewing its
+   * leases), and its reachability hears where it is parked — the relayed rung. On the local view's refresh.
+   */
+  void KeepHomeParkedOnLane(MeshHost& m, const std::vector<std::string>& parked);
   void PublishLocalView(MeshLocalView view);
   /** Refresh the local view periodically while wired (the mesh's addrs change without notice). */
   void ArmLocalViewRefresh();
@@ -302,6 +307,9 @@ private:
   std::shared_ptr<const MeshHopPolicy> hop_policy_ = std::make_shared<const MeshHopPolicy>();
   uint64_t local_view_timer_ = 0; // state lane
   bool wired_ = false;            // state lane: between Wire and InvalidateAsyncOps
+  /** KeepHomeParkedOnLane (state lane): the last park asked, and whether one was since the host wanted parking. */
+  std::chrono::steady_clock::time_point home_parked_at_{};
+  bool home_park_asked_ = false;
   /** Serializes edges (they nest: Clear runs InvalidateAsyncOps). Never taken on the lane. */
   std::recursive_mutex edge_mu_;
   /** Guards `lane_` only: a leaf, never held while running anything. */

@@ -100,6 +100,22 @@ TEST(ReachabilityEngineProbeTest, ItClimbsToTheMappedRungAndSaysWhyNot) {
   EXPECT_NE(engine.FormatOpsStatusJson().find("\"reason\":\"double_nat\""), std::string::npos)
       << engine.FormatOpsStatusJson();
 
+  // The relayed rung (HR004): parked, the verdict names the relays; told so once, not at each same report.
+  int updates = 0;
+  engine.SetOnUpdated([&] { ++updates; });
+  engine.SetRelayPark({{"R1", "R2"}, true});
+  EXPECT_EQ(engine.Snapshot().verdict.path, ReachPath::Relayed);
+  EXPECT_EQ(engine.Snapshot().verdict.relays, (std::vector<std::string>{"R1", "R2"}));
+  EXPECT_EQ(engine.Snapshot().verdict.reason, ReachReason::DoubleNat);
+  EXPECT_NE(engine.FormatOpsStatusJson().find("\"relays\":[\"R1\",\"R2\"]"), std::string::npos)
+      << engine.FormatOpsStatusJson();
+  engine.SetRelayPark({{"R1", "R2"}, true});
+  EXPECT_EQ(updates, 1);
+  engine.SetRelayPark({{}, true}); // the park lost: unreachable, no node would have it
+  EXPECT_EQ(engine.Snapshot().verdict.path, ReachPath::Unreachable);
+  EXPECT_EQ(engine.Snapshot().verdict.reason, ReachReason::NoPublicNode);
+  EXPECT_EQ(updates, 2);
+
   dial_back.Stop();
 }
 

@@ -130,7 +130,32 @@ void ReachabilityEngine::Publish(ReachabilitySnapshot snapshot) {
   std::function<void()> callback;
   {
     std::lock_guard lock(mutex_);
+    if (snapshot.status != ReachabilityStatus::Checking) {
+      climbed_ = snapshot.verdict; // a climb under way keeps the last one's verdict: the relays stay named meanwhile
+    }
+    snapshot.verdict = WithRelayedRung(climbed_, park_);
     snapshot_ = std::move(snapshot);
+    callback = on_updated_;
+  }
+  if (callback) {
+    callback();
+  }
+}
+
+void ReachabilityEngine::SetRelayPark(RelayParkSignals park) {
+  std::function<void()> callback;
+  {
+    std::lock_guard lock(mutex_);
+    if (park == park_) {
+      return;
+    }
+    park_ = std::move(park);
+    ReachVerdict verdict = WithRelayedRung(climbed_, park_);
+    if (verdict.path == snapshot_.verdict.path && verdict.relays == snapshot_.verdict.relays &&
+        verdict.reason == snapshot_.verdict.reason) {
+      return;
+    }
+    snapshot_.verdict = std::move(verdict);
     callback = on_updated_;
   }
   if (callback) {
@@ -425,6 +450,10 @@ std::string ReachabilityEngine::FormatOpsStatusJson() const {
   }
   if (!snap.verdict.address.empty()) {
     j.set("address", snap.verdict.address);
+  }
+  if (!snap.verdict.relays.empty()) {
+    std::vector<common::Value> relays(snap.verdict.relays.begin(), snap.verdict.relays.end());
+    j.set("relays", common::makeArray(std::move(relays)));
   }
   if (snap.signals.mapping.protocol != RouterMappingProtocol::None) {
     j.set("mapping", RouterMappingProtocolKey(snap.signals.mapping.protocol));

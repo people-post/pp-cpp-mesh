@@ -111,6 +111,11 @@ struct AmpDhtProtocolConfig {
   std::vector<std::string> listen_multiaddrs;
   /** Live addresses to publish (they follow network changes); unset: `listen_multiaddrs`. */
   std::function<std::vector<std::string>()> current_listen_multiaddrs;
+  /**
+   * The relays this host names, best first (HR005): published in the self record's relays entry, signed with it. A
+   * change publishes again, as a move does. Unset or empty: no entry.
+   */
+  std::function<std::vector<std::string>()> current_relays;
   /** The publish gate's reachability half: false while reachability is Blocked. Unset: open. */
   std::function<bool()> may_publish;
   /**
