@@ -38,6 +38,16 @@ jobs:
           cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DPP_MESH_BUILD_LAB=ON
           cmake --build build -j 4 --target pp-mesh-lab-node
 
+      # M9 (home-reach HR007): a released node's lab node beside this one. The oldest release that has a lab node.
+      - name: Build the released lab node
+        env:
+          RELEASED: v14.1.1
+        run: |
+          git fetch --depth 1 origin "refs/tags/${RELEASED}:refs/tags/${RELEASED}"
+          git worktree add --detach released "${RELEASED}"
+          cmake -B build-released -S released -DCMAKE_BUILD_TYPE=Release -DPP_MESH_BUILD_LAB=ON
+          cmake --build build-released -j 4 --target pp-mesh-lab-node
+
       - name: Run the lab
         id: run
         env:
@@ -45,7 +55,8 @@ jobs:
           REPEAT: ${{ inputs.repeat || '3' }}
         run: |
           # shellcheck disable=SC2086 # scenarios are words
-          LAB_OUT="${GITHUB_WORKSPACE}/lab-out" tools/lab/run.sh build/tools/lab/pp-mesh-lab-node --repeat "$REPEAT" $SCENARIOS
+          LAB_OUT="${GITHUB_WORKSPACE}/lab-out" LAB_RELEASED_NODE=build-released/tools/lab/pp-mesh-lab-node \
+            tools/lab/run.sh build/tools/lab/pp-mesh-lab-node --repeat "$REPEAT" $SCENARIOS
 
       - name: Keep the lab's logs
         if: always()

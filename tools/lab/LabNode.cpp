@@ -23,7 +23,9 @@
 //      {"cmd":"call_upgrade","on":true}   {"cmd":"call_stream","interval_ms":20}   {"cmd":"call_stream_stop"}
 //      {"cmd":"call_state"}   {"cmd":"call_stats"}   {"cmd":"call_close"}
 //      {"cmd":"snapshot"}   {"cmd":"quit"}
-//      {"cmd":"reachability"}   (the last climb's verdict: path, reason, address, mapping; `probing` while one runs)
+//      {"cmd":"reachability"}   (the last climb's verdict: path, reason, address, relays, mapping; `probing` while one
+//                                runs)
+//      {"cmd":"relays","peer":"<PeerId>","relays":["<PeerId>",...]}   (the relays a peer names, as its row would say)
 //      {"cmd":"climb"}          (climb again now)
 // Out: {"event":"ready","peer_id":...,"listen":[...]}, then one answer per command (`"event"` names it; `"ok"`).
 
@@ -322,6 +324,8 @@ public:
       Snapshot();
     } else if (name == "reachability") {
       Reachability();
+    } else if (name == "relays") {
+      Relays(cmd);
     } else if (name == "climb") {
       host_.StartReachabilityProbe();
       Object o = Event("climb");
@@ -960,6 +964,27 @@ private:
       advertised->elements.emplace_back(ma);
     }
     o.set("advertised", pp::common::Value(advertised));
+    auto relays = std::make_shared<pp::common::Array>();
+    for (const std::string& relay : host_.AdvertisedRelays()) {
+      relays->elements.emplace_back(relay);
+    }
+    o.set("relays", pp::common::Value(relays));
+    Emit(o);
+  }
+
+  /** The relays `peer` names (HR005), as a product registers them from its row or link: a port's open tries them. */
+  void Relays(const Object& cmd) {
+    std::vector<std::string> relays;
+    if (const pp::common::Array* named = cmd.getArray("relays")) {
+      for (const pp::common::Value& relay : named->elements) {
+        if (const auto text = pp::common::asString(relay)) {
+          relays.push_back(*text);
+        }
+      }
+    }
+    connectivity_.RegisterPeerRelays(cmd.getString("peer").value_or(""), relays);
+    Object o = Event("relays");
+    o.set("ok", true);
     Emit(o);
   }
 
