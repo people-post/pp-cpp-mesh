@@ -226,6 +226,14 @@ public:
    * those still pending, inside their edge). Any thread.
    */
   void LookUpPeer(const std::string& peer_id, std::function<void(bool known)> done = {});
+  /**
+   * Remember the relays `peer_id` names (a directory row's endpoint, a node's link: mesh-types RelayNames.h), kept as
+   * NamedRelays keeps them; none forgets them. A mesh port's open to the peer tries them after the peer's addresses,
+   * and before a DHT lookup (home-reach HR005). A DHT lookup registers what the peer's record names itself. Any thread.
+   */
+  void RegisterPeerRelays(const std::string& peer_id, const std::vector<std::string>& relays);
+  /** On the lane: the relays known for `peer_id`, best first; none: empty. */
+  std::vector<std::string> PeerRelaysOnLane(const std::string& peer_id) const;
   /** LAN-confirmed: a connected Amp link (mDNS / LAN dial). */
   bool PeerLanConfirmed(const std::string& peer_id) const;
 
@@ -284,6 +292,10 @@ private:
   MeshConnectivityDeps deps_;
   std::function<void(const std::string&)> on_relay_chosen_;
   ListenBook peer_listen_mas_; // state lane
+  /** The relays peers name, by PeerId (state lane); at most kMaxPeerRelaysBook peers. */
+  std::unordered_map<std::string, std::vector<std::string>> peer_relays_;
+  static constexpr size_t kMaxPeerRelaysBook = 4096;
+  void RegisterPeerRelaysOnLane(const std::string& peer_id, const std::vector<std::string>& relays);
   mutable std::mutex listen_book_mu_;
   std::shared_ptr<const ListenBook> listen_book_ = std::make_shared<const ListenBook>();
   mutable std::mutex hop_policy_mu_;

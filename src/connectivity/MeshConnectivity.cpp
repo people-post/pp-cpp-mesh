@@ -9,6 +9,8 @@
 #include "mesh/reach/AmpCircuitHopReach.h"
 #include "mesh/reachability/punch/AmpPunchCoordinator.h"
 #include "mesh/reachability/Reachability.h"
+#include "mesh/dht/DhtRecordCodec.h"
+#include "mesh/types/RelayNames.h"
 
 #include <algorithm>
 #include <cassert>
@@ -515,6 +517,7 @@ void MeshConnectivity::Clear() {
     test_lane_.reset();
     rendezvous_.Clear();
     peer_listen_mas_.clear();
+    peer_relays_.clear();
     PublishListenBook();
   });
   SetStateLane(nullptr);
@@ -600,6 +603,32 @@ std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::stri
   return peer_id;
 }
 
+void MeshConnectivity::RegisterPeerRelays(const std::string& peer_id, const std::vector<std::string>& relays) {
+  Post([this, peer_id, relays]() { RegisterPeerRelaysOnLane(peer_id, relays); });
+}
+
+void MeshConnectivity::RegisterPeerRelaysOnLane(const std::string& peer_id, const std::vector<std::string>& relays) {
+  assert(OnStateLane());
+  if (peer_id.empty()) {
+    return;
+  }
+  std::vector<std::string> kept = NamedRelays(relays, peer_id);
+  if (kept.empty()) {
+    peer_relays_.erase(peer_id);
+    return;
+  }
+  if (peer_relays_.size() >= kMaxPeerRelaysBook && !peer_relays_.contains(peer_id)) {
+    peer_relays_.erase(peer_relays_.begin()); // a bound, not a policy: a full book forgets one to learn one
+  }
+  peer_relays_[peer_id] = std::move(kept);
+}
+
+std::vector<std::string> MeshConnectivity::PeerRelaysOnLane(const std::string& peer_id) const {
+  assert(OnStateLane());
+  const auto it = peer_relays_.find(peer_id);
+  return it == peer_relays_.end() ? std::vector<std::string>{} : it->second;
+}
+
 void MeshConnectivity::LookUpPeer(const std::string& peer_id, std::function<void(bool known)> done) {
   // Held until answered (v11.4.1): an edge that invalidates the wiring answers what is still pending false.
   auto pending = lookups_.Hold(std::move(done), AnswerNotKnown);
@@ -631,10 +660,13 @@ void MeshConnectivity::LookUpPeer(const std::string& peer_id, std::function<void
         Post([tell]() { tell(false); });
         return;
       }
+      // The relays it names (HR005): a home node nothing dials directly is known by them.
+      const std::vector<std::string> relays = PeerRoutingRecordRelays(found.value().record);
+      Post([this, peer_id, relays]() { RegisterPeerRelaysOnLane(peer_id, relays); });
       RegisterPeerListenMultiaddrs(peer_id, found.value().record.multiaddrs,
-                                   [this, tell](const std::string& registered) {
+                                   [this, tell, named = !relays.empty()](const std::string& registered) {
                                      // The dial registry posts its write to the lane: told after it, so the peer reads dialable by then.
-                                     Post([tell, known = !registered.empty()]() { tell(known); });
+                                     Post([tell, known = !registered.empty() || named]() { tell(known); });
                                    });
     }));
   });

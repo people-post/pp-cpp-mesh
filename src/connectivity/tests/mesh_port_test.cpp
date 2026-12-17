@@ -505,6 +505,80 @@ TEST_F(MeshPortTest, AnOpenLooksAPeerWithNoAddressUpInTheDht) {
   a.host.RunOnLane([&session]() { session.reset(); });
 }
 
+// HR005's order: the relays a peer names come before a lookup, and the lookup comes once, after what was given failed.
+// A names a relay for B that answers nothing (a home node's relay gone): the open tries it, misses, looks B up once at
+// S, finds B's address and goes direct.
+TEST_F(MeshPortTest, AnOpenTriesNamedRelaysThenLooksThePeerUpOnce) {
+  auto served = std::make_shared<Served>();
+  Node s;
+  Node a;
+  Node b;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  const auto dht_config = [](Node& node, std::vector<std::string> query, bool participate) {
+    AmpDhtProtocolConfig config;
+    config.local_peer_id = node.host.LocalPeerId();
+    config.listen_multiaddrs = {node.LoopbackMultiaddr()};
+    config.current_listen_multiaddrs = [ma = node.LoopbackMultiaddr()]() { return std::vector<std::string>{ma}; };
+    config.device_signing_secret = node.secret_key;
+    config.device_signing_public = node.public_key;
+    config.query_peer_keys = std::move(query);
+    config.participate = participate;
+    node.host.ConfigureAmpDht(std::move(config));
+  };
+  dht_config(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  dht_config(b, {s.host.LocalPeerId()}, true);
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  dht_config(a, {s.host.LocalPeerId()}, false);
+  const auto s_holds_b = [&]() {
+    for (const PeerRoutingRecord& record : s.host.DhtNodes()) {
+      if (record.peer_id == b.host.LocalPeerId()) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (int i = 0; i < 100 && !s_holds_b(); ++i) {
+    std::this_thread::sleep_for(100ms);
+  }
+  ASSERT_TRUE(s_holds_b());
+
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  const std::string gone_relay = "QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP"; // no address anywhere
+  const auto named_for_b = [&]() {
+    std::vector<std::string> named;
+    for (int i = 0; i < 50; ++i) { // registered by a post to the lane
+      a.host.RunOnLane([&]() { named = a.connectivity.PeerRelaysOnLane(b.host.LocalPeerId()); });
+      if (!named.empty()) {
+        break;
+      }
+      std::this_thread::sleep_for(20ms);
+    }
+    return named;
+  };
+  a.connectivity.RegisterPeerRelays(b.host.LocalPeerId(), {gone_relay});
+  EXPECT_EQ(named_for_b(), (std::vector<std::string>{gone_relay}));
+
+  const auto opened =
+      OpenByClassAndWait(*port, b.host.LocalPeerId(), PeerReachRequest{}, pp::amp::ChannelClass::Control, 60s);
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(*opened) << opened->error().message;
+  EXPECT_EQ(opened->value().kind, PeerLinkKind::Direct);
+  EXPECT_TRUE(a.connectivity.Dial()->IsDialable(b.host.LocalPeerId())) << "B's address, from the lookup after the miss";
+  EXPECT_EQ(served->WaitFor(1, 5s), 1u);
+
+  a.connectivity.RegisterPeerRelays(b.host.LocalPeerId(), {}); // none forgets them
+  EXPECT_TRUE(named_for_b().empty());
+  auto session = opened->value().channel.session;
+  a.host.RunOnLane([&session]() { session.reset(); });
+}
+
 // Warm and LookUpPeer do the same lookup without an open: the address lands in the dial registry (the prefetch a
 // product did itself before an invite).
 TEST_F(MeshPortTest, WarmAndLookUpPeerRegisterAnAddressFromTheDht) {
