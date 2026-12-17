@@ -389,6 +389,14 @@ void AmpCircuitHopReach::EnsureViaCircuitAsync(const std::string& target_peer_id
       return;
     }
     auto collected = collect_relays_(target_peer_id);
+    // HR005: a relay the target names is tried though it is not on our own surface, when we can dial it (a directory
+    // row gave its address): a home node parks where it can, not where each dialer looks.
+    for (const std::string& named : advertised_relays) {
+      if (named != target_peer_id && std::find(collected.begin(), collected.end(), named) == collected.end() &&
+          (links_.IsConnected(named) || links_.GetLinkSnapshot(named).has_endpoint)) {
+        collected.push_back(named);
+      }
+    }
     if (collected.empty()) {
       AmpReachLog().info << "EnsureViaCircuit no dialable circuit relays target=" << target_peer_id;
       on_done(Failure::Of(Err::NoRelays, "no dialable circuit relays"));
