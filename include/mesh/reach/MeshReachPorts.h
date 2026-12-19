@@ -165,7 +165,8 @@ public:
   /**
    * During a relayed call: punch toward the peer with the circuit's relay as introducer. OK once a
    * direct link to the peer is Connected — the call then moves onto it (make-before-break)
-   * and the relay stays its fallback. Never demotes the circuit itself.
+   * and the relay stays its fallback. Never demotes the circuit itself. On the circuit's target
+   * side (the peer dialed it; no hop here) the relays this host is parked on are tried in turn.
    */
   virtual void TryUpgradeToDirectAsync(const std::string& peer_key, CircuitReachDone on_done) {
     (void)peer_key;

@@ -7,6 +7,7 @@
 #include "mesh/l4/shared/ChannelSessionSlot.h"
 #include "mesh/l4/shared/ProductChannelPolicies.h"
 #include "mesh/l4/shared/WireVersion.h"
+#include "amp/link/IoLaneMutex.h"
 #include "amp/L3/ChannelSession.h"
 #include "mesh/l4/media_relay/MediaRelayBundleLogic.h"
 #include "mesh/l4/media_relay/MediaRelayFrames.h"
@@ -201,6 +202,8 @@ struct MediaRelayServer::Impl {
   std::string local_peer_id_;
   /** Bytes relayed for others: from a remote participant to a remote participant (this server). */
   std::atomic<uint64_t> relayed_bytes{0};
+  /** Host sessions begun since start (MediaRelayRuntimeStats::sessions_started_total). */
+  std::atomic<uint64_t> sessions_started{0};
   /** Attaches so far (`mu`): each participant's attach_seq. */
   uint64_t attaches_so_far = 0;
 
@@ -1110,6 +1113,7 @@ struct MediaRelayServer::Impl {
       host->call_id = call_id;
       host->session_token = token;
       hosts_by_call[call_id] = host;
+      sessions_started.fetch_add(1, std::memory_order_relaxed);
     }
     auto part = std::make_shared<HostParticipant>();
     part->peer_id = sm.remote;
@@ -1292,6 +1296,7 @@ bool MediaRelayServer::ServeInbound() const {
 MediaRelayRuntimeStats MediaRelayServer::RuntimeStats() const {
   MediaRelayRuntimeStats stats;
   stats.bytes_relayed = impl_->relayed_bytes.load(std::memory_order_relaxed);
+  stats.sessions_started_total = impl_->sessions_started.load(std::memory_order_relaxed);
   std::lock_guard lock(impl_->mu);
   for (const auto& [call_id, host] : impl_->hosts_by_call) {
     if (host && !host->participants.empty()) {
@@ -1342,6 +1347,7 @@ void MediaRelayServer::SetUnreachable(std::function<bool()> unreachable) {
 }
 
 void MediaRelayServer::AbortInflight() {
+  pp::amp::IoLaneMutex::SetupScope teardown; // Leave / shutdown: may wait off the lane (#816)
   // Strand before mu (IO callbacks hold the strand); see CircuitClientCoordinator::AbortInflight.
   runtime_.WithIoLock([&]() {
     std::lock_guard lock(impl_->mu);
@@ -1382,6 +1388,7 @@ MediaRelayRoe<MediaRelayAttachResult> MediaRelayServer::AttachLocal(const std::s
     session->call_id = call_id;
     session->session_token = MakeSessionToken();
     impl_->hosts_by_call[call_id] = session;
+    impl_->sessions_started.fetch_add(1, std::memory_order_relaxed);
   }
   session->participants.erase(std::remove_if(session->participants.begin(), session->participants.end(),
                                              [&](const std::shared_ptr<Impl::HostParticipant>& p) {

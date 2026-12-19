@@ -48,8 +48,8 @@ struct MeshConnectivityDeps {
 struct MeshHopPolicy {
   std::vector<MeshHopCandidate> candidates;
   /**
-   * Relays that carried this node's circuits lately, best first — what SetOnRelayChosen reported, kept
-   * by the app across restarts (the mesh remembers nothing past one). The park dials them before the
+   * Relays that worked for this node lately, best first — what SetOnRelayChosen and SetOnRelayParked
+   * reported, kept by the app across restarts (the mesh remembers nothing past one). The park dials them before the
    * others in their band (seeds, then other relays) and the rest after them, staggered as always: a
    * node that just started goes first to the relay that worked last, not to whichever seed is listed
    * first. Empty (the default): the policy's order.
@@ -149,6 +149,12 @@ public:
                                 std::function<void(Roe<void>)> on_done);
   /** Circuit reach chose a rendezvous relay (H011: calls announce it to the call peer). */
   void SetOnRelayChosen(std::function<void(const std::string& relay_peer_id)> callback);
+  /**
+   * A relay took this node's reservation, one it did not hold there (v14.3; a renewal is not told). Told on the mesh's
+   * lane: hop off it before any wait. An app keeps these with the chosen ones (MeshHopPolicy::last_good_relays), so a
+   * node that only parks — it dials no circuits — also starts where it worked last, ahead of relays that are gone.
+   */
+  void SetOnRelayParked(std::function<void(const std::string& relay_peer_id)> callback);
 
   /** (Re)create the dial registry and circuit reach from the running mesh; arm re-park. */
   void Wire();
@@ -296,6 +302,7 @@ private:
 
   MeshConnectivityDeps deps_;
   std::function<void(const std::string&)> on_relay_chosen_;
+  std::function<void(const std::string&)> on_relay_parked_;
   ListenBook peer_listen_mas_; // state lane
   /** The relays peers name, by PeerId (state lane); at most kMaxPeerRelaysBook peers. */
   std::unordered_map<std::string, std::vector<std::string>> peer_relays_;

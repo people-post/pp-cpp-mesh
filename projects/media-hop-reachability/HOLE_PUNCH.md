@@ -62,7 +62,7 @@ Circuit remains the TURN-analogue for PeerId paths when punch fails or is skippe
 |-----------|--------|
 | Org / L0 **seed** | Default dogfood path; same trust as dial-back probes |
 | **Reachable contact** already Sessioned to both | Contact-first affinity |
-| **Circuit R1** when A already has a circuit to B | Upgrade path; A may still pay R1 until direct wins |
+| **Circuit R1** when A already has a circuit to B | Upgrade path; A may still pay R1 until direct wins. Either end may ask: the dialer knows R1 (its hop); the target, which records none, asks the relays it is parked on in turn (v14.3) — the circuit came through one of them |
 
 v1 does **not** require a stranger public introducer market.
 

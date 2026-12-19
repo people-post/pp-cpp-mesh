@@ -144,6 +144,11 @@ void MeshConnectivity::SetDeps(MeshConnectivityDeps deps) {
     };
     rendezvous.last_good_relays = [this]() { return HopPolicy()->last_good_relays; };
     rendezvous.reach_facts = reach_facts;
+    rendezvous.on_parked = [this](const std::string& relay_peer_id) {
+      if (on_relay_parked_) {
+        on_relay_parked_(relay_peer_id);
+      }
+    };
     rendezvous_.SetDeps(std::move(rendezvous));
   });
 }
@@ -154,6 +159,10 @@ void MeshConnectivity::SetSignalingPunch(SignalingPunchFn punch) {
 
 void MeshConnectivity::SetOnRelayChosen(std::function<void(const std::string&)> callback) {
   RunEdge([&]() { on_relay_chosen_ = std::move(callback); });
+}
+
+void MeshConnectivity::SetOnRelayParked(std::function<void(const std::string&)> callback) {
+  RunEdge([&]() { on_relay_parked_ = std::move(callback); });
 }
 
 // --- wiring ---------------------------------------------------------------------------------------

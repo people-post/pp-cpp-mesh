@@ -558,8 +558,9 @@ void CircuitRendezvousCoordinator::StartReserveOnRelay(const std::string& relay,
     return;
   }
   const std::string what = label;
+  const bool renewal = MeshHostInternal::AmpCircuitClient(*m)->HoldsReservation(relay);
   const auto id = MeshHostInternal::AmpCircuitClient(*m)->StartReserve(
-      relay, deferred_.Bind([this, relay, what](CircuitClientCoordinator::BridgeRoe result) {
+      relay, deferred_.Bind([this, relay, what, renewal](CircuitClientCoordinator::BridgeRoe result) {
         const ServiceLoad load = ParkLoad(relay); // the reply's level, noted by the circuit client
         if (!result) {
           // A deployed org relay may still lack op=reserve (dogfooding: "unsupported op"). A Connected
@@ -574,6 +575,9 @@ void CircuitRendezvousCoordinator::StartReserveOnRelay(const std::string& relay,
         log().info << what << " ok peer=" << relay << " load=" << ServiceLoadWire(load);
         if (load == ServiceLoad::Draining) {
           ReplaceParkSoon(relay, load);
+        }
+        if (!renewal && deps_.on_parked) {
+          deps_.on_parked(relay);
         }
       }),
       kParkReserveHoldMs);

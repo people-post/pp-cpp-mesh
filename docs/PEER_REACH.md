@@ -203,7 +203,10 @@ Rules built on it:
   walk went in the app's order — to whichever seed was listed first (the first call after a
   launch took 71 s; 6 of 8 seed dials then ended `handshake-timeout`).
   `MeshHopPolicy::last_good_relays` (default empty) lets the app hand back what
-  `MeshConnectivity::SetOnRelayChosen` reported in earlier runs, best first: within each band
+  `MeshConnectivity::SetOnRelayChosen` and `SetOnRelayParked` (v14.3: a new reservation, not a renewal) reported in
+  earlier runs, best first. A node that only parks — it dials no circuits — learns its list from the second; without
+  it a phone relaunched into the configured seeds' order and spent two of its three cold dials a round on seeds that
+  had gone (8 s handshake timeouts, every launch and network change). Within each band
   (seeds, then the other relays) those go first, then the rest — staggered as always (750 ms), so
   a last good relay that no longer answers holds the next by the stagger only. A choice made in
   this run (the sticky R1) still leads. Bench: `ParkTest.TheLastGoodRelayIsDialedFirstAfterAStart`,

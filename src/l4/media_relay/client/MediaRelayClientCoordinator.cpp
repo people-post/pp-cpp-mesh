@@ -6,6 +6,7 @@
 
 #include "mesh/l4/shared/ChannelSessionSlot.h"
 #include "mesh/l4/shared/ProductChannelPolicies.h"
+#include "amp/link/IoLaneMutex.h"
 #include "amp/L3/ChannelSession.h"
 #include "mesh/l4/media_relay/MediaRelayFrames.h"
 #include "common/ValueJson.h"
@@ -952,6 +953,7 @@ void MediaRelayClientCoordinator::SetPeerLoadBook(PeerLoadBook* book) {
 }
 
 void MediaRelayClientCoordinator::AbortInflight() {
+  pp::amp::IoLaneMutex::SetupScope teardown; // Leave / shutdown: may wait off the lane (#816)
   // Sync under lock — never PostIo(raw Impl*) that can outlive Stop/TearDown.
   std::vector<QuoteFinished> quote_cbs;
   std::vector<AttachFinished> attach_cbs;

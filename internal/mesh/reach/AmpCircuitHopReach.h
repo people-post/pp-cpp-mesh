@@ -116,6 +116,11 @@ private:
                     const std::shared_ptr<pp::amp::ChannelSession>& session, IChatPeerLinks::LinkRoe nested,
                     bool timed_out);
   void NoteRelayChosen(const std::string& relay_key);
+  /** The target's side of a nested link (no hop): the relays we are parked on that may carry it. */
+  std::vector<std::string> ParkedRelaysFor(const std::string& peer_key);
+  /** The upgrade punch through `introducers[next]`, then the next while one may help. */
+  void UpgradeVia(std::shared_ptr<const std::vector<std::string>> introducers, size_t next, const std::string& peer_key,
+                  CircuitReachDone on_done);
   /**
    * Carriers per tier (pp-specs traffic-classes TC008): the nested link to `target` is up over `relay`, which forwards
    * by tier; open a tier-1 and a tier-3 bridge to the same target and hand each to the link (it owns them). Skipped

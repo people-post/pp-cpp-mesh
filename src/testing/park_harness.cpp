@@ -49,6 +49,7 @@ pp::Roe<std::unique_ptr<ParkHarness>> ParkHarness::Create() {
   deps.bootstrap_seeds = [raw]() { return raw->Candidates(/*seeds_only=*/true); };
   deps.last_good_relay = []() { return std::string{}; };
   deps.last_good_relays = [raw]() { return raw->last_good_relays_; };
+  deps.on_parked = [raw](const std::string& relay_peer_id) { raw->parked_told_.push_back(relay_peer_id); };
   h->park_.SetDeps(std::move(deps));
   return h;
 }

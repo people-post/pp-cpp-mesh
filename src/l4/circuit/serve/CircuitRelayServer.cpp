@@ -9,6 +9,7 @@
 #include "mesh/l4/shared/WireVersion.h"
 #include "common/CodedFailure.h"
 
+#include "amp/link/IoLaneMutex.h"
 #include "amp/L3/ChannelBridge.h"
 #include "amp/L3/ChannelSession.h"
 #include "mesh/l4/shared/ChannelSessionSlot.h"
@@ -1164,6 +1165,7 @@ void CircuitRelayServer::SetCapacity(const size_t max_reservations, const size_t
 }
 
 void CircuitRelayServer::AbortInflight() {
+  pp::amp::IoLaneMutex::SetupScope teardown; // Leave / shutdown: may wait off the lane (#816)
   // Strand before mu (IO callbacks hold the strand); off-IO callers (quit / Leave) take the strand
   // first — mu → strand deadlocked against MeshPump's TickDeadlines (strand → mu), 2026-09-25.
   runtime_.WithIoLock([this]() {

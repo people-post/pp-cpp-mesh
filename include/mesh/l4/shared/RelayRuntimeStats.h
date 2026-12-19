@@ -30,6 +30,8 @@ struct MediaRelayRuntimeStats {
    * participant (not this node's own media in or out; the `pp_media_relay_*` counters count all).
    */
   uint64_t bytes_relayed = 0;
+  /** Sessions this server began serving since start (v14.3; a count only, like bytes_relayed; 0 again after a restart). */
+  uint64_t sessions_started_total = 0;
 };
 
 struct RelayRuntimeStats {

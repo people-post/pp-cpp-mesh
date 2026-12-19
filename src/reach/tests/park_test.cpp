@@ -189,6 +189,24 @@ TEST(ParkTest, ADrainingRelayIsReplaced) {
   EXPECT_EQ(bench->Phone().PeerLoads().Load(*first, MeshService::Park, PeerLoadBook::NowMs()), ServiceLoad::Draining);
 }
 
+// A new reservation is told (an app keeps it as a relay that worked: a phone that only parks starts there next time);
+// a renewal of one held is not, so the app's list is not rewritten every round.
+TEST(ParkTest, ANewReservationIsToldAndARenewalIsNot) {
+  auto bench = MakeBench();
+  ASSERT_NE(bench, nullptr);
+  auto first = bench->AddRelay(RelayKind::Answers);
+  auto second = bench->AddRelay(RelayKind::Answers);
+  ASSERT_TRUE(first && second);
+  bench->Park().ReserveOnBootstrapSeeds();
+  ASSERT_TRUE(bench->RunUntil([&] { return bench->ParkedTold().size() >= 2; }, 5000));
+  EXPECT_TRUE(bench->ParkedOn(*first));
+  EXPECT_TRUE(bench->ParkedOn(*second));
+
+  bench->Park().ReserveOnBootstrapSeeds(); // the renewal round
+  bench->RunUntil([] { return false; }, 3000);
+  EXPECT_EQ(bench->ParkedTold().size(), 2u) << "renewals are not told";
+}
+
 // A full relay still takes the renewal of a phone already parked on it: full
 // means nothing new, not out.
 TEST(ParkTest, AFullRelayKeepsThePhonesAlreadyParkedOnIt) {

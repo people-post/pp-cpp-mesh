@@ -141,7 +141,7 @@ introduces or bursts, its result is already coming and a stray frame changes not
 | Code | Meaning |
 |------|---------|
 | `Unavailable` | no circuit service (not started, shutting down) |
-| `BadRequest` | no peer / hop given |
+| `BadRequest` | no peer / hop given; a peer key that is no PeerId and has no address (no relay or punch can reach it) |
 | `NoRelays` | no relay to try |
 | `Aborted` | `AbortPending` |
 | `RelayUnusable` | the relays left could not be tried (no address, undialable, the target itself) |
@@ -153,7 +153,7 @@ introduces or bursts, its result is already coming and a stray frame changes not
 | `NestedFailed` | a tunnel came up, the link through it did not |
 | `NotConnected` | the steps finished without a link |
 | `PunchFailed` | the punch step failed (wraps the walk's code in `message`) |
-| `NoCircuit` | an upgrade: no circuit to upgrade |
+| `NoCircuit` | an upgrade: no circuit to upgrade (no hop of ours, and on the target's side no relay we are parked on) |
 
 When several relays were tried, the code is the last relay's. A bridge miss is retried on the same
 relay once when it is fast (`CircuitBridgeMissIsFastFail`: the target not reserved or unreachable,
