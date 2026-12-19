@@ -4,7 +4,7 @@
 
 > **2026-09:** Product mesh is Amp-only; hop reachability uses `AmpCircuitHopReach` + `MeshHost::CircuitDeps()`. Hole punch planned as **Amp Coordinated Punch** ([HOLE_PUNCH.md](HOLE_PUNCH.md), H009) — not libp2p DCUtR.
 
-**Last updated:** 2026-10-31 (H013: the callee advertises its parked relays; the answerer waits for the caller)
+**Last updated:** 2026-12-18 (v14.3: from two devices' call logs — the target side upgrades, park tells, fast fails)
 
 ## Direction
 
@@ -27,6 +27,7 @@ The app's call stack builds `AmpCircuitHopReach` whenever Amp circuit tunnel is 
 | **Circuit reserve** | `op=reserve` + `StartReserve` — answerer parks **shared rendezvous surface** (`BuildCircuitHopList`, Connected-all + serial cold; H011 L3.1a) |
 | **L3.1a R1 rendezvous** | Shared collect/reserve builder + `CircuitRendezvousPolicy.h`; dialer/answerer no longer seeds-only asymmetric |
 | **L3.1b–d** | Sticky park + `call_circuit_r1` announce (flush after Invite) + hard-w5 STACK gate |
+| **v14.3 (call logs, 2026-12-18)** | The circuit's target upgrades too: no hop of its own, it asks the relays it is parked on in turn (it failed with "no circuit hop to upgrade" before any punch left it). `SetOnRelayParked` tells a new reservation, so a node that only parks keeps last good relays across launches (it walked gone seeds first). A peer key that is no PeerId and has no address fails reach at once (an account-keyed port open ran four bridges and a punch walk). The signaling fallback's answer is posted back to the lane; `AbortInflight` and the metrics install are marked teardown/setup for the off-lane report |
 | **H013** | Call accept `circuit_parked` (from `MeshLocalView::parked_relays`) tried first by the caller; same-relay not-reg retry only on advertised relays; answerer `await_hold_ms` 60 s, ended early by `call_connect_give_up` (pp-cpp-mesh v2.4.0) |
 
 ## In progress / gaps
