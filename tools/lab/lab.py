@@ -53,6 +53,12 @@ class MeshNode(LabNode):
     def park(self, timeout_ms=15000):
         return self.command("park", timeout_ms / 1000 + 10, cmd="park", timeout_ms=timeout_ms)
 
+    def stall(self, peer, ms):
+        return self.command("stall", 10, cmd="stall", peer=peer.peer_id, ms=ms)
+
+    def path(self, peer):
+        return self.command("path", 10, cmd="path", peer=peer.peer_id)
+
     def snapshot(self):
         return self.command("snapshot", 10, cmd="snapshot")
 
@@ -484,6 +490,23 @@ def relayed_home(s):
     reached_by_its_relays(s, c, h, "the new dialer")
 
 
+def lane_stall(s):
+    """M11 — M7's home, whose IO lane stalls 8 s (a phone's suspended app) just after it sent the seed a reliable frame:
+    the ack waits in its socket. Expect no path limit on its link to the seed after it (the stall is no congestion:
+    pp-cpp-amp v9.11), and a node outside reaching it through the relay it names (the nested handshake's pieces are not
+    dropped at the uplink: pp-cpp-amp v9.11; before, the stall held the path at its floor rate and every handshake
+    burst lost its tail)."""
+    h, c = unmapped(s, None, None, "no_router_protocol")
+    stalled = h.stall(s.seed, 8000)
+    s.expect("the home's lane stalls", stalled.get("ok"), stalled)
+    time.sleep(10)  # the stall, and a housekeeping turn to publish the link's figures
+    path = h.path(s.seed)
+    s.expect("no path limit after the stall", path.get("ok") and path.get("path_limit_bytes_per_s") == 0, path)
+    c.register(s.seed, s.addr(s.seed, "11.0.0.10"))
+    c.relays(h, [s.seed])
+    reached_by_its_relays(s, c, h, "after the home's stall")
+
+
 def no_public_node(s):
     """M8 — M5's home with a seed that relays for nobody: its park finds no node. Expect unreachable, no_public_node,
     no relays named."""
@@ -537,6 +560,7 @@ SCENARIOS = {
     "M8": no_public_node,
     "M9": mixed_versions,
     "M10": address_filtered,
+    "M11": lane_stall,
 }
 
 if __name__ == "__main__":

@@ -27,6 +27,10 @@
 //                                runs)
 //      {"cmd":"relays","peer":"<PeerId>","relays":["<PeerId>",...]}   (the relays a peer names, as its row would say)
 //      {"cmd":"climb"}          (climb again now)
+//      {"cmd":"stall","peer":"<PeerId>","ms":8000}   (send the peer a reliable frame, then hold the IO lane `ms`, as a
+//                                                 suspended app or a long task on the lane does; answered at once)
+//      {"cmd":"path","peer":"<PeerId>"}   (the path figures of this node's links to the peer: its congestion limit, its
+//                                          queueing delay, its smoothed round trip)
 // Out: {"event":"ready","peer_id":...,"listen":[...]}, then one answer per command (`"event"` names it; `"ok"`).
 
 #include "amp/L3/ChannelPolicy.h"
@@ -329,6 +333,10 @@ public:
       Reachability();
     } else if (name == "relays") {
       Relays(cmd);
+    } else if (name == "stall") {
+      Stall(cmd);
+    } else if (name == "path") {
+      Path(cmd);
     } else if (name == "climb") {
       host_.StartReachabilityProbe();
       Object o = Event("climb");
@@ -687,6 +695,53 @@ private:
     } else {
       o.set("ok", future.get());
     }
+    Emit(o);
+  }
+
+  /**
+   * A reliable frame to the peer (a channel's open: its ack comes back at once), then the IO lane held `ms`: the ack
+   * waits in the socket until the lane is back, as on a phone whose app was suspended.
+   */
+  void Stall(const Object& cmd) {
+    const std::string peer = cmd.getString("peer").value_or("");
+    const auto ms = std::chrono::milliseconds(cmd.getNonNegInt("ms").value_or(8000));
+    auto lane = connectivity_.Lane();
+    if (!lane || peer.empty()) {
+      Fail("stall", "no mesh lane, or no peer");
+      return;
+    }
+    pp::amp::AmpRuntime& runtime = pp::mesh::MeshHostInternal::Amp(host_)->Runtime();
+    lane->Post([&runtime, lane, peer, ms]() {
+      runtime.OpenChannel(peer, "/pp-lab/stall/1.0.0", pp::amp::BulkChannelPolicy(), [](pp::amp::ChannelRoe) {});
+      lane->Post([ms]() { std::this_thread::sleep_for(ms); }); // after the open's own work on the lane
+    });
+    Object o = Event("stall");
+    o.set("ok", true);
+    Emit(o);
+  }
+
+  /** The path figures of this node's direct links to the peer (the first one found). */
+  void Path(const Object& cmd) {
+    const std::string peer = cmd.getString("peer").value_or("");
+    pp::amp::AmpRuntime& runtime = pp::mesh::MeshHostInternal::Amp(host_)->Runtime();
+    std::optional<pp::adp::ConnectionStats> stats;
+    host_.RunOnLane([&]() {
+      for (const auto& snap : runtime.LinksOfPeer(peer)) {
+        if (snap.transport != pp::amp::TransportClass::Carrier && !stats) {
+          stats = runtime.PublishedConnectionStats(snap.handle);
+        }
+      }
+    });
+    if (!stats) {
+      Fail("path", "no direct link to the peer");
+      return;
+    }
+    Object o = Event("path");
+    o.set("ok", true);
+    o.set("path_limit_bytes_per_s", static_cast<int64_t>(stats->path_limit_bytes_per_s));
+    o.set("queue_delay_ms", stats->queue_delay_ms);
+    o.set("srtt_ms", stats->srtt_ms);
+    o.set("rtt_samples", static_cast<int64_t>(stats->rtt_samples));
     Emit(o);
   }
 

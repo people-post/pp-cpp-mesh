@@ -67,6 +67,7 @@ pull requests: run it by hand (`workflow_dispatch`, or `run.sh` locally) for a c
   | M8 | M5 with a seed that relays for nobody | `unreachable`, `no_public_node`, no relays named (HR004) |
   | M9 | M5, with a released node's lab node outside too (`LAB_RELEASED_NODE`) | The released dialer, given the home's own addresses, reaches it by its own circuit walk over its seed; the new dialer by the relays the home names (HR007) |
   | M10 | M5 with a router that filters by address alone (RFC 4787's address-dependent filtering: any port of an address the home sent to gets in) | As M5, `forward_unverified`: the seed's dial-back, from another socket of its address (v14.4), gets in and counts for nothing (`dial_back_unproven`); the node outside does not reach the home at the NAT's address, direct |
+  | M11 | M7's home, whose IO lane stalls 8 s just after it sent the seed a reliable frame (a suspended app) | No path limit on its link to the seed after it (the stall is no congestion); a node outside reaches it through the relay it names, frames both ways (pp-cpp-amp v9.11: before, the stall held the path at its floor rate and the nested handshake's tail was dropped at the uplink on every resend) |
 
   L1–L3 also open through the mesh's port (`port_echo`) and expect its channel on the same kind of link. L4 needs
   pp-cpp-amp v7.5 (its port takes a direct link over a relayed one under the key; v7.4 kept opening relayed).
