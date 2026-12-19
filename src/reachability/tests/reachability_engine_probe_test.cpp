@@ -190,5 +190,72 @@ TEST(ReachabilityEngineProbeTest, WithNoHelperItMapsAnywayAndJudgesByConfigurati
   dial_back.Stop();
 }
 
+// v14.6.0 (NS018): which links are an outsider's unasked one — evidence of reach with no probe.
+TEST(ReachabilityEngineProbeTest, OnlyAnUnaskedDirectLinkFromOutsideCounts) {
+  pp::amp::LinkEvent event;
+  event.kind = pp::amp::LinkEvent::Kind::Connected;
+  event.transport = pp::amp::TransportClass::Adp;
+  event.path_kind = pp::amp::LinkPathKind::Direct;
+  event.outbound = false;
+  event.unasked = true;
+  event.remote = pp::adp::IpEndpoint::V4(52, 1, 2, 3, 4001);
+  EXPECT_TRUE(ReachabilityEngine::IsUnaskedOutsideLink(event));
+
+  auto with = [&](auto edit) {
+    pp::amp::LinkEvent e = event;
+    edit(e);
+    return ReachabilityEngine::IsUnaskedOutsideLink(e);
+  };
+  EXPECT_FALSE(with([](auto& e) { e.unasked = false; })) << "an answer to something this host sent";
+  EXPECT_FALSE(with([](auto& e) { e.outbound = true; }));
+  EXPECT_FALSE(with([](auto& e) { e.path_kind = pp::amp::LinkPathKind::Punched; })) << "a punch is asked for";
+  EXPECT_FALSE(with([](auto& e) { e.path_kind = pp::amp::LinkPathKind::Carrier; })) << "a relayed (carrier) link";
+  EXPECT_FALSE(with([](auto& e) { e.remote = pp::adp::IpEndpoint::V4(192, 168, 1, 20, 4001); })) << "the home network";
+  EXPECT_FALSE(with([](auto& e) { e.remote = pp::adp::IpEndpoint::V4(100, 64, 0, 9, 4001); })) << "a carrier NAT";
+  EXPECT_FALSE(with([](auto& e) { e.kind = pp::amp::LinkEvent::Kind::Dropped; }));
+  EXPECT_FALSE(with([](auto& e) { e.remote.reset(); }));
+}
+
+// v14.6.0 (NS018): an unasked link from outside is evidence of reach. A host not yet direct climbs at once and asks no
+// helper: `direct`, basis `seen`, its evidence time the link's. While it is fresh, a climb asks no helper either, even
+// with one configured.
+TEST(ReachabilityEngineProbeTest, AnUnaskedLinkFromOutsideIsReachWithNoProbe) {
+  auto created = pp::mesh::test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto h = std::move(*created);
+  DialBackClient dial_back(*h->runtime_a);
+  dial_back.Start();
+  ReachabilityEngine engine;
+  AmpReachabilityProbeDeps deps;
+  deps.links = h->runtime_a;
+  deps.dial_back = &dial_back;
+  deps.amp_listen_multiaddr = h->ma_a;
+  deps.local_peer_id = h->peer_id_a;
+  engine.StartProbe(deps); // no helper, no address: unknown
+  h->PumpUntil([&] { return !engine.IsProbing(); }, 10000);
+  ASSERT_EQ(engine.Snapshot().verdict.reason, ReachReason::NoInboundSeen);
+
+  const int64_t before = ReachWallMsNow();
+  engine.NoteUnaskedInbound();
+  h->PumpUntil([&] { return engine.Snapshot().verdict.path == ReachPath::Direct && !engine.IsProbing(); }, 10000);
+  ReachabilitySnapshot seen = engine.Snapshot();
+  EXPECT_EQ(seen.verdict.path, ReachPath::Direct) << "climbed at once";
+  EXPECT_EQ(seen.verdict.basis, ReachBasis::Seen);
+  EXPECT_GE(seen.verdict.evidence_at_ms, before);
+  EXPECT_EQ(seen.status, ReachabilityStatus::Reachable);
+
+  // A helper configured now is not asked while the evidence is fresh.
+  ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_b, h->ma_b)));
+  deps.bootstrap_peers = {h->ma_b};
+  engine.StartProbe(deps);
+  h->PumpUntil([&] { return !engine.IsProbing(); }, 10000);
+  seen = engine.Snapshot();
+  EXPECT_EQ(seen.verdict.basis, ReachBasis::Seen);
+  EXPECT_FALSE(seen.signals.seed_dial_ok) << "no helper asked";
+  EXPECT_FALSE(h->runtime_a->IsConnectedToPeerId(h->peer_id_b));
+  EXPECT_NE(engine.FormatOpsStatusJson().find("\"basis\":\"seen\""), std::string::npos) << engine.FormatOpsStatusJson();
+  dial_back.Stop();
+}
+
 } // namespace
 } // namespace pp::mesh

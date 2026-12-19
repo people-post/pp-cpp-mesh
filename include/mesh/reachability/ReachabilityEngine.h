@@ -2,6 +2,7 @@
 
 #include "mesh/reachability/Reachability.h"
 #include "amp/link/AmpRuntime.h"
+#include "amp/link/LinkEvents.h"
 #include "common/Lifetime.h"
 #include "common/SerialExecutor.h"
 
@@ -10,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -100,6 +102,22 @@ public:
   /** When the next climb is due (HR001): 30 min, or sooner to renew the mapping before half its lifetime. */
   std::chrono::seconds NextClimbIn() const;
 
+  /**
+   * An outsider opened a direct link unasked (v14.6.0, pp-specs node-services NS018): evidence of reach, with no probe.
+   * Within kSeenFresh of one, a climb asks no helper — it maps (when the host maps) and says `direct`, basis `seen` —
+   * and a host not yet direct or mapped climbs at once. The engine hears its runtime's links itself (StartProbe); a
+   * host or a test may tell it too. Any thread.
+   */
+  void NoteUnaskedInbound();
+  /** How long an unasked link stands as evidence: a climb's period. */
+  static constexpr std::chrono::minutes kSeenFresh{30};
+  /**
+   * Whether `event` is such a link: Connected, inbound, unasked (Amp's LinkEvent::unasked: its first datagram came from
+   * an endpoint this host's socket had sent nothing to), direct over ADP (not relayed, not punched), from a public
+   * address (outside the home network).
+   */
+  static bool IsUnaskedOutsideLink(const pp::amp::LinkEvent& event);
+
 private:
   struct Mapping;
   enum class Round { Direct, Mapped };
@@ -126,9 +144,16 @@ private:
   ReachabilitySnapshot snapshot_;
   /** The climb's own verdict, and the park the relayed rung reads (mutex_): `snapshot_.verdict` is both together. */
   ReachVerdict climbed_;
-  /** The last evidence from outside (ReachVerdict::evidence_at_ms) and the address it proved ("" = any). On the lane. */
+  /** The last dial-back that passed (ReachVerdict::evidence_at_ms) and the address it proved. On the lane. */
   int64_t evidence_at_ms_ = 0;
   std::string evidence_address_;
+  /** The last unasked link from outside (NoteUnaskedInbound): Unix ms, and when by the steady clock. On the lane. */
+  int64_t seen_at_ms_ = 0;
+  std::chrono::steady_clock::time_point seen_at_{};
+  bool SeenFresh() const;
+  /** The last climb's inputs, for a climb an unasked link starts; and the runtime whose links it hears. */
+  std::optional<AmpReachabilityProbeDeps> last_deps_;
+  pp::amp::AmpRuntime* heard_links_ = nullptr;
   RelayParkSignals park_;
   std::function<void()> on_updated_;
   std::atomic<bool> probing_{false};

@@ -88,6 +88,14 @@ failed). The climb leaning on someone else's reservation for a live seed link is
   outside for the verdict's address (a dial-back that passed, or an unasked inbound link), 0 when there is none, never
   the climb's time (`measured_at`). Both in `ReachabilityOpsStatusJson` (`basis`, `evidence_at_ms`,
   `unverified_mapping`).
+- **Reach from links seen:** an outsider's unasked direct link is evidence of reach with no probe. Amp (v9.12.0) marks
+  an inbound link whose first datagram came from an endpoint this host's socket had sent nothing to in 10 minutes
+  (`LinkEvent::unasked`; a primer counts as sent, so a punch never is). The engine hears its runtime's links and takes
+  one that is also direct over ADP (not relayed, not punched) from a public address, not a carrier's shared space
+  (`ReachabilityEngine::IsUnaskedOutsideLink`). Within 30 min of one (`kSeenFresh`), a climb asks no helper: it maps
+  when the host maps and says `direct`, basis `seen`, its evidence time the link's; a host not yet direct or mapped
+  climbs at once. A configured `direct` carries the later of that and a dial-back that passed for its address. Needs
+  pp-cpp-amp ≥ v9.12.0: built against an older Amp, the mesh stops with an `#error` saying so.
 
 **Not yet:**
 
