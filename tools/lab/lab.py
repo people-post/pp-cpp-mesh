@@ -319,11 +319,13 @@ def live_call_upgrades(s):
     a.call_close()
 
 
-def home(s, mapping, outer=None, forward=False, advertise=False, seed_relays=True):
+def home(s, mapping, outer=None, forward=False, advertise=False, seed_relays=True, address_filtered=False):
     """A home node (--map) behind router `r` (192.168.1.0/24) and a seed on the internet (11.0.0.10); returns the home
     node and another node outside (11.0.0.20). `mapping`: the router's protocols (netlab's `mapping` keywords) or None
     for a router that maps nothing. `outer`: None, or the WAN subnet ("10.9.0" private, "100.64.0" a carrier's) of a
-    second NAT between `r` and the internet. `seed_relays`: the seed serves circuit relay (the home parks there)."""
+    second NAT between `r` and the internet. `seed_relays`: the seed serves circuit relay (the home parks there).
+    `address_filtered`: `r` lets in, at the home node's port, a packet from any port of an address the node has sent to
+    (address-dependent filtering, RFC 4787; Linux's own conntrack filters by port too)."""
     n = s.net
     n.bridge("inet0")
     n.bridge("home")
@@ -337,6 +339,16 @@ def home(s, mapping, outer=None, forward=False, advertise=False, seed_relays=Tru
         n.router("r", "inet0", "11.0.0.2/24", "home", "192.168.1.1/24", "cone")
     if mapping is not None:
         n.mapping("r", s.out, **mapping)
+    if address_filtered:  # the host's port opens to every port of each address it sent to, for two minutes
+        rules = ("table ip adf {\n"
+                 "  set contacted { type ipv4_addr; flags dynamic,timeout; timeout 120s; }\n"
+                 "  chain track {\n    type filter hook forward priority -10;\n"
+                 f'    iifname "lan" ip saddr 192.168.1.10 udp sport {PORT} update @contacted {{ ip daddr }}\n'
+                 "  }\n"
+                 "  chain admit {\n    type nat hook prerouting priority -100;\n"
+                 f'    iifname "wan" ip saddr @contacted udp dport {PORT} dnat to 192.168.1.10:{PORT}\n'
+                 "  }\n}\n")
+        subprocess.run(["ip", "netns", "exec", "r", "nft", "-f", "-"], input=rules, text=True, check=True)
     if forward:  # the owner forwarded the port by hand
         rules = ("table ip forward {\n  chain pre {\n    type nat hook prerouting priority -100;\n"
                  f'    iifname "wan" udp dport {PORT} dnat to 192.168.1.10:{PORT}\n  }}\n}}\n')
@@ -383,9 +395,9 @@ def outside_advertised(verdict):
                                                                                               "100.64.0"))]
 
 
-def unmapped(s, mapping, outer, reason):
+def unmapped(s, mapping, outer, reason, **home_options):
     """No rung above relayed holds (`reason`): the home parks on the seed, and its verdict names it (HR004, HR005)."""
-    h, c = home(s, mapping, outer)
+    h, c = home(s, mapping, outer, **home_options)
     verdict = h.climbed()
     s.expect(f"climbed short of mapped: {reason}", verdict.get("reason") == reason and
              verdict.get("path") in ("unreachable", "relayed"), verdict)
@@ -407,10 +419,24 @@ def carrier_nat(s):
 
 
 def no_mapping(s):
-    """M5 — a router that maps nothing. The seed's dial-back gets in through the NAT's own state, which proves nothing
-    (HR008). Expect relayed on the seed, forward_unverified (no router protocol; a hand-made forward would look the
-    same)."""
-    unmapped(s, None, None, "forward_unverified")
+    """M5 — a router that maps nothing. The seed's dial-back comes from another socket (v14.4) and the NAT's conntrack,
+    which filters by port, keeps it out: the seed did not get in. Expect relayed on the seed, no_router_protocol (before
+    v14.4 the seed's own link answered the dial-back, and the verdict said forward_unverified)."""
+    unmapped(s, None, None, "no_router_protocol")
+
+
+def address_filtered(s):
+    """M10 — a router that maps nothing and filters by address alone: the seed's dial-back comes from another socket
+    (v14.4) yet the same address, and gets in. That proves nothing (HR008): a third party cannot. Expect relayed on the
+    seed, forward_unverified, and the dial-back seen passing (unproven, not blocked), so the filter is what was tested;
+    another node outside does not reach the home at its NAT's address."""
+    h, c = unmapped(s, None, None, "forward_unverified", address_filtered=True)
+    verdict = h.reachability()
+    s.expect("the seed's dial-back got in, and counted for nothing", verdict.get("dial_back_unproven") is True, verdict)
+    c.register(h, f"/ip4/11.0.0.2/udp/{PORT}/adp/2/p2p/{h.peer_id}")
+    reached = c.reach(h, 5000)
+    s.expect("not reached from outside at the NAT's address, direct", not (reached.get("ok") and
+             reached.get("kind") == "direct"), reached)
 
 
 def hand_forward(s):
@@ -452,7 +478,7 @@ def reached_by_its_relays(s, dialer, h, what):
 def relayed_home(s):
     """M7 — M5's home, parked on the seed (HR004). A node outside that knows no address of it, only the relays its
     row names (HR005), reaches it through them."""
-    h, c = unmapped(s, None, None, "forward_unverified")
+    h, c = unmapped(s, None, None, "no_router_protocol")
     c.register(s.seed, s.addr(s.seed, "11.0.0.10"))  # a relay is a reachable node: its row gives its address
     c.relays(h, [s.seed])
     reached_by_its_relays(s, c, h, "the new dialer")
@@ -475,7 +501,7 @@ def mixed_versions(s):
     if not released:
         s.expect("a released node to run (LAB_RELEASED_NODE)", False, "unset")
         return
-    h, c = unmapped(s, None, None, "forward_unverified")
+    h, c = unmapped(s, None, None, "no_router_protocol")
     seed = s.addr(s.seed, "11.0.0.10")
     s.net.host("old", "inet0", "11.0.0.30/24")
     binary, s.binary = s.binary, released
@@ -510,6 +536,7 @@ SCENARIOS = {
     "M7": relayed_home,
     "M8": no_public_node,
     "M9": mixed_versions,
+    "M10": address_filtered,
 }
 
 if __name__ == "__main__":

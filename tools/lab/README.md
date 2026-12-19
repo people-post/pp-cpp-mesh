@@ -61,11 +61,12 @@ pull requests: run it by hand (`workflow_dispatch`, or `run.sh` locally) for a c
   | M2 | M1 with UPnP-IGD only | `mapped` by UPnP |
   | M3 | The mapping router behind another NAT (10.9.0.0/24) | The climb short of mapped, `double_nat`; then `relayed`, parked on the seed and naming it; no outside address advertised |
   | M4 | The mapping router behind a carrier NAT (100.64.0.0/10) | As M3, `carrier_nat` |
-  | M5 | A router that maps nothing | As M3, `forward_unverified` (the seed's dial-back through the NAT is no proof, HR008) |
+  | M5 | A router that maps nothing | As M3, `no_router_protocol`: the seed's dial-back, from another socket (v14.4), is kept out by the NAT (before v14.4 the seed's own link answered it: `forward_unverified`) |
   | M6 | M5 with a port forwarded by hand on the router | Without a configured address: `forward_unverified`, no outside address; with `--advertise`: `direct` at it, reached from outside |
   | M7 | M5; the node outside knows no address of the home, only the relays it names (and the relay's address) | A port opens to it through the named relay; frames both ways (HR005) |
   | M8 | M5 with a seed that relays for nobody | `unreachable`, `no_public_node`, no relays named (HR004) |
   | M9 | M5, with a released node's lab node outside too (`LAB_RELEASED_NODE`) | The released dialer, given the home's own addresses, reaches it by its own circuit walk over its seed; the new dialer by the relays the home names (HR007) |
+  | M10 | M5 with a router that filters by address alone (RFC 4787's address-dependent filtering: any port of an address the home sent to gets in) | As M5, `forward_unverified`: the seed's dial-back, from another socket of its address (v14.4), gets in and counts for nothing (`dial_back_unproven`); the node outside does not reach the home at the NAT's address, direct |
 
   L1–L3 also open through the mesh's port (`port_echo`) and expect its channel on the same kind of link. L4 needs
   pp-cpp-amp v7.5 (its port takes a direct link over a relayed one under the key; v7.4 kept opening relayed).

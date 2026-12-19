@@ -33,6 +33,7 @@
 #include "mesh/host/MeshHostInternal.h"
 #include "amp/link/AmpRuntime.h"
 #include "amp/link/ProtocolPort.h"
+#include "common/ThreadExecutor.h"
 #include "common/Value.h"
 #include "common/ValueJson.h"
 #include "common/metrics/MetricsRegistry.h"
@@ -256,6 +257,8 @@ public:
     mesh_port_.reset();
     host_.AbortInflightCircuitRequests();
     host_.Stop();
+    blocking_->Stop(); // after the mesh: what they run posts to it
+    work_->Stop();
     connectivity_.ResetAfterMeshStop();
     connectivity_.Clear();
     std::lock_guard lock(held_->mu);
@@ -957,6 +960,7 @@ private:
     o.set("external_port", static_cast<int64_t>(snap.signals.mapping.external_port));
     o.set("mapping_error", snap.signals.mapping.error);
     o.set("dial_back_error", snap.signals.dial_back_error);
+    o.set("dial_back_unproven", snap.signals.dial_back_unproven);
     o.set("dial_back_dialed", snap.signals.dial_back_dialed);
     o.set("dial_back_observed", snap.signals.dial_back_observed);
     auto advertised = std::make_shared<pp::common::Array>();
@@ -1007,7 +1011,14 @@ private:
   }
 
   Options options_;
-  pp::mesh::MeshHost host_{pp::mesh::MeshExecutors{}, pp::MetricsRegistry::Global()};
+  /**
+   * Threads of the node's own, as a product gives its mesh: with none, work meant for them (UPnP discovery, seconds)
+   * runs inline on the I/O lane, and the node goes deaf while it does.
+   */
+  std::shared_ptr<pp::ThreadExecutor> work_ = std::make_shared<pp::ThreadExecutor>();
+  std::shared_ptr<pp::ThreadExecutor> blocking_ = std::make_shared<pp::ThreadExecutor>();
+  pp::mesh::MeshHost host_{pp::mesh::MeshExecutors{.work = work_, .blocking = blocking_},
+                           pp::MetricsRegistry::Global()};
   pp::mesh::MeshConnectivity connectivity_;
   std::unique_ptr<pp::mesh::PeerReachCoordinator> reach_;
   std::shared_ptr<pp::amp::ProtocolPort> port_;
