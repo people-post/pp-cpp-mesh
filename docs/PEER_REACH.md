@@ -149,7 +149,7 @@ One record per PeerId, owned by `MeshConnectivity`, living on the mesh I/O lane,
 |-------|---------|
 | `state` | **Unknown** (no outcome yet), **Live**, **Down** |
 | `last_ok_at`, `last_ok_path` | when it was last Connected, and how (direct / punched / relayed) |
-| `last_fail_at`, `last_fail_kind` | dial timeout, refused / link table full, keepalive lost, OS unreachable |
+| `last_fail_at`, `last_fail_kind` | dial timeout, refused / link table full, keepalive lost, OS unreachable, version mismatch (it answered in another wire version) |
 | `down_since`, `retry_at` | when it went Down and when it may be tried again |
 | `fails_in_row` | for the retry backoff |
 
@@ -173,12 +173,14 @@ reaches it through those events — no extra traffic:
 
 Transitions: any Connected → **Live**. A failure → **Down** only when it says the peer cannot be
 reached now (dial timeout, OS unreachable, keepalive lost on a link we used); "refused / table
-full" → Down with a short retry (the peer is up but busy). A network change marks every Down peer
+full" → Down with a short retry (the peer is up but busy); a version mismatch → Down for the longest
+hold at once (no dial works until the peer changes version). A network change marks every Down peer
 **Unknown** (the old verdict was about the old network).
 
 ### 4.3 Retry
 
-A Down peer is not dialed for a job before `retry_at`: 5 min, doubling to 30 min. Outcomes that
+A Down peer is not dialed for a job before `retry_at`: 5 min, doubling to 30 min; after a refusal
+60 s (`kRetryRefusedMs`); after a version mismatch 30 min at once (M `PeerReachRecord`). Outcomes that
 arrive anyway (the directory refresh dials it, the peer dials us) update it at once.
 
 ## 5. Choosing seeds for a job
