@@ -50,6 +50,10 @@ seeds and the host's own query peers until it carries the ad.
 When a node's row changes what it offers, `SetDirectoryRows` ends any hold the DHT client keeps on it (a node that
 said it serves no DHT is asked again at once).
 
+A host that asks only the parties it names (v14.6.0) gives `ConfigureAmpDht` / `ConfigureAmpDirectory` its list in
+`query_peer_keys`: a non-empty list is always exactly that list, never added to. An empty one means the mesh's own
+while `derive_query_peers_when_empty` (the default), and none when it is false.
+
 ### 1.2 What is remembered
 
 - The reach record (§ 4): each peer's last outcome and its Down marks, in memory.
