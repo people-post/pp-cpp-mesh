@@ -60,6 +60,8 @@ public:
 
   /** What the app kept from earlier runs (MeshHopPolicy::last_good_relays), best first. */
   void SetLastGoodRelays(std::vector<std::string> relays) { last_good_relays_ = std::move(relays); }
+  /** The relays the park told it took a new reservation (CircuitRendezvousDeps::on_parked), in order. */
+  const std::vector<std::string>& ParkedTold() const { return parked_told_; }
 
   CircuitRendezvousCoordinator& Park() { return park_; }
   MeshHost& Phone() { return *phone_; }
@@ -95,6 +97,7 @@ private:
   std::string phone_peer_id_;
   std::vector<Relay> relays_;
   std::vector<std::string> last_good_relays_;
+  std::vector<std::string> parked_told_;
   std::unique_ptr<MeshHost> caller_;
   std::unique_ptr<AmpCircuitHopReach> caller_reach_;
   CircuitRendezvousCoordinator park_;

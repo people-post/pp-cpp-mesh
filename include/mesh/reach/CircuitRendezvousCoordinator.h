@@ -32,6 +32,8 @@ struct CircuitRendezvousDeps {
   std::function<std::vector<std::string>()> last_good_relays;
   /** What the reach record says about a peer on the current network (none: every peer Unknown). */
   std::function<PeerReachFacts(const std::string& peer_id)> reach_facts;
+  /** A relay took a reservation this node did not hold there (a renewal is not told); on the io lane. None: none. */
+  std::function<void(const std::string& relay_peer_id)> on_parked;
 };
 
 /**
