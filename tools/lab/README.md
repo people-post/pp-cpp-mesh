@@ -41,14 +41,17 @@ the lab should be green (its nightly, or a run by hand).
   namespaces — a namespace per host, routers doing NAT with nftables (cone: Linux's port-keeping masquerade;
   symmetric: `fully-random`), core routers between two edges (a routed "internet" on 11.0.0.0/16, which the mesh
   counts as public and which never leaves the container), `tc netem` for latency. The node is built on the host and
-  mounted in; the image is the host's distribution. When a scenario fails, each NAT router's conntrack table is kept
-  beside the nodes' logs.
+  mounted in; the image is the host's distribution (`LAB_BASE_IMAGE` names another). When a scenario fails, each NAT
+  router's conntrack table is kept beside the nodes' logs. M1–M4 need the image's miniupnpd to take
+  `ext_allow_private_ipv4` (2.3.9 does, Debian 13's; 2.3.4, Ubuntu 24.04's, refuses its config and a private WAN
+  address): on an older one the router's log (`<router>-miniupnpd.log`) says so and the climb finds no mapping.
 
   `tools/lab/run.sh <pp-mesh-lab-node> [--repeat N] [scenario …]` (needs Docker; logs and `summary.json` in `LAB_OUT`,
-  default `./lab-out`; `LAB_RELEASED_NODE`: a released lab node, for M9). **Nightly** on `main` (`.github/workflows/lab-nightly.yml`): every scenario three
-times, M9 against v14.1.1's lab node (built beside this one); a failing scenario opens or updates an issue labelled
-`lab-nightly`, and one that passes again closes it. Not on
-pull requests: run it by hand (`workflow_dispatch`, or `run.sh` locally) for a change to reach, punch, relay or the host.
+  default `./lab-out`; `LAB_RELEASED_NODE`: a released lab node, for M9). **Nightly** on `main`
+  (`.github/workflows/lab-nightly.yml`): every scenario three times in a Debian 13 image on an Ubuntu runner, M9
+  against v14.1.1's lab node (built beside this one); a failing scenario opens or updates an issue labelled
+  `lab-nightly`, and one that passes again closes it. Not on pull requests: run it by hand (`workflow_dispatch`, or
+  `run.sh` locally) for a change to reach, punch, relay or the host.
 
   | Scenario | Shape | Expect |
   |---|---|---|
