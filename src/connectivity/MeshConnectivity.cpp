@@ -20,6 +20,11 @@
 namespace pp::mesh {
 namespace {
 
+/** A serving host parks on relays only while its verdict needs them (HR004): not when direct or mapped. */
+bool NeedsRelayPark(const ReachPath path) {
+  return path == ReachPath::Unreachable || path == ReachPath::Relayed;
+}
+
 std::string PeerIdFromListenMultiaddr(const std::string& ma) {
   const auto p2p_pos = ma.rfind("/p2p/");
   if (p2p_pos == std::string::npos) {
@@ -148,6 +153,17 @@ void MeshConnectivity::SetDeps(MeshConnectivityDeps deps) {
       if (on_relay_parked_) {
         on_relay_parked_(relay_peer_id);
       }
+    };
+    // A host that climbs reach owns its park (KeepHomeParkedOnLane); a reconnect re-parks it only while it may need
+    // one: before its first verdict, and while unreachable or relayed. Not once direct or mapped. Before the verdict
+    // the reservation also keeps the seed link the climb asks through alive (lab M1, M2).
+    rendezvous.wants_park = [mesh = deps_.mesh]() {
+      MeshHost* m = mesh ? mesh() : nullptr;
+      if (!m || !MeshHostInternal::ClimbsReach(*m)) {
+        return true;
+      }
+      const ReachPath path = MeshHostInternal::Reachability(*m).Snapshot().verdict.path;
+      return path == ReachPath::Unknown || NeedsRelayPark(path);
     };
     rendezvous_.SetDeps(std::move(rendezvous));
   });
@@ -357,7 +373,7 @@ void MeshConnectivity::KeepHomeParkedOnLane(MeshHost& m, const std::vector<std::
   }
   ReachabilityEngine& reach = MeshHostInternal::Reachability(m);
   const ReachPath path = reach.Snapshot().verdict.path;
-  if (path != ReachPath::Unreachable && path != ReachPath::Relayed) {
+  if (!NeedsRelayPark(path)) {
     home_park_asked_ = false; // direct or mapped (or not climbed yet): no park of its own
     reach.SetRelayPark({});
     return;

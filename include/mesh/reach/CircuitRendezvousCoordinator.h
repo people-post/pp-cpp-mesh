@@ -34,6 +34,11 @@ struct CircuitRendezvousDeps {
   std::function<PeerReachFacts(const std::string& peer_id)> reach_facts;
   /** A relay took a reservation this node did not hold there (a renewal is not told); on the io lane. None: none. */
   std::function<void(const std::string& relay_peer_id)> on_parked;
+  /**
+   * Whether this node wants a re-park when a surface peer reconnects (a serving host reachable without relays does
+   * not: its own park keeps it parked only while it needs relays). None: it does. On the io lane.
+   */
+  std::function<bool()> wants_park;
 };
 
 /**
