@@ -131,7 +131,7 @@ Idle background reachability still uses **outbound dial + circuit** (and later p
 
 ## H010 — Circuit StartBridge attempt budget (not exhaustive search)
 
-**Status:** Accepted; amended 2026-10-31 by [H013](#h013--the-callee-advertises-where-it-is-parked) — advertised relays first, and the same-relay not-reg retry only on an advertised relay, once  
+**Status:** Accepted; amended 2026-10-31 by [H013](#h013--the-callee-advertises-where-it-is-parked) — advertised relays first, and the same-relay not-reg retry only on an advertised relay, once; amended 2026-11-10 — two StartBridges out at once  
 **Date:** 2026-09-21  
 **Decision:** First-connect `EnsureViaCircuit` treats dialable relays as a **ranked queue with a spend limit**, not an exhaustive walk.
 
@@ -146,7 +146,7 @@ Idle background reachability still uses **outbound dial + circuit** (and later p
 | Sticky retry | **Once** on other fast-fail (incl. WaitAck `bridge timed out`) | Hop event-waits far leg |
 | Hop ServeDial far-leg wait | **Event-driven** (PeerConnected / reserve / deadline ≤6s) | No Tick poll-resume; deadline is a timer event; **lost-wakeup recheck** after arm |
 | Client seed park | **Event-driven** (PeerConnected on bootstrap PeerIds + deadline) | `EnsureBootstrapSeedParkedAsync` — no 250ms poll |
-| Parallel StartBridge | **Forbidden** on first connect | Serial only (dogfood ADP path races) |
+| Parallel StartBridge | **Two at once** (`kCircuitParallelBridges`; amended 2026-11-10) | Was forbidden on first connect, serial only (dogfood ADP path races) |
 | Far-leg fail slack | **750ms** before dialer WaitAck | Hop must `fail_near` before dialer opaque `bridge timed out` (dogfooding) |
 | Dialer link while a request waits | **Warm at both ends** until answered (`CircuitPendingRequestPolicy`, then `ChannelSession::SetKeepaliveTier(None)`) | The far-leg wait (6 s) and a dial's handshake outlast a cold link's 5 s liveness: the dialer lost the link and heard "closed", not `target_not_reserved` (v13.4, a serving node's lab). Each end alone keeps it up, so an older peer is covered; the timeouts are not reordered (liveness is tunable) |
 
@@ -172,7 +172,15 @@ The app's circuit ensure budget tracks the envelope (~16s with settle slack), no
 
 **Rationale:** Directory + DHT + seeds can yield many dialable PeerIds; full WaitAck per candidate blows the connecting window even when ranking is correct. Warm/reserve + short tries beat more candidates.
 
-**Alternatives:** Fixed 20s×N (rejected — dogfood bridge timeout stack); parallel multi-bridge (rejected — UDP path AV); truncate candidate list only without remaining clamp (rejected — still burns on slow misses).
+**Alternatives:** Fixed 20s×N (rejected — dogfood bridge timeout stack); parallel multi-bridge (rejected — UDP path AV; two at once adopted 2026-11-10, below); truncate candidate list only without remaining clamp (rejected — still burns on slow misses).
+
+**Amended 2026-11-10 (v6.7.0):** the walk keeps two StartBridges out (`kCircuitParallelBridges`) as it goes down its
+relays. One at a time, a relay that never answered cost its whole bridge timeout (4 s) before the next was tried. The
+first bridge to ack wins and the nested link is established over it alone; a second ack meanwhile is released, and
+once the nested link is up every bridge still out is cancelled. A dropped bridge that had acked has its channel to the
+relay closed, so nothing nested rides it. The 4-bridge cap, the 14 s envelope, the order and the not-reg retry are
+unchanged. Cost: for a moment two relays each set up a bridge for one reach. Bench:
+`src/reach/tests/circuit_walk_test.cpp`.
 
 **Code:** `CircuitHopAttemptBudget.h`, `AmpCircuitHopReach::EnsureViaCircuitAsync`.
 
@@ -195,7 +203,7 @@ The app's circuit ensure budget tracks the envelope (~16s with settle slack), no
 **Does not change:** H010 spend limits; H008 multi-hop path behind R1; the call's soft migration `media_relay` B pick; session ports (`ensure_circuit_ready` / `await_circuit_ready` stay hop-PeerId-free).
 
 **Rationale:** Independent selection caused dual-NAT not-reg / bridge-timeout races (dialer hop2 vs answerer park hop1). Reserve-all and sticky retry are mitigations; ownership of “final R1” was undefined. Dialer-as-chooser matches H008 “consumer picks one immediate relay.”  
-**Alternatives:** Bilateral vote / ICE-style pairs (rejected — H007, complexity); answerer picks and dialer follows (rejected — ServeDial is dialer-driven StartBridge); parallel StartBridge (rejected — H010); exhaustive search (rejected — H010); rely forever on reserve-all luck (rejected — surface asymmetry remains).  
+**Alternatives:** Bilateral vote / ICE-style pairs (rejected — H007, complexity); answerer picks and dialer follows (rejected — ServeDial is dialer-driven StartBridge); parallel StartBridge (rejected — H010; since 2026-11-10 the dialer bridges to two at once and the first to ack is R1); exhaustive search (rejected — H010); rely forever on reserve-all luck (rejected — surface asymmetry remains).  
 **Spec:** [CIRCUIT_R1_RENDEZVOUS.md](CIRCUIT_R1_RENDEZVOUS.md). **Phase:** [L3.1](PHASES.md#l31--circuit-r1-rendezvous).
 
 ---
