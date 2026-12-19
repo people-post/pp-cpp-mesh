@@ -3,60 +3,70 @@
 Status: design agreed 2026-10-21; built — build order § 7, steps 1–6 done (step 6, the DHT: docs/DHT.md).
 
 A mesh node reaches other peers for many jobs — a call's peer, a media hop, a rendezvous relay, a
-punch introducer, a directory provider, a DHT peer. Today each job builds its own candidate list,
-and none of them remembers whether a peer answered. This document defines one per-peer reach record
-the mesh keeps, the roles a peer can play, how the jobs that need "a few live seeds" choose them,
-and where the DHT fits. Sections 1–2 describe today; 3–6 the design; 7 the order to build it.
+punch introducer, a directory provider, a DHT peer. Before this design each job built its own
+candidate list, and none of them remembered whether a peer answered. This document defines one
+per-peer reach record the mesh keeps, the roles a peer can play, how the jobs that need "a few live
+seeds" choose them, and where the DHT fits. Sections 1–2 describe the lists and the DHT as they
+are; 3–6 the design; 7 the order it was built in.
 
 Terms: **seed** = any peer used for a supporting role (relay, introducer, directory, DHT), whether
 configured, an org node or a friend's node listed by the directory ("volunteer"). **Peer** = any
 mesh PeerId.
 
-## 1. Today
+## 1. The lists
 
 ### 1.1 Peer lists
 
-Each list is built separately, with its own sources, order and (no) cap. File references (**M**) are
-this repo's.
+The lists the jobs read: where each is built, its sources, order and cap. The app pushes one
+candidate list, each candidate with its roles (`MeshHopPolicy::candidates`, `SetHopPolicy`); the
+mesh reads each role's view from it, and derives the effective seeds and the query peers itself.
+File references (**M**) are this repo's.
 
 | List | Built at | Sources, order | Cap / cadence | Used by |
 |------|----------|----------------|---------------|---------|
-| Effective bootstrap peers | the app | directory nodes, then config `bootstrap_peers` (else 2 built-in seeds) | none; per call | DHT endpoints, rendezvous, `bootstrap_seeds` |
-| `MeshHopPolicy::bootstrap_seeds` | the app | effective list, or config only (`trusted_relays_only`); org seeds dropped when the probe failed | pushed every 5 s and on directory update | seed warm / park (M `src/reach/CircuitRendezvousCoordinator.cpp`) |
-| `MeshHopPolicy::rendezvous_candidates` | the app | contacts ∪ directory ∪ DHT ∪ seeds, kept only when a circuit relay (org seed, or listed with `circuit_relay`) | none | reserve, park, `DialableRelayIds` |
-| Park surface | M `CircuitRendezvousCoordinator.cpp:248-280` | sticky R1, then Connected, then the rest | park cold-dials the selected ones, staggered 750 ms | PeerReach park gate, Accept |
+| Effective seeds | M `MeshHost::EffectiveSeeds` (`mesh/host/MeshBootstrap.h`) | the directory's nodes the host pushes (`SetDirectoryRows`), then config `bootstrap_peers`; one per PeerId | none; follows the rows and the config | the query peers; the app's candidate list |
+| `MeshHopPolicy::Seeds()` | the app's candidate list, role `kReachRoleSeed` | the app's sources and order (e.g. configured seeds only under `trusted_relays_only`) | pushed whenever its inputs change | seed warm / park (M `src/reach/CircuitRendezvousCoordinator.cpp`) |
+| `MeshHopPolicy::Rendezvous()` | the app's candidate list, role `kReachRoleRendezvous` | contacts ∪ directory ∪ DHT ∪ seeds, the circuit relays the app allows | none | reserve, park, `DialableRelayIds` |
+| Park surface | M `CircuitRendezvousCoordinator::OrderedParkSurface`, `OrderColdWalk` | sticky R1, then Connected, then the rest; full / draining relays skipped; the cold walk seeds first, last good relays first in each band, open before busy | reserve on every Connected relay; ≤3 cold dials a round, staggered 750 ms, stopping at 2 live (§ 5) | PeerReach park gate, Accept |
 | Circuit reach relays | M `src/reach/AmpCircuitHopReach.cpp` (`PutAdvertisedRelaysFirst`, `OrderCircuitRelayAttempts`, `CircuitRelayRefusals`) | the relays the target advertised (`PeerReachRequest::advertised_relays`: a call's accept names where the callee is parked), in its order; then sticky R1, Connected, the rest; a relay that refused a circuit in the last 10 min goes behind all but the advertised | 4 bridges in a 14 s envelope, two at once; a `not registered` miss retries once only on an advertised relay | `EnsureViaCircuit` |
-| `MeshHopPolicy::punch_introducers` | the app | contacts (Connected first), then config seeds | walk with a tried set | cold punch (M `src/reach/PunchIntroducerWalk.cpp`) |
-| Directory query peers | the app | Amp directory providers, then seeds | none; every 300 s | directory refresh |
-| DHT query peers | the app | directory nodes, then seeds | none | DHT store / find_peer |
-| Reachability probe seed | M `src/reachability/ReachabilityEngine.cpp:48-55` | first ADP addr of config `bootstrap_peers` | Node at start; any role on network change | sets `seed_dial_ok` |
+| `MeshHopPolicy::Introducers()` | the app's candidate list, role `kReachRoleIntroducer` | contacts, then the others (seeds); Connected first in each | walk with a tried set; ≤3 cold dials per walk | cold punch (M `src/reach/PunchIntroducerWalk.cpp`) |
+| Directory query peers | M `MeshHost::QueryPeerKeys` | a host's first ones (`AddQueryPeers`: its directory providers), the effective seeds, a host's last ones; a list asks the ones `choose_query_peers` picks (§ 5) | every 300 s | directory refresh |
+| DHT query peers | M `MeshHost::QueryPeerKeys` | the same | per lookup; held-down ones skipped (§ 2) | DHT store / find_peer |
+| Reachability probe seed | M `src/reachability/ReachabilityEngine.cpp` (`FirstAdpBootstrap`) | first ADP addr of config `bootstrap_peers` | Node at start; any role on network change | sets `seed_dial_ok` |
 | Media hops | the app | the same merge, ranked by capacity × affinity, filtered by media_relay ads | per call | calls, soft migration |
 
 ### 1.2 What is remembered
 
+- The reach record (§ 4): each peer's last outcome and its Down marks, in memory.
 - Amp's per-peer dial backoff (1 s → 30 s); the seed park clears it before redialing.
 - `seed_dial_ok` from the reachability probe — a Client never probes, so it always reads "ok".
 - The sticky last-good relay (M `src/reach/AmpCircuitHopReach.cpp`, `NoteRelayChosen`), for one
   run. Across a restart only what the app keeps: `MeshHopPolicy::last_good_relays` (§ 5, the park).
-- DHT soft reputation (M `src/dht/client/DhtClient.cpp:72-101`), in memory, DHT only.
+- DHT soft reputation (M `DhtClient::NoteSoftReputationBad`) for malformed or wrongly signed
+  answers, in memory, DHT only.
 - The directory cache's refresh backoff; a call's UI-only "seed unreachable" flag.
-- `MeshHopCandidate::recently_failed` and `residual_capacity` exist (pp-cpp-mesh-types
-  `include/mesh/types/MeshHopTypes.h:31-34`) but nothing in production sets them.
+- `MeshHopCandidate::recently_failed` and `residual_capacity` (pp-cpp-mesh-types
+  `mesh/types/MeshHopTypes.h`): a consumer's media ranking sets them from `ReachFacts` and `PeerLoads()`.
 
-A reach result (direct / punched / relayed, or the error) is used once and dropped.
+Beyond what the record keeps (the path, the failure kind), a reach result is used once and dropped.
 
 ### 1.3 Seed contact over a session
 
 - **All roles:** the directory refresh dials every directory provider and seed every 300 s
   (60 s after a failure) — the only regular seed contact. Its outcomes are not kept per peer.
-- **Node role:** the reachability probe at start; the DHT publishes to its query peers every
-  max(30 s, ttl/2).
-- **During a call:** reserve on every Connected surface peer, renewed every 10 s (a 15 s lease),
-  which keeps those links Hot (10 s keepalive, ~25 s liveness window).
+- **Node role:** the reachability probe at start; the DHT publishes its record (at the k closest and
+  its query peers) every max(30 s, ttl/2) and when its addresses or relays change.
+- **During a call:** reserve on every Connected surface peer, and on the cold ones the park dials
+  until 2 are live (§ 5), renewed by the app every 10 s; a reservation is held 30 s
+  (`kParkReserveHoldMs`). That keeps those links Hot (10 s keepalive, ~25 s liveness window).
 - **Between calls:** nothing keeps seed links up; they fall back to the 5 s liveness window and
-  are evicted when idle.
+  are evicted when idle. A serving host on the relayed rung (projects/home-reach) parks again
+  every 10 s.
 
-### 1.4 What this costs
+### 1.4 What this cost before the record
+
+Each is addressed now: § 5 (the bounded, staggered park; held-down seeds skipped), § 8 (a seed that
+dies in use).
 
 - A silent dead seed costs **every** call ~10–12 s: the park dials it (8 s Amp dial timeout),
   redials once, then gives up — and the caller's private dial waits behind that park. Seen as the
