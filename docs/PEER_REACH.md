@@ -254,8 +254,9 @@ Rules built on it:
 - **Awaiting side:** `PeerReachRequest::await_hold_ms` keeps an await open at least that long from
   its start, waiting for the peer's circuit (a call's answerer: the caller starts only once our
   call accept crossed its inbox). The waiter ends it sooner by cancelling.
-- **PeerReach:** the park before a private dial uses the selection; with every rendezvous peer
-  Down it answers at once and the private dial goes ahead. A same-LAN private Preferred (on one
+- **PeerReach:** the park before a private dial uses the selection; with no seed usable (every
+  seed held down or without an endpoint, or no seeds at all) it answers not parked at once and the
+  private dial goes ahead — other rendezvous peers do not count (as above). A same-LAN private Preferred (on one
   of our listen addresses' /24s, `PeerReachPorts::local_listen_addrs`) is dialed first, without
   the park — the dual-NAT case the park guards cannot arise there. Two homes on the
   same 192.168.1.0/24 look alike, so that dial gets 1.5 s (a LAN handshake takes milliseconds);
