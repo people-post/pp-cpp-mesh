@@ -131,7 +131,7 @@ Idle background reachability still uses **outbound dial + circuit** (and later p
 
 ## H010 — Circuit StartBridge attempt budget (not exhaustive search)
 
-**Status:** Accepted; amended 2026-10-31 by [H013](#h013--the-callee-advertises-where-it-is-parked) — advertised relays first, and the same-relay not-reg retry only on an advertised relay, once; amended 2026-11-10 — two StartBridges out at once  
+**Status:** Accepted; amended 2026-10-31 by [H013](#h013--the-callee-advertises-where-it-is-parked) — advertised relays first, and the same-relay not-reg retry only on an advertised relay, once; amended 2026-10-21 and 2026-11-04 — a bounded, staggered park; amended 2026-11-10 — two StartBridges out at once  
 **Date:** 2026-09-21  
 **Decision:** First-connect `EnsureViaCircuit` treats dialable relays as a **ranked queue with a spend limit**, not an exhaustive walk.
 
@@ -145,7 +145,7 @@ Idle background reachability still uses **outbound dial + circuit** (and later p
 | Same-relay not-reg | **Repeat** until max bridges (no sticky required) | First dual-NAT often has empty sticky (dogfooding) |
 | Sticky retry | **Once** on other fast-fail (incl. WaitAck `bridge timed out`) | Hop event-waits far leg |
 | Hop ServeDial far-leg wait | **Event-driven** (PeerConnected / reserve / deadline ≤6s) | No Tick poll-resume; deadline is a timer event; **lost-wakeup recheck** after arm |
-| Client seed park | **Event-driven** (PeerConnected on bootstrap PeerIds + deadline) | `EnsureBootstrapSeedParkedAsync` — no 250ms poll |
+| Client seed park | **Event-driven** (PeerConnected on bootstrap PeerIds + 2 s grace after the first + deadline) | `EnsureBootstrapSeedParkedAsync` — no 250ms poll |
 | Parallel StartBridge | **Two at once** (`kCircuitParallelBridges`; amended 2026-11-10) | Was forbidden on first connect, serial only (dogfood ADP path races) |
 | Far-leg fail slack | **750ms** before dialer WaitAck | Hop must `fail_near` before dialer opaque `bridge timed out` (dogfooding) |
 | Dialer link while a request waits | **Warm at both ends** until answered (`CircuitPendingRequestPolicy`, then `ChannelSession::SetKeepaliveTier(None)`) | The far-leg wait (6 s) and a dial's handshake outlast a cold link's 5 s liveness: the dialer lost the link and heard "closed", not `target_not_reserved` (v13.4, a serving node's lab). Each end alone keeps it up, so an older peer is covered; the timeouts are not reordered (liveness is tunable) |
@@ -163,6 +163,16 @@ Answerer remains punch-only + reserve (no reverse StartBridge on first pass). Us
 **Early circuit-ready (Ringing + Accept gate):** Offerer kicks ready when the call starts; answerer on inbound invite; accepting the invite may **await** ready (up to 12s) before the call accept. Hop event wait is the primary race absorber (needs the org's relays rebuilt); Accept await is a thin product backstop.
 
 **Seed park gate:** Before private-Preferred `EnsureAssociation` and again before circuit/punch Ensure, await up to **12s** for bootstrap/directory seeds. Prefer **all** seed PeerIds Connected before finishing early (dialer may StartBridge hop2 while answerer only parked hop1 — seen in dogfooding); deadline still accepts ≥1 Connected. A timed-out pre-assoc park must **not** be treated as success (dogfooding). After a successful park, **skip** private-Preferred `EnsureAssociation` (dogfooding). **Answerer** always skips private Preferred when circuit reach is wired. Warm/reserve: connect cold seeds serially without stopping at the first already-Connected; **reserve all** Connected seeds so dialer StartBridge can land on hop2.
+
+**Seed park and reserve walk, amended 2026-10-21 ([docs/PEER_REACH.md](../../docs/PEER_REACH.md) § 5) and 2026-11-04:**
+the park settles once min(2, seeds not held down) seeds are Connected (`SeedParkNeeds`, `kRendezvousLiveTarget`), not
+all of them. Once the first is Connected the others get a 2 s grace; then, or at the deadline, ≥1 is enough. A
+Connected seed not heard from in 5 s must prove it is alive (Amp `VerifyLink`) before it counts. With no seed usable
+(each held down by the reach record, or without an endpoint) the park answers not parked at once. The reserve walk
+reserves on every Connected relay of the surface, then dials at most 3 cold ones a round (`kReachMaxColdDialsPerRound`),
+seeds first, and stops at 2 live. A cold relay that has not answered in 750 ms (`kColdParkStagger`) no longer holds up
+the next: dialed one after another, an unreachable one cost its whole 8 s dial timeout. Only the seed warm
+(`WarmBootstrapSeedSessions`) still dials one cold seed at a time.
 
 **Peer-id-only ServeDial:** Never fall through to dial-book Preferred. Private Preferred hangs hop `EnsureAssociation` until dialer WaitAck `circuit-relay bridge timed out` (dogfood dual-NAT / Windows dialer). Open call-media via `FindLinkByPeerId` + `OpenChannelOnLink` on the live link. Event-wait for Connected far leg; fail `not registered` on deadline so H010 sticky retry can advance.
 
@@ -188,7 +198,7 @@ unchanged. Cost: for a moment two relays each set up a bridge for one reach. Ben
 
 ## H011 — Circuit R1 rendezvous (dialer-authoritative)
 
-**Status:** Accepted — **L3.1a–d landed** (shared surface, sticky park, `call_circuit_r1`, hard-w5 STACK); amended 2026-10-31 by [H013](#h013--the-callee-advertises-where-it-is-parked) — the dialer stays the chooser, informed by the callee's parked relays instead of a guessed shared surface  
+**Status:** Accepted — **L3.1a–d landed** (shared surface, sticky park, `call_circuit_r1`, hard-w5 STACK); amended 2026-10-21 — the answerer's cold walk stops at 2 live relays; amended 2026-10-31 by [H013](#h013--the-callee-advertises-where-it-is-parked) — the dialer stays the chooser, informed by the callee's parked relays instead of a guessed shared surface  
 **Date:** 2026-09-21  
 **Decision:** Immediate circuit relay (**R1**) for nested call-media is a **dialer-authoritative rendezvous**, not bilateral hop consensus.
 
@@ -198,7 +208,11 @@ unchanged. Cost: for a moment two relays each set up a bridge for one reach. Ben
 | **Answerer** | Parks/reserves a **shared rendezvous surface** covering the dialer’s likely top-K; punch-only on first pass (no reverse StartBridge) |
 | **Optional confirm** | After StartBridge ack, dialer may announce **one** `circuit_r1` PeerId so answerer can late-reserve ([H007](#h007--no-app-layer-hop-candidate-exchange-as-product-path) carve-out) |
 
-**Shared surface:** Both sides derive the same ordered PeerId list from mesh eligibility (`BuildCircuitHopList` / dialability filter). Answerer must not use a seeds-only subset that the dialer can walk past. Coverage: all Connected members of the surface, plus enough members to cover **K = `kCircuitMaxStartBridgeAttempts`**.
+**Shared surface:** Both sides derive the same ordered PeerId list from mesh eligibility (`MeshHopPolicy::Rendezvous`; the dialer filters it by `DialableRelayIds`, the answerer orders it by `OrderRendezvousParkAttempts`). Answerer must not use a seeds-only subset that the dialer can walk past. Coverage: all Connected members of the surface, plus enough members to cover **K = `kCircuitMaxStartBridgeAttempts`**.
+
+**Coverage, amended 2026-10-21:** the answerer reserves on every Connected member, then dials at most 3 cold ones a
+round (seeds first, staggered since 2026-11-04) and stops at 2 live (`kRendezvousLiveTarget`) — not K = 4 (H010's
+amendment; H013 has the dialer try the callee's parked relays first).
 
 **Does not change:** H010 spend limits; H008 multi-hop path behind R1; the call's soft migration `media_relay` B pick; session ports (`ensure_circuit_ready` / `await_circuit_ready` stay hop-PeerId-free).
 
