@@ -74,7 +74,7 @@ struct DhtServer::Impl {
   /** Answers say whether we take part (a peer is admitted from its answers only if it does). */
   std::atomic<bool> participate{false};
   std::atomic<bool> stopped{false};
-  /** Guards protocol-handler raw Impl* past Stop — OWNERSHIP.md § Lifetime. */
+  /** Guards protocol-handler raw Impl* past Stop (docs/LIFETIME.md; cpp-source-layout § 12 rule 7). */
   pp::Lifetime deferred;
   std::string local_peer_id;
   DhtRateLimiter limiter;

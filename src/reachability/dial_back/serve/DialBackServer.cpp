@@ -257,7 +257,7 @@ struct DialBackServer::Impl {
   /** Probe nodes alive now (ProbeNodeSlot). */
   std::shared_ptr<std::atomic<int>> probe_nodes = std::make_shared<std::atomic<int>>(0);
   std::atomic<bool> stopped{false};
-  /** Guards protocol-handler raw Impl* past Stop — OWNERSHIP.md § Lifetime. */
+  /** Guards protocol-handler raw Impl* past Stop (docs/LIFETIME.md; cpp-source-layout § 12 rule 7). */
   pp::Lifetime deferred;
 
   /** IO lane for pp::amp::InboundReply. */
