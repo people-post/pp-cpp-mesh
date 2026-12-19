@@ -2,7 +2,7 @@
 
 > Moved here from the app it was written in, with the library; its decision ids (H001–H013) are unchanged.
 
-**Status:** L1–L3 shipped in Amp mesh; L3.25 punch + L3.5 multi-hop planned (parallel); L4 soft migration consume in progress  
+**Status:** L1–L3 and the L3.25 punch shipped in Amp mesh; L3.5 multi-hop planned (parallel to the punch); L4 soft migration consume in progress  
 **Owner:** Hongwei + agents  
 
 **Related:** relay policy and calls stay with the app
