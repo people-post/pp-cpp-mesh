@@ -152,7 +152,7 @@ Idle background reachability still uses **outbound dial + circuit** (and later p
 
 Answerer remains punch-only + reserve (no reverse StartBridge on first pass). User Retry / TX-only escalate may open a **fresh** envelope later — not a longer first ring.
 
-**Layering (connectivity owns readiness):** Park/reserve and ServeDial far-leg wait live in mesh / the app's call media / `CircuitTunnelCoordinator`. Session workflow only speaks consumer needs: `ensure_circuit_ready` (kick) and `await_circuit_ready` (Accept gate) — no seed vocabulary. Sticky not-reg retry stays in `AmpCircuitHopReach` (L3 hop reach).
+**Layering (connectivity owns readiness):** Park/reserve and ServeDial far-leg wait live in mesh / the app's call media / `CircuitClientCoordinator`. Session workflow only speaks consumer needs: `ensure_circuit_ready` (kick) and `await_circuit_ready` (Accept gate) — no seed vocabulary. Sticky not-reg retry stays in `AmpCircuitHopReach` (L3 hop reach).
 
 **ServeDial far-leg wait (event-driven):** When peer-id-only ServeDial has no Connected far leg, hop **arms a waiter** and returns. Resume on Amp `PeerConnectedListener` (PeerId), on live `op=reserve`, or on **deadline event** (`kCircuitServeDialFarLegWaitMs`, capped by tunnel deadline − **750ms** slack). After arm, **re-check** Connected (lost-wakeup between Count and arm). Do **not** poll-retry `BeginServe` from IoTick. Amp: `PeerLinkManager::AddPeerConnectedListener` (multi-listener). Any ServeDial tunnel deadline must `fail_near` (ack) before TearDown — never leave dialer WaitAck to invent `bridge timed out`.
 
@@ -234,7 +234,7 @@ amendment; H013 has the dialer try the callee's parked relays first).
 | Short punch epoch (nonce / window) mirrored from H009 | App STUN / WebRTC ICE (H004) |
 | Trigger only after Amp introducer path failed or is unavailable | Using signaling punch as the **primary** path when seeds can introduce |
 
-**Wire:** `call_punch_offer` / `call_punch_answer` (the call's control messages) carrying candidate multiaddrs + sync window; `AmpPunchCoordinator::TrySignalingPunchBurstAsync` runs BurstDial without an Amp Session to I. Cold-punch exhaust in the app's call media asks its call session for a signaling punch.
+**Wire:** `call_punch_offer` / `call_punch_answer` (the call's control messages) carrying candidate multiaddrs + sync window; `AmpPunchCoordinator::TrySignalingPunchBurstAsync` runs BurstDial without an Amp Session to I. When the mesh's punch walk runs out of introducers (`PunchIntroducerWalk`), it calls the consumer's signaling hook (`MeshConnectivity::SetSignalingPunch`), which exchanges the candidates over its call signaling.
 
 **Rationale:** Cross-net dogfood: ICMP to the right IPv6 answered but punch never burst because introducer needed circuit registration. Signaling already delivers Invite/Accept; it can stand in for I when Amp I is down without inventing a second reachability stack.
 
