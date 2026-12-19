@@ -415,6 +415,8 @@ TEST_F(MediaRelayServerClientTest, LocalHopFanoutRoundTrip) {
   EXPECT_GE(local_frames.load(), 1);
   // This node's own media, out to the guest and in from it, is not relaying for others.
   EXPECT_EQ(hop_->RuntimeStats().bytes_relayed, 0u);
+  // One session began (the guest's attach and the local hop share the call's), whatever relaying it did.
+  EXPECT_EQ(hop_->RuntimeStats().sessions_started_total, 1u);
 
   client_->Detach();
   hop_client_->Detach();
