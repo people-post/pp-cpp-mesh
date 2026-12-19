@@ -5,6 +5,7 @@
 
 #include "amp/link/Types.h"
 #include "mesh/types/MeshHopDial.h"
+#include "mesh/types/RelayNames.h"
 #include "mesh/l4/shared/L4ProtocolIds.h"
 #include "mesh/shared/AmpUntilSettled.h"
 #include "common/SettledWait.h"
@@ -17,6 +18,15 @@
 #include <optional>
 namespace pp::mesh {
 namespace {
+
+/**
+ * A relay bridges to a PeerId and a punch is introduced to one: a key that is neither one (an account id, a name) and
+ * has no address to read one from leaves them nothing to do. Seen: a card ask's port open keyed by an account id ran
+ * four bridges, a punch walk and the signaling fallback before its timeout.
+ */
+bool NothingToBridgeTo(const IChatPeerLinks& links, const std::string& key) {
+  return !IsPeerIdText(key) && !links.GetLinkSnapshot(key).has_endpoint;
+}
 
 using Clock = std::chrono::steady_clock;
 
@@ -190,6 +200,10 @@ void AmpCircuitHopReach::TryEnsurePeerReachableViaAsync(const std::string& peer_
               on_done = std::move(on_done)]() mutable {
     if (links_.IsConnected(peer_key)) {
       on_done(CircuitReachRoe());
+      return;
+    }
+    if (NothingToBridgeTo(links_, peer_key)) {
+      on_done(Failure::Of(Err::BadRequest, "not a PeerId and no address: no relay or punch can reach it"));
       return;
     }
     // has_endpoint alone is not Connected — call-media OpenChannel hangs if we skip dial
@@ -382,6 +396,10 @@ void AmpCircuitHopReach::EnsureViaCircuitAsync(const std::string& target_peer_id
     // (a direct link beside it does not — relay standby / TX-only escalation want the relay).
     if (links_.IsConnectedRelayed(target_peer_id)) {
       on_done(CircuitReachRoe());
+      return;
+    }
+    if (NothingToBridgeTo(links_, target_peer_id)) {
+      on_done(Failure::Of(Err::BadRequest, "not a PeerId and no address: no relay can bridge to it"));
       return;
     }
     if (!collect_relays_) {
@@ -895,17 +913,52 @@ void AmpCircuitHopReach::TryUpgradeToDirectAsync(const std::string& peer_key, Ci
     on_done(Failure::Of(Err::Unavailable, "circuit upgrade punch unavailable"));
     return;
   }
-  std::optional<AmpCircuitHopRegistry::Hop> hop = hops_.Find(peer_key, pp::amp::kAmpCircuitCarrierProtocolId);
-  if (!hop) {
+  // The circuit's relay introduces the punch. The circuit itself is left alone: the call moves
+  // onto the direct link make-before-break and releases its relayed path.
+  std::vector<std::string> introducers;
+  if (std::optional<AmpCircuitHopRegistry::Hop> hop = hops_.Find(peer_key, pp::amp::kAmpCircuitCarrierProtocolId)) {
+    introducers.push_back(hop->relay_peer_key);
+  } else {
+    introducers = ParkedRelaysFor(peer_key);
+  }
+  if (introducers.empty()) {
     on_done(Failure::Of(Err::NoCircuit, "no circuit hop to upgrade"));
     return;
   }
-  // The circuit's relay introduces the punch. The circuit itself is left alone: the call moves
-  // onto the direct link make-before-break and releases its relayed path.
+  UpgradeVia(std::make_shared<const std::vector<std::string>>(std::move(introducers)), 0, peer_key, std::move(on_done));
+}
+
+std::vector<std::string> AmpCircuitHopReach::ParkedRelaysFor(const std::string& peer_key) {
+  // Only the dialer of a circuit records its hop. The peer reached us through a relay we are parked
+  // on, so on the target's side those relays are the candidates: connected, holding our reservation.
+  const auto snap = links_.SnapshotByPeerId(peer_key);
+  if (snap.base.phase != pp::amp::PeerLinkPhase::Connected || !snap.base.carrier_backed || !collect_relays_) {
+    return {};
+  }
+  std::vector<std::string> parked;
+  for (std::string& relay : collect_relays_(peer_key)) {
+    if (circuit_.HoldsReservation(relay) && links_.IsConnected(relay)) {
+      parked.push_back(std::move(relay));
+    }
+  }
+  return parked;
+}
+
+void AmpCircuitHopReach::UpgradeVia(std::shared_ptr<const std::vector<std::string>> introducers, const size_t next,
+                                    const std::string& peer_key, CircuitReachDone on_done) {
+  const std::string& relay = (*introducers)[next];
+  AmpReachLog().info << "upgrade punch via relay=" << relay << " target=" << peer_key << " (" << next + 1 << "/"
+                     << introducers->size() << ")";
   try_punch_via_introducer_(
-      hop->relay_peer_key, peer_key,
-      [this, peer_key, on_done = std::move(on_done)](PunchIntroducerWalk::WalkRoe punched) mutable {
+      relay, peer_key,
+      [this, introducers, next, peer_key, on_done = std::move(on_done)](PunchIntroducerWalk::WalkRoe punched) mutable {
         if (!punched) {
+          // A relay the peer did not come through does not know it: the next one may. A refusal is the peer's.
+          if (punched.error().GetCode() != PunchIntroducerWalk::Err::Declined && next + 1 < introducers->size() &&
+              !(stopping_ && stopping_())) {
+            UpgradeVia(introducers, next + 1, peer_key, std::move(on_done));
+            return;
+          }
           on_done(WrapPunchFailure(punched.error()));
           return;
         }

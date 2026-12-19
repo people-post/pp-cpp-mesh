@@ -382,6 +382,75 @@ TEST_F(AmpCircuitHopReachPolicyTest, ARelayThePeerNamesIsWalkedOffOurOwnSurface)
   EXPECT_TRUE(recording_->IsConnectedRelayed(harness_->peer_id_b));
 }
 
+// Only a circuit's dialer records its hop. On the target's side (B, dialed through R) an upgrade asks the relays B is
+// parked on — the peer could only have come through one of them — and moves on while one may help; with none it has
+// nothing to upgrade (seen on two devices on one LAN: the answerer's upgrade failed before any punch left it).
+TEST_F(AmpCircuitHopReachPolicyTest, TheTargetSideUpgradesThroughTheRelaysItIsParkedOn) {
+  WarmAnswererAndOfferer("relay");
+  auto reach_a = MakeReach(*recording_, Relays({"relay"}), PunchMisses("no punch here"));
+  ReachWait relayed;
+  reach_a->TryEnsureRelayedAsync(harness_->peer_id_b, relayed.Fn());
+  relayed.PumpUntilDone(*harness_);
+  ASSERT_TRUE(relayed.Ok()) << relayed.Message();
+
+  auto chat_b = NewAmpChatPeerLinks(*harness_->runtime_b);
+  ASSERT_TRUE(chat_b->IsConnectedRelayed(harness_->peer_id_a)) << "B holds the nested link A dialed";
+  AmpCircuitHopRegistry hops_b; // B dialed nothing: no hop
+  CircuitClientCoordinator circuit_b(*harness_->runtime_b);
+  circuit_b.Start();
+  std::vector<std::string> introducers;
+  AmpCircuitHopReach reach_b(
+      circuit_b, hops_b, *chat_b, Relays({"relay-not-parked", "relay"}), {},
+      [&introducers](const std::string& introducer, const std::string&, PunchIntroducerWalk::Done on_done) {
+        introducers.push_back(introducer);
+        on_done(PunchIntroducerWalk::Failure::Of(PunchIntroducerWalk::Err::NoPath, "no punch here"));
+      },
+      [rt = harness_->runtime_b](std::function<void()> task) { rt->PostToIo(std::move(task)); });
+
+  ReachWait unparked;
+  harness_->runtime_b->PostToIo([&] { reach_b.TryUpgradeToDirectAsync(harness_->peer_id_a, unparked.Fn()); });
+  unparked.PumpUntilDone(*harness_);
+  EXPECT_EQ(unparked.Code(), CircuitReachErr::NoCircuit) << unparked.Message();
+  EXPECT_TRUE(introducers.empty());
+
+  std::atomic<bool> reserved{false};
+  circuit_b.StartReserve("relay", [&reserved](CircuitClientCoordinator::BridgeRoe r) {
+    EXPECT_TRUE(static_cast<bool>(r)) << r.error().message;
+    reserved.store(true, std::memory_order_release);
+  });
+  harness_->PumpUntil([&reserved] { return reserved.load(std::memory_order_acquire); }, 2500);
+  ASSERT_TRUE(circuit_b.HoldsReservation("relay"));
+
+  ReachWait upgrade;
+  harness_->runtime_b->PostToIo([&] { reach_b.TryUpgradeToDirectAsync(harness_->peer_id_a, upgrade.Fn()); });
+  upgrade.PumpUntilDone(*harness_);
+  EXPECT_EQ(upgrade.Code(), CircuitReachErr::PunchFailed) << upgrade.Message();
+  EXPECT_EQ(introducers, std::vector<std::string>({"relay"})) << "only the relay B is parked on introduces";
+  circuit_b.Stop();
+}
+
+// A key that is no PeerId and has no address (an account id a port was opened with) gets no bridge and no punch: the
+// relays could not serve it, and the walk only cost them and the caller's timeout.
+TEST_F(AmpCircuitHopReachPolicyTest, AKeyThatIsNoPeerIdIsNotBridgedOrPunched) {
+  WarmAnswererAndOfferer("relay");
+  int punches = 0;
+  auto reach =
+      MakeReach(*recording_, Relays({"relay"}), [&punches](const std::string&, PunchIntroducerWalk::Done on_done) {
+        ++punches;
+        on_done(PunchIntroducerWalk::Failure::Of(PunchIntroducerWalk::Err::NoPath, "no"));
+      });
+  ReachWait account;
+  reach->TryEnsurePeerReachableAsync("account:not-a-peer-id", account.Fn());
+  account.PumpUntilDone(*harness_);
+  EXPECT_EQ(account.Code(), CircuitReachErr::BadRequest) << account.Message();
+  ReachWait relayed;
+  reach->TryEnsureRelayedAsync("account:not-a-peer-id", relayed.Fn());
+  relayed.PumpUntilDone(*harness_);
+  EXPECT_EQ(relayed.Code(), CircuitReachErr::BadRequest) << relayed.Message();
+  EXPECT_EQ(recording_->nested_over_carrier_calls, 0);
+  EXPECT_EQ(punches, 0);
+}
+
 TEST_F(AmpCircuitHopReachPolicyTest, CallMediaEnsureAcceptsHopPeerIdRelayKey) {
   WarmAnswererAndOfferer(harness_->peer_id_r);
   ASSERT_TRUE(recording_->GetLinkSnapshot(harness_->peer_id_r).has_endpoint);
