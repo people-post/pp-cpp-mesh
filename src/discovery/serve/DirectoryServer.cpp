@@ -41,7 +41,7 @@ struct DirectoryServer::Impl {
   pp::amp::AmpRuntime* runtime = nullptr;
   WorkerPost post_worker;
   std::atomic<bool> stopped{false};
-  /** Guards protocol-handler raw Impl* past Stop — OWNERSHIP.md § Lifetime. */
+  /** Guards protocol-handler raw Impl* past Stop (docs/LIFETIME.md; cpp-source-layout § 12 rule 7). */
   pp::Lifetime deferred;
   DhtRateLimiter limiter;
   mutable std::mutex mu; // local_peer_id, provider, snapshot

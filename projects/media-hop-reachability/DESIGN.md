@@ -110,7 +110,7 @@ Evolve custom circuit toward **PeerId-first** dial when a relay already has the 
 | **R1 rendezvous** | Dialer picks immediate R1; answerer parks shared surface | Spec — [CIRCUIT_R1_RENDEZVOUS.md](CIRCUIT_R1_RENDEZVOUS.md) / H011 |
 | **Multi-hop v2** | Transitive paths via `bridge_path`, nested subcontract | Planned — [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md) |
 
-**Preference order:** stack address book + Reachable ads → **Amp Coordinated Punch** → circuit → soft migration failure (H002). Circuit may enable dial to hop PeerId; prefer contact then seed bridges. When several relays are dialable, **dialer chooses R1** and answerer **covers** that choice set (H011) — not bilateral hop voting.
+**Preference order:** stack address book + Reachable ads → **Amp Coordinated Punch** → circuit → soft migration failure (H002) — a media hop's; a peer's reach tries the circuit before the punch (H002, amended 2026-09-20). Circuit may enable dial to hop PeerId; prefer contact then seed bridges. When several relays are dialable, **dialer chooses R1** and answerer **covers** that choice set (H011) — not bilateral hop voting.
 
 **Billing note:** Direct attach (A pays hop B) vs brokered attach (A pays immediate relay R1 only when R1 orchestrates path) — see H005. Successful punch favors **direct attach**.
 
@@ -177,7 +177,7 @@ Full protocol and session model: [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md). B
 | Advertised listen set (L2) | Shipped | ch0 + dial-back / UPnP-derived addrs |
 | Circuit PeerId dial (L3) | Shipped | Single-hop; H010 StartBridge budget |
 | Circuit R1 rendezvous (L3.1) | Shipped | H011 — shared surface + dialer-authoritative pick (`CircuitRendezvousCoordinator`) |
-| Amp Coordinated Punch (L3.25) | Shipped (a–c) | H009, [HOLE_PUNCH.md](HOLE_PUNCH.md) (`PunchIntroducerWalk`); upgrade-from-circuit unused — the call migrates make-before-break |
+| Amp Coordinated Punch (L3.25) | Shipped (a–c) | H009, [HOLE_PUNCH.md](HOLE_PUNCH.md) (`PunchIntroducerWalk`); upgrade-from-circuit (`PeerReachCoordinator::UpgradeToDirect`) punches and leaves the circuit up — the consumer migrates make-before-break |
 | Multi-hop circuit (L3.5) | Planned | H008 — parallel to punch |
 | Soft migration consume only (L4) | In progress | Drop reliance on empty contact ma as only signal |
 | Directory / DHT dial assist (L5) | Planned | Still closed-set for media hops |

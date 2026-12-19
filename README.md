@@ -112,7 +112,7 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
     an account or other alias is the caller's to resolve first.
   - **The disclosure gate's reach mode** (`PeerReachRequest::mode = ExistingLinkOnly`): on a link that is up, or
     NoAddress at once — never a dial, lookup, punch or circuit (a peer outside the address-disclosure audience).
-    Every other open takes the mesh's full reach (dial, then punch, then a relay circuit).
+    Every other open takes the mesh's full reach (dial, then a relay circuit, then punch).
   - **The dial registry's own types** (`mesh/host/MeshDialTypes.h`): `DialErr` (Amp's `LinkErr`, code for code),
     `DialFailure`, `DialRoe`, `DialCb` — what `IDialRegistry::EnsureAssociation` speaks.
   - **A probe's verbs** in a testing header (`mesh/testing/host_testing.h`, `pp_mesh_testing`): `AttachAmpStack`,

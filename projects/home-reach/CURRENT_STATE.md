@@ -25,7 +25,7 @@
 
 - **The relayed rung (HR004):** a serving host whose climb found neither direct nor mapped parks on the reachable
   nodes its hop policy offers (`CircuitRendezvousCoordinator::ReserveOnBootstrapSeeds`: two live), again every 10 s
-  to renew each 15 s lease. Its verdict is then `relayed` with the relays and the reason no rung above held
+  to renew each 30 s lease (`kParkReserveHoldMs`). Its verdict is then `relayed` with the relays and the reason no rung above held
   (`WithRelayedRung`, `ReachabilityEngine::SetRelayPark`). If no node will hold it after a park round, the verdict is
   `unreachable`, `no_public_node`. A climb under way keeps the last verdict, so the relays stay named meanwhile.
 - **Naming the relays (HR005):** `MeshHost::AdvertisedRelays`. The host's own directory row carries them in the

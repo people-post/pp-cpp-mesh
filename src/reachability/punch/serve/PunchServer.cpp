@@ -60,7 +60,7 @@ struct PunchServer::Impl {
   /** This mesh's operator metrics (its MeshHost's registry). */
   MetricsRegistry& metrics;
   std::atomic<bool> stopped{false};
-  /** Guards protocol-handler raw Impl* past Stop — OWNERSHIP.md § Lifetime. */
+  /** Guards protocol-handler raw Impl* past Stop (docs/LIFETIME.md; cpp-source-layout § 12 rule 7). */
   pp::Lifetime deferred;
   std::vector<std::string>* local_addrs = nullptr;
   std::atomic<const AddressDisclosureGate*> disclosure{nullptr};

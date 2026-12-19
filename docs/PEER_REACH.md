@@ -1,63 +1,72 @@
 # Peer reach: what we know about reaching peers, and choosing seeds
 
-Status: design agreed 2026-10-21; build order § 7 — steps 1–4 implemented in pp-cpp-mesh (local
-branches; amp v2.25.0 and common v1.2.1 released); step 5 partly (the app, local); 6 open.
+Status: design agreed 2026-10-21; built — build order § 7, steps 1–6 done (step 6, the DHT: docs/DHT.md).
 
 A mesh node reaches other peers for many jobs — a call's peer, a media hop, a rendezvous relay, a
-punch introducer, a directory provider, a DHT peer. Today each job builds its own candidate list,
-and none of them remembers whether a peer answered. This document defines one per-peer reach record
-the mesh keeps, the roles a peer can play, how the jobs that need "a few live seeds" choose them,
-and where the DHT fits. Sections 1–2 describe today; 3–6 the design; 7 the order to build it.
+punch introducer, a directory provider, a DHT peer. Before this design each job built its own
+candidate list, and none of them remembered whether a peer answered. This document defines one
+per-peer reach record the mesh keeps, the roles a peer can play, how the jobs that need "a few live
+seeds" choose them, and where the DHT fits. Sections 1–2 describe the lists and the DHT as they
+are; 3–6 the design; 7 the order it was built in.
 
 Terms: **seed** = any peer used for a supporting role (relay, introducer, directory, DHT), whether
 configured, an org node or a friend's node listed by the directory ("volunteer"). **Peer** = any
 mesh PeerId.
 
-## 1. Today
+## 1. The lists
 
 ### 1.1 Peer lists
 
-Each list is built separately, with its own sources, order and (no) cap. File references (**M**) are
-this repo's.
+The lists the jobs read: where each is built, its sources, order and cap. The app pushes one
+candidate list, each candidate with its roles (`MeshHopPolicy::candidates`, `SetHopPolicy`); the
+mesh reads each role's view from it, and derives the effective seeds and the query peers itself.
+File references (**M**) are this repo's.
 
 | List | Built at | Sources, order | Cap / cadence | Used by |
 |------|----------|----------------|---------------|---------|
-| Effective bootstrap peers | the app | directory nodes, then config `bootstrap_peers` (else 2 built-in seeds) | none; per call | DHT endpoints, rendezvous, `bootstrap_seeds` |
-| `MeshHopPolicy::bootstrap_seeds` | the app | effective list, or config only (`trusted_relays_only`); org seeds dropped when the probe failed | pushed every 5 s and on directory update | seed warm / park (M `src/reach/CircuitRendezvousCoordinator.cpp`) |
-| `MeshHopPolicy::rendezvous_candidates` | the app | contacts ∪ directory ∪ DHT ∪ seeds, kept only when a circuit relay (org seed, or listed with `circuit_relay`) | none | reserve, park, `DialableRelayIds` |
-| Park surface | M `CircuitRendezvousCoordinator.cpp:248-280` | sticky R1, then Connected, then the rest | park cold-dials the selected ones, staggered 750 ms | PeerReach park gate, Accept |
+| Effective seeds | M `MeshHost::EffectiveSeeds` (`mesh/host/MeshBootstrap.h`) | the directory's nodes the host pushes (`SetDirectoryRows`), then config `bootstrap_peers`; one per PeerId | none; follows the rows and the config | the query peers; the app's candidate list |
+| `MeshHopPolicy::Seeds()` | the app's candidate list, role `kReachRoleSeed` | the app's sources and order (e.g. configured seeds only under `trusted_relays_only`) | pushed whenever its inputs change | seed warm / park (M `src/reach/CircuitRendezvousCoordinator.cpp`) |
+| `MeshHopPolicy::Rendezvous()` | the app's candidate list, role `kReachRoleRendezvous` | contacts ∪ directory ∪ DHT ∪ seeds, the circuit relays the app allows | none | reserve, park, `DialableRelayIds` |
+| Park surface | M `CircuitRendezvousCoordinator::OrderedParkSurface`, `OrderColdWalk` | sticky R1, then Connected, then the rest; full / draining relays skipped; the cold walk seeds first, last good relays first in each band, open before busy | reserve on every Connected relay; ≤3 cold dials a round, staggered 750 ms, stopping at 2 live (§ 5) | PeerReach park gate, Accept |
 | Circuit reach relays | M `src/reach/AmpCircuitHopReach.cpp` (`PutAdvertisedRelaysFirst`, `OrderCircuitRelayAttempts`, `CircuitRelayRefusals`) | the relays the target advertised (`PeerReachRequest::advertised_relays`: a call's accept names where the callee is parked), in its order; then sticky R1, Connected, the rest; a relay that refused a circuit in the last 10 min goes behind all but the advertised | 4 bridges in a 14 s envelope, two at once; a `not registered` miss retries once only on an advertised relay | `EnsureViaCircuit` |
-| `MeshHopPolicy::punch_introducers` | the app | contacts (Connected first), then config seeds | walk with a tried set | cold punch (M `src/reach/PunchIntroducerWalk.cpp`) |
-| Directory query peers | the app | Amp directory providers, then seeds | none; every 300 s | directory refresh |
-| DHT query peers | the app | directory nodes, then seeds | none | DHT store / find_peer |
-| Reachability probe seed | M `src/reachability/ReachabilityEngine.cpp:48-55` | first ADP addr of config `bootstrap_peers` | Node at start; any role on network change | sets `seed_dial_ok` |
+| `MeshHopPolicy::Introducers()` | the app's candidate list, role `kReachRoleIntroducer` | contacts, then the others (seeds); Connected first in each | walk with a tried set; ≤3 cold dials per walk | cold punch (M `src/reach/PunchIntroducerWalk.cpp`) |
+| Directory query peers | M `MeshHost::QueryPeerKeys` | a host's first ones (`AddQueryPeers`: its directory providers), the effective seeds, a host's last ones; a list asks the ones `choose_query_peers` picks (§ 5) | every 300 s | directory refresh |
+| DHT query peers | M `MeshHost::QueryPeerKeys` | the same | per lookup; held-down ones skipped (§ 2) | DHT store / find_peer |
+| Reachability probe seed | M `src/reachability/ReachabilityEngine.cpp` (`FirstAdpBootstrap`) | first ADP addr of config `bootstrap_peers` | Node at start; any role on network change | sets `seed_dial_ok` |
 | Media hops | the app | the same merge, ranked by capacity × affinity, filtered by media_relay ads | per call | calls, soft migration |
 
 ### 1.2 What is remembered
 
+- The reach record (§ 4): each peer's last outcome and its Down marks, in memory.
 - Amp's per-peer dial backoff (1 s → 30 s); the seed park clears it before redialing.
 - `seed_dial_ok` from the reachability probe — a Client never probes, so it always reads "ok".
 - The sticky last-good relay (M `src/reach/AmpCircuitHopReach.cpp`, `NoteRelayChosen`), for one
   run. Across a restart only what the app keeps: `MeshHopPolicy::last_good_relays` (§ 5, the park).
-- DHT soft reputation (M `src/dht/client/DhtClient.cpp:72-101`), in memory, DHT only.
+- DHT soft reputation (M `DhtClient::NoteSoftReputationBad`) for malformed or wrongly signed
+  answers, in memory, DHT only.
 - The directory cache's refresh backoff; a call's UI-only "seed unreachable" flag.
-- `MeshHopCandidate::recently_failed` and `residual_capacity` exist (pp-cpp-mesh-types
-  `include/mesh/types/MeshHopTypes.h:31-34`) but nothing in production sets them.
+- `MeshHopCandidate::recently_failed` and `residual_capacity` (pp-cpp-mesh-types
+  `mesh/types/MeshHopTypes.h`): a consumer's media ranking sets them from `ReachFacts` and `PeerLoads()`.
 
-A reach result (direct / punched / relayed, or the error) is used once and dropped.
+Beyond what the record keeps (the path, the failure kind), a reach result is used once and dropped.
 
 ### 1.3 Seed contact over a session
 
 - **All roles:** the directory refresh dials every directory provider and seed every 300 s
   (60 s after a failure) — the only regular seed contact. Its outcomes are not kept per peer.
-- **Node role:** the reachability probe at start; the DHT publishes to its query peers every
-  max(30 s, ttl/2).
-- **During a call:** reserve on every Connected surface peer, renewed every 10 s (a 15 s lease),
-  which keeps those links Hot (10 s keepalive, ~25 s liveness window).
+- **Node role:** the reachability probe at start; the DHT publishes its record (at the k closest and
+  its query peers) every max(30 s, ttl/2) and when its addresses or relays change.
+- **During a call:** reserve on every Connected surface peer, and on the cold ones the park dials
+  until 2 are live (§ 5), renewed by the app every 10 s; a reservation is held 30 s
+  (`kParkReserveHoldMs`). That keeps those links Hot (10 s keepalive, ~25 s liveness window).
 - **Between calls:** nothing keeps seed links up; they fall back to the 5 s liveness window and
-  are evicted when idle.
+  are evicted when idle. A serving host on the relayed rung (projects/home-reach) parks again
+  every 10 s.
 
-### 1.4 What this costs
+### 1.4 What this cost before the record
+
+Each is addressed now: § 5 (the bounded, staggered park; held-down seeds skipped), § 8 (a seed that
+dies in use).
 
 - A silent dead seed costs **every** call ~10–12 s: the park dials it (8 s Amp dial timeout),
   redials once, then gives up — and the caller's private dial waits behind that park. Seen as the
@@ -70,23 +79,30 @@ A reach result (direct / punched / relayed, or the error) is used once and dropp
   rule counts every volunteer.
 - The same "is this peer up" question is answered (or not) separately by each list.
 
-## 2. DHT today
+## 2. The DHT
 
-- One record type, `PeerRoutingRecord` (signed self-record: multiaddrs, optional caps), keyed by
-  raw PeerId; `store` accepts only the sender's own record.
-- `find_peer` answers from the local store only; `closer_peers` is always empty
-  (M `src/dht/serve/DhtServer.cpp:139`). Lookup is one round to every query peer, no iterative
-  walk; `k_bucket_size` is never read. There is **no routing table**: the DHT never learns peers
-  beyond its query set (directory nodes + seeds).
-- Participation (publish, find_peer from the product) is Node role with `capabilities.dht`
-  (default off). Clients only read their (empty) store.
-- Consumers: hop lists (`DhtDiscovered` affinity), peer prefetch for chat / calls. Media ranking
-  drops DHT hops (the app gives them no relay scope).
-- Not implemented from the DHT contract: XOR metric / record keys,
-  α/k lookup, `closer_peers`, the publish gate (reachability ≠ Blocked), the negative cache.
+Built to docs/DHT.md (its § 7 has the steps):
 
-In effect the DHT today is "ask the directory nodes and seeds whether they hold a peer's signed
-self-record" — a second directory, Node-only.
+- One record type, `PeerRoutingRecord` (signed self-record: multiaddrs, optional caps, the relays
+  a relayed host names), keyed by `Key256(PeerId)` with XOR distance (M `DhtKey.h`); `store`
+  accepts only the sender's own record.
+- A Kademlia routing table (M `DhtRoutingTable`) admits only peers that answered an authenticated
+  DHT RPC. `find_peer` answers from the local store and with `closer_peers` from the table, never
+  the asker (M `DhtServer`).
+- `FindPeer` is an iterative lookup (M `DhtLookup`: α = 3 asks in flight, the k closest, an 8 s
+  budget) from the query peers — the mesh's, `MeshHost::QueryPeerKeys` — and, taking part, the
+  table's closest, following `closer_peers` hints. A lookup that someone answered and nobody had a
+  record for is not repeated for 60 s (the negative cache).
+- Taking part (serving, publishing, following hints) is Node role with `capabilities.dht` (default
+  off). A participant publishes its record at the k closest a walk to its own key finds and at its
+  query peers, behind the publish gate (a dialable address; not Blocked, unless relayed).
+  A Client runs lookups too, asking its query peers only (DHT.md D2): a mesh port's open and
+  `Warm` look a peer with no address up (`MeshHopPolicy::dht_peer_lookup`, on by default).
+- Liveness is the reach record's (`reach_held_down`, wired by the host): a peer it holds down is
+  not asked and leaves the table. The soft reputation counts only malformed or wrongly signed
+  answers.
+- Consumers: hop lists (`DhtDiscovered` affinity), peer lookups before an open. DHT hops are scoped
+  Public (§ 6).
 
 ## 3. Roles, sources and the split
 
@@ -133,7 +149,7 @@ One record per PeerId, owned by `MeshConnectivity`, living on the mesh I/O lane,
 |-------|---------|
 | `state` | **Unknown** (no outcome yet), **Live**, **Down** |
 | `last_ok_at`, `last_ok_path` | when it was last Connected, and how (direct / punched / relayed) |
-| `last_fail_at`, `last_fail_kind` | dial timeout, refused / link table full, keepalive lost, OS unreachable |
+| `last_fail_at`, `last_fail_kind` | dial timeout, refused / link table full, keepalive lost, OS unreachable, version mismatch (it answered in another wire version) |
 | `down_since`, `retry_at` | when it went Down and when it may be tried again |
 | `fails_in_row` | for the retry backoff |
 
@@ -157,12 +173,14 @@ reaches it through those events — no extra traffic:
 
 Transitions: any Connected → **Live**. A failure → **Down** only when it says the peer cannot be
 reached now (dial timeout, OS unreachable, keepalive lost on a link we used); "refused / table
-full" → Down with a short retry (the peer is up but busy). A network change marks every Down peer
+full" → Down with a short retry (the peer is up but busy); a version mismatch → Down for the longest
+hold at once (no dial works until the peer changes version). A network change marks every Down peer
 **Unknown** (the old verdict was about the old network).
 
 ### 4.3 Retry
 
-A Down peer is not dialed for a job before `retry_at`: 5 min, doubling to 30 min. Outcomes that
+A Down peer is not dialed for a job before `retry_at`: 5 min, doubling to 30 min; after a refusal
+60 s (`kRetryRefusedMs`); after a version mismatch 30 min at once (M `PeerReachRecord`). Outcomes that
 arrive anyway (the directory refresh dials it, the peer dials us) update it at once.
 
 ## 5. Choosing seeds for a job
@@ -236,8 +254,9 @@ Rules built on it:
 - **Awaiting side:** `PeerReachRequest::await_hold_ms` keeps an await open at least that long from
   its start, waiting for the peer's circuit (a call's answerer: the caller starts only once our
   call accept crossed its inbox). The waiter ends it sooner by cancelling.
-- **PeerReach:** the park before a private dial uses the selection; with every rendezvous peer
-  Down it answers at once and the private dial goes ahead. A same-LAN private Preferred (on one
+- **PeerReach:** the park before a private dial uses the selection; with no seed usable (every
+  seed held down or without an endpoint, or no seeds at all) it answers not parked at once and the
+  private dial goes ahead — other rendezvous peers do not count (as above). A same-LAN private Preferred (on one
   of our listen addresses' /24s, `PeerReachPorts::local_listen_addrs`) is dialed first, without
   the park — the dual-NAT case the park guards cannot arise there. Two homes on the
   same 192.168.1.0/24 look alike, so that dial gets 1.5 s (a LAN handshake takes milliseconds);
@@ -276,9 +295,9 @@ Rules built on it:
   `MeshConnectivity::ChoosePeers(candidates, max)` — up peers first, then the record's latest
   successes, then the rest in the app's order, none held down. The directory client takes it as
   `AmpDirectoryProtocolConfig::choose_query_peers` (a list asks only the chosen peers; none
-  worth asking answers at once, and the app falls back to HTTP). DHT query peers wait for the
-  DHT design (§ 6) — the DHT client keeps its own reputation today. `ReachFacts(peer_id)` is the
-  published view (media ranking's `recently_failed`).
+  worth asking answers at once, and the app falls back to HTTP). The DHT reads the record itself:
+  a query peer or table entry it holds down is not asked (`reach_held_down`, § 2). `ReachFacts(peer_id)`
+  is the published view (media ranking's `recently_failed`).
 - **Probe:** left as it is. It runs at mesh start (the record is empty) and right after a network
   change (every Down mark reads Unknown then) — the record has nothing to say at either moment.
 
@@ -324,13 +343,13 @@ host's `PeerLoadBook`.
 
 ## 6. Where the DHT fits
 
-- **Now:** DHT RPCs are dials, so their outcomes feed the record. Its records stay a candidate
-  **source** (§3.2) — signed self-records of reachable nodes. DHT hops are scoped **Public**
-  (strangers): media ranking offers them only to consumers that take Public hops.
-- **Later:** completing it — keys and XOR distance, a routing table, `closer_peers`, iterative
-  lookup, publishing at the closest nodes, the publish gate, the negative cache — is a design of
-  its own: docs/DHT.md (agreed). Until it is built the DHT is a second directory and must not
-  hold up calls.
+- DHT RPCs are dials, so their outcomes feed the record, and the record's Down marks keep peers out
+  of DHT walks, stores and the routing table (§ 2). Its records stay a candidate **source** (§3.2)
+  — signed self-records of reachable nodes. DHT hops are scoped **Public** (strangers): media
+  ranking offers them only to consumers that take Public hops.
+- Completing it — keys and XOR distance, a routing table, `closer_peers`, iterative lookup,
+  publishing at the closest nodes, the publish gate, the negative cache — was a design of its own:
+  docs/DHT.md, built (§ 2). The DHT must not hold up calls.
 
 ## 7. Build order
 
@@ -341,7 +360,7 @@ Rendezvous` / `Seeds` / `Introducers`). The DHT (step 6) is docs/DHT.md.
 
 Each step ships on its own (unit tests + the app's labs):
 
-1. **Settle on connect during a park** — done on branch `fix/seed-park-settles-on-connect`.
+1. **Settle on connect during a park**.
 2. **The record** (§4), fed by dial / link / circuit / punch / directory outcomes; published view.
 3. **Seed selection for rendezvous** (§5): bounded park and reserve, "all Down → answer now",
    the same-LAN private dial. Fixes `seed_down`; add a lab `seed_dies_in_use` (seeds used, then
@@ -369,7 +388,9 @@ Each step ships on its own (unit tests + the app's labs):
   dropped each other (`connection-closed`) and the first exchanges on the other key failed (seen
   in the node's DHT smoke test). The probe now dials the seed under its PeerId (and
   keeps an endpoint already registered for it). The DHT also retries a publish nobody answered in
-  10 s and looks query peers up again every 15 s. The seed's dial-back proves a fresh inbound
+  10 s, and looks up again every 15 s (`kWarmSeconds`) the query peers whose record it lacks; a
+  query peer whose record nobody holds is asked about from 1 min, backing off to 30 min (a find
+  resets it). The seed's dial-back proves a fresh inbound
   dial: since v14.4 it dials from a node of its own (another socket, a throwaway identity). Before, its own key was not
   enough: Amp answered it from the link the asker already had.
 

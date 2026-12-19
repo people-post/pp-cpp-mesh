@@ -2,7 +2,7 @@
 
 > Moved here from the app it was written in, with the library; its decision ids (H001–H013) are unchanged.
 
-**Status:** Spec accepted; **L3.25a–c complete** — seed/contact introducer cold punch, PeerId address-book upsert, soft migration dialability via punch-before-circuit, upgrade-from-circuit (R1→direct demote). Gap tests: dual-dial A026 race + sync-window expiry → circuit fallback.
+**Status:** Spec accepted; **L3.25a–c complete** — seed/contact introducer cold punch, PeerId address-book upsert, soft migration dialability via punch-before-circuit, upgrade-from-circuit (a punch through R1; the circuit stays up). Gap tests: dual-dial A026 race + sync-window expiry → circuit fallback.
 **Stack ADR:** [H009](DECISIONS.md#h009--amp-coordinated-punch-acp)  
 **Preference order:** [H002](DECISIONS.md#h002--publish-in-stack--punch--circuit--fail)  
 **Underlay:** Amp UDP — not libp2p DCUtR as a product path  
@@ -45,6 +45,9 @@ This doc plans **Amp Coordinated Punch (ACP)** — a DCUtR-*shaped* protocol own
 ```
 
 Circuit remains the TURN-analogue for PeerId paths when punch fails or is skipped.
+
+That is a media hop's order. A peer's reach (a call's peer, a mesh port's open) dials, then builds the circuit, and
+punches only after a circuit miss (H002, amended 2026-09-20).
 
 ## Topology model
 
@@ -103,7 +106,7 @@ Exact wire frames land with implementation; semantics:
 5. **Simultaneous dial** — A and B burst Amp associate/dial toward each other’s candidate set for the epoch.
 6. **Elect** — First authenticated MSH / PeerLink wins ([A026](https://github.com/people-post/pp-cpp-amp/blob/main/docs/architecture/DECISIONS.md#a026--one-session-per-peerid-under-dual-dial-mesh-election)). Loser path is closed by the **parent** owner only ([A027](https://github.com/people-post/pp-cpp-amp/blob/main/docs/architecture/DECISIONS.md#a027--parent-only-destroy-l3l4-ownership-hierarchy)) — no TearDown-from-callback races.
 7. **Publish** — Winner endpoints upsert into the stack address book; `IsPeerDialable(B)` becomes true for direct; optional contact mirror cache (H003).
-8. **Demote circuit** — On upgrade-from-circuit, migrate channels to the direct PeerLink, then request circuit close when safe.
+8. **Move off the circuit** — On upgrade-from-circuit the mesh only punches and leaves the circuit up; the consumer moves its channels to the direct PeerLink (make-before-break), then releases the relayed path.
 
 ### Keepalive vs punch
 
@@ -147,7 +150,7 @@ Do not implement punch as “send more keepalives.”
 | **Docs** | This file + H009 + DESIGN/PHASES reset (Amp framing) — **this change** |
 | **L3.25a** | Addr lifecycle clarity on Amp (observed/listen/advertise); cold punch via seed introducer |
 | **L3.25b** | Contact introducer; address-book upsert; soft migration dialability benefit — **done** |
-| **L3.25c** | Upgrade-from-circuit (R1 as I); promote then demote circuit — **done** |
+| **L3.25c** | Upgrade-from-circuit (R1 as I); punch through R1, circuit left up for the consumer's make-before-break — **done** |
 | **L3.25 tests** | Dual-dial A026 race; sync-window expiry → PunchFailed + soft migration circuit fallback; hard-lab no CGNAT overclaim — **done** |
 | **L3.25d** | Signaling introducer fallback ([H012](DECISIONS.md#h012--punch-via-call-signaling-when-no-amp-introducer)) when Amp I unavailable — **landed** (`call_punch_*` + `TrySignalingPunchBurstAsync`) |
 
@@ -165,7 +168,7 @@ Preference remains: Amp seed/contact/R1 introducer first; signaling fallback onl
 |-------|-------------|
 | Punch coordinator | `src/reachability/` (+ thin Amp helpers in pp-cpp-amp if associate burst needs stack support) |
 | Observed addrs | Dial-back, UPnP (`NatTraversal`), ch0 ads via `MeshHost` |
-| Circuit upgrade | `CircuitTunnelCoordinator` + PeerLink election |
+| Circuit upgrade | `AmpCircuitHopReach::TryUpgradeToDirectAsync` (`PeerReachCoordinator::UpgradeToDirect`) + PeerLink election |
 | Consume | Existing `IsPeerDialable` / hop reach helpers (`AmpCircuitHopReach`) |
 
 ## References

@@ -4,7 +4,9 @@ Every failure a pp-cpp-mesh port reports carries a stable code — callers branc
 `message`, which is developer detail (logs, support). The rules: each **owning** layer has its own `Err` enum
 (`CodedFailure<Err>` / `CodedRoe<T, Err>`, pp-cpp-common `common/CodedFailure.h`), wraps only its
 **immediate** child's code, and appends the child's message (`detail::AppendFrom`); an **adapter**
-port keeps its child's codes as they are.
+port keeps its child's codes as they are (in the mesh, `ToMeshLinkErr`: Amp's `LinkErr` to `DialErr`, below). The
+rules are pp-cpp-common's, [CODED_FAILURE.md](https://github.com/people-post/pp-cpp-common/blob/main/docs/CODED_FAILURE.md);
+this page is the mesh's tree and codes.
 
 Module codes stay in the process (never stored or sent); callers use their names. Every enum has
 `Ok = 0` first and `Generic` (unclassified) last. What crosses the wire is the string codes below.

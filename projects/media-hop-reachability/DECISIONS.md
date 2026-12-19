@@ -17,10 +17,16 @@ The app's call and mesh decisions this builds on: call media on libp2p; mesh: li
 
 ## H002 — Publish in-stack > punch > circuit > fail
 
-**Status:** Accepted (updated 2026-09-04 — insert ACP before circuit)  
+**Status:** Accepted (updated 2026-09-04 — insert ACP before circuit; amended 2026-09-20 — a peer's reach runs the circuit before the punch)  
 **Decision:** Prefer **stack address book + Reachable ads**, then **Amp Coordinated Punch** ([H009](#h009--amp-coordinated-punch-acp)), then **circuit**, then soft migration failure. No product dependency on mid-call addr gather.  
 **Rationale:** Direct PeerLinks are cheaper/lower-latency than TURN-analogue circuit when NATs are punchable; circuit remains the PeerId-path fallback.  
 **Alternatives:** App `call_hop_addrs` primary (rejected); punch after multi-hop only (rejected — parallel tracks).
+
+**Amended 2026-09-20:** a peer's reach (a call's peer, a mesh port's open: `PeerReachCoordinator`,
+`AmpCircuitHopReach::TryEnsurePeerReachable`) dials first (a 12 s budget), then builds the circuit, and punches only
+after a circuit miss. Run together on the same Amp UDP path (the introducer is often the circuit's relay), punch and
+circuit stalled a call's channel open for ~10 s; a relayed link can still move to direct later (H009's upgrade). A
+media hop with no address (`TryEnsureHopReachable`) keeps this order: punch, then circuit.
 
 ---
 
@@ -109,13 +115,13 @@ Idle background reachability still uses **outbound dial + circuit** (and later p
 
 ## H009 — Amp Coordinated Punch (ACP)
 
-**Status:** Accepted — implemented (L3.25a–c, [HOLE_PUNCH.md](HOLE_PUNCH.md)); the upgrade-from-circuit helper (`TryUpgradeToDirectAsync`) has no product caller — it is break-before-make and is replaced by the call's make-before-break migration  
+**Status:** Accepted — implemented (L3.25a–c, [HOLE_PUNCH.md](HOLE_PUNCH.md)); the upgrade-from-circuit helper (`AmpCircuitHopReach::TryUpgradeToDirectAsync`, public as `PeerReachCoordinator::UpgradeToDirect`) only punches, with the circuit's relay as introducer (on the target's side, the relays it is parked on — v14.3), and leaves the circuit up: the consumer moves onto the direct link make-before-break and releases the relayed path  
 **Date:** 2026-09-04  
-**Decision:** Ship hole punching as **Amp Coordinated Punch**: an introducer that already has authenticated Sessions to both peers exchanges **observed Amp UDP endpoints** and a sync window; both sides simultaneous-dial; first authenticated PeerLink wins under **A026**, with **A027** parent-only teardown for the loser. Prefer seed / Reachable contact / current circuit R1 as introducer (v1). Optional **upgrade-from-circuit** promotes a direct PeerLink then demotes the tunnel.
+**Decision:** Ship hole punching as **Amp Coordinated Punch**: an introducer that already has authenticated Sessions to both peers exchanges **observed Amp UDP endpoints** and a sync window; both sides simultaneous-dial; first authenticated PeerLink wins under **A026**, with **A027** parent-only teardown for the loser. Prefer seed / Reachable contact / current circuit R1 as introducer (v1). Optional **upgrade-from-circuit** promotes a direct PeerLink then demotes the tunnel (as built: it punches and leaves the tunnel up; the consumer migrates make-before-break — see Status).
 
 **Not product paths:** WebRTC/ICE, app STUN, `call_hop_addrs`, libp2p Host DCUtR.
 
-**Preference:** Inserted in [H002](#h002--publish-in-stack--punch--circuit--fail) between publish and circuit.
+**Preference:** Inserted in [H002](#h002--publish-in-stack--punch--circuit--fail) between publish and circuit — for a media hop; a peer's reach punches only after a circuit miss (H002, amended 2026-09-20).
 
 **Rationale:** Since the move onto Amp the underlay is Amp UDP; DCUtR-class behavior must be Amp-native. Soft migration must not grow a parallel NAT toolkit. Keepalive/`MaybeLearnPath` are not punch.  
 **Alternatives:** App ICE gather (rejected — H004/H007); wait forever on UPnP/IPv6 only (rejected — many outbound-only homes); circuit-only forever (rejected — cost/latency); public STUN farm (rejected — second trust plane).  
@@ -125,7 +131,7 @@ Idle background reachability still uses **outbound dial + circuit** (and later p
 
 ## H010 — Circuit StartBridge attempt budget (not exhaustive search)
 
-**Status:** Accepted; amended 2026-10-31 by [H013](#h013--the-callee-advertises-where-it-is-parked) — advertised relays first, and the same-relay not-reg retry only on an advertised relay, once  
+**Status:** Accepted; amended 2026-10-31 by [H013](#h013--the-callee-advertises-where-it-is-parked) — advertised relays first, and the same-relay not-reg retry only on an advertised relay, once; amended 2026-10-21 and 2026-11-04 — a bounded, staggered park; amended 2026-11-10 — two StartBridges out at once  
 **Date:** 2026-09-21  
 **Decision:** First-connect `EnsureViaCircuit` treats dialable relays as a **ranked queue with a spend limit**, not an exhaustive walk.
 
@@ -139,14 +145,14 @@ Idle background reachability still uses **outbound dial + circuit** (and later p
 | Same-relay not-reg | **Repeat** until max bridges (no sticky required) | First dual-NAT often has empty sticky (dogfooding) |
 | Sticky retry | **Once** on other fast-fail (incl. WaitAck `bridge timed out`) | Hop event-waits far leg |
 | Hop ServeDial far-leg wait | **Event-driven** (PeerConnected / reserve / deadline ≤6s) | No Tick poll-resume; deadline is a timer event; **lost-wakeup recheck** after arm |
-| Client seed park | **Event-driven** (PeerConnected on bootstrap PeerIds + deadline) | `EnsureBootstrapSeedParkedAsync` — no 250ms poll |
-| Parallel StartBridge | **Forbidden** on first connect | Serial only (dogfood ADP path races) |
+| Client seed park | **Event-driven** (PeerConnected on bootstrap PeerIds + 2 s grace after the first + deadline) | `EnsureBootstrapSeedParkedAsync` — no 250ms poll |
+| Parallel StartBridge | **Two at once** (`kCircuitParallelBridges`; amended 2026-11-10) | Was forbidden on first connect, serial only (dogfood ADP path races) |
 | Far-leg fail slack | **750ms** before dialer WaitAck | Hop must `fail_near` before dialer opaque `bridge timed out` (dogfooding) |
 | Dialer link while a request waits | **Warm at both ends** until answered (`CircuitPendingRequestPolicy`, then `ChannelSession::SetKeepaliveTier(None)`) | The far-leg wait (6 s) and a dial's handshake outlast a cold link's 5 s liveness: the dialer lost the link and heard "closed", not `target_not_reserved` (v13.4, a serving node's lab). Each end alone keeps it up, so an older peer is covered; the timeouts are not reordered (liveness is tunable) |
 
 Answerer remains punch-only + reserve (no reverse StartBridge on first pass). User Retry / TX-only escalate may open a **fresh** envelope later — not a longer first ring.
 
-**Layering (connectivity owns readiness):** Park/reserve and ServeDial far-leg wait live in mesh / the app's call media / `CircuitTunnelCoordinator`. Session workflow only speaks consumer needs: `ensure_circuit_ready` (kick) and `await_circuit_ready` (Accept gate) — no seed vocabulary. Sticky not-reg retry stays in `AmpCircuitHopReach` (L3 hop reach).
+**Layering (connectivity owns readiness):** Park/reserve and ServeDial far-leg wait live in mesh / the app's call media / `CircuitClientCoordinator`. Session workflow only speaks consumer needs: `ensure_circuit_ready` (kick) and `await_circuit_ready` (Accept gate) — no seed vocabulary. Sticky not-reg retry stays in `AmpCircuitHopReach` (L3 hop reach).
 
 **ServeDial far-leg wait (event-driven):** When peer-id-only ServeDial has no Connected far leg, hop **arms a waiter** and returns. Resume on Amp `PeerConnectedListener` (PeerId), on live `op=reserve`, or on **deadline event** (`kCircuitServeDialFarLegWaitMs`, capped by tunnel deadline − **750ms** slack). After arm, **re-check** Connected (lost-wakeup between Count and arm). Do **not** poll-retry `BeginServe` from IoTick. Amp: `PeerLinkManager::AddPeerConnectedListener` (multi-listener). Any ServeDial tunnel deadline must `fail_near` (ack) before TearDown — never leave dialer WaitAck to invent `bridge timed out`.
 
@@ -158,6 +164,16 @@ Answerer remains punch-only + reserve (no reverse StartBridge on first pass). Us
 
 **Seed park gate:** Before private-Preferred `EnsureAssociation` and again before circuit/punch Ensure, await up to **12s** for bootstrap/directory seeds. Prefer **all** seed PeerIds Connected before finishing early (dialer may StartBridge hop2 while answerer only parked hop1 — seen in dogfooding); deadline still accepts ≥1 Connected. A timed-out pre-assoc park must **not** be treated as success (dogfooding). After a successful park, **skip** private-Preferred `EnsureAssociation` (dogfooding). **Answerer** always skips private Preferred when circuit reach is wired. Warm/reserve: connect cold seeds serially without stopping at the first already-Connected; **reserve all** Connected seeds so dialer StartBridge can land on hop2.
 
+**Seed park and reserve walk, amended 2026-10-21 ([docs/PEER_REACH.md](../../docs/PEER_REACH.md) § 5) and 2026-11-04:**
+the park settles once min(2, seeds not held down) seeds are Connected (`SeedParkNeeds`, `kRendezvousLiveTarget`), not
+all of them. Once the first is Connected the others get a 2 s grace; then, or at the deadline, ≥1 is enough. A
+Connected seed not heard from in 5 s must prove it is alive (Amp `VerifyLink`) before it counts. With no seed usable
+(each held down by the reach record, or without an endpoint) the park answers not parked at once. The reserve walk
+reserves on every Connected relay of the surface, then dials at most 3 cold ones a round (`kReachMaxColdDialsPerRound`),
+seeds first, and stops at 2 live. A cold relay that has not answered in 750 ms (`kColdParkStagger`) no longer holds up
+the next: dialed one after another, an unreachable one cost its whole 8 s dial timeout. Only the seed warm
+(`WarmBootstrapSeedSessions`) still dials one cold seed at a time.
+
 **Peer-id-only ServeDial:** Never fall through to dial-book Preferred. Private Preferred hangs hop `EnsureAssociation` until dialer WaitAck `circuit-relay bridge timed out` (dogfood dual-NAT / Windows dialer). Open call-media via `FindLinkByPeerId` + `OpenChannelOnLink` on the live link. Event-wait for Connected far leg; fail `not registered` on deadline so H010 sticky retry can advance.
 
 **Single policy home:** [`CircuitServeDialPolicy.h`](../../include/mesh/l4/circuit/CircuitServeDialPolicy.h) — shared by hop `BeginServe` / `NormalizeAmpCircuitTarget` and the app's call media seed-park skip (same dual-NAT rule, one header).
@@ -166,7 +182,15 @@ The app's circuit ensure budget tracks the envelope (~16s with settle slack), no
 
 **Rationale:** Directory + DHT + seeds can yield many dialable PeerIds; full WaitAck per candidate blows the connecting window even when ranking is correct. Warm/reserve + short tries beat more candidates.
 
-**Alternatives:** Fixed 20s×N (rejected — dogfood bridge timeout stack); parallel multi-bridge (rejected — UDP path AV); truncate candidate list only without remaining clamp (rejected — still burns on slow misses).
+**Alternatives:** Fixed 20s×N (rejected — dogfood bridge timeout stack); parallel multi-bridge (rejected — UDP path AV; two at once adopted 2026-11-10, below); truncate candidate list only without remaining clamp (rejected — still burns on slow misses).
+
+**Amended 2026-11-10 (v6.7.0):** the walk keeps two StartBridges out (`kCircuitParallelBridges`) as it goes down its
+relays. One at a time, a relay that never answered cost its whole bridge timeout (4 s) before the next was tried. The
+first bridge to ack wins and the nested link is established over it alone; a second ack meanwhile is released, and
+once the nested link is up every bridge still out is cancelled. A dropped bridge that had acked has its channel to the
+relay closed, so nothing nested rides it. The 4-bridge cap, the 14 s envelope, the order and the not-reg retry are
+unchanged. Cost: for a moment two relays each set up a bridge for one reach. Bench:
+`src/reach/tests/circuit_walk_test.cpp`.
 
 **Code:** `CircuitHopAttemptBudget.h`, `AmpCircuitHopReach::EnsureViaCircuitAsync`.
 
@@ -174,7 +198,7 @@ The app's circuit ensure budget tracks the envelope (~16s with settle slack), no
 
 ## H011 — Circuit R1 rendezvous (dialer-authoritative)
 
-**Status:** Accepted — **L3.1a–d landed** (shared surface, sticky park, `call_circuit_r1`, hard-w5 STACK); amended 2026-10-31 by [H013](#h013--the-callee-advertises-where-it-is-parked) — the dialer stays the chooser, informed by the callee's parked relays instead of a guessed shared surface  
+**Status:** Accepted — **L3.1a–d landed** (shared surface, sticky park, `call_circuit_r1`, hard-w5 STACK); amended 2026-10-21 — the answerer's cold walk stops at 2 live relays; amended 2026-10-31 by [H013](#h013--the-callee-advertises-where-it-is-parked) — the dialer stays the chooser, informed by the callee's parked relays instead of a guessed shared surface  
 **Date:** 2026-09-21  
 **Decision:** Immediate circuit relay (**R1**) for nested call-media is a **dialer-authoritative rendezvous**, not bilateral hop consensus.
 
@@ -184,12 +208,16 @@ The app's circuit ensure budget tracks the envelope (~16s with settle slack), no
 | **Answerer** | Parks/reserves a **shared rendezvous surface** covering the dialer’s likely top-K; punch-only on first pass (no reverse StartBridge) |
 | **Optional confirm** | After StartBridge ack, dialer may announce **one** `circuit_r1` PeerId so answerer can late-reserve ([H007](#h007--no-app-layer-hop-candidate-exchange-as-product-path) carve-out) |
 
-**Shared surface:** Both sides derive the same ordered PeerId list from mesh eligibility (`BuildCircuitHopList` / dialability filter). Answerer must not use a seeds-only subset that the dialer can walk past. Coverage: all Connected members of the surface, plus enough members to cover **K = `kCircuitMaxStartBridgeAttempts`**.
+**Shared surface:** Both sides derive the same ordered PeerId list from mesh eligibility (`MeshHopPolicy::Rendezvous`; the dialer filters it by `DialableRelayIds`, the answerer orders it by `OrderRendezvousParkAttempts`). Answerer must not use a seeds-only subset that the dialer can walk past. Coverage: all Connected members of the surface, plus enough members to cover **K = `kCircuitMaxStartBridgeAttempts`**.
+
+**Coverage, amended 2026-10-21:** the answerer reserves on every Connected member, then dials at most 3 cold ones a
+round (seeds first, staggered since 2026-11-04) and stops at 2 live (`kRendezvousLiveTarget`) — not K = 4 (H010's
+amendment; H013 has the dialer try the callee's parked relays first).
 
 **Does not change:** H010 spend limits; H008 multi-hop path behind R1; the call's soft migration `media_relay` B pick; session ports (`ensure_circuit_ready` / `await_circuit_ready` stay hop-PeerId-free).
 
 **Rationale:** Independent selection caused dual-NAT not-reg / bridge-timeout races (dialer hop2 vs answerer park hop1). Reserve-all and sticky retry are mitigations; ownership of “final R1” was undefined. Dialer-as-chooser matches H008 “consumer picks one immediate relay.”  
-**Alternatives:** Bilateral vote / ICE-style pairs (rejected — H007, complexity); answerer picks and dialer follows (rejected — ServeDial is dialer-driven StartBridge); parallel StartBridge (rejected — H010); exhaustive search (rejected — H010); rely forever on reserve-all luck (rejected — surface asymmetry remains).  
+**Alternatives:** Bilateral vote / ICE-style pairs (rejected — H007, complexity); answerer picks and dialer follows (rejected — ServeDial is dialer-driven StartBridge); parallel StartBridge (rejected — H010; since 2026-11-10 the dialer bridges to two at once and the first to ack is R1); exhaustive search (rejected — H010); rely forever on reserve-all luck (rejected — surface asymmetry remains).  
 **Spec:** [CIRCUIT_R1_RENDEZVOUS.md](CIRCUIT_R1_RENDEZVOUS.md). **Phase:** [L3.1](PHASES.md#l31--circuit-r1-rendezvous).
 
 ---
@@ -206,7 +234,7 @@ The app's circuit ensure budget tracks the envelope (~16s with settle slack), no
 | Short punch epoch (nonce / window) mirrored from H009 | App STUN / WebRTC ICE (H004) |
 | Trigger only after Amp introducer path failed or is unavailable | Using signaling punch as the **primary** path when seeds can introduce |
 
-**Wire:** `call_punch_offer` / `call_punch_answer` (the call's control messages) carrying candidate multiaddrs + sync window; `AmpPunchCoordinator::TrySignalingPunchBurstAsync` runs BurstDial without an Amp Session to I. Cold-punch exhaust in the app's call media asks its call session for a signaling punch.
+**Wire:** `call_punch_offer` / `call_punch_answer` (the call's control messages) carrying candidate multiaddrs + sync window; `AmpPunchCoordinator::TrySignalingPunchBurstAsync` runs BurstDial without an Amp Session to I. When the mesh's punch walk runs out of introducers (`PunchIntroducerWalk`), it calls the consumer's signaling hook (`MeshConnectivity::SetSignalingPunch`), which exchanges the candidates over its call signaling.
 
 **Rationale:** Cross-net dogfood: ICMP to the right IPv6 answered but punch never burst because introducer needed circuit registration. Signaling already delivers Invite/Accept; it can stand in for I when Amp I is down without inventing a second reachability stack.
 
