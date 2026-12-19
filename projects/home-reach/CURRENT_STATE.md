@@ -73,6 +73,22 @@ also keeps alive the seed link the climb asks through: gated from the start, the
 the first round lost the seed's view of the host's port, and the router was asked for that very port (lab M1, M2
 failed). The climb leaning on someone else's reservation for a live seed link is noted under "Not yet". Test: `ParkTest.AReconnectReParksOnlyAHostThatWantsParking`.
 
+**Built (pp-cpp-mesh v14.6.0, pp-specs node-services NS018): named parties only.**
+
+- **No query peers unless named:** `derive_query_peers_when_empty` beside `query_peer_keys` (DHT and directory). A
+  non-empty list is always exactly that list; the flag only says what an empty one means — the mesh's own (default),
+  or none.
+- **A climb with no helper (no configured seed):** it still maps the router when the host maps, and judges by what is
+  configured. A configured public address: `direct`, basis `configured`. None: `unknown`, reason `no_inbound_seen` —
+  nobody checked, so neither `unreachable` nor Blocked. A mapping nobody verified is only a hint
+  (`ReachabilitySnapshot::unverified_mapping`): never the verdict's address, never advertised (HR002); the host may hand
+  it to the people it serves.
+- **What a verdict rests on:** `ReachVerdict::basis` — `none` (unknown), `probed` (a helper's dial-back: direct,
+  mapped, unreachable, relayed), `configured`, `seen` — and `evidence_at_ms`, Unix ms of the last evidence from
+  outside for the verdict's address (a dial-back that passed, or an unasked inbound link), 0 when there is none, never
+  the climb's time (`measured_at`). Both in `ReachabilityOpsStatusJson` (`basis`, `evidence_at_ms`,
+  `unverified_mapping`).
+
 **Not yet:**
 
 - The climb asks the seed for a dial-back over a link nothing of its own keeps alive. The startup re-park reservation

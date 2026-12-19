@@ -109,8 +109,12 @@ private:
   void ProbeSeed(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result, Round round);
   /** A round ended: complete, or climb to the mapped rung. On the lane. */
   void AfterRound(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result, Round round);
-  /** Map on the router (a blocking step), then the mapped round. */
-  void ClimbMapped(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result);
+  /** Map on the router (a blocking step), then the mapped round — or, with no helper to probe from, the end. */
+  void ClimbMapped(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result, bool probe_after = true);
+  /** No helper to probe from (v14.6.0): map the router if the host maps, then FinishWithoutHelper. On the lane. */
+  void ClimbWithoutHelper(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result);
+  /** The verdict with no helper: direct by configuration, or unknown; a mapping nobody verified as a hint. */
+  void FinishWithoutHelper(const AmpReachabilityProbeDeps& deps, ReachabilitySnapshot result);
   /** Classify, publish, clear `probing_` — on the lane, whatever thread the probe ended on. */
   void Complete(ReachabilitySnapshot result, bool classify);
   /** `step` on the probe's lane, or now without one; dropped once this engine is gone. */
@@ -122,6 +126,9 @@ private:
   ReachabilitySnapshot snapshot_;
   /** The climb's own verdict, and the park the relayed rung reads (mutex_): `snapshot_.verdict` is both together. */
   ReachVerdict climbed_;
+  /** The last evidence from outside (ReachVerdict::evidence_at_ms) and the address it proved ("" = any). On the lane. */
+  int64_t evidence_at_ms_ = 0;
+  std::string evidence_address_;
   RelayParkSignals park_;
   std::function<void()> on_updated_;
   std::atomic<bool> probing_{false};

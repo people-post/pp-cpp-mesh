@@ -132,6 +132,8 @@ void ReachabilityEngine::Publish(ReachabilitySnapshot snapshot) {
     std::lock_guard lock(mutex_);
     if (snapshot.status != ReachabilityStatus::Checking) {
       climbed_ = snapshot.verdict; // a climb under way keeps the last one's verdict: the relays stay named meanwhile
+    } else {
+      snapshot.unverified_mapping = snapshot_.unverified_mapping; // and the last hint
     }
     snapshot.verdict = WithRelayedRung(climbed_, park_);
     snapshot_ = std::move(snapshot);
@@ -214,6 +216,12 @@ void ReachabilityEngine::Complete(ReachabilitySnapshot result, const bool classi
     if (classify) {
       result.status = ClassifyReachability(result.signals);
       result.verdict = ClassifyReachVerdict(result.signals);
+      result.verdict.basis = ReachBasis::Probed;
+      if (result.verdict.path == ReachPath::Direct || result.verdict.path == ReachPath::Mapped) {
+        evidence_at_ms_ = ReachWallMsNow(); // a dial-back from outside passed: evidence for this address
+        evidence_address_ = result.verdict.address;
+        result.verdict.evidence_at_ms = evidence_at_ms_;
+      }
     }
     Publish(std::move(result));
     probing_.store(false);
@@ -276,12 +284,69 @@ void ReachabilityEngine::AfterRound(AmpReachabilityProbeDeps deps, ReachabilityS
   ClimbMapped(std::move(deps), std::move(result));
 }
 
-void ReachabilityEngine::ClimbMapped(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result) {
+void ReachabilityEngine::ClimbWithoutHelper(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result) {
+  assert(OnLane());
+  bool can_map = (deps.router_mapping || deps.try_upnp_first) && !ShouldSkipUpnpForListen(deps.amp_listen_multiaddr) &&
+                 UdpPortFromMultiaddr(deps.amp_listen_multiaddr).has_value();
+#if !defined(PP_MESH_ROUTER_MAPPING)
+  can_map = can_map && static_cast<bool>(deps.map_router); // this build has no router protocols (HR006)
+#endif
+  if (can_map) {
+    ClimbMapped(std::move(deps), std::move(result), /*probe_after=*/false);
+    return;
+  }
+  FinishWithoutHelper(deps, std::move(result));
+}
+
+namespace {
+
+bool SameHostPort(const std::string& a, const std::string& b) {
+  return IpHostFromMultiaddrPrefix(a) == IpHostFromMultiaddrPrefix(b) &&
+         UdpPortFromMultiaddr(a) == UdpPortFromMultiaddr(b);
+}
+
+} // namespace
+
+void ReachabilityEngine::FinishWithoutHelper(const AmpReachabilityProbeDeps& deps, ReachabilitySnapshot result) {
+  assert(OnLane());
+  const std::vector<std::string> configured = ConfiguredPublicAddresses(deps.advertised_multiaddrs, deps.local_peer_id);
+  ReachVerdict& verdict = result.verdict;
+  verdict = ReachVerdict{};
+  if (!configured.empty()) {
+    // The operator's word (HR008), with the last evidence from outside for that address beside it, if any.
+    verdict.path = ReachPath::Direct;
+    verdict.basis = ReachBasis::Configured;
+    verdict.address = configured.front();
+    const bool proved_here = evidence_address_.empty() || std::ranges::any_of(configured, [this](const auto& ma) {
+                               return SameHostPort(ma, evidence_address_);
+                             });
+    verdict.evidence_at_ms = proved_here ? evidence_at_ms_ : 0;
+    result.status = ReachabilityStatus::Reachable;
+  } else {
+    verdict.reason = ReachReason::NoInboundSeen;
+    result.status = ReachabilityStatus::Unknown;
+  }
+  // A mapping nobody verified: a hint for the host to hand out, never the verdict's or an advertised address (HR002).
+  if (const auto mapped = BuildMappedProbeTargets(result.signals.mapping, deps.local_peer_id); !mapped.empty()) {
+    result.unverified_mapping = mapped.front();
+  }
+  Complete(std::move(result), /*classify=*/false);
+}
+
+void ReachabilityEngine::ClimbMapped(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result,
+                                     const bool probe_after) {
   // The router's answer blocks on sockets (seconds): a `blocking` step, then back onto the lane. The step holds
   // the mapping (not `this`) and the continuation, a no-op once the engine is gone.
-  auto next = self_.Bind([this](AmpReachabilityProbeDeps probe_deps, ReachabilitySnapshot probe_result) {
-    ProbeSeed(std::move(probe_deps), std::move(probe_result), Round::Mapped);
-  });
+  std::function<void(AmpReachabilityProbeDeps, ReachabilitySnapshot)> next;
+  if (probe_after) {
+    next = self_.Bind([this](AmpReachabilityProbeDeps probe_deps, ReachabilitySnapshot probe_result) {
+      ProbeSeed(std::move(probe_deps), std::move(probe_result), Round::Mapped);
+    });
+  } else {
+    next = self_.Bind([this](AmpReachabilityProbeDeps probe_deps, ReachabilitySnapshot probe_result) {
+      FinishWithoutHelper(probe_deps, std::move(probe_result));
+    });
+  }
   const auto port = static_cast<uint16_t>(*UdpPortFromMultiaddr(deps.amp_listen_multiaddr));
   std::string global_ipv6;
   if (const auto v6 = reachability_netif::GlobalIpv6Addresses(); !v6.empty()) {
@@ -338,9 +403,8 @@ void ReachabilityEngine::ProbeSeed(AmpReachabilityProbeDeps deps, ReachabilitySn
   auto seed_ma = FirstAdpBootstrap(deps.bootstrap_peers);
   if (!seed_ma) {
     result.signals.seed_dial_error = "no ADP bootstrap peers (dial-back needs /udp/…/adp/<wire>/p2p/…)";
-    // Without an Amp seed we cannot distinguish inbound; keep chrome honest (not Blocked).
-    result.status = ReachabilityStatus::Unknown;
-    Complete(std::move(result), /*classify=*/false);
+    // No helper to probe from: never Blocked (nobody checked); map anyway, and judge by what is configured.
+    ClimbWithoutHelper(std::move(deps), std::move(result));
     return;
   }
 
@@ -450,6 +514,11 @@ std::string ReachabilityEngine::FormatOpsStatusJson() const {
   }
   if (!snap.verdict.address.empty()) {
     j.set("address", snap.verdict.address);
+  }
+  j.set("basis", ReachBasisKey(snap.verdict.basis));
+  j.set("evidence_at_ms", snap.verdict.evidence_at_ms);
+  if (!snap.unverified_mapping.empty()) {
+    j.set("unverified_mapping", snap.unverified_mapping);
   }
   if (!snap.verdict.relays.empty()) {
     std::vector<common::Value> relays(snap.verdict.relays.begin(), snap.verdict.relays.end());

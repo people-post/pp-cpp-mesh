@@ -76,6 +76,23 @@ enum class ReachReason {
    * (MeshHostConfig::advertise_multiaddrs), which is trusted.
    */
   ForwardUnverified,
+  /**
+   * No helper to probe from, no configured address, and no unasked inbound link seen in the period (v14.6.0): nothing
+   * to judge reach by. Not unreachable — nobody checked.
+   */
+  NoInboundSeen,
+};
+
+/** What a verdict rests on (v14.6.0). Every verdict has one. */
+enum class ReachBasis {
+  /** Nothing to judge by: Unknown (before the first climb, while checking, or with no helper and no address). */
+  None,
+  /** A helper's dial-back decided it: direct and mapped when it passed; unreachable and relayed when it did not. */
+  Probed,
+  /** The operator configured a public address and no helper checked it: direct, the operator's word. */
+  Configured,
+  /** An outsider opened a direct link unasked in the period: direct, with no probe. */
+  Seen,
 };
 
 /**
@@ -87,6 +104,14 @@ struct ReachVerdict {
   std::string address;
   std::vector<std::string> relays;
   ReachReason reason = ReachReason::None;
+  /** What it rests on (v14.6.0). */
+  ReachBasis basis = ReachBasis::None;
+  /**
+   * Unix ms of the last evidence from outside that the host is reached at `address`: a dial-back that passed, or an
+   * outsider's unasked inbound link. 0 when there is none — never the climb's time (that is measured_at). Set for
+   * direct and mapped; 0 for every other path.
+   */
+  int64_t evidence_at_ms = 0;
 };
 
 struct ReachabilitySignals {
@@ -118,6 +143,12 @@ struct ReachabilitySnapshot {
   /** The climb's verdict (HR003); Unknown while checking or before the first climb. */
   ReachVerdict verdict;
   std::chrono::steady_clock::time_point measured_at{};
+  /**
+   * A router mapping nobody verified (a climb with no helper, v14.6.0): the mapped address, for the host to offer
+   * the people it serves as a hint to try among others. Never in the verdict, and never advertised (HR002: only
+   * what was verified). Empty otherwise.
+   */
+  std::string unverified_mapping;
 };
 
 /** Machine-readable status id for i18n / ops (`reachable`, `outbound_only`, …). */
@@ -185,6 +216,16 @@ std::vector<std::string> BuildAmpReachabilityProbeTargets(const std::string& amp
                                                           const std::string& local_peer_id,
                                                           const std::string& upnp_external_ip,
                                                           const std::vector<std::string>& advertised_multiaddrs = {});
+
+/** The configured addresses that are public (public IPv4, global IPv6, ADP with a port), each naming `local_peer_id`. */
+std::vector<std::string> ConfiguredPublicAddresses(const std::vector<std::string>& advertised_multiaddrs,
+                                                   const std::string& local_peer_id);
+
+/** Unix ms now (a verdict's evidence time). */
+int64_t ReachWallMsNow();
+
+/** `basis`'s key for ops and the host's words: `none`, `probed`, `configured`, `seen`. */
+const char* ReachBasisKey(ReachBasis basis);
 
 /**
  * Whether a dial-back that succeeded proves inbound reach (HR001, HR002). Not when it went to exactly the endpoint the
