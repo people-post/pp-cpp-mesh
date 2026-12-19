@@ -115,9 +115,9 @@ Idle background reachability still uses **outbound dial + circuit** (and later p
 
 ## H009 — Amp Coordinated Punch (ACP)
 
-**Status:** Accepted — implemented (L3.25a–c, [HOLE_PUNCH.md](HOLE_PUNCH.md)); the upgrade-from-circuit helper (`TryUpgradeToDirectAsync`) has no product caller — it is break-before-make and is replaced by the call's make-before-break migration  
+**Status:** Accepted — implemented (L3.25a–c, [HOLE_PUNCH.md](HOLE_PUNCH.md)); the upgrade-from-circuit helper (`AmpCircuitHopReach::TryUpgradeToDirectAsync`, public as `PeerReachCoordinator::UpgradeToDirect`) only punches, with the circuit's relay as introducer (on the target's side, the relays it is parked on — v14.3), and leaves the circuit up: the consumer moves onto the direct link make-before-break and releases the relayed path  
 **Date:** 2026-09-04  
-**Decision:** Ship hole punching as **Amp Coordinated Punch**: an introducer that already has authenticated Sessions to both peers exchanges **observed Amp UDP endpoints** and a sync window; both sides simultaneous-dial; first authenticated PeerLink wins under **A026**, with **A027** parent-only teardown for the loser. Prefer seed / Reachable contact / current circuit R1 as introducer (v1). Optional **upgrade-from-circuit** promotes a direct PeerLink then demotes the tunnel.
+**Decision:** Ship hole punching as **Amp Coordinated Punch**: an introducer that already has authenticated Sessions to both peers exchanges **observed Amp UDP endpoints** and a sync window; both sides simultaneous-dial; first authenticated PeerLink wins under **A026**, with **A027** parent-only teardown for the loser. Prefer seed / Reachable contact / current circuit R1 as introducer (v1). Optional **upgrade-from-circuit** promotes a direct PeerLink then demotes the tunnel (as built: it punches and leaves the tunnel up; the consumer migrates make-before-break — see Status).
 
 **Not product paths:** WebRTC/ICE, app STUN, `call_hop_addrs`, libp2p Host DCUtR.
 
