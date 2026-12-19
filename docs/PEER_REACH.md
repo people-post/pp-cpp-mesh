@@ -1,7 +1,6 @@
 # Peer reach: what we know about reaching peers, and choosing seeds
 
-Status: design agreed 2026-10-21; build order § 7 — steps 1–4 implemented in pp-cpp-mesh (local
-branches; amp v2.25.0 and common v1.2.1 released); step 5 partly (the app, local); 6 open.
+Status: design agreed 2026-10-21; built — build order § 7, steps 1–6 done (step 6, the DHT: docs/DHT.md).
 
 A mesh node reaches other peers for many jobs — a call's peer, a media hop, a rendezvous relay, a
 punch introducer, a directory provider, a DHT peer. Today each job builds its own candidate list,
@@ -70,23 +69,30 @@ A reach result (direct / punched / relayed, or the error) is used once and dropp
   rule counts every volunteer.
 - The same "is this peer up" question is answered (or not) separately by each list.
 
-## 2. DHT today
+## 2. The DHT
 
-- One record type, `PeerRoutingRecord` (signed self-record: multiaddrs, optional caps), keyed by
-  raw PeerId; `store` accepts only the sender's own record.
-- `find_peer` answers from the local store only; `closer_peers` is always empty
-  (M `src/dht/serve/DhtServer.cpp:139`). Lookup is one round to every query peer, no iterative
-  walk; `k_bucket_size` is never read. There is **no routing table**: the DHT never learns peers
-  beyond its query set (directory nodes + seeds).
-- Participation (publish, find_peer from the product) is Node role with `capabilities.dht`
-  (default off). Clients only read their (empty) store.
-- Consumers: hop lists (`DhtDiscovered` affinity), peer prefetch for chat / calls. Media ranking
-  drops DHT hops (the app gives them no relay scope).
-- Not implemented from the DHT contract: XOR metric / record keys,
-  α/k lookup, `closer_peers`, the publish gate (reachability ≠ Blocked), the negative cache.
+Built to docs/DHT.md (its § 7 has the steps):
 
-In effect the DHT today is "ask the directory nodes and seeds whether they hold a peer's signed
-self-record" — a second directory, Node-only.
+- One record type, `PeerRoutingRecord` (signed self-record: multiaddrs, optional caps, the relays
+  a relayed host names), keyed by `Key256(PeerId)` with XOR distance (M `DhtKey.h`); `store`
+  accepts only the sender's own record.
+- A Kademlia routing table (M `DhtRoutingTable`) admits only peers that answered an authenticated
+  DHT RPC. `find_peer` answers from the local store and with `closer_peers` from the table, never
+  the asker (M `DhtServer`).
+- `FindPeer` is an iterative lookup (M `DhtLookup`: α = 3 asks in flight, the k closest, an 8 s
+  budget) from the query peers — the mesh's, `MeshHost::QueryPeerKeys` — and, taking part, the
+  table's closest, following `closer_peers` hints. A lookup that someone answered and nobody had a
+  record for is not repeated for 60 s (the negative cache).
+- Taking part (serving, publishing, following hints) is Node role with `capabilities.dht` (default
+  off). A participant publishes its record at the k closest a walk to its own key finds and at its
+  query peers, behind the publish gate (a dialable address; not Blocked, unless relayed).
+  A Client runs lookups too, asking its query peers only (DHT.md D2): a mesh port's open and
+  `Warm` look a peer with no address up (`MeshHopPolicy::dht_peer_lookup`, on by default).
+- Liveness is the reach record's (`reach_held_down`, wired by the host): a peer it holds down is
+  not asked and leaves the table. The soft reputation counts only malformed or wrongly signed
+  answers.
+- Consumers: hop lists (`DhtDiscovered` affinity), peer lookups before an open. DHT hops are scoped
+  Public (§ 6).
 
 ## 3. Roles, sources and the split
 
@@ -276,9 +282,9 @@ Rules built on it:
   `MeshConnectivity::ChoosePeers(candidates, max)` — up peers first, then the record's latest
   successes, then the rest in the app's order, none held down. The directory client takes it as
   `AmpDirectoryProtocolConfig::choose_query_peers` (a list asks only the chosen peers; none
-  worth asking answers at once, and the app falls back to HTTP). DHT query peers wait for the
-  DHT design (§ 6) — the DHT client keeps its own reputation today. `ReachFacts(peer_id)` is the
-  published view (media ranking's `recently_failed`).
+  worth asking answers at once, and the app falls back to HTTP). The DHT reads the record itself:
+  a query peer or table entry it holds down is not asked (`reach_held_down`, § 2). `ReachFacts(peer_id)`
+  is the published view (media ranking's `recently_failed`).
 - **Probe:** left as it is. It runs at mesh start (the record is empty) and right after a network
   change (every Down mark reads Unknown then) — the record has nothing to say at either moment.
 
@@ -324,13 +330,13 @@ host's `PeerLoadBook`.
 
 ## 6. Where the DHT fits
 
-- **Now:** DHT RPCs are dials, so their outcomes feed the record. Its records stay a candidate
-  **source** (§3.2) — signed self-records of reachable nodes. DHT hops are scoped **Public**
-  (strangers): media ranking offers them only to consumers that take Public hops.
-- **Later:** completing it — keys and XOR distance, a routing table, `closer_peers`, iterative
-  lookup, publishing at the closest nodes, the publish gate, the negative cache — is a design of
-  its own: docs/DHT.md (agreed). Until it is built the DHT is a second directory and must not
-  hold up calls.
+- DHT RPCs are dials, so their outcomes feed the record, and the record's Down marks keep peers out
+  of DHT walks, stores and the routing table (§ 2). Its records stay a candidate **source** (§3.2)
+  — signed self-records of reachable nodes. DHT hops are scoped **Public** (strangers): media
+  ranking offers them only to consumers that take Public hops.
+- Completing it — keys and XOR distance, a routing table, `closer_peers`, iterative lookup,
+  publishing at the closest nodes, the publish gate, the negative cache — was a design of its own:
+  docs/DHT.md, built (§ 2). The DHT must not hold up calls.
 
 ## 7. Build order
 
@@ -341,7 +347,7 @@ Rendezvous` / `Seeds` / `Introducers`). The DHT (step 6) is docs/DHT.md.
 
 Each step ships on its own (unit tests + the app's labs):
 
-1. **Settle on connect during a park** — done on branch `fix/seed-park-settles-on-connect`.
+1. **Settle on connect during a park**.
 2. **The record** (§4), fed by dial / link / circuit / punch / directory outcomes; published view.
 3. **Seed selection for rendezvous** (§5): bounded park and reserve, "all Down → answer now",
    the same-LAN private dial. Fixes `seed_down`; add a lab `seed_dies_in_use` (seeds used, then
