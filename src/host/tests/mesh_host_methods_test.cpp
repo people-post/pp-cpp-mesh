@@ -374,6 +374,20 @@ TEST(MeshHostMethodsTest, AnEmptyListThatDoesNotDeriveAsksNobody) {
   named.derive_query_peers_when_empty = false; // says nothing about a non-empty list
   h.a.ConfigureAmpDirectory(named);
   EXPECT_TRUE(list()) << "exactly the list it named";
+
+  // Who each talked to (v14.6.0): A asked B for the directory over a link A opened; B saw A open it.
+  h.RunUntil([&] { return !h.b.Parties().empty(); });
+  const auto a_parties = h.a.Parties();
+  const auto b_party = std::ranges::find(a_parties, h.peer_b, &MeshParty::peer_id);
+  ASSERT_NE(b_party, a_parties.end());
+  EXPECT_GE(b_party->links_opened_by_us, 1u);
+  EXPECT_GE(b_party->asked.count("directory"), 1u);
+  const auto b_parties = h.b.Parties();
+  const auto a_party = std::ranges::find(b_parties, h.peer_a, &MeshParty::peer_id);
+  ASSERT_NE(a_party, b_parties.end());
+  EXPECT_GE(a_party->links_opened_by_them, 1u);
+  EXPECT_GE(a_party->opened.count(kDirectoryProtocolId), 1u);
+  EXPECT_NE(h.a.PartiesJson().find("\"directory\""), std::string::npos) << h.a.PartiesJson();
   h.a.Stop();
   h.b.Stop();
 }

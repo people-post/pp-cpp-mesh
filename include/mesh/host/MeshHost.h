@@ -13,6 +13,7 @@
 #include "mesh/host/AmpLinkConfig.h"
 #include "mesh/host/MeshHostViews.h"
 #include "mesh/host/MeshIdentityConfig.h"
+#include "mesh/host/MeshParties.h"
 #include "mesh/host/MeshPorts.h"
 #include "mesh/host/MeshBootstrap.h"
 #include "mesh/host/MeshRegistration.h"
@@ -216,6 +217,14 @@ public:
    * ranking and a host's hop policy read. A configured seed is always one, whatever its row says. Any thread.
    */
   std::vector<MeshSeed> EffectiveSeeds() const;
+  /**
+   * The parties (v14.6.0; pp-specs node-services NS018): the peers this host talked to in the last 24 hours — who opened
+   * each link, why this host asked it (MeshPartyPurpose), what it opened here, how often and when last, and whether it
+   * is a configured seed — most frequent first, at most `max`. Kept from Amp's start. Any thread.
+   */
+  std::vector<MeshParty> Parties(size_t max = 64) const;
+  /** Parties(max) as a JSON array, for an operator's status. */
+  std::string PartiesJson(size_t max = 64) const;
   /**
    * The DHT's query peers now: a host's first ones, the directory's nodes that offer `dht`, the configured seeds, a
    * host's last ones.
@@ -585,6 +594,8 @@ private:
   std::vector<MeshDirectoryNode> directory_rows_;
   std::optional<AmpDhtProtocolConfig> dht_config_;
   std::optional<AmpDirectoryProtocolConfig> directory_config_;
+  /** Who this host talked to (Parties); its listeners hold it, so it outlives each Amp stack. */
+  std::shared_ptr<MeshPartiesLog> parties_ = std::make_shared<MeshPartiesLog>();
   bool dht_derives_keys_ = false;
   bool directory_derives_keys_ = false;
   std::optional<MeshOwnRow> own_row_;

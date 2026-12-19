@@ -96,6 +96,11 @@ failed). The climb leaning on someone else's reservation for a live seed link is
   when the host maps and says `direct`, basis `seen`, its evidence time the link's; a host not yet direct or mapped
   climbs at once. A configured `direct` carries the later of that and a dial-back that passed for its address. Needs
   pp-cpp-amp ≥ v9.12.0: built against an older Amp, the mesh stops with an `#error` saying so.
+- **Who it talks to:** `MeshHost::Parties` / `PartiesJson` — each peer of the last 24 hours (counted by the hour,
+  at most 1024 kept, the least recent out first): who opened each link, why this host asked it (the purpose of each
+  channel it opened: `lookup`, `directory`, `reach_probe`, `punch`, `relay`, `media_relay`, or a product's protocol
+  id), what the peer opened here, a count, the last time and whether it is a configured seed. Fed by Amp's link events
+  and its channel-open listener (pp-cpp-amp v9.12.0).
 
 **Not yet:**
 
