@@ -332,6 +332,66 @@ TEST(MeshHostMethodsTest, TheMeshFindsItsQueryPeersAndServesAHostsOwnRow) {
   h.b.Stop();
 }
 
+// A host that asks nobody it did not name (v14.6.0): an empty list with derive_query_peers_when_empty false is none,
+// whatever the mesh would derive; a non-empty list is exactly that list either way.
+TEST(MeshHostMethodsTest, AnEmptyListThatDoesNotDeriveAsksNobody) {
+  TwoHosts h;
+  ASSERT_TRUE(h.Attach());
+  AmpDirectoryProtocolConfig served;
+  served.local_peer_id = h.peer_b;
+  h.b.ConfigureAmpDirectory(served);
+  h.b.RefreshAmpDirectoryHosting(true);
+  MeshOwnRow own;
+  own.account_id = "account:node-b";
+  h.b.SetOwnDirectoryRow(own, /*serve_known_rows=*/false);
+
+  const MeshRegistration provider = h.a.AddQueryPeers({h.peer_b}, MeshQueryPeerRank::BeforeDerived);
+  ASSERT_EQ(h.a.DirectoryQueryPeerKeys(), (std::vector<std::string>{h.peer_b})) << "what the mesh would derive";
+  const auto list = [&h]() {
+    auto listed = std::make_shared<std::optional<MeshHost::DirectoryNodesRoe>>();
+    h.a.ListDirectoryNodes([listed](MeshHost::DirectoryNodesRoe r) { *listed = std::move(r); });
+    h.RunUntil([&] { return listed->has_value(); });
+    EXPECT_TRUE(listed->has_value());
+    return listed->has_value() && static_cast<bool>(**listed);
+  };
+
+  AmpDirectoryProtocolConfig none;
+  none.local_peer_id = h.peer_a;
+  none.derive_query_peers_when_empty = false;
+  h.a.ConfigureAmpDirectory(none);
+  EXPECT_FALSE(list()) << "nobody to ask";
+  MeshDirectoryNode b_row;
+  b_row.peer_id = h.peer_b;
+  b_row.multiaddrs = {h.ma_b};
+  b_row.circuit_relay = true;
+  b_row.dht = true;
+  h.a.SetDirectoryRows({b_row});
+  EXPECT_FALSE(list()) << "still nobody: rows and seeds changing derive nothing";
+
+  AmpDirectoryProtocolConfig named;
+  named.local_peer_id = h.peer_a;
+  named.query_peer_keys = {h.peer_b};
+  named.derive_query_peers_when_empty = false; // says nothing about a non-empty list
+  h.a.ConfigureAmpDirectory(named);
+  EXPECT_TRUE(list()) << "exactly the list it named";
+
+  // Who each talked to (v14.6.0): A asked B for the directory over a link A opened; B saw A open it.
+  h.RunUntil([&] { return !h.b.Parties().empty(); });
+  const auto a_parties = h.a.Parties();
+  const auto b_party = std::ranges::find(a_parties, h.peer_b, &MeshParty::peer_id);
+  ASSERT_NE(b_party, a_parties.end());
+  EXPECT_GE(b_party->links_opened_by_us, 1u);
+  EXPECT_GE(b_party->asked.count("directory"), 1u);
+  const auto b_parties = h.b.Parties();
+  const auto a_party = std::ranges::find(b_parties, h.peer_a, &MeshParty::peer_id);
+  ASSERT_NE(a_party, b_parties.end());
+  EXPECT_GE(a_party->links_opened_by_them, 1u);
+  EXPECT_GE(a_party->opened.count(kDirectoryProtocolId), 1u);
+  EXPECT_NE(h.a.PartiesJson().find("\"directory\""), std::string::npos) << h.a.PartiesJson();
+  h.a.Stop();
+  h.b.Stop();
+}
+
 // App protocols by owner (MB003): each service's registration adds its own to the advertisement, and taking one back
 // leaves the others'.
 TEST(MeshHostMethodsTest, EachOwnerAdvertisesItsOwnProtocols) {

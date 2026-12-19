@@ -12,6 +12,17 @@
 #include "mesh/shared/AmpUntilSettled.h"
 #include "common/ValueJson.h"
 
+// LinkEvent::unasked (IsUnaskedOutsideLink) is Amp v9.12.0's: a consumer pinning an older Amp stops here, not at a
+// missing member.
+#if !__has_include("amp/AmpVersion.h")
+#error "pp-cpp-mesh v14.6 needs pp-cpp-amp >= v9.12.0 (LinkEvent::unasked); move the pp-cpp-amp pin with it"
+#else
+#include "amp/AmpVersion.h"
+#if PP_AMP_VERSION < 9012000
+#error "pp-cpp-mesh v14.6 needs pp-cpp-amp >= v9.12.0 (LinkEvent::unasked); move the pp-cpp-amp pin with it"
+#endif
+#endif
+
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -132,6 +143,8 @@ void ReachabilityEngine::Publish(ReachabilitySnapshot snapshot) {
     std::lock_guard lock(mutex_);
     if (snapshot.status != ReachabilityStatus::Checking) {
       climbed_ = snapshot.verdict; // a climb under way keeps the last one's verdict: the relays stay named meanwhile
+    } else {
+      snapshot.unverified_mapping = snapshot_.unverified_mapping; // and the last hint
     }
     snapshot.verdict = WithRelayedRung(climbed_, park_);
     snapshot_ = std::move(snapshot);
@@ -190,9 +203,23 @@ void ReachabilityEngine::StartProbe(AmpReachabilityProbeDeps deps) {
   if (probing_.exchange(true)) {
     return;
   }
+  bool hear = false;
   {
     std::lock_guard lock(mutex_);
     lane_ = deps.lane;
+    last_deps_ = deps;
+    hear = deps.links && heard_links_ != deps.links;
+    if (hear) {
+      heard_links_ = deps.links;
+    }
+  }
+  if (hear) {
+    // Bound: the listener lives as long as the runtime; once this engine is gone it does nothing.
+    (void)deps.links->AddLinkEventListener(self_.Bind([this](const pp::amp::LinkEvent& event) {
+      if (IsUnaskedOutsideLink(event)) {
+        NoteUnaskedInbound();
+      }
+    }));
   }
   ReachabilitySnapshot checking;
   checking.status = ReachabilityStatus::Checking;
@@ -200,6 +227,43 @@ void ReachabilityEngine::StartProbe(AmpReachabilityProbeDeps deps) {
     Publish(checking);
     RunProbe(std::move(deps));
   });
+}
+
+bool ReachabilityEngine::IsUnaskedOutsideLink(const pp::amp::LinkEvent& event) {
+  if (event.kind != pp::amp::LinkEvent::Kind::Connected || event.outbound || !event.unasked ||
+      event.transport != pp::amp::TransportClass::Adp || event.path_kind != pp::amp::LinkPathKind::Direct ||
+      !event.remote) {
+    return false;
+  }
+  const auto formatted = pp::amp::FormatAdpMultiaddr(*event.remote, "x");
+  if (!formatted) {
+    return false;
+  }
+  const std::string host = IpHostFromMultiaddrPrefix(*formatted);
+  // From the internet: not the home network, and not a carrier's shared space (a neighbour behind the same carrier NAT).
+  return event.remote->family == pp::adp::IpEndpoint::Family::V4 ? IsPublicIpv4(host) && !IsCarrierNatIpv4(host)
+                                                                 : IsGlobalIpv6(host);
+}
+
+void ReachabilityEngine::NoteUnaskedInbound() {
+  PostStep([this]() {
+    seen_at_ms_ = ReachWallMsNow();
+    seen_at_ = Clock::now();
+    std::optional<AmpReachabilityProbeDeps> deps;
+    ReachPath path = ReachPath::Unknown;
+    {
+      std::lock_guard lock(mutex_);
+      deps = last_deps_;
+      path = snapshot_.verdict.path;
+    }
+    if (deps && path != ReachPath::Direct && path != ReachPath::Mapped) {
+      StartProbe(std::move(*deps)); // asks no helper: the evidence is fresh
+    }
+  });
+}
+
+bool ReachabilityEngine::SeenFresh() const {
+  return seen_at_ms_ > 0 && Clock::now() - seen_at_ < kSeenFresh;
 }
 
 void ReachabilityEngine::RunProbeBlocking(AmpReachabilityProbeDeps deps) {
@@ -214,6 +278,12 @@ void ReachabilityEngine::Complete(ReachabilitySnapshot result, const bool classi
     if (classify) {
       result.status = ClassifyReachability(result.signals);
       result.verdict = ClassifyReachVerdict(result.signals);
+      result.verdict.basis = ReachBasis::Probed;
+      if (result.verdict.path == ReachPath::Direct || result.verdict.path == ReachPath::Mapped) {
+        evidence_at_ms_ = ReachWallMsNow(); // a dial-back from outside passed: evidence for this address
+        evidence_address_ = result.verdict.address;
+        result.verdict.evidence_at_ms = evidence_at_ms_;
+      }
     }
     Publish(std::move(result));
     probing_.store(false);
@@ -233,6 +303,10 @@ void ReachabilityEngine::RunProbe(AmpReachabilityProbeDeps deps) {
 
   result.signals = AnalyzeAmpListen(deps.amp_listen_multiaddr, reachability_netif::GlobalIpv6Addresses());
 
+  if (SeenFresh()) {
+    ClimbWithoutHelper(std::move(deps), std::move(result)); // an outsider got in unasked: no helper to ask
+    return;
+  }
   ProbeSeed(std::move(deps), std::move(result), Round::Direct);
 }
 
@@ -276,12 +350,76 @@ void ReachabilityEngine::AfterRound(AmpReachabilityProbeDeps deps, ReachabilityS
   ClimbMapped(std::move(deps), std::move(result));
 }
 
-void ReachabilityEngine::ClimbMapped(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result) {
+void ReachabilityEngine::ClimbWithoutHelper(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result) {
+  assert(OnLane());
+  bool can_map = (deps.router_mapping || deps.try_upnp_first) && !ShouldSkipUpnpForListen(deps.amp_listen_multiaddr) &&
+                 UdpPortFromMultiaddr(deps.amp_listen_multiaddr).has_value();
+#if !defined(PP_MESH_ROUTER_MAPPING)
+  can_map = can_map && static_cast<bool>(deps.map_router); // this build has no router protocols (HR006)
+#endif
+  if (can_map) {
+    ClimbMapped(std::move(deps), std::move(result), /*probe_after=*/false);
+    return;
+  }
+  FinishWithoutHelper(deps, std::move(result));
+}
+
+namespace {
+
+bool SameHostPort(const std::string& a, const std::string& b) {
+  return IpHostFromMultiaddrPrefix(a) == IpHostFromMultiaddrPrefix(b) &&
+         UdpPortFromMultiaddr(a) == UdpPortFromMultiaddr(b);
+}
+
+} // namespace
+
+void ReachabilityEngine::FinishWithoutHelper(const AmpReachabilityProbeDeps& deps, ReachabilitySnapshot result) {
+  assert(OnLane());
+  const std::vector<std::string> configured = ConfiguredPublicAddresses(deps.advertised_multiaddrs, deps.local_peer_id);
+  ReachVerdict& verdict = result.verdict;
+  verdict = ReachVerdict{};
+  if (SeenFresh()) {
+    // An outsider got in unasked: direct, whatever address it came to (a configured one names it).
+    verdict.path = ReachPath::Direct;
+    verdict.basis = ReachBasis::Seen;
+    verdict.address = configured.empty() ? std::string() : configured.front();
+    verdict.evidence_at_ms = seen_at_ms_;
+    result.status = ReachabilityStatus::Reachable;
+  } else if (!configured.empty()) {
+    // The operator's word (HR008), with the last evidence from outside for that address beside it, if any.
+    verdict.path = ReachPath::Direct;
+    verdict.basis = ReachBasis::Configured;
+    verdict.address = configured.front();
+    const bool proved_here = evidence_address_.empty() || std::ranges::any_of(configured, [this](const auto& ma) {
+                               return SameHostPort(ma, evidence_address_);
+                             });
+    verdict.evidence_at_ms = std::max(proved_here ? evidence_at_ms_ : int64_t{0}, seen_at_ms_);
+    result.status = ReachabilityStatus::Reachable;
+  } else {
+    verdict.reason = ReachReason::NoInboundSeen;
+    result.status = ReachabilityStatus::Unknown;
+  }
+  // A mapping nobody verified: a hint for the host to hand out, never the verdict's or an advertised address (HR002).
+  if (const auto mapped = BuildMappedProbeTargets(result.signals.mapping, deps.local_peer_id); !mapped.empty()) {
+    result.unverified_mapping = mapped.front();
+  }
+  Complete(std::move(result), /*classify=*/false);
+}
+
+void ReachabilityEngine::ClimbMapped(AmpReachabilityProbeDeps deps, ReachabilitySnapshot result,
+                                     const bool probe_after) {
   // The router's answer blocks on sockets (seconds): a `blocking` step, then back onto the lane. The step holds
   // the mapping (not `this`) and the continuation, a no-op once the engine is gone.
-  auto next = self_.Bind([this](AmpReachabilityProbeDeps probe_deps, ReachabilitySnapshot probe_result) {
-    ProbeSeed(std::move(probe_deps), std::move(probe_result), Round::Mapped);
-  });
+  std::function<void(AmpReachabilityProbeDeps, ReachabilitySnapshot)> next;
+  if (probe_after) {
+    next = self_.Bind([this](AmpReachabilityProbeDeps probe_deps, ReachabilitySnapshot probe_result) {
+      ProbeSeed(std::move(probe_deps), std::move(probe_result), Round::Mapped);
+    });
+  } else {
+    next = self_.Bind([this](AmpReachabilityProbeDeps probe_deps, ReachabilitySnapshot probe_result) {
+      FinishWithoutHelper(probe_deps, std::move(probe_result));
+    });
+  }
   const auto port = static_cast<uint16_t>(*UdpPortFromMultiaddr(deps.amp_listen_multiaddr));
   std::string global_ipv6;
   if (const auto v6 = reachability_netif::GlobalIpv6Addresses(); !v6.empty()) {
@@ -338,9 +476,8 @@ void ReachabilityEngine::ProbeSeed(AmpReachabilityProbeDeps deps, ReachabilitySn
   auto seed_ma = FirstAdpBootstrap(deps.bootstrap_peers);
   if (!seed_ma) {
     result.signals.seed_dial_error = "no ADP bootstrap peers (dial-back needs /udp/…/adp/<wire>/p2p/…)";
-    // Without an Amp seed we cannot distinguish inbound; keep chrome honest (not Blocked).
-    result.status = ReachabilityStatus::Unknown;
-    Complete(std::move(result), /*classify=*/false);
+    // No helper to probe from: never Blocked (nobody checked); map anyway, and judge by what is configured.
+    ClimbWithoutHelper(std::move(deps), std::move(result));
     return;
   }
 
@@ -450,6 +587,11 @@ std::string ReachabilityEngine::FormatOpsStatusJson() const {
   }
   if (!snap.verdict.address.empty()) {
     j.set("address", snap.verdict.address);
+  }
+  j.set("basis", ReachBasisKey(snap.verdict.basis));
+  j.set("evidence_at_ms", snap.verdict.evidence_at_ms);
+  if (!snap.unverified_mapping.empty()) {
+    j.set("unverified_mapping", snap.unverified_mapping);
   }
   if (!snap.verdict.relays.empty()) {
     std::vector<common::Value> relays(snap.verdict.relays.begin(), snap.verdict.relays.end());

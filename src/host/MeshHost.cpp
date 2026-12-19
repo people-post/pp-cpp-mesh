@@ -4,6 +4,8 @@
 #include "mesh/reachability/Reachability.h"
 #include "mesh/host/MeshHost.h"
 
+#include "common/ValueJson.h"
+
 #include "mesh/host/AmpLinkConfig.h"
 #include "mesh/host/MeshLinkEventLog.h"
 #include "mesh/l4/circuit/CircuitRelayTypes.h"
@@ -97,6 +99,50 @@ void MeshHost::SetDirectoryRows(std::vector<MeshDirectoryNode> rows) {
 std::vector<MeshSeed> MeshHost::EffectiveSeeds() const {
   std::lock_guard lock(bootstrap_mu_);
   return MeshSeedsFor(MeshSeedUse::Relay, bootstrap_peers_, directory_rows_);
+}
+
+std::vector<MeshParty> MeshHost::Parties(const size_t max) const {
+  std::unordered_set<std::string> configured;
+  {
+    std::lock_guard lock(bootstrap_mu_);
+    for (const std::string& ma : bootstrap_peers_) {
+      if (auto peer_id = PeerIdFromAdpMultiaddr(ma); peer_id && !peer_id->empty()) {
+        configured.insert(*peer_id);
+      }
+    }
+  }
+  const int64_t now_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+          .count();
+  return parties_->Snapshot(configured, now_ms, max);
+}
+
+std::string MeshHost::PartiesJson(const size_t max) const {
+  std::vector<common::Value> rows;
+  for (const MeshParty& party : Parties(max)) {
+    common::Object o;
+    o.set("peer_id", party.peer_id);
+    if (!party.address.empty()) {
+      o.set("address", party.address);
+    }
+    o.set("links_opened_by_us", static_cast<int64_t>(party.links_opened_by_us));
+    o.set("links_opened_by_them", static_cast<int64_t>(party.links_opened_by_them));
+    common::Object asked;
+    for (const auto& [purpose, n] : party.asked) {
+      asked.set(purpose, static_cast<int64_t>(n));
+    }
+    o.set("asked", common::ObjectValue(std::move(asked)));
+    common::Object opened;
+    for (const auto& [protocol, n] : party.opened) {
+      opened.set(protocol, static_cast<int64_t>(n));
+    }
+    o.set("opened", common::ObjectValue(std::move(opened)));
+    o.set("count", static_cast<int64_t>(party.count));
+    o.set("last_at_ms", party.last_at_ms);
+    o.set("configured_seed", party.configured_seed);
+    rows.push_back(common::ObjectValue(std::move(o)));
+  }
+  return common::DumpJson(common::ArrayValue(std::move(rows)));
 }
 
 std::vector<std::string> MeshHost::QueryPeerKeysFor(const MeshSeedUse use) const {
@@ -413,6 +459,8 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   ApplyAddressDisclosureToAmp();
   InstallMeshLinkEventLog(amp_->Runtime());
   InstallMeshLinkMetrics(amp_->Runtime(), metrics_);
+  parties_->Clear(); // from this start
+  MeshPartiesLog::Install(parties_, amp_->Runtime());
   {
     // The device's conditions told before Amp ran: its policy holds from the start.
     std::lock_guard lock(device_conditions_mu_);
@@ -837,6 +885,8 @@ Roe<void> MeshHost::AttachAmpStack(std::unique_ptr<pp::amp::AmpStack> stack, std
   // Manual: no MeshPump — harnesses call Tick() (VirtualClock is not pump-safe).
   StartAmpL4Hosting(false, false, false, false, /*refresh_listen_addrs=*/false);
   InstallMeshLinkMetrics(amp_->Runtime(), metrics_);
+  parties_->Clear();
+  MeshPartiesLog::Install(parties_, amp_->Runtime());
   if (drive == AttachDrive::MeshPump) {
     InstallMeshLinkEventLog(amp_->Runtime());
     StartOwnedThreads();
@@ -1024,10 +1074,10 @@ void MeshHost::ConfigureAmpDht(AmpDhtProtocolConfig config) {
   {
     // No query peers of its own: the mesh's (MB001), kept current as the seeds and the directory change.
     std::lock_guard lock(bootstrap_mu_);
-    dht_derives_keys_ = config.query_peer_keys.empty();
+    dht_derives_keys_ = config.query_peer_keys.empty() && config.derive_query_peers_when_empty;
     dht_config_ = config;
   }
-  if (config.query_peer_keys.empty()) {
+  if (config.query_peer_keys.empty() && config.derive_query_peers_when_empty) {
     config.query_peer_keys = QueryPeerKeys();
   }
   RunOnLane([&]() { amp_dht_->Configure(std::move(config)); }); // its tick reads the config there
@@ -1070,10 +1120,10 @@ void MeshHost::ConfigureAmpDirectory(AmpDirectoryProtocolConfig config) {
   {
     // No query peers of its own: the mesh's (MB001), kept current as the seeds and the directory change.
     std::lock_guard lock(bootstrap_mu_);
-    directory_derives_keys_ = config.query_peer_keys.empty();
+    directory_derives_keys_ = config.query_peer_keys.empty() && config.derive_query_peers_when_empty;
     directory_config_ = config;
   }
-  if (config.query_peer_keys.empty()) {
+  if (config.query_peer_keys.empty() && config.derive_query_peers_when_empty) {
     config.query_peer_keys = DirectoryQueryPeerKeys();
   }
   amp_directory_->Configure(std::move(config));

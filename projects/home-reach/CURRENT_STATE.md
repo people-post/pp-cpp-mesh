@@ -73,6 +73,35 @@ also keeps alive the seed link the climb asks through: gated from the start, the
 the first round lost the seed's view of the host's port, and the router was asked for that very port (lab M1, M2
 failed). The climb leaning on someone else's reservation for a live seed link is noted under "Not yet". Test: `ParkTest.AReconnectReParksOnlyAHostThatWantsParking`.
 
+**Built (pp-cpp-mesh v14.6.0, pp-specs node-services NS018): named parties only.**
+
+- **No query peers unless named:** `derive_query_peers_when_empty` beside `query_peer_keys` (DHT and directory). A
+  non-empty list is always exactly that list; the flag only says what an empty one means — the mesh's own (default),
+  or none.
+- **A climb with no helper (no configured seed):** it still maps the router when the host maps, and judges by what is
+  configured. A configured public address: `direct`, basis `configured`. None: `unknown`, reason `no_inbound_seen` —
+  nobody checked, so neither `unreachable` nor Blocked. A mapping nobody verified is only a hint
+  (`ReachabilitySnapshot::unverified_mapping`): never the verdict's address, never advertised (HR002); the host may hand
+  it to the people it serves.
+- **What a verdict rests on:** `ReachVerdict::basis` — `none` (unknown), `probed` (a helper's dial-back: direct,
+  mapped, unreachable, relayed), `configured`, `seen` — and `evidence_at_ms`, Unix ms of the last evidence from
+  outside for the verdict's address (a dial-back that passed, or an unasked inbound link), 0 when there is none, never
+  the climb's time (`measured_at`). Both in `ReachabilityOpsStatusJson` (`basis`, `evidence_at_ms`,
+  `unverified_mapping`).
+- **Reach from links seen:** an outsider's unasked direct link is evidence of reach with no probe. Amp (v9.12.0) marks
+  an inbound link whose first datagram came from an endpoint this host's socket had sent nothing to in 10 minutes
+  (`LinkEvent::unasked`; a primer counts as sent, so a punch never is). The engine hears its runtime's links and takes
+  one that is also direct over ADP (not relayed, not punched) from a public address, not a carrier's shared space
+  (`ReachabilityEngine::IsUnaskedOutsideLink`). Within 30 min of one (`kSeenFresh`), a climb asks no helper: it maps
+  when the host maps and says `direct`, basis `seen`, its evidence time the link's; a host not yet direct or mapped
+  climbs at once. A configured `direct` carries the later of that and a dial-back that passed for its address. Needs
+  pp-cpp-amp ≥ v9.12.0: built against an older Amp, the mesh stops with an `#error` saying so.
+- **Who it talks to:** `MeshHost::Parties` / `PartiesJson` — each peer of the last 24 hours (counted by the hour,
+  at most 1024 kept, the least recent out first): who opened each link, why this host asked it (the purpose of each
+  channel it opened: `lookup`, `directory`, `reach_probe`, `punch`, `relay`, `media_relay`, or a product's protocol
+  id), what the peer opened here, a count, the last time and whether it is a configured seed. Fed by Amp's link events
+  and its channel-open listener (pp-cpp-amp v9.12.0).
+
 **Not yet:**
 
 - The climb asks the seed for a dial-back over a link nothing of its own keeps alive. The startup re-park reservation

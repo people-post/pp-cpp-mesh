@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cctype>
 #include <cstdlib>
 #include <optional>
@@ -197,6 +198,8 @@ const char* ReachReasonKey(const ReachReason reason) {
       return "probe_unanswered";
     case ReachReason::ForwardUnverified:
       return "forward_unverified";
+    case ReachReason::NoInboundSeen:
+      return "no_inbound_seen";
     case ReachReason::None:
     default:
       return "";
@@ -334,13 +337,9 @@ bool ShouldSkipUpnpForListen(const std::string& bound_listen_multiaddr) {
   return IsPublicIpv4(ip);
 }
 
-std::vector<std::string> BuildAmpReachabilityProbeTargets(const std::string& amp_listen_multiaddr,
-                                                          const std::string& local_peer_id,
-                                                          const std::string& upnp_external_ip,
-                                                          const std::vector<std::string>& advertised_multiaddrs) {
-  std::vector<std::string> targets;
-  // The seed only dials a target on the requester's observed host, so the advertised public address is
-  // what makes NAT/EIP hosts (private NIC, wildcard listen) probeable.
+std::vector<std::string> ConfiguredPublicAddresses(const std::vector<std::string>& advertised_multiaddrs,
+                                                   const std::string& local_peer_id) {
+  std::vector<std::string> out;
   for (const std::string& ma : advertised_multiaddrs) {
     // Configured entries may omit /p2p/ (EnsurePeerIdSuffix adds it), so no full ParseAdpMultiaddr here.
     if (ma.find("/adp/") == std::string::npos || !UdpPortFromMultiaddr(ma)) {
@@ -352,9 +351,38 @@ std::vector<std::string> BuildAmpReachabilityProbeTargets(const std::string& amp
                            octets[0] != 127 && IsPublicIpv4(host);
     const bool global_v6 = ma.rfind("/ip6/", 0) == 0 && host != "::" && IsGlobalIpv6(host);
     if (public_v4 || global_v6) {
-      AppendUnique(targets, EnsurePeerIdSuffix(ma, local_peer_id));
+      AppendUnique(out, EnsurePeerIdSuffix(ma, local_peer_id));
     }
   }
+  return out;
+}
+
+int64_t ReachWallMsNow() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+const char* ReachBasisKey(const ReachBasis basis) {
+  switch (basis) {
+    case ReachBasis::Probed:
+      return "probed";
+    case ReachBasis::Configured:
+      return "configured";
+    case ReachBasis::Seen:
+      return "seen";
+    case ReachBasis::None:
+    default:
+      return "none";
+  }
+}
+
+std::vector<std::string> BuildAmpReachabilityProbeTargets(const std::string& amp_listen_multiaddr,
+                                                          const std::string& local_peer_id,
+                                                          const std::string& upnp_external_ip,
+                                                          const std::vector<std::string>& advertised_multiaddrs) {
+  // The seed only dials a target on the requester's observed host, so the advertised public address is
+  // what makes NAT/EIP hosts (private NIC, wildcard listen) probeable.
+  std::vector<std::string> targets = ConfiguredPublicAddresses(advertised_multiaddrs, local_peer_id);
   const auto port = UdpPortFromMultiaddr(amp_listen_multiaddr);
   if (!port || *port <= 0) {
     AppendUnique(targets, EnsurePeerIdSuffix(amp_listen_multiaddr, local_peer_id));

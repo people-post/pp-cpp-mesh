@@ -79,7 +79,10 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
   the host owns Amp's one slow-turn reporter and tells each observer the turns that reached its threshold, on the
   driver thread after the turn. Kept across `Stop` and `Start`: one added while Amp is down applies when it starts.
 - **Operators:** `OperatorSnapshot` (`MeshOperatorSnapshot`: links, open channels by protocol, datagrams, budgets,
-  relay and DHT stats, reachability, the pump's busy share), `DhtOpsStatusJson`, `ReachabilityOpsStatusJson`.
+  relay and DHT stats, reachability, the pump's busy share), `DhtOpsStatusJson`, `ReachabilityOpsStatusJson`;
+  `Parties(max)` / `PartiesJson(max)` (v14.6.0): the peers it talked to in the last 24 hours, who opened each link,
+  why it asked (`lookup`, `directory`, `reach_probe`, `punch`, `relay`, `media_relay`, or a product protocol's id),
+  what the peer opened here, how often, when last, and whether it is a configured seed — most frequent first.
 - **Reach of a serving host** (v14.1–v14.2, projects/home-reach): `MeshHostConfig::router_mapping` maps the Amp port
   on the router (PCP, NAT-PMP, UPnP-IGD; IPv6 pinholes) when the host is not reached directly, deletes it on `Stop`,
   and climbs every 30 min. Short of mapped, the host parks on relays and names them (`AdvertisedRelays`) in its
@@ -127,7 +130,8 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
     (`QueryPeerKeys()`: rows offering `dht`, then the configured seeds) and the directory's (`DirectoryQueryPeerKeys()`:
     the configured seeds): used by `ConfigureAmpDht` / `ConfigureAmpDirectory` when a host gives none, and kept current
     as they change. A node is asked only for what its row offers; a configured seed for everything
-    (docs/PEER_REACH.md § 1.1a, v14.5.0).
+    (docs/PEER_REACH.md § 1.1a, v14.5.0). A host's own non-empty `query_peer_keys` is exactly that list; an empty one
+    with `derive_query_peers_when_empty = false` is none (v14.6.0).
   - `AddQueryPeers(keys, rank)`: a host's own query peers, before or after the derived ones, while the returned
     `MeshRegistration` lasts.
   - `AdvertisedAddresses()`: the configured `advertise_multiaddrs` first, then usable observed addresses, dial-worthy
@@ -276,6 +280,8 @@ inside another project, and the pins, [docs/BUILD.md](docs/BUILD.md).
 The version is `project(pp-cpp-mesh VERSION …)` in `CMakeLists.txt`. A release bumps it in the feature PR — with the
 change, or as that PR's last commit — never in a PR of its own. Once every check of the PR has passed, its merge
 commit is tagged `vX.Y.Z`; consumers pin that tag.
+
+Breaking changes kept for the next major, each with why it waits: [docs/NEXT_MAJOR.md](docs/NEXT_MAJOR.md).
 
 ## Formatting
 
