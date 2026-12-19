@@ -70,7 +70,8 @@ void AmpMeshHarness::PumpUntil(const std::function<bool()>& done, const size_t m
 }
 
 std::function<pp::Roe<std::unique_ptr<pp::amp::AmpStack>>()> AmpMeshHarness::ProbeNodesOnB() {
-  return [this, next_port = std::make_shared<uint16_t>(40000)]() -> pp::Roe<std::unique_ptr<pp::amp::AmpStack>> {
+  auto next_port = std::make_shared<uint16_t>(uint16_t{40000});
+  return [this, next_port]() -> pp::Roe<std::unique_ptr<pp::amp::AmpStack>> {
     auto keys = crypto::MlDsa::GenerateKeyPair();
     if (!keys) {
       return keys.error();
