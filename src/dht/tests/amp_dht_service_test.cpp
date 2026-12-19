@@ -111,7 +111,8 @@ TEST(AmpDhtProtocolTest, AHostNotServingTheDhtAnswersNoLookupUntilItServes) {
   seed_cfg.participate = true; // a participant serves, whatever the host said
   seed.Configure(seed_cfg);
   EXPECT_TRUE(seed.IsServing());
-  seed.Tick(); // its self record
+  seed.Tick();                    // its self record
+  client.ForgetNotServed("seed"); // held since it said "no DHT here"; its row now says it serves one
   auto found = find();
   ASSERT_TRUE(static_cast<bool>(found)) << found.error().message;
   EXPECT_EQ(found->peer_id, harness->peer_id_b);

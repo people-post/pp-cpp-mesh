@@ -85,6 +85,8 @@ public:
 
   /** Drop routing contacts the reach record holds down now (Tick does it every 30 s). */
   void SweepHeldDown() { client_.SweepHeldDown(); }
+  /** The peer's row changed what it offers: a "serves no DHT" hold on it ends (DhtClient::ForgetNotServed). */
+  void ForgetNotServed(const std::string& peer_id) { client_.ForgetNotServed(peer_id); }
 
   std::optional<PeerRoutingRecord> LocalRecord(const std::string& peer_id) const { return store_.Get(peer_id); }
   const DhtRoutingTable& RoutingTable() const { return table_; }

@@ -37,8 +37,29 @@ enum class MeshQueryPeerRank : uint8_t {
   AfterDerived,
 };
 
+/** What a host asks seeds for. A directory row counts for a use only if it says it offers it; a configured seed always. */
+enum class MeshSeedUse : uint8_t {
+  /** Relays, rendezvous, introducers (a hop policy, calls' relay ranking): a row that says `circuit_relay`. */
+  Relay,
+  /** DHT query peers: a row that says `dht`. */
+  Dht,
+  /** Directory query peers: no row (a row has no "serves the directory" ad); configured seeds only. */
+  Directory,
+};
+
 /**
- * The effective seeds (MB001): the directory's nodes first — one per PeerId, each at its own preferred address (one
+ * A host asks a node only for what the node says it offers. Every released publisher of a mesh row sends its ads,
+ * so a row without one offers nothing. A seed the host's operator configured is asked whatever
+ * its row says: the operator named it.
+ */
+bool MeshRowOffers(const MeshDirectoryNode& row, MeshSeedUse use);
+
+/** The seeds for `use`: EffectiveMeshSeeds' order and rules, the directory's nodes kept only where MeshRowOffers. */
+std::vector<MeshSeed> MeshSeedsFor(MeshSeedUse use, const std::vector<std::string>& configured,
+                                   const std::vector<MeshDirectoryNode>& directory_rows);
+
+/**
+ * The effective seeds (MB001), the relay ones (MeshSeedUse::Relay, v14.5.0): the directory's nodes first — one per PeerId, each at its own preferred address (one
  * naming its PeerId, else any; a node with none usable leaves its PeerId to a configured seed) — then the configured
  * seeds not already there. A configured seed's PeerId is Configured and trusted wherever its entry comes from (an org
  * seed that lists itself in the directory keeps the directory's address and place). Only ADP addresses with a PeerId
@@ -47,7 +68,7 @@ enum class MeshQueryPeerRank : uint8_t {
 std::vector<MeshSeed> EffectiveMeshSeeds(const std::vector<std::string>& configured,
                                          const std::vector<MeshDirectoryNode>& directory_rows);
 
-/** The query peers: a host's first ones, then the seeds' PeerIds (directory nodes, then configured), then its last; each once. */
+/** The query peers: a host's first ones, then the seeds' PeerIds (in their order), then its last; each once. */
 std::vector<std::string> MeshQueryPeerKeys(const std::vector<std::string>& before, const std::vector<MeshSeed>& seeds,
                                            const std::vector<std::string>& after);
 

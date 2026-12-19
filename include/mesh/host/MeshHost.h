@@ -204,18 +204,28 @@ public:
 
   /**
    * The directory's nodes as the host knows them (its HTTP directory, its cache): the mesh registers their endpoints
-   * (their dial-worthy addresses, ranked), puts them first among the effective seeds and the query peers, and serves
-   * them in its own directory when asked (SetOwnDirectoryRow). Pushed again whenever they change. Any thread.
+   * (their dial-worthy addresses, ranked), puts each first among the seeds for what its row says it offers
+   * (MeshRowOffers: relays for `circuit_relay`, DHT query peers for `dht`), and serves them in its own directory when
+   * asked (SetOwnDirectoryRow). A node whose row changes what it offers is asked again at once, even one that said it
+   * serves nothing (the DHT's NotServed hold). Pushed again whenever they change. Any thread.
    */
   void SetDirectoryRows(std::vector<MeshDirectoryNode> rows);
   /**
-   * The effective seeds: the directory's nodes, then the configured seeds, one per PeerId, each with its origin and
-   * whether a host that relays only through trusted relays may use it. What calls' relay ranking and a host's hop
-   * policy read. Any thread.
+   * The effective seeds: the directory's nodes that offer `circuit_relay`, then the configured seeds, one per PeerId,
+   * each with its origin and whether a host that relays only through trusted relays may use it. What calls' relay
+   * ranking and a host's hop policy read. A configured seed is always one, whatever its row says. Any thread.
    */
   std::vector<MeshSeed> EffectiveSeeds() const;
-  /** The DHT's and directory's query peers now: a host's first ones, the effective seeds, a host's last ones. */
+  /**
+   * The DHT's query peers now: a host's first ones, the directory's nodes that offer `dht`, the configured seeds, a
+   * host's last ones.
+   */
   std::vector<std::string> QueryPeerKeys() const;
+  /**
+   * The directory's query peers now: a host's first ones, the configured seeds, a host's last ones. No directory row
+   * says it serves the directory, so none is asked for one (v14.5.0).
+   */
+  std::vector<std::string> DirectoryQueryPeerKeys() const;
   /**
    * Add query peers of the host's own (an app's configured directory providers before, a feature's extra ones after)
    * while the returned registration lasts. Any thread.
@@ -581,6 +591,8 @@ private:
   bool serve_known_rows_ = false;
   /** Register the seeds' and nodes' endpoints and re-derive the query peers into the DHT's and directory's config. */
   void ApplyBootstrap();
+  /** The query peers for `use` (MeshSeedUse::Dht or ::Directory): a host's first, the seeds for it, a host's last. */
+  std::vector<std::string> QueryPeerKeysFor(MeshSeedUse use) const;
   void ApplyOwnDirectoryRow();
   /** What the host's owners register (AdvertiseProtocols, AddQueryPeers); held weakly by their registrations. */
   std::shared_ptr<MeshOwnerLists> owner_lists_ = std::make_shared<MeshOwnerLists>();

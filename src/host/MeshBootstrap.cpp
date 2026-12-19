@@ -7,8 +7,25 @@
 
 namespace pp::mesh {
 
+bool MeshRowOffers(const MeshDirectoryNode& row, const MeshSeedUse use) {
+  switch (use) {
+    case MeshSeedUse::Relay:
+      return row.circuit_relay;
+    case MeshSeedUse::Dht:
+      return row.dht;
+    case MeshSeedUse::Directory:
+      return false;
+  }
+  return false;
+}
+
 std::vector<MeshSeed> EffectiveMeshSeeds(const std::vector<std::string>& configured,
                                          const std::vector<MeshDirectoryNode>& directory_rows) {
+  return MeshSeedsFor(MeshSeedUse::Relay, configured, directory_rows);
+}
+
+std::vector<MeshSeed> MeshSeedsFor(const MeshSeedUse use, const std::vector<std::string>& configured,
+                                   const std::vector<MeshDirectoryNode>& directory_rows) {
   std::vector<MeshSeed> seeds;
   std::unordered_set<std::string> seen;
   // A configured seed is the host's own choice wherever its address comes from: Configured and trusted, even when a
@@ -22,6 +39,9 @@ std::vector<MeshSeed> EffectiveMeshSeeds(const std::vector<std::string>& configu
   for (const MeshDirectoryNode& row : directory_rows) {
     if (row.peer_id.empty() || seen.contains(row.peer_id)) {
       continue;
+    }
+    if (!configured_ids.contains(row.peer_id) && !MeshRowOffers(row, use)) {
+      continue; // asked only for what it says it offers; a configured seed whatever its row says
     }
     // Its own addresses (naming its PeerId) when it lists any, else whichever it lists: the preferred one for a dial.
     std::vector<std::string> own;

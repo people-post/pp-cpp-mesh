@@ -292,24 +292,35 @@ TEST(MeshHostMethodsTest, TheMeshFindsItsQueryPeersAndServesAHostsOwnRow) {
   b_as_row.peer_id = h.peer_b;
   b_as_row.multiaddrs = {h.ma_b};
   h.a.SetDirectoryRows({b_as_row});
+  EXPECT_TRUE(h.a.EffectiveSeeds().empty()) << "a row without ads offers nothing";
+  EXPECT_TRUE(h.a.QueryPeerKeys().empty());
+  b_as_row.circuit_relay = true;
+  b_as_row.dht = true;
+  h.a.SetDirectoryRows({b_as_row});
   ASSERT_EQ(h.a.EffectiveSeeds().size(), 1u);
   EXPECT_EQ(h.a.EffectiveSeeds()[0].origin, MeshSeedOrigin::DirectoryNode);
   EXPECT_EQ(h.a.QueryPeerKeys(), (std::vector<std::string>{h.peer_b}));
-  AmpDirectoryProtocolConfig client;
-  client.local_peer_id = h.peer_a; // no query peers of its own: the mesh's
-  h.a.ConfigureAmpDirectory(client);
+  EXPECT_TRUE(h.a.DirectoryQueryPeerKeys().empty()) << "no row says it serves the directory";
+  {
+    // An app's configured directory provider: asked for the directory.
+    const MeshRegistration provider = h.a.AddQueryPeers({h.peer_b}, MeshQueryPeerRank::BeforeDerived);
+    EXPECT_EQ(h.a.DirectoryQueryPeerKeys(), (std::vector<std::string>{h.peer_b}));
+    AmpDirectoryProtocolConfig client;
+    client.local_peer_id = h.peer_a; // no query peers of its own: the mesh's
+    h.a.ConfigureAmpDirectory(client);
 
-  auto listed = std::make_shared<std::optional<MeshHost::DirectoryNodesRoe>>();
-  h.a.ListDirectoryNodes([listed](MeshHost::DirectoryNodesRoe r) { *listed = std::move(r); });
-  h.RunUntil([&] { return listed->has_value(); });
-  ASSERT_TRUE(listed->has_value());
-  ASSERT_TRUE(**listed) << (*listed)->error().message;
-  const auto& nodes = (*listed)->value();
-  ASSERT_EQ(nodes.size(), 2u);
-  EXPECT_EQ(nodes[0].account_id, "account:node-b");
-  EXPECT_EQ(nodes[0].node_version, "13.9.0");
-  EXPECT_TRUE(nodes[0].capabilities.dht);
-  EXPECT_EQ(nodes[1].account_id, "account:known");
+    auto listed = std::make_shared<std::optional<MeshHost::DirectoryNodesRoe>>();
+    h.a.ListDirectoryNodes([listed](MeshHost::DirectoryNodesRoe r) { *listed = std::move(r); });
+    h.RunUntil([&] { return listed->has_value(); });
+    ASSERT_TRUE(listed->has_value());
+    ASSERT_TRUE(**listed) << (*listed)->error().message;
+    const auto& nodes = (*listed)->value();
+    ASSERT_EQ(nodes.size(), 2u);
+    EXPECT_EQ(nodes[0].account_id, "account:node-b");
+    EXPECT_EQ(nodes[0].node_version, "13.9.0");
+    EXPECT_TRUE(nodes[0].capabilities.dht);
+    EXPECT_EQ(nodes[1].account_id, "account:known");
+  }
 
   // A host's own query peers, ranked before the derived ones while their registration lasts.
   {

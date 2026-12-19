@@ -73,21 +73,48 @@ MeshRegistration MeshHost::AddQueryPeers(std::vector<std::string> peer_keys, con
 }
 
 void MeshHost::SetDirectoryRows(std::vector<MeshDirectoryNode> rows) {
+  // The nodes whose rows now offer something else (or are new): a node that said it serves nothing is asked again.
+  std::vector<std::string> offers_changed;
   {
     std::lock_guard lock(bootstrap_mu_);
+    for (const MeshDirectoryNode& row : rows) {
+      const auto old = std::ranges::find(directory_rows_, row.peer_id, &MeshDirectoryNode::peer_id);
+      if (old == directory_rows_.end() || old->circuit_relay != row.circuit_relay ||
+          old->media_relay != row.media_relay || old->dht != row.dht || old->ledger_gateway != row.ledger_gateway) {
+        offers_changed.push_back(row.peer_id);
+      }
+    }
     directory_rows_ = std::move(rows);
+  }
+  if (amp_dht_) {
+    for (const std::string& peer : offers_changed) {
+      amp_dht_->ForgetNotServed(peer);
+    }
   }
   ApplyBootstrap();
 }
 
 std::vector<MeshSeed> MeshHost::EffectiveSeeds() const {
   std::lock_guard lock(bootstrap_mu_);
-  return EffectiveMeshSeeds(bootstrap_peers_, directory_rows_);
+  return MeshSeedsFor(MeshSeedUse::Relay, bootstrap_peers_, directory_rows_);
+}
+
+std::vector<std::string> MeshHost::QueryPeerKeysFor(const MeshSeedUse use) const {
+  std::vector<MeshSeed> seeds;
+  {
+    std::lock_guard lock(bootstrap_mu_);
+    seeds = MeshSeedsFor(use, bootstrap_peers_, directory_rows_);
+  }
+  return MeshQueryPeerKeys(owner_lists_->List(MeshOwnerLists::Kind::QueryPeersBefore), seeds,
+                           owner_lists_->List(MeshOwnerLists::Kind::QueryPeersAfter));
 }
 
 std::vector<std::string> MeshHost::QueryPeerKeys() const {
-  return MeshQueryPeerKeys(owner_lists_->List(MeshOwnerLists::Kind::QueryPeersBefore), EffectiveSeeds(),
-                           owner_lists_->List(MeshOwnerLists::Kind::QueryPeersAfter));
+  return QueryPeerKeysFor(MeshSeedUse::Dht);
+}
+
+std::vector<std::string> MeshHost::DirectoryQueryPeerKeys() const {
+  return QueryPeerKeysFor(MeshSeedUse::Directory);
 }
 
 std::vector<std::string> MeshHost::AdvertisedRelays() const {
@@ -212,13 +239,12 @@ void MeshHost::ApplyBootstrap() {
       (void)RegisterEndpoints(row.peer_id, RankAmpDialMultiaddrs(std::move(addrs), CollectAmpDialLocalContext()));
     }
   }
-  const std::vector<std::string> keys = QueryPeerKeys();
   if (dht && amp_dht_) {
-    dht->query_peer_keys = keys;
+    dht->query_peer_keys = QueryPeerKeys();
     RunOnLane([&]() { amp_dht_->Configure(std::move(*dht)); });
   }
   if (directory && amp_directory_) {
-    directory->query_peer_keys = keys;
+    directory->query_peer_keys = DirectoryQueryPeerKeys();
     amp_directory_->Configure(std::move(*directory));
   }
 }
@@ -1048,7 +1074,7 @@ void MeshHost::ConfigureAmpDirectory(AmpDirectoryProtocolConfig config) {
     directory_config_ = config;
   }
   if (config.query_peer_keys.empty()) {
-    config.query_peer_keys = QueryPeerKeys();
+    config.query_peer_keys = DirectoryQueryPeerKeys();
   }
   amp_directory_->Configure(std::move(config));
 }

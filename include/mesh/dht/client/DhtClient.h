@@ -110,6 +110,15 @@ public:
   static constexpr int64_t kNotFoundCacheMs = 60 * 1000;
   /** A full bucket's oldest heard from within this long stays without a ping. */
   static constexpr int64_t kQuietBeforePingMs = 15 * 60 * 1000;
+  /**
+   * A peer that answered "no DHT here" (NotServed) is not asked again for a while — no dial, every request fails
+   * NotServed at once: from 1 min, doubling to 30 min, until it serves an ask or ForgetNotServed (its row changed what
+   * it offers). A node does not turn the DHT on in a minute.
+   */
+  static constexpr int64_t kNotServedFirstMs = 60 * 1000;
+  static constexpr int64_t kNotServedMaxMs = 30 * 60 * 1000;
+  /** The hold after another NotServed: the first, then doubling, at most the max. */
+  static int64_t NextNotServedHoldMs(int64_t previous_ms);
 
   DhtClient(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, DhtRoutingTable& table);
 
@@ -136,6 +145,10 @@ public:
   void FindPeer(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
   /** A DHT participant was heard from over an authenticated exchange: admit or refresh it. */
   void NoteHeard(const std::string& peer_id, const std::string& dial_addr);
+  /** The peer's row changed what it offers: a NotServed hold on it ends now. */
+  void ForgetNotServed(const std::string& peer_id);
+  /** Held after a NotServed answer: asked nothing until the hold ends. */
+  bool NotServedHeld(const std::string& peer_id) const;
 
   Stats OutboundStats() const;
 
@@ -206,6 +219,15 @@ private:
     std::chrono::steady_clock::time_point cooldown_until{};
   };
   std::unordered_map<std::string, SoftRep> soft_reputation_;
+
+  void NoteNotServed(const std::string& peer_id);
+  void NoteServed(const std::string& peer_id);
+  mutable std::mutex not_served_mutex_;
+  struct NotServedHold {
+    int64_t hold_ms = 0;
+    int64_t until_ms = 0;
+  };
+  std::unordered_map<std::string, NotServedHold> not_served_;
 
   std::atomic<int> inflight_lookups_{0};
 
