@@ -53,6 +53,9 @@ jobs:
         env:
           SCENARIOS: ${{ inputs.scenarios || '' }}
           REPEAT: ${{ inputs.repeat || '3' }}
+          # The image, not the runner's Ubuntu 24.04: its miniupnpd (2.3.4) refuses ext_allow_private_ipv4, so the
+          # router mapping in M1–M4 never starts. The nodes built here run on Debian 13's newer glibc and libstdc++.
+          LAB_BASE_IMAGE: debian:13
         run: |
           # shellcheck disable=SC2086 # scenarios are words
           LAB_OUT="${GITHUB_WORKSPACE}/lab-out" LAB_RELEASED_NODE=build-released/tools/lab/pp-mesh-lab-node \
