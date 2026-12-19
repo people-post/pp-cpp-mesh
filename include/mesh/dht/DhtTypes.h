@@ -36,8 +36,8 @@ struct PeerRoutingRecord {
   std::vector<std::string> multiaddrs;
   std::optional<PeerRoutingCapabilities> capabilities;
   /**
-   * The signed extension area (pp-cpp-common's ExtArea), the last field of the signed bytes; JSON `ext_b64`. Empty at
-   * release 1 (no entry type is defined for the record). Unknown non-critical entries are kept, so a stored or
+   * The signed extension area (pp-cpp-common's ExtArea), the last field of the signed bytes; JSON `ext_b64`. One entry
+   * type is defined, the relays a host is parked on (`kPeerRoutingExtRelays`, v14.2, not critical). Unknown non-critical entries are kept, so a stored or
    * forwarded record still verifies; an unknown critical one makes the record "update needed" once it verifies.
    */
   pp::ExtArea ext;

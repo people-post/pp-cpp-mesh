@@ -1,118 +1,230 @@
-# Completing the DHT
+# The mesh DHT
 
-Status: design agreed 2026-10-21 (decisions D1–D5 as recommended below). Step 6 of
-docs/PEER_REACH.md § 7. Progress: § 7 (build order).
-Wire and record format: the DHT contract (what changes in it: § 4.3; the record v2: § 4.5b); this
-document says how to make the mesh do what it describes, what changes in it, and what to decide first.
+Status: built — design agreed 2026-10-21 (decisions D1–D5, § 3), build order § 7, steps 1–6 done (step 6 of
+docs/PEER_REACH.md § 7).
+
+This is the DHT's one document: the contract a consumer builds against — the transport and messages (§ 4.3), the
+record (§ 4.5a, § 4.5b), keys, lookups, publishing and limits (§ 4.1–4.8) — and the design and decisions behind it. A
+consumer keeps no copy of its own (pp-specs repo-docs RD007). Where this document and the code disagree, the code
+is right and this document is the one to fix.
 
 ## 1. Where it is
 
-What exists (PEER_REACH.md § 2): signed `PeerRoutingRecord`s (ML-DSA-65, seq, TTL, optional
-relay caps), a record store, `ping` / `find_peer` / `store` over `/pp-mesh/dht/1.0.0`, inbound
-rate limits, typed STORE rejections, a soft reputation, an outbound concurrency cap. Node role
-with `capabilities.dht` only (default off).
+The DHT is `/pp-mesh/dht/1.0.0` on Amp, in `src/dht/` (headers `include/mesh/dht/`). `AmpDhtProtocol` owns it: one
+per `MeshHost` while Amp is up, its client on every host, its server only on one that serves (§ 2).
 
-What is missing makes it a second directory rather than a DHT:
+| Part | Where | What |
+|------|-------|------|
+| Keys | `DhtKey.h` | `Key256(PeerId)`, XOR distance, bucket index (§ 4.1) |
+| Routing table | `DhtRoutingTable` | 256 buckets of k; admission, eviction, the subnet cap (§ 4.2) |
+| Record store | `DhtRecordStore` | records by PeerId, the highest seq kept, bounded (§ 4.8) |
+| Record codec | `DhtRecordCodec.h` | the v2 record, its signed bytes, the receiver's order (§ 4.5a, § 4.5b) |
+| Server | `serve/DhtServer` | `ping`; `find_peer` from the store with `closer_peers` from the table; self `store` (§ 4.3) |
+| Lookup | `client/DhtLookup` | iterative, α = 3 in flight, bounded (§ 4.4) |
+| Client | `client/DhtClient` | lookups, the negative cache, soft reputation, publishing behind the gate, refresh, the held-down sweep (§ 4.4–4.6) |
 
-- no keys or distance — records are keyed by PeerId, there is no XOR metric;
-- no routing table — the DHT knows only its query peers (directory nodes + seeds);
-- `find_peer` answers from the local store; `closer_peers` is always empty;
-- lookup is one round to every query peer; publishing pushes the self record to the same peers;
-- the publish gate (reachability ≠ Blocked) and the negative cache are not there.
-
-So a record is found only if the node holding it is one of the seeds / directory nodes the asker
-already knows — when those are down or do not hold it, the DHT adds nothing.
+Before step 6 it was a second directory: records keyed by PeerId with no distance, no routing table, `closer_peers`
+always empty, lookups one round to the query peers, publishing to the same peers. A record was found only if a seed
+or directory node the asker already knew held it. The wire `version` did not change on the way (§ 4.3).
 
 ## 2. What it is for — and not
 
-For: **PeerId → signed routing record** when contacts, the directory and the seeds do not have
-it — (a) the org's infrastructure is down or unreachable (partition escape); (b) more peers than
-a few seeds should hold; (c) a source of relay candidates beyond the org, offered only to
-consumers that take Public hops (an app now scopes DHT hops Public).
+For: **PeerId → signed routing record** when contacts, the directory and the seeds do not have it — (a) the org's
+infrastructure is down or unreachable (partition escape); (b) more peers than a few seeds should hold; (c) a source
+of relay candidates beyond the org, offered only to consumers that take Public hops (a consumer scopes DHT hops
+Public: docs/PEER_REACH.md § 6).
 
-Not for (unchanged from the contract): content or blob routing, pubsub, a relay market, names /
-people search (the directory's job), third-party record storage.
+The DHT only feeds candidates: a record found is addresses to try. What is dialled and which hops are used stay the
+hop policy's (`MeshHopPolicy`) and the relay scope's.
+
+Not for:
+
+- content or blob routing; pubsub;
+- a relay market;
+- names or people search (the directory's job: docs/DIRECTORY.md, contracts/MESH_DIRECTORY_AMP.md);
+- third-party records: a node stores only the record its own subject sent (§ 4.3, `store`);
+- speaking libp2p Kademlia or any other DHT's wire.
+
+### Who takes part
+
+| Host | Serves `find_peer` / `store` | Publishes its record | Follows `closer_peers` | Looks peers up |
+|------|------------------------------|----------------------|------------------------|----------------|
+| Taking part (`AmpDhtProtocolConfig::participate`) | yes | yes | yes | yes |
+| Serving only (`MeshHostConfig::services.dht`, a ServingNode) | yes | no | no | its query peers |
+| Neither (the default; any phone or desktop) | no | no | no | its query peers |
+
+Taking part is the host's choice and off by default; it is meant for an always-on node. A participant serves
+whatever `services.dht` says (`AmpDhtProtocol::SetServing`): one that answered nothing would sit in others' tables
+unanswering. A host that serves without taking part answers `participant: false`, so nobody admits it to a table
+(§ 4.2), but it holds the records publishers store at their query peers (§ 4.5). Every host's client runs: a lookup
+by one that does not take part asks only its query peers (D2).
 
 ## 3. Decisions (agreed)
 
 | # | Question | Decision |
 |---|----------|----------------|
 | D1 | Complete it now, or after the open reach / error-code items? | After. It is a project of its own (§ 7, ~6 steps + a lab); nothing in calls or chat waits on it — the directory and seeds carry discovery today. |
-| D2 | Who looks up? | Nodes with `capabilities.dht` (as now). Clients do **not** walk the DHT: an iterative lookup tells strangers whom you are looking for (your contacts). A Client keeps asking its own seeds / directory. Revisit only with a privacy design (e.g. lookups through a trusted Node). |
-| D3 | What does a node store? | Keep the contract's rule: a node STOREs only **its own** record, now at the k nodes **closest to its key** (found by a lookup), not at its query peers. Third-party storage stays out. |
+| D2 | Who looks up? | Hosts that take part walk the DHT. Others do **not** walk it: an iterative lookup tells strangers whom you are looking for (your contacts). They ask their own query peers (seeds, directory nodes) only and follow no hints. Revisit only with a privacy design (e.g. lookups through a trusted Node). |
+| D3 | What does a node store? | A node STOREs only **its own** record, at the k nodes **closest to its key** (found by a lookup) and at its query peers. Third-party storage stays out. |
 | D4 | How hard against Sybil / eclipse? | Records are signed and carry the signer's public key (`public_key_b64`; the key derives the PeerId), so any node checks a record on its own and a hostile node cannot forge one — it can only withhold or misroute. A record that does not check is dropped, whoever serves it. v1 mitigations: node IDs derived from PeerIds; a routing-table entry only after an authenticated exchange; ≤ 2 entries per /24 per bucket; keep long-lived entries over newcomers; ask α in parallel and accept the best valid record. Disjoint-path lookups (S/Kademlia) are later, if the labs show eclipse is cheap. |
-| D5 | Where does liveness come from? | The reach record (PEER_REACH.md § 4): DHT RPCs are dials, so their outcomes land there already. The table evicts entries the record holds down; `ping` only when a full bucket's oldest entry has not been heard from for a while. The soft reputation stays for *misbehaviour* (malformed, expired, wrong records) — reachability is the record's. |
+| D5 | Where does liveness come from? | The reach record (PEER_REACH.md § 4): DHT RPCs are dials, so their outcomes land there already. The table evicts entries the record holds down; `ping` only when a full bucket's oldest entry has not been heard from for a while. The soft reputation stays for *misbehaviour* (malformed or wrongly signed records) — reachability is the record's. |
 
-## 4. Design
+## 4. Contract and design
 
 ### 4.1 Keys and distance
 
-`Key256(x) = BLAKE2b-256("pp-mesh/dht/peer-routing/v1\0" ‖ PeerId multihash bytes)` (contract).
-A node's ID and its record's key are the same `Key256(PeerId)`. Distance is XOR; bucket index =
-the position of the highest differing bit. A peer cannot pick its ID freely — only by grinding
-keypairs, which is what the per-bucket subnet cap and long-lived preference make costly to use.
+`Key256(x) = BLAKE2b-256("pp-mesh/dht/peer-routing/v1\0" ‖ PeerId multihash bytes)` (`DhtKeyOfPeerId`; the PeerId's
+base58 decoded). A node's ID and its record's key are the same `Key256(PeerId)`. Distance is XOR; bucket index =
+the position of the highest differing bit (`DhtBucketIndex`: bucket i holds distances in [2^i, 2^(i+1))). A peer
+cannot pick its ID freely — only by grinding keypairs, which is what the per-bucket subnet cap and long-lived
+preference make costly to use.
+
+| Constant | Value | Where |
+|----------|-------|-------|
+| `k` | 20 | bucket size, the closest a lookup gathers, the nodes a record is stored at (`MeshDhtConfig::k_bucket_size`; smaller for labs only) |
+| `α` | 3 | asks in flight in one lookup (`DhtLookup::Limits::alpha`) |
+| `k_closer` | 20 (= k) | most `closer_peers` in one answer (`kDhtCloserPeers`; at most 20 whatever k is) |
+| Key width | 256 bits | XOR metric on `Key256(PeerId)` |
 
 ### 4.2 Routing table
 
-256 buckets of up to `k = 20` entries `{peer_id, dial multiaddr, last_heard}`, in memory (not
-persisted in v1; rebuilt from the query peers at start).
+256 buckets of up to `k` entries `{peer_id, key, dial multiaddr, last_heard}`, in memory (not persisted; rebuilt from
+the query peers at start). Thread-safe: the server and the client share one table.
 
-- **Admission:** only a peer we have exchanged an authenticated DHT RPC with (the Amp session
-  proves its PeerId) and that is a DHT participant (it answered `find_peer` / `ping`). A
-  `closer_peers` entry is a *hint* to query, never a table entry by itself.
-- **Full bucket:** keep the oldest entry if it is alive (heard from lately, or answers a `ping`);
-  the newcomer waits in a small replacement list. Entries the reach record holds down leave.
-- **Diversity:** at most 2 entries per IPv4 /24 (or IPv6 /48) per bucket.
-- **Bootstrap:** the query peers (seeds + directory nodes, via `MeshConnectivity::ChoosePeers`)
-  are the first contacts; a lookup of our own key fills the table around us.
+- **Admission:** only a peer we have exchanged an authenticated DHT RPC with (the Amp session proves its PeerId) and
+  that takes part: it answered `find_peer` with `participant: true`, or its `store` was accepted. A `closer_peers`
+  entry is a *hint* to ask, never a table entry by itself. The entry's dial address comes from the peer's own signed
+  record (its first ADP multiaddr, `PeerRoutingRecordDialAddr`), or is the hinted address an authenticated dial to
+  it just reached. A query peer whose record we do not hold yet is admitted once it is cached: while taking part, the
+  client looks those records up (checked every 15 s; one nobody has is asked about after 1 min, then twice as long
+  each time, at most 30 min; `kWarmSeconds`, `kWarmMissFirstMs`, `kWarmMissMaxMs`).
+- **Full bucket:** the oldest entry stays; the newcomer waits in a replacement list (8, newest kept). When the oldest
+  has not been heard from for 15 min (`kQuietBeforePingMs`) it gets a `ping`: it stays if it answers `pong` with its
+  PeerId, else it leaves and the newest replacement moves in.
+- **Liveness (D5):** a peer the reach record holds down (`reach_held_down`, wired by the host) and with no link up is
+  not dialled, not stored at, and leaves the table (swept every 30 s, `SweepHeldDown`).
+- **Diversity:** at most 2 entries per IPv4 /24 (or IPv6 /48) per bucket (`kMaxPerSubnet`).
+- **Bootstrap:** the query peers (`MeshHost::QueryPeerKeys`: a host's own first ones, the effective seeds — the
+  directory rows the host pushed and the configured `bootstrap_peers` — and a host's last ones; docs/PEER_REACH.md
+  § 1.1) are the first contacts; the walk to our own key at each publish fills the table around us.
 
-### 4.3 Wire (contract changes)
+### 4.3 Wire
 
-- `find_peer_result.closer_peers`: up to `k_closer` = k = 20 entries from the responder's table
-  closest to the target key, `{peer_id, multiaddr}`, never the asker — filled now (always empty
-  before). The contract says "≤ α"; that is too few to converge, so it changes to `≤ k_closer`.
-  (8 was proposed first; the publish walk showed it too few: with 8, a walk meets only about the
-  8–10 closest, never all k it must store at.)
-- `find_peer_result` and `pong` say `participant: true|false` (does the responder take part).
-  A peer is admitted from its answers only when it says so; one whose `store` is accepted is a
-  participant by definition. A table entry's dial address comes from the peer's own signed
-  record, or is the address we just reached it at — a hint becomes an address only once an
-  authenticated dial to it (the multiaddr ends in `/p2p/<PeerId>`) has been answered.
-- No new ops: `find_peer` doubles as FIND_NODE (the asker uses `closer_peers` whether or not a
-  record came back); `ping` as is; `store` as is (self record only).
-- `version` stays 1: a v1 node sends empty `closer_peers`, which a new node treats as "no hints".
+| Field | Value |
+|-------|-------|
+| `protocol_id` | `/pp-mesh/dht/1.0.0` (`kDhtProtocolId`) |
+| Channel | Amp control channel (reliable, `ControlJsonChannelPolicy`): one request, one answer, then closed |
+| Framing | one JSON object (UTF-8) per DATA frame |
+| Crypto | the Amp session's AEAD, as for other mesh control; no second UDP stack |
+| Timeout | `MeshDhtConfig::find_peer_timeout_ms` (5 s) per RPC, plus 2 s for the channel open |
+
+Every request and answer carries `op` (string), `req_id` (string, a UUID; the answer echoes it) and `version` (= 1,
+`kDhtWireVersion`). The server checks `version` first (§ 4.5a). A peer that serves no DHT refuses the channel open
+(no handler): the client's `NotServed`, a refusal, not silence.
+
+**`ping`** → `{"op":"pong","req_id":…,"version":1,"peer_id":"<its PeerId>","participant":true|false}`. Not rate
+limited.
+
+**`find_peer`** `{"op":"find_peer","req_id":…,"version":1,"peer_id":"Qm…"}` →
+
+```json
+{
+  "op": "find_peer_result",
+  "req_id": "…",
+  "version": 1,
+  "peer_id": "Qm…",
+  "records": [ { …PeerRoutingRecord… } ],
+  "closer_peers": [ { "peer_id": "Qm…", "multiaddr": "/ip4/…/udp/…/adp/2/p2p/Qm…" } ],
+  "participant": true
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `records` | the responder's stored record for `peer_id`: none or one. Not having it is an answer with no record, never an error |
+| `closer_peers` | up to `k_closer` contacts from the responder's table closest to `Key256(peer_id)`, never the asker. A reader keeps at most 20, each a base58 PeerId whose `multiaddr` ends in `/p2p/<peer_id>` (dialling it authenticates the peer), once each; it skips the rest (`DhtCloserPeersFromResponse`). A hint, never a table entry |
+| `participant` | the responder takes part (§ 2). Absent means `false` (older nodes) |
+
+`find_peer` doubles as FIND_NODE: the asker uses `closer_peers` whether or not a record came back.
+
+**`store`** (self record only) `{"op":"store","req_id":…,"version":1,"record":{…PeerRoutingRecord…}}` →
+`{"op":"store_result","req_id":…,"version":1,"ok":true}`. The server checks, in this order, and refuses with the
+first that fails:
+
+| Check | Refusal `code` |
+|-------|----------------|
+| a `record` object is there | `missing_record` |
+| it reads (§ 4.5a steps 1–3) | `invalid_record` (malformed); `bad_version` (older, newer, unknown algorithm) |
+| its `peer_id` is the sender's (the session's PeerId) | `not_self` |
+| not expired (§ 4.5b: 60 s grace) | `expired` |
+| its signature holds under the sender's session key | `bad_signature` (`invalid_record` for other failures) |
+| no unknown critical extension | `bad_version` |
+| its `public_key_b64`, if any, is the sender's key | `bad_key` |
+| its `seq` is not below the stored one's | `seq_regression` |
+| the store takes it (§ 4.8) | `store_failed` |
+
+An accepted record is stored with the sender's session key as its `public_key_b64`, so anyone it is served to can
+check it; the sender is admitted to the table (§ 4.2). An equal `seq` replaces the stored record.
+
+**Errors**: `{"op":"error","req_id":…,"version":1,"code":"…","message":"…"}`. Codes: `invalid_json` (with an empty
+`req_id`), `bad_version` (with `supported_versions` `[1]`, or for a record `record_versions` `[2]` and
+`signature_algs` `["ml-dsa-65"]`), `unsupported_op`, `rate_limited` (§ 4.8), and the `store` refusals above
+(docs/ERRORS.md). The client reads `bad_version` as `VersionMismatch` (update needed) and any other code as
+`ProtocolError`.
+
+There are no other ops: `ping` and `store` are as v1 had them. The `version` stays 1: `closer_peers` and
+`participant` came in without it, and a node from before them sends `closer_peers` empty and no `participant`, which
+a reader takes as "no hints" and "not taking part". `k_closer` is k, not α as first written: too few to converge.
+(8 was proposed next; the publish walk showed it too few: with 8, a walk meets only about the 8–10 closest, never
+all k it must store at.)
 
 ### 4.4 Lookup
 
-Iterative, α = 3 in flight (`DhtLookup`): keep a shortlist ordered by distance to the key; query
-the closest not yet asked; add `closer_peers` hints (deduplicated, not held down); stop asking when
-a valid record arrives (verified: signature, PeerId binding, TTL, seq) or when the k closest seen
-have all answered or failed, and finish once the asks in flight settle — a self answer first, else
-the highest seq. Per-RPC timeout as today; the whole lookup bounded (8 s of asking, 30 RPCs). A
-lookup that someone answered and nobody had a record for is cached per PeerId for 60 s (negative
-cache); one where nobody answered is not (that is our link, not the network). Concurrency cap as
-today. Seeds: the query peers, plus — taking part — the routing table's k closest. A Client asks
-its query peers only and follows no hints (D2).
+`DhtClient::FindPeer(peer_id, cb)` answers a record or a failure, once. A record in the local store answers at once
+(`from_cache`); otherwise one iterative lookup (`DhtLookup`) runs:
+
+- **Seeds:** the query peers, plus — taking part — the table's k closest to the key. Peers held down or in soft
+  reputation cooldown are skipped.
+- **Walk:** a shortlist ordered by XOR distance to the key; α = 3 asks in flight to the closest not yet asked;
+  `closer_peers` hints join the shortlist (once each; not ourselves, not held down, not in cooldown). A host that
+  does not take part follows no hints (D2).
+- **Stop:** no new asks once a valid record arrived, the k closest seen have all answered or failed, 30 asks were
+  sent, or 8 s (`kLookupBudgetMs`) passed; it finishes when the asks in flight settle. The best record wins: a self
+  answer (the subject answering for itself) over any other at any `seq`, else the highest `seq`.
+- **Result:** a record is stored locally and answered. A lookup that someone answered and nobody had a record for is
+  `NotFound`, and asking for that PeerId again answers `NotFound` at once for 60 s (`kNotFoundCacheMs`, the negative
+  cache). One where nobody answered is not cached (that is our link, not the network): it answers the last ask's
+  failure.
+
+An answered record is used only when it reads (§ 4.5a), names the target `peer_id`, is not expired (§ 4.5b), and
+verifies: when its subject answered, under the session's key (which then becomes its `public_key_b64`); otherwise
+under its own `public_key_b64`, whose raw key must derive the `peer_id`. A record from anyone but its subject with no
+`public_key_b64` is malformed. What counts against the answering peer: § 4.8.
+
+Lookups run on the io lane; `AmpDhtProtocol::FindPeer` may be called from any thread and posts there, never waiting.
+`cb` is never dropped: `NotStarted` at once while stopped, and at Stop for a lookup still queued or in flight.
 
 ### 4.5 Publish
 
-Gate: reachability ≠ Blocked (or relayed: parked on relays the record names, home-reach HR005) and at least one
-dialable ADP multiaddr (contract). MeshHost wires
-both live (`may_publish`, `current_listen_multiaddrs` — `MeshHost::AdvertisedAddresses`, the same list as the
-host's directory row since v13.10: configured addresses first, then usable observed ones, dial-worthy); they are looked
-at no more than once a second. Dial-worthy drops a LAN address beside a public one: a LAN address in a global record is
-a dial nobody outside can use, and private topology in public. A LAN peer finds the node by mDNS; where mDNS does not
+Taking part only. Gate: reachability ≠ Blocked (or relayed: parked on relays the record names, home-reach HR005)
+and at least one dialable ADP multiaddr under our own PeerId. MeshHost wires both live (`may_publish`,
+`current_listen_multiaddrs` — `MeshHost::AdvertisedAddresses`, the same list as the host's directory row since
+v13.10: configured addresses first, then usable observed ones, dial-worthy); they are looked at no more than once a
+second (`kGateCheckMs`). Dial-worthy drops a LAN address beside a public one: a LAN address in a global record is a
+dial nobody outside can use, and private topology in public. A LAN peer finds the node by mDNS; where mDNS does not
 cross (subnets, VLANs, container networks), LAN peers reach each other at the public address or through a relay. A
-node with no public address still publishes its LAN one. Then: walk to our own key
-(`DhtLookup::Limits::WalkToClosest`: past any record, up to 3k asks), STORE our record at the (up
-to) k closest that answered — and at the query peers too, because a Client asks only those (D2).
-Re-publish at `ttl / 2`, and at once when the addresses or the named relays change. Not while backgrounded (Nodes
-are desktop today).
+node with no public address still publishes its LAN one. Then: sign a record with the next `seq`, `ttl_seconds` =
+`MeshDhtConfig::record_ttl_seconds` (3600), `issued_at` = now, the capabilities the host publishes
+(`publish_circuit_relay`, `publish_media_relay`) and its public key; walk to our own key
+(`DhtLookup::Limits::WalkToClosest`: past any record, up to 3k asks); STORE our record at the (up to) k closest that
+answered — and at the query peers too, because a host that does not take part asks only those (D2). Held-down peers
+are skipped. Re-publish at `ttl / 2` (at least 30 s), and at once when the addresses or the named relays change.
+Nothing in the DHT pauses it while a host is in the background: taking part is for always-on nodes (§ 2).
 
 A relayed host's record names its relays (`current_relays` — `MeshHost::AdvertisedRelays`, those it is parked on while
 its verdict is relayed) in the relays entry (§ 4.5b). Its multiaddrs are its LAN ones, so the record stays valid for
-readers that require one. A dialer that looks the PeerId up registers the relays it names
-(`MeshConnectivity::RegisterPeerRelays`), and its port's open tries them.
+readers that require one. A dialer that looks the PeerId up (`MeshConnectivity::LookUpPeer`) registers the relays it
+names (`MeshConnectivity::RegisterPeerRelays`), and its port's open tries them.
 
 A publish nobody answered is tried again in 10 s (`kPublishRetrySeconds`) — a network blip. One
 that every peer asked *refused* — each answered `bad_version` (it does not read our version) or
@@ -123,7 +235,7 @@ publish someone heard resets it. `publish_backoff_seconds` in the status shows i
 ### 4.5a Versions
 
 Every request carries `version` 1 and the server checks it first, before the op and any crypto
-(strictly, as v9.0.0 did); a mismatch is `{"op":"error","code":"bad_version",
+(strictly, as v9.0.0 did: a missing `version` is refused too); a mismatch is `{"op":"error","code":"bad_version",
 "supported_versions":[1]}` and the client reads it as `VersionMismatch` (update needed), not a
 protocol error. The wire stays at 1; the record inside it is v2 (§ 4.5b).
 
@@ -135,7 +247,7 @@ its own), each refusal a `PeerRoutingRecordErr`:
 |------|---------|--------------------------|------------------|
 | 1 version | `version` above 2 or not a number: `NewerVersion` | skipped, `records_update_needed` | `bad_version` |
 | 1 version | `version` below 2 or none (every v9 record): `Older` | skipped, `records_older` | `bad_version` |
-| 2 parse | type, peer_id, multiaddrs, `ext_b64`, a typed blob of id 0 or the wrong size: `Malformed` | soft reputation | `invalid_record` |
+| 2 parse | type, peer_id, multiaddrs, `ext_b64`, a missing signature, a typed blob of id 0 or the wrong size: `Malformed` | soft reputation | `invalid_record` |
 | 3 algorithms | the signature's or key's id is not one this build knows: `UnknownAlgorithm` | skipped, `records_update_needed` | `bad_version` |
 | 4 signature | does not hold, or the key is not the subject's: `BadSignature` | soft reputation | `bad_signature` (`bad_key`: not the sender's key) |
 | 5 extensions | verifies, and carries an unknown critical entry: `UnknownCritical` | skipped, `records_update_needed` | `bad_version` |
@@ -147,7 +259,8 @@ others are versions, not misbehaviour. A record's `bad_version` names `record_ve
 ### 4.5b The record (v2)
 
 Since the release-1 cutover (pp-cpp-mesh 10.0.0) a `PeerRoutingRecord` is v2, and v2 is its
-floor: a v1 record is not read (pre-release cutover, no reader for older forms).
+floor: a v1 record is not read (pre-release cutover, no reader for older forms). `type` is `peer_routing`, the only
+record type.
 
 ```json
 {
@@ -166,11 +279,23 @@ floor: a v1 record is not read (pre-release cutover, no reader for older forms).
 ```
 
 - `version` is read first, before any parse or signature check.
+- `multiaddrs`: at least one, and each names the record's `peer_id` (`/p2p/<peer_id>`); otherwise the record is
+  malformed. A publisher puts in only ADP addresses (§ 4.5). A reader registers them ranked for dialling, skipping
+  likely undialable LAN ones (`MeshConnectivity::RegisterPeerListenMultiaddrs`).
+- `seq`, `ttl_seconds`, `issued_at` (Unix seconds): a record is expired once now > `issued_at` + `ttl_seconds` +
+  60 s of clock grace, and at once when `ttl_seconds` or `issued_at` is not positive (`PeerRoutingRecordExpired`).
+  An expired record is not stored, not served and not used; it is not held against whoever served it. A store keeps
+  the highest `seq` per PeerId and holds a record at most 24 h whatever its `ttl_seconds` (§ 4.8).
+- `capabilities` (optional, signed): the relay services the publisher offers, the same vocabulary as a directory
+  row's; present only when one is on. A reader maps a record to a directory-shaped node
+  (`MeshDirectoryNodeFromDhtRecord`: addresses, caps, named relays) for its hop candidates
+  (`MeshHopAffinity::DhtDiscovered`, pp-cpp-mesh-types).
 - `signature_b64` and `public_key_b64` are **typed blobs** (pp-cpp-crypto `AlgId`): the first
-  byte is the algorithm id (signature kind; 1 = ml-dsa-65), then the raw bytes (signature 3310,
-  key 1953 bytes). The `signature_alg` field is gone: the signature's id names the algorithm, it
+  byte is the algorithm id (signature kind; 1 = ml-dsa-65), then the raw bytes (3309 for a signature, 1952 for a key;
+  the blobs are 3310 and 1953 bytes). The `signature_alg` field is gone: the signature's id names the algorithm, it
   verifies only with a key of the same id, and the PeerId (key type 4: ML-DSA-65) is derived
-  from the raw key, as before. `public_key_b64` is not signed (the PeerId binds it).
+  from the raw key, as before. `public_key_b64` is not signed (the PeerId binds it). A publisher sets it; a `store`
+  server replaces it with the sender's session key (§ 4.3).
 - `ext_b64` is the signed extension area's entries (pp-cpp-common `ExtArea`), standard base64;
   absent means empty, and writers omit it when empty. Unknown non-critical entries are ignored and
   kept (a stored record is served with them, so it still verifies), an unknown critical one makes
@@ -186,7 +311,8 @@ floor: a v1 record is not read (pre-release cutover, no reader for older forms).
 
 The signed bytes (`BuildPeerRoutingSignBytes`): the header (domain, 00, version byte), v1's fields from
 `type=peer_routing` on unchanged, and the extension area last. `Len(x)` is a u32 big-endian
-byte length, then the UTF-8 bytes; numbers are decimal text inside their field, as in v1.
+byte length, then the UTF-8 bytes; numbers are decimal text inside their field, as in v1. The signature is
+ML-DSA-65 over these bytes.
 
 ```text
 "pp-mesh:dht-record" 00 ‖ u8 2
@@ -206,15 +332,54 @@ file (new hedged signatures, everything else equal).
 
 ### 4.6 Refresh
 
-A bucket not heard from for an hour gets one walk toward one of its own contacts' PeerId (a key in
+Taking part only. A bucket not heard from for an hour gets one walk toward one of its own contacts' PeerId (a key in
 its range, so no new wire op is needed — `find_peer` takes a PeerId); looked for every 10 min, at
-most 3 refreshes an hour in total. No other background traffic.
+most 3 refreshes an hour in total. No other background traffic but the publish (§ 4.5) and the query peers' records
+(§ 4.2).
 
-### 4.7 What the consumers see
+### 4.7 What a consumer does
 
-Unchanged API: `FindPeer(peer_id, cb)` → a record or `NotFound`, now found beyond the seeds. The
-app's triggers (prefetch when a contact has no fresh endpoint; partition escape) stay; DHT
-hops reach media ranking as Public candidates.
+The mesh does the DHT's work; a host configures it and reads what it finds.
+
+- **Configure** (`MeshHost::ConfigureAmpDht`, `AmpDhtProtocolConfig`): `participate`; the device's signing keys
+  (`device_signing_secret`, `device_signing_public`); the capabilities to publish; `reach_held_down` (the reach
+  record, D5); the tunables (`MeshDhtConfig`, below). The host fills in what is left unset: the query peers (kept
+  current as the seeds and the directory change), the published addresses and relays, and the gate.
+- **Serve** (`MeshHostConfig::services.dht`, a ServingNode; `MeshHost::RefreshAmpDhtHosting` changes it live).
+- **Look up**: a mesh port's open and `Warm` look a peer with no known address up themselves
+  (`MeshHopPolicy::dht_peer_lookup`, on by default; a consumer turns it off where it wants no lookups);
+  `MeshConnectivity::LookUpPeer` is the same step for a caller with no port, and registers the record's addresses and
+  relays; `MeshHost::FindPeerRecord` hands back the record and registers nothing. Each answers once, never dropped:
+  on the io lane, or at once on the caller while the DHT (or the wiring) is down.
+- **Hop candidates**: `MeshHost::DhtNodes` (the records held) through `MeshDirectoryNodesFromDhtRecords`, with the
+  `DhtDiscovered` affinity, scoped Public (§ 2).
+- **Status**: `MeshHost::DhtOpsStatusJson` / `DhtOpsStats` — started, participate, cached records, routing contacts,
+  inbound and outbound counts, soft-reputation skips, `records_update_needed`, `records_older`,
+  `publish_backoff_seconds`.
+
+`MeshDhtConfig` (pp-cpp-mesh-types `MeshConfigTypes.h`):
+
+| Field | Default | What |
+|-------|---------|------|
+| `record_ttl_seconds` | 3600 | the self record's TTL; re-published at half |
+| `find_peer_timeout_ms` | 5000 | one RPC's timeout |
+| `max_concurrent_lookups` | 4 | lookups in flight per process |
+| `k_bucket_size` | 20 | k (§ 4.1) |
+| `inbound_ops_per_peer_per_window` | 60 | inbound `find_peer` + `store` per remote peer per window |
+| `inbound_rate_window_seconds` | 60 | that window |
+| `soft_reputation_penalty_threshold` | 3 | bad answers before a peer's cooldown |
+| `soft_reputation_cooldown_seconds` | 300 | the cooldown |
+
+### 4.8 Limits
+
+| Control | Behaviour |
+|---------|-----------|
+| Inbound rate | per remote PeerId, a sliding window over `find_peer` and `store` (`DhtRateLimiter`): over it, `rate_limited` |
+| Store | one record per PeerId, the highest `seq`; at most 4096 records (full of live ones: `store_failed`); held at most 24 h whatever the TTL |
+| Soft reputation | an answer with a malformed record (step 2), a record for another PeerId, one with no key from someone not its subject, or one that does not verify (step 4) counts against the peer that answered; 3 such and it is skipped for 300 s. Expired records and version refusals do not count |
+| Concurrency | at most `max_concurrent_lookups` lookups in flight; more answer `ConcurrencyLimit` (a store hit does not count) |
+| One lookup | α = 3 in flight, 30 asks (a walk to publish or refresh: 3k), 8 s of asking |
+| Negative cache | 60 s per PeerId after a lookup someone answered without a record |
 
 ## 5. Tests and the lab
 
@@ -223,15 +388,15 @@ hops reach media ranking as Public candidates.
   rounds; a lookup through a few lying nodes still returning the valid record.
 - Mesh compose: three Amp stacks (existing harness) — publish at the closest, find from the far
   one with no direct query peer holding the record.
-- Lab (new, the app's DHT suite): ~12 Node containers; the org seeds stop after the
+- Lab (a consumer's DHT suite): ~12 Node containers; the org seeds stop after the
   table fills; every node finds every other node's record; a call between two of them connects
   through a DHT-found address.
 
 ## 6. Risks
 
-- **Privacy:** a lookup reveals its target to the nodes asked (D2 keeps Clients out). Records
-  publish a Node's addresses to anyone — that is what participation means (opt-in, default off).
-- **Load:** Nodes answer strangers' `find_peer`; the inbound rate limits stay, plus the per-lookup
+- **Privacy:** a lookup reveals its target to the nodes asked (D2 keeps hosts that do not take part out of walks).
+  Records publish a node's addresses to anyone — that is what taking part means (opt-in, default off).
+- **Load:** nodes answer strangers' `find_peer`; the inbound rate limits stay, plus the per-lookup
   RPC bound.
 - **Eclipse:** v1 mitigations above; the lab measures how many hostile nodes it takes.
 
@@ -242,7 +407,7 @@ the server fills `closer_peers` (never the asker) and admits accepted `store` se
 admits participants that answer and pings a full bucket's oldest when it has been quiet 15 min;
 `FindPeer` is the iterative `DhtLookup` with the negative cache; publishing walks to the k closest
 behind the gate and follows address changes; stale buckets are refreshed; `reach_held_down`
-(the reach record, wired by the app) keeps held-down peers out of walks, stores and the table
+(the reach record, wired by the host) keeps held-down peers out of walks, stores and the table
 (swept every 30 s); the soft reputation counts only malformed or wrongly signed answers (an
 expired record is skipped, not held against its server).
 
@@ -251,12 +416,12 @@ expired record is skipped, not held against its server).
 3. Iterative lookup in `DhtClient::FindPeer` (replaces the one-round fan-out); negative cache.
 4. Publish to the k closest; the publish gate; refresh.
 5. Soft reputation narrowed to misbehaviour; liveness from the reach record.
-6. The lab; contract update (MESH_DHT.md: `closer_peers ≤ k_closer`, admission, publish target,
-   `public_key_b64` in the record, `participant` in answers) — done. The app's DHT lab suite
-   (N-DHT): a seed and 12 Nodes on an internal network, each in its own /24, k = 3; once the
+6. The lab; the contract update (`closer_peers ≤ k_closer`, admission, publish target,
+   `public_key_b64` in the record, `participant` in answers) — done; the contract is this document now. A
+   consumer's DHT lab suite: a seed and 12 Nodes on an internal network, each in its own /24, k = 3; once the
    tables fill the seed stops, and every Node finds every other Node's record (about 110 of 132
-   by lookup); then N-DHT-CALL: a product-stack caller, bootstrapped from a Node and handed a dead
-   address for the callee, finds the callee's record and the call connects at that address. The
+   by lookup); then a caller on a consumer's full stack, bootstrapped from a Node and handed a dead
+   address for the callee, finds the callee's record and the call connects at that address. A
    node's DHT smoke test passes again (a publish nobody answered retries in 10 s; missing
    query-peer records are looked up every 15 s; the reachability probe no longer opens a second
    link to its seed).

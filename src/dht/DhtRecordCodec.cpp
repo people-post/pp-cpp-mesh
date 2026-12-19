@@ -300,7 +300,7 @@ PeerRoutingRecordRoe<void> VerifyPeerRoutingRecordStandalone(const PeerRoutingRe
 }
 
 bool PeerRoutingRecordHasUnknownCritical(const PeerRoutingRecord& record) {
-  return record.ext.HasUnknownCritical(std::span<const uint16_t>{}); // no entry type is defined at release 1
+  return record.ext.HasUnknownCritical(std::span<const uint16_t>{}); // no critical entry type is defined
 }
 
 PeerRoutingRecordRoe<PeerRoutingRecord> ReadPeerRoutingRecord(const common::Object& object) {
