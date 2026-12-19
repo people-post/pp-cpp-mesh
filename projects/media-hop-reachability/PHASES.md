@@ -53,7 +53,7 @@ Docs: [HOLE_PUNCH.md](HOLE_PUNCH.md), [H009](DECISIONS.md#h009--amp-coordinated-
 - [x] **L3.25a (scaffolding)** — `AmpObservedAddrs` merge + MeshHost ch0 refresh; punch JSON codec (`PunchLogic`); `AmpPunchCoordinator` Start/Stop + coded `TryColdPunch` gate; advertise `/pp-mesh/reach/1.0.0`
 - [x] **L3.25a (complete)** — Introducer orchestration + simultaneous burst dial; A026 election + A027 teardown; seed-introducer cold compose test
 - [x] **L3.25b** — Contact introducer; address-book upsert on punch success; soft migration dialability benefit
-- [x] **L3.25c** — Upgrade-from-circuit (R1 as introducer); promote direct PeerLink; demote circuit
+- [x] **L3.25c** — Upgrade-from-circuit (R1 as introducer); punch a direct PeerLink; the circuit stays up for the consumer's make-before-break
 - [x] Tests: dual-dial race (A026 single Session + loser burst alias retired); sync-window expiry → PunchFailed + soft migration circuit fallback; hard-lab docs: no CGNAT / carrier-punch overclaim
 - [x] **L3.25d** — Signaling introducer fallback ([H012](DECISIONS.md#h012--punch-via-call-signaling-when-no-amp-introducer)): `call_punch_*` control ↔ ACP burst when Amp I unavailable
 

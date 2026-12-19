@@ -40,7 +40,7 @@ struct CircuitRendezvousDeps {
  * Circuit rendezvous, both directions of the same relay surface (H011):
  * - **dial side**: which relays circuit reach may StartBridge through (`DialableRelayIds`);
  * - **park side**: make this node ServeDial-reachable through them — warm seeds, StartReserve over
- *   the surface (connected first, then a bounded serial cold walk), late-reserve a chosen R1, await
+ *   the surface (connected first, then at most 3 cold relays a round, staggered), late-reserve a chosen R1, await
  *   a seed park (H010), and re-park when a surface peer reconnects after a path change.
  *
  * Both sides choose from the reach record (docs/PEER_REACH.md § 5): a relay it holds down is not

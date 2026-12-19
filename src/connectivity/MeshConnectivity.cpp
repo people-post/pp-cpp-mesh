@@ -39,7 +39,7 @@ logging::Logger& PeerReachLog() {
 
 /** The mesh's own addrs (advertised, punch candidates) change without notice: re-read. */
 constexpr std::chrono::milliseconds kLocalViewRefresh{5000};
-/** A parked home host parks again this often: each relay's lease is 15 s (docs/PEER_REACH.md § 1.3). */
+/** A parked home host parks again this often: each relay holds its lease 30 s (docs/PEER_REACH.md § 1.3). */
 constexpr std::chrono::milliseconds kHomeParkEvery{10000};
 
 /** A lookup its wiring outlived: no address learned. */
