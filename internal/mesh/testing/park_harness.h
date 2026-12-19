@@ -63,6 +63,12 @@ public:
   /** The relays the park told it took a new reservation (CircuitRendezvousDeps::on_parked), in order. */
   const std::vector<std::string>& ParkedTold() const { return parked_told_; }
 
+  /** What CircuitRendezvousDeps::wants_park answers (true unless set). */
+  void SetWantsPark(bool wants) { wants_park_ = wants; }
+  /** The phone dials `relay_peer_id` on its own, outside any park: a reconnect the re-park listener hears. */
+  void ConnectPhoneTo(const std::string& relay_peer_id);
+  bool PhoneConnectedTo(const std::string& relay_peer_id);
+
   CircuitRendezvousCoordinator& Park() { return park_; }
   MeshHost& Phone() { return *phone_; }
   /** An answering relay's host (null for an unreachable one, or an unknown PeerId). */
@@ -98,6 +104,7 @@ private:
   std::vector<Relay> relays_;
   std::vector<std::string> last_good_relays_;
   std::vector<std::string> parked_told_;
+  bool wants_park_ = true;
   std::unique_ptr<MeshHost> caller_;
   std::unique_ptr<AmpCircuitHopReach> caller_reach_;
   CircuitRendezvousCoordinator park_;

@@ -822,6 +822,9 @@ void CircuitRendezvousCoordinator::OnRendezvousPeerReconnected(const std::string
                    [&](const MeshHopCandidate& hop) { return hop.peer_id == peer_id; })) {
     return;
   }
+  if (deps_.wants_park && !deps_.wants_park()) {
+    return; // reachable without relays: no reservation to keep
+  }
   log().info << "circuit rendezvous re-park on reconnect peer=" << peer_id;
   PreferLateReserveOnIo(peer_id);
 }

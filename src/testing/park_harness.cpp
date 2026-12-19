@@ -50,8 +50,27 @@ pp::Roe<std::unique_ptr<ParkHarness>> ParkHarness::Create() {
   deps.last_good_relay = []() { return std::string{}; };
   deps.last_good_relays = [raw]() { return raw->last_good_relays_; };
   deps.on_parked = [raw](const std::string& relay_peer_id) { raw->parked_told_.push_back(relay_peer_id); };
+  deps.wants_park = [raw]() { return raw->wants_park_; };
   h->park_.SetDeps(std::move(deps));
   return h;
+}
+
+void ParkHarness::ConnectPhoneTo(const std::string& relay_peer_id) {
+  auto chat = MeshHostInternal::ChatDeps(*phone_);
+  if (!chat) {
+    return;
+  }
+  for (const Relay& relay : relays_) {
+    if (relay.peer_id == relay_peer_id) {
+      (void)chat->links.RegisterEndpoint(relay.peer_id, relay.multiaddr);
+    }
+  }
+  chat->links.EnsureAssociation(relay_peer_id, [](IChatPeerLinks::LinkRoe) {});
+}
+
+bool ParkHarness::PhoneConnectedTo(const std::string& relay_peer_id) {
+  auto chat = MeshHostInternal::ChatDeps(*phone_);
+  return chat && chat->links.IsConnected(relay_peer_id);
 }
 
 ParkHarness::~ParkHarness() {

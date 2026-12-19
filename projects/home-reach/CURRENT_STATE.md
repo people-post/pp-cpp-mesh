@@ -63,7 +63,22 @@
   discovery ran on its IO lane for seconds: the seed dropped the home's first link as silent, and M7's circuit always
   ran over a second one. With the dial-back's longer wait the stall came later, inside the circuit's handshake.
 
+**Fixed (pp-cpp-mesh v14.4.1): a direct host stops parking.** A serving host judged `direct` or `mapped` still
+reserved on a seed each time its link to that seed came back (about once a minute on a real home node): the
+rendezvous coordinator's re-park on reconnect did not ask whether the host needs relays, though its own park
+(`KeepHomeParkedOnLane`) did. Now a host that climbs reach re-parks on a reconnect only before its first verdict
+and while it is `unreachable` or `relayed` (`CircuitRendezvousDeps::wants_park`, set by `MeshConnectivity`); a host
+that does not climb (parking is its owner's, around calls) re-parks as before. Before the first verdict the reservation
+also keeps alive the seed link the climb asks through: gated from the start, the seed dropped the idle link after 5 s,
+the first round lost the seed's view of the host's port, and the router was asked for that very port (lab M1, M2
+failed). The climb leaning on someone else's reservation for a live seed link is noted under "Not yet". Test: `ParkTest.AReconnectReParksOnlyAHostThatWantsParking`.
+
 **Not yet:**
+
+- The climb asks the seed for a dial-back over a link nothing of its own keeps alive. The startup re-park reservation
+  holds it today; without it the seed drops the idle link after 5 s, a round can lose the seed's view of the host's
+  port, and the mapped rung then asks the router for that port and cannot test it. The climb should hold its seed
+  link itself.
 
 - A row from a directory outside the mesh carries `relays` once that directory stores and serves them, and a host
   that publishes its own row there names them once it sends `AdvertisedRelays`. Both are the consumers' changes.

@@ -158,7 +158,7 @@ Answerer remains punch-only + reserve (no reverse StartBridge on first pass). Us
 
 **Client seed park (event-driven):** `EnsureBootstrapSeedParkedAsync` finishes on PeerConnected for a bootstrap/directory PeerId (or deadline). No 250ms poll. Dialer **same-relay** not-reg retries immediately (hop already event-waits); sticky not required. On that retry, dialer re-announces R1 (`OnRelayChosen` / `call_circuit_r1`) so answerer `PreferLateReserve` can re-park.
 
-**Reserve key / re-park:** `op=reserve` is keyed by the protocol-handler PeerId (not a possibly-empty mid-handshake `link.RemotePeerId()`). Empty remote refuses reserve. ServeDial logs `reservation_hit` / `connected_for_target`. Answerer arms a PeerConnected listener on the shared rendezvous surface and re-`StartReserve` when a surface peer reconnects after path change (stale reserve dies with the old ADP link).
+**Reserve key / re-park:** `op=reserve` is keyed by the protocol-handler PeerId (not a possibly-empty mid-handshake `link.RemotePeerId()`). Empty remote refuses reserve. ServeDial logs `reservation_hit` / `connected_for_target`. Answerer arms a PeerConnected listener on the shared rendezvous surface and re-`StartReserve` when a surface peer reconnects after path change (stale reserve dies with the old ADP link). A host that climbs its own reach (a serving host) does so only before its first verdict and while its verdict needs relays (home-reach, v14.4.1).
 
 **Early circuit-ready (Ringing + Accept gate):** Offerer kicks ready when the call starts; answerer on inbound invite; accepting the invite may **await** ready (up to 12s) before the call accept. Hop event wait is the primary race absorber (needs the org's relays rebuilt); Accept await is a thin product backstop.
 
