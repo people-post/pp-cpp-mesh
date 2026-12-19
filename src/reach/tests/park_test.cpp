@@ -267,5 +267,22 @@ TEST(ParkTest, TheOthersAreStaggeredBehindTheLastGoodRelay) {
   EXPECT_LT(bench->ElapsedMs(), 2000) << "parked " << bench->ElapsedMs() << " ms in";
 }
 
+// A host reachable without relays (a serving node judged direct or mapped) is not parked again each time a seed
+// reconnects: the reservations it would hold are load on the seeds for nothing. One that wants parking is.
+TEST(ParkTest, AReconnectReParksOnlyAHostThatWantsParking) {
+  for (const bool wants : {false, true}) {
+    auto bench = MakeBench();
+    ASSERT_NE(bench, nullptr);
+    auto relay = bench->AddRelay(RelayKind::Answers);
+    ASSERT_TRUE(relay);
+    bench->SetWantsPark(wants);
+    bench->Park().InstallReparkListener();
+    bench->ConnectPhoneTo(*relay);
+    ASSERT_TRUE(bench->RunUntil([&] { return bench->PhoneConnectedTo(*relay); }, 5000));
+    bench->RunUntil([&] { return bench->ParkedOn(*relay); }, 3000);
+    EXPECT_EQ(bench->ParkedOn(*relay), wants) << (wants ? "wants parking" : "reachable without relays");
+  }
+}
+
 } // namespace
 } // namespace pp::mesh
