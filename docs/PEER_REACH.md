@@ -369,8 +369,9 @@ Each step ships on its own (unit tests + the app's labs):
   dropped each other (`connection-closed`) and the first exchanges on the other key failed (seen
   in the node's DHT smoke test). The probe now dials the seed under its PeerId (and
   keeps an endpoint already registered for it). The DHT also retries a publish nobody answered in
-  10 s and looks query peers up again every 15 s. The seed's dial-back keeps its own key on
-  purpose: it must prove a fresh inbound dial.
+  10 s and looks query peers up again every 15 s. The seed's dial-back proves a fresh inbound
+  dial: since v14.4 it dials from a node of its own (another socket, a throwaway identity). Before, its own key was not
+  enough: Amp answered it from the link the asker already had.
 
 ## Related
 

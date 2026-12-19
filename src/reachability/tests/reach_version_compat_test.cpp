@@ -186,7 +186,7 @@ class DialBackVersionCompatTest : public ReachVersionCompatTest {
 protected:
   void SetUp() override {
     ReachVersionCompatTest::SetUp();
-    seed_ = std::make_unique<DialBackServer>(*h_->runtime_b);
+    seed_ = std::make_unique<DialBackServer>(*h_->runtime_b, h_->ProbeNodesOnB());
     seed_->Start();
   }
   void TearDown() override {

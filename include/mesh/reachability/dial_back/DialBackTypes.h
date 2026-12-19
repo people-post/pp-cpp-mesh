@@ -69,6 +69,12 @@ struct DialBackProbeResult {
    * advertised LAN targets fails — required for cross-net IPv4 advertise.
    */
   std::string observed;
+  /**
+   * The seed dialed from a socket of its own, not the one the asker talks to (`"from": "other_socket"`, v14.4): what
+   * reached the asker came through its NAT from another port of the seed's address. A seed before v14.4 answered from
+   * the link the asker already had, whatever the target.
+   */
+  bool from_other_socket = false;
   /** Not ok: why, by the answer's `code` (`Generic` when it has none); `Ok` when ok. */
   DialBackRefusal refusal = DialBackRefusal::Ok;
   std::string error;

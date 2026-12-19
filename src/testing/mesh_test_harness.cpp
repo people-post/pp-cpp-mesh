@@ -38,6 +38,8 @@ pp::Roe<std::unique_ptr<AmpMeshHarness>> AmpMeshHarness::Create() {
   harness->stack_b = std::move(*stack_b);
   harness->runtime_a = &harness->stack_a->Runtime();
   harness->runtime_b = &harness->stack_b->Runtime();
+  // Both accept, as every mesh host does (MeshHost): a seed's dial-back probe dials in from a node of its own.
+  harness->runtime_a->SetAcceptInbound(true);
   harness->runtime_b->SetAcceptInbound(true);
   harness->runtime_a->Start();
   harness->runtime_b->Start();
@@ -65,6 +67,25 @@ void AmpMeshHarness::PumpUntil(const std::function<bool()>& done, const size_t m
   for (size_t i = 0; i < max_rounds && !done(); ++i) {
     PumpBoth();
   }
+}
+
+std::function<pp::Roe<std::unique_ptr<pp::amp::AmpStack>>()> AmpMeshHarness::ProbeNodesOnB() {
+  return [this, next_port = std::make_shared<uint16_t>(40000)]() -> pp::Roe<std::unique_ptr<pp::amp::AmpStack>> {
+    auto keys = crypto::MlDsa::GenerateKeyPair();
+    if (!keys) {
+      return keys.error();
+    }
+    pp::amp::MshIdentity identity;
+    identity.ml_dsa_secret_key = std::move(keys->secret_key);
+    identity.ml_dsa_public_key = std::move(keys->public_key);
+    auto id = DeriveTestPeerId(identity.ml_dsa_public_key);
+    if (!id) {
+      return id.error();
+    }
+    pp::adp::IpEndpoint at = addr_b;
+    at.port = (*next_port)++;
+    return MakeHarnessStack(std::make_shared<pp::adp::MemoryDatagramIo>(hub, at), clock, identity, *id);
+  };
 }
 
 } // namespace pp::mesh::test

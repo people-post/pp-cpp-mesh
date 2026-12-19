@@ -18,7 +18,7 @@ TEST(ReachabilityEngineProbeTest, ItUsesTheLinkToTheSeedThatIsAlreadyUp) {
   auto h = std::move(*created);
   ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_b, h->ma_b)));
 
-  DialBackServer seed(*h->runtime_b);
+  DialBackServer seed(*h->runtime_b, h->ProbeNodesOnB());
   DialBackClient dial_back(*h->runtime_a);
   seed.Start();
   dial_back.Start();

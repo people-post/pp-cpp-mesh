@@ -72,6 +72,12 @@ struct AmpMeshHarness {
 
   static pp::Roe<std::unique_ptr<AmpMeshHarness>> Create();
 
+  /**
+   * DialBackServer probe nodes for a seed on B (v14.4): B's address, a port of their own each (from 40000), a fresh
+   * identity — another socket of the seed's host, as MakeOsDialBackProbeNode gives.
+   */
+  std::function<pp::Roe<std::unique_ptr<pp::amp::AmpStack>>()> ProbeNodesOnB();
+
   void PumpBoth();
   void PumpUntil(const std::function<bool()>& done, size_t max_rounds = 500);
 };

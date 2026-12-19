@@ -113,5 +113,11 @@ talks to it). The true fix for both is the other-socket dial-back below. A relea
 needs a note for operators with a hand-made forward: set the address.  
 **Alternatives:** The seed dials back from another socket or another node (a true outside view, also for a stateful
 firewall in front of a host's own address; a server change on every seed, later if needed; it only widens `direct`).
-Keep trusting the dial-back (the verdict and the rows would be wrong for most homes).
+Keep trusting the dial-back (the verdict and the rows would be wrong for most homes).  
+**Update (2026-12-19, v14.4.0):** the seed's dial-back had never dialed: the asker's link to the seed answered every
+target. Each probe now dials from a node of its own (another socket, the same address). A pass at the endpoint the seed
+observes stays no proof (a NAT that filters by address alone lets the other socket in there). The remaining case, a
+host with a public IPv4 address on its interface behind a firewall that filters by address alone, is accepted; a
+dial-back from another node is the fix if a real node shows it. The public-address exemption is IPv4 only; if it ever
+covers IPv6 or widens, that verdict needs a probe from another address first.
 
