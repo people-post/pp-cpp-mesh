@@ -41,12 +41,38 @@
 - **Lab:** M3–M5 now end relayed on the seed; M7 (a dialer knowing only the named relays), M8 (`no_public_node`), M9
   (a v14.1.1 lab node and a new one both reach a relayed home).
 
+**Fixed (pp-cpp-mesh v14.4.0): the dial-back really dials.**
+
+- The seed's dial-back never left the seed. The asker is linked to it already, and Amp's `EnsureAssociation` answered
+  every target from that link. So every serving host behind a NAT was told `direct` at an address no one could dial
+  (seen in a node lab: a host behind a symmetric NAT, dialed :4001 while its NAT gave the seed's flow another port).
+  The mapped rung's check was empty the same way.
+- Each probe now dials from a node of its own (`DialBackServer`, `MakeOsDialBackProbeNode`). It has its own UDP socket
+  on an ephemeral port and a throwaway identity, runs on the seed's IO lane, and goes when the probe ends. It is HR008's
+  "another socket", the same address. The asker sees a stranger's brief inbound link: no reuse, and no dual-dial
+  election with its link to the seed. The answer says so (`"from": "other_socket"`, `DialBackProbeResult::
+  from_other_socket`). No wire change; only seeds need it.
+- The probe dials its targets at once, and the cap takes the address families in turn. A home host lists its global
+  IPv6 addresses first, and has four or more of them on a phone or a desktop. One after another, their timeouts used
+  the client's whole wait; four of them left no room for the IPv4 address.
+- The verdict rule is unchanged (`DialBackProvesReach`). A host behind a NAT that filters by port (Linux, most home
+  routers) now fails the dial-back outright: `no_router_protocol`, where it said `forward_unverified` before. A NAT
+  that filters by address alone lets the other socket in at the seed flow's endpoint; that pass is still no proof
+  (lab M10).
+- The lab node gives its mesh threads of its own (`work`, `blocking`), as a product does. With none, the climb's UPnP
+  discovery ran on its IO lane for seconds: the seed dropped the home's first link as silent, and M7's circuit always
+  ran over a second one. With the dial-back's longer wait the stall came later, inside the circuit's handshake.
+
 **Not yet:**
 
 - A row from a directory outside the mesh carries `relays` once that directory stores and serves them, and a host
   that publishes its own row there names them once it sends `AdvertisedRelays`. Both are the consumers' changes.
 - Known limits:
-  - A host with a public IPv4 address behind a stateful firewall is still taken at its word (HR008).
+  - A host with a public IPv4 address on its own interface, behind a firewall that filters by address alone, is still
+    taken at its word: the seed's other socket has the same address (HR008). Accepted (2026-12-19); a dial-back from
+    another node, vouched for by the asked seed, is the fix if a real node shows the case. If that exemption ever
+    covers IPv6 or widens, its verdict needs a probe from another address first: home routers' IPv6 firewalls may filter
+    by address alone (RFC 6092).
   - IPv6 is the same when the host talks to the seed over IPv6 and has no pinhole.
   - Windows lists no global IPv6 addresses (`reachability_netif`), so it opens no pinhole.
   - The lab checks IPv4 mapping only; pinholes are checked against a fake PCP router in the unit tests.

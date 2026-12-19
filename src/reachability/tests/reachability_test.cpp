@@ -361,3 +361,18 @@ TEST(ReachVerdictTest, DialBackToTheSeedFlowIsNoProof) {
   signals.dial_back_ok = false;
   EXPECT_FALSE(pp::mesh::DialBackProvesReach(signals, true, {}));
 }
+
+// A global IPv6 address is no exemption: a home router's IPv6 firewall may let the seed's address in on any port once
+// the host has talked to it (RFC 6092), so a pass at the host's own flow to the seed proves nothing there either. Only
+// a public IPv4 address on the host's interface is trusted that way; if that ever reaches IPv6, the verdict needs a
+// probe from another address (Architect, 2026-12-19).
+TEST(ReachVerdictTest, AGlobalIpv6AddressIsNoExemptionFromTheSeedFlowRule) {
+  pp::mesh::ReachabilitySignals signals;
+  signals.dial_back_ok = true;
+  signals.dial_back_dialed = "/ip6/2001:db8:1::10/udp/4001/adp/2/p2p/A";
+  signals.dial_back_observed = "/ip6/2001:db8:1::10/udp/4001/adp/2/p2p/A";
+  EXPECT_FALSE(pp::mesh::DialBackProvesReach(signals, /*host_has_public_ipv4=*/false, {}));
+  // Another of its addresses (a stable one while the flow uses a temporary one): no state there, a pass is reach.
+  signals.dial_back_dialed = "/ip6/2001:db8:1::20/udp/4001/adp/2/p2p/A";
+  EXPECT_TRUE(pp::mesh::DialBackProvesReach(signals, false, {}));
+}

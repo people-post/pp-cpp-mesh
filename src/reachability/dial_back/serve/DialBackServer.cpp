@@ -3,12 +3,17 @@
 #include "amp/link/InboundReply.h"
 #include "mesh/l4/shared/WireVersion.h"
 
+#include "amp/L1/Clock.h"
+#include "amp/L1/OsUdpDatagramIo.h"
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/L3/ChannelSession.h"
 #include "amp/link/AdpMultiaddr.h"
+#include "amp/link/PeerId.h"
 #include "common/Utilities.h"
 #include "common/ValueJson.h"
 #include "common/Lifetime.h"
+#include "crypto/MlDsa.h"
+#include "crypto/PeerId.h"
 
 #include <algorithm>
 #include <atomic>
@@ -28,11 +33,13 @@ std::vector<uint8_t> JsonToBody(const std::string& json_utf8) {
 
 /** Any peer can ask us to dial `target_multiaddrs` — bound the blast radius. */
 constexpr size_t kMaxDialBackTargets = 4;
+/** A request's target list is read this far, no further. */
+constexpr size_t kMaxDialBackTargetsScanned = 32;
 constexpr int kMaxDialBackTimeoutMs = 15000;
 constexpr int kMinDialBackTimeoutMs = 1000;
 /**
- * The request channel waits while targets are dialed one after another, each up to the
- * requested timeout: it must outlast the whole walk or the reply is lost.
+ * The request channel waits while the targets are dialed (at once since v14.4, up to the requested timeout): it must
+ * outlast that or the reply is lost. Sized for the one-after-another walk before, which a margin does no harm.
  */
 constexpr auto kDialBackServeReadTimeout =
     std::chrono::milliseconds(static_cast<int64_t>(kMaxDialBackTargets) * kMaxDialBackTimeoutMs + 5000);
@@ -42,20 +49,42 @@ std::string DialBackProbeKey(const std::string& remote_peer_id, const size_t ind
   return "dialback:probe:" + remote_peer_id + ":" + std::to_string(index);
 }
 
+/** How often the IO lane drives a probe node (it has no driver of its own). */
+constexpr auto kProbeNodePumpEvery = std::chrono::milliseconds(5);
+/** Probe nodes alive at once on one server (a socket each): past it, a probe is refused Busy. */
+constexpr int kMaxProbeNodes = 8;
+
+/** One of the server's kMaxProbeNodes, given back when its holder (a walk) lets it go. */
+struct ProbeNodeSlot {
+  explicit ProbeNodeSlot(std::shared_ptr<std::atomic<int>> taken) : count(std::move(taken)) {}
+  ~ProbeNodeSlot() { count->fetch_sub(1); }
+  ProbeNodeSlot(const ProbeNodeSlot&) = delete;
+  ProbeNodeSlot& operator=(const ProbeNodeSlot&) = delete;
+  std::shared_ptr<std::atomic<int>> count;
+};
+
+/** Null: all kMaxProbeNodes taken. */
+std::shared_ptr<ProbeNodeSlot> TakeProbeNodeSlot(const std::shared_ptr<std::atomic<int>>& count) {
+  if (count->fetch_add(1) >= kMaxProbeNodes) {
+    count->fetch_sub(1);
+    return nullptr;
+  }
+  return std::make_shared<ProbeNodeSlot>(count);
+}
+
 /** One inbound probe's walk over its targets (IO strand only). */
 struct DialTargetsWalk {
+  /** The seed's runtime: its IO lane runs the walk, its timers drive the probe node. */
   pp::amp::AmpRuntime* runtime = nullptr;
+  /** The node the targets are dialed from (a socket and identity of its own); null once dropped. */
+  std::unique_ptr<pp::amp::AmpStack> node;
+  std::shared_ptr<ProbeNodeSlot> slot;
+  bool finished = false;
   std::vector<std::string> targets;
-  size_t next = 0;
   std::chrono::milliseconds timeout{8000};
   DialBackProbeResult result;
   std::function<void(DialBackProbeResult)> done;
-  /**
-   * The requesting peer, used to build a small, reused set of RegisterEndpoint keys (one per
-   * target slot) instead of a fresh key per probe, which would grow PeerLinkManager's endpoint
-   * table forever. Only one probe is in flight per remote_peer_id at a time (see
-   * TryMarkProbeInflight), so key reuse across a peer's successive probes is safe.
-   */
+  /** The requesting peer: names the probe node's dial keys (one per target slot). */
   std::string remote_peer_id;
   /**
    * The requester's own authenticated reflexive endpoint (from the link, not attacker-suppliable).
@@ -64,6 +93,34 @@ struct DialTargetsWalk {
    */
   std::optional<pp::adp::IpEndpoint> observed_host;
 };
+
+/** The walk ends: the answer goes, and the probe node is dropped from a task of its own (not under its Pump). */
+void FinishWalk(const std::shared_ptr<DialTargetsWalk>& walk) {
+  if (std::exchange(walk->finished, true)) {
+    return;
+  }
+  walk->runtime->PostToIo([walk] {
+    if (walk->node) {
+      walk->node->Stop();
+      walk->node.reset();
+    }
+    walk->slot.reset();
+  });
+  auto done = std::move(walk->done);
+  done(std::move(walk->result));
+}
+
+/** The probe node's driver: the seed's IO lane, every kProbeNodePumpEvery, until the walk ends. */
+void PumpProbeNode(const std::shared_ptr<DialTargetsWalk>& walk) {
+  if (walk->finished || !walk->node) {
+    return;
+  }
+  walk->node->Pump();
+  walk->node->Tick();
+  if (!walk->finished) {
+    walk->runtime->PostAfter(kProbeNodePumpEvery, [walk] { PumpProbeNode(walk); });
+  }
+}
 
 /**
  * Per-peer in-flight probe tracking, held via shared_ptr and independent of Impl's lifetime: a
@@ -87,21 +144,20 @@ void ClearProbeInflight(InflightProbes& state, const std::string& remote_peer_id
 }
 
 /**
- * Dial the next usable target: association or its deadline, whichever settles first, then the next
- * target — the first association that lands answers the probe. Callbacks on the IO strand; nothing
- * waits on a thread.
+ * Dial every usable target from the probe node at once: the first association that lands answers the probe; all failed,
+ * or the deadline, ends it not reached. At once, not one after another: a home host's global IPv6 addresses come first
+ * and a firewall drops what reaches them, so one by one their timeouts used the whole wait before its IPv4 address was
+ * tried. Callbacks on the IO strand; nothing waits on a thread.
  */
-void DialNextTarget(std::shared_ptr<DialTargetsWalk> walk) {
+void DialAllTargets(const std::shared_ptr<DialTargetsWalk>& walk) {
   DialBackProbeResult& out = walk->result;
-  pp::amp::AmpRuntime& runtime = *walk->runtime;
-  while (walk->next < walk->targets.size()) {
-    const size_t i = walk->next++;
-    const std::string ma = walk->targets[i];
-    if (ma.empty()) {
-      continue;
-    }
+  pp::amp::AmpRuntime& probe = walk->node->Runtime();
+  auto pending = std::make_shared<size_t>(0);             // IO strand only
+  std::vector<std::pair<std::string, std::string>> dials; // (key, target)
+  for (size_t i = 0; i < walk->targets.size(); ++i) {
+    const std::string& ma = walk->targets[i];
     auto parsed_target = pp::amp::ParseAdpMultiaddr(ma);
-    if (!parsed_target) {
+    if (ma.empty() || !parsed_target) {
       out.error = "target is not an ADP multiaddr";
       out.dialed = ma;
       continue;
@@ -114,68 +170,92 @@ void DialNextTarget(std::shared_ptr<DialTargetsWalk> walk) {
       continue;
     }
     const std::string key = DialBackProbeKey(walk->remote_peer_id, i);
-    if (auto registered = runtime.RegisterEndpoint(key, ma); !registered) {
+    if (auto registered = probe.RegisterEndpoint(key, ma); !registered) {
       out.error = registered.error().message;
       out.dialed = ma;
       continue;
     }
-    auto settled = std::make_shared<bool>(false); // IO strand only
-    auto finish = [walk, settled, ma](Roe<void> dialed) {
-      if (std::exchange(*settled, true)) {
+    dials.emplace_back(key, ma);
+  }
+  if (dials.empty()) {
+    FinishWalk(walk);
+    return;
+  }
+  *pending = dials.size();
+  for (const auto& [key, ma] : dials) {
+    probe.EnsureAssociation(key, [walk, pending, ma = ma](pp::amp::LinkRoe linked) {
+      if (walk->finished) {
         return;
       }
       walk->result.dialed = ma;
-      if (dialed) {
+      if (linked) {
         walk->result.ok = true;
         walk->result.error.clear();
-        walk->done(std::move(walk->result));
+        FinishWalk(walk);
         return;
       }
-      walk->result.error = dialed.error().message;
-      DialNextTarget(walk);
-    };
-    runtime.EnsureAssociation(key, [finish](pp::amp::LinkRoe linked) {
-      finish(linked ? Roe<void>() : Roe<void>(Error(WrapDialBackLinkFailure(linked.error()).message)));
+      walk->result.error = WrapDialBackLinkFailure(linked.error()).message;
+      if (--*pending == 0) {
+        FinishWalk(walk);
+      }
     });
-    walk->runtime->PostAfter(walk->timeout, [finish]() { finish(Error("dial-back timed out")); });
-    return;
+    if (walk->finished) {
+      return; // answered at once
+    }
   }
-  walk->done(std::move(out));
+  walk->runtime->PostAfter(walk->timeout, [walk, last = dials.back().second] {
+    if (!walk->finished) {
+      walk->result.dialed = last;
+      walk->result.error = "dial-back timed out";
+      FinishWalk(walk);
+    }
+  });
 }
 
-/** IO strand: dial `targets` (already capped/host-filtered by the caller) in order; `done` runs once, on IO. */
-void DialAmpTargetsAsync(pp::amp::AmpRuntime& runtime, std::vector<std::string> targets, const int timeout_ms,
+/**
+ * IO strand: dial `targets` (already capped/host-filtered by the caller) at once from a node `make_node` makes, holding
+ * `slot`; `done` runs once, on IO.
+ */
+void DialAmpTargetsAsync(pp::amp::AmpRuntime& runtime, const DialBackProbeNodeFactory& make_node,
+                         std::shared_ptr<ProbeNodeSlot> slot, std::vector<std::string> targets, const int timeout_ms,
                          std::string remote_peer_id, std::optional<pp::adp::IpEndpoint> observed_host,
                          std::function<void(DialBackProbeResult)> done) {
   auto walk = std::make_shared<DialTargetsWalk>();
   walk->runtime = &runtime;
+  walk->slot = std::move(slot);
   walk->targets = std::move(targets);
   const int clamped_timeout =
       std::clamp(timeout_ms > 0 ? timeout_ms : 8000, kMinDialBackTimeoutMs, kMaxDialBackTimeoutMs);
   walk->timeout = std::chrono::milliseconds(clamped_timeout);
   walk->remote_peer_id = std::move(remote_peer_id);
   walk->observed_host = observed_host;
-  // The probe keys are per probe: forget them when it ends, or the dial book keeps a set per
-  // requester ever seen.
-  walk->done = [rt = &runtime, peer = walk->remote_peer_id, count = walk->targets.size(),
-                done = std::move(done)](DialBackProbeResult result) {
-    for (size_t i = 0; i < count; ++i) {
-      rt->UnregisterEndpoint(DialBackProbeKey(peer, i));
-    }
-    done(std::move(result));
-  };
+  walk->done = std::move(done);
   if (walk->targets.empty()) {
     walk->result.error = "no target_multiaddrs";
-    walk->done(std::move(walk->result));
+    FinishWalk(walk);
     return;
   }
-  DialNextTarget(std::move(walk));
+  auto node = make_node ? make_node() : Roe<std::unique_ptr<pp::amp::AmpStack>>(Error("no probe node factory"));
+  if (!node || !*node) {
+    walk->result.error = "dial-back: no probe node: " + (node ? std::string("empty") : node.error().message);
+    FinishWalk(walk);
+    return;
+  }
+  walk->node = std::move(*node);
+  walk->node->Start();
+  walk->node->Runtime().SetAcceptInbound(false); // it only dials
+  walk->result.from_other_socket = true;
+  PumpProbeNode(walk);
+  DialAllTargets(walk);
 }
 
 } // namespace
 
 struct DialBackServer::Impl {
   pp::amp::AmpRuntime* runtime = nullptr;
+  DialBackProbeNodeFactory probe_node;
+  /** Probe nodes alive now (ProbeNodeSlot). */
+  std::shared_ptr<std::atomic<int>> probe_nodes = std::make_shared<std::atomic<int>>(0);
   std::atomic<bool> stopped{false};
   /** Guards protocol-handler raw Impl* past Stop — OWNERSHIP.md § Lifetime. */
   pp::Lifetime deferred;
@@ -218,6 +298,9 @@ struct DialBackServer::Impl {
     response.set("ok", result.ok);
     response.set("dialed", result.dialed);
     response.set("observed", result.observed);
+    if (result.from_other_socket) {
+      response.set("from", std::string("other_socket")); // additive (v14.4)
+    }
     // Additive: a v9.0.0 client reads `ok` and the text, and ignores `code`.
     if (const char* code = DialBackRefusalWire(result.refusal); !result.ok && *code != '\0') {
       response.set("code", std::string(code));
@@ -268,10 +351,14 @@ struct DialBackServer::Impl {
     // Filter to the requester's own observed host first, then cap the count: capping before
     // filtering could let a requester pad the request with kMaxDialBackTargets non-matching
     // decoys ahead of its one real (matching) target and have that legitimate target dropped.
-    std::vector<std::string> targets;
+    // The cap takes the families in turn (v14.4): a host lists its global IPv6 addresses first, and a phone or a
+    // desktop has four or more of them (temporary ones), which filled the cap and left its IPv4 address untried.
+    std::vector<std::string> by_family[2]; // in the asker's order: [0] its first target's family, [1] the other
+    std::optional<pp::adp::IpEndpoint::Family> first_family;
     if (const common::Array* addrs = root->getArray("target_multiaddrs")) {
+      size_t scanned = 0;
       for (const auto& item : addrs->elements) {
-        if (targets.size() >= kMaxDialBackTargets) {
+        if (++scanned > kMaxDialBackTargetsScanned) {
           break;
         }
         auto s = common::asString(item);
@@ -282,23 +369,48 @@ struct DialBackServer::Impl {
         if (!parsed_target || !observed_host || !DialBackTargetAllowed(parsed_target->endpoint, *observed_host)) {
           continue;
         }
-        targets.push_back(*s);
+        const auto family = parsed_target->endpoint.family;
+        if (!first_family) {
+          first_family = family;
+        }
+        auto& list = by_family[family == *first_family ? 0 : 1];
+        if (list.size() < kMaxDialBackTargets) {
+          list.push_back(*s);
+        }
+      }
+    }
+    std::vector<std::string> targets;
+    for (size_t i = 0; targets.size() < kMaxDialBackTargets && i < kMaxDialBackTargets; ++i) {
+      for (const auto& list : by_family) {
+        if (i < list.size() && targets.size() < kMaxDialBackTargets) {
+          targets.push_back(list[i]);
+        }
       }
     }
     const int timeout_ms = static_cast<int>(root->getNonNegInt("timeout_ms").value_or(8000));
+    std::shared_ptr<ProbeNodeSlot> slot;
+    if (!targets.empty()) {
+      slot = TakeProbeNodeSlot(probe_nodes);
+      if (!slot) {
+        ClearProbeInflight(*inflight, remote_peer_id);
+        Refuse(reply, std::move(result), DialBackRefusal::Busy, "dial-back: too many probes at once");
+        return;
+      }
+    }
     // `inflight` is captured by shared_ptr (not through `this`), so its entry can always be
     // cleared below even on the path where `this` (Impl) is no longer safe to touch — a plain
     // deferred.Bind would silently no-op the whole callback on that path and leak the entry.
     const pp::Lifetime::Token life_token = deferred.token();
     const uint64_t life_snap = deferred.Snapshot();
     runtime->PostToIo([this, reply, observed = result.observed, targets = std::move(targets), timeout_ms,
-                       remote_peer_id, observed_host, life_token, life_snap, inflight = inflight]() mutable {
+                       remote_peer_id, observed_host, life_token, life_snap, inflight = inflight,
+                       slot = std::move(slot)]() mutable {
       if (!pp::Lifetime::Alive(life_token, life_snap) || stopped.load(std::memory_order_acquire) || !runtime) {
         ClearProbeInflight(*inflight, remote_peer_id);
         return;
       }
-      DialAmpTargetsAsync(*runtime, std::move(targets), timeout_ms, remote_peer_id, observed_host,
-                          [reply, observed, remote_peer_id, inflight](DialBackProbeResult dialed) {
+      DialAmpTargetsAsync(*runtime, probe_node, std::move(slot), std::move(targets), timeout_ms, remote_peer_id,
+                          observed_host, [reply, observed, remote_peer_id, inflight](DialBackProbeResult dialed) {
                             ClearProbeInflight(*inflight, remote_peer_id);
                             dialed.observed = observed;
                             dialed.refusal = dialed.ok ? DialBackRefusal::Ok : DialBackRefusal::NotReached;
@@ -326,8 +438,38 @@ struct DialBackServer::Impl {
   }
 };
 
-DialBackServer::DialBackServer(pp::amp::AmpRuntime& runtime) : impl_(std::make_unique<Impl>()), runtime_(runtime) {
+Roe<std::unique_ptr<pp::amp::AmpStack>> MakeOsDialBackProbeNode() {
+  auto keys = crypto::MlDsa::GenerateKeyPair();
+  if (!keys) {
+    return keys.error();
+  }
+  pp::amp::AmpStack::Config config;
+  config.identity.ml_dsa_secret_key = std::move(keys->secret_key);
+  config.identity.ml_dsa_public_key = std::move(keys->public_key);
+  auto peer_id = crypto::PeerIdFromMlDsaPublicKey(config.identity.ml_dsa_public_key);
+  if (!peer_id) {
+    return peer_id.error();
+  }
+  config.local_peer_id = *peer_id;
+  config.link_config.peer_id_from_identity = pp::amp::PeerIdFromIdentityKey;
+  auto bound = pp::adp::OsUdpDatagramIo::Bind(pp::adp::IpEndpoint::V6({}, 0));
+  if (!bound) {
+    bound = pp::adp::OsUdpDatagramIo::Bind(pp::adp::IpEndpoint::V4(0, 0, 0, 0, 0));
+  }
+  if (!bound) {
+    return bound.error();
+  }
+  return pp::amp::AmpStack::Create(std::shared_ptr<pp::adp::DatagramIo>(std::move(*bound)),
+                                   std::make_shared<pp::adp::WallClock>(), std::move(config));
+}
+
+DialBackServer::DialBackServer(pp::amp::AmpRuntime& runtime)
+    : DialBackServer(runtime, [] { return MakeOsDialBackProbeNode(); }) {}
+
+DialBackServer::DialBackServer(pp::amp::AmpRuntime& runtime, DialBackProbeNodeFactory probe_node)
+    : impl_(std::make_unique<Impl>()), runtime_(runtime) {
   impl_->runtime = &runtime_;
+  impl_->probe_node = std::move(probe_node);
 }
 
 DialBackServer::~DialBackServer() {

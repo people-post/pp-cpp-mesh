@@ -129,6 +129,7 @@ void DialBackClient::ProbeAsync(const std::string& seed_peer_key, const std::vec
                       parsed.ok = root->getIf<bool>("ok").value_or(false);
                       parsed.dialed = root->getString("dialed").value_or("");
                       parsed.observed = root->getString("observed").value_or("");
+                      parsed.from_other_socket = root->getString("from").value_or("") == "other_socket";
                       parsed.error = root->getString("error").value_or("");
                       if (!parsed.ok) {
                         parsed.refusal = DialBackRefusalFromCode(root->getString("code").value_or(""));

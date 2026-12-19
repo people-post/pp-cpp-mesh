@@ -27,12 +27,17 @@
 //                                runs)
 //      {"cmd":"relays","peer":"<PeerId>","relays":["<PeerId>",...]}   (the relays a peer names, as its row would say)
 //      {"cmd":"climb"}          (climb again now)
+//      {"cmd":"stall","peer":"<PeerId>","ms":8000}   (send the peer a reliable frame, then hold the IO lane `ms`, as a
+//                                                 suspended app or a long task on the lane does; answered at once)
+//      {"cmd":"path","peer":"<PeerId>"}   (the path figures of this node's links to the peer: its congestion limit, its
+//                                          queueing delay, its smoothed round trip)
 // Out: {"event":"ready","peer_id":...,"listen":[...]}, then one answer per command (`"event"` names it; `"ok"`).
 
 #include "amp/L3/ChannelPolicy.h"
 #include "mesh/host/MeshHostInternal.h"
 #include "amp/link/AmpRuntime.h"
 #include "amp/link/ProtocolPort.h"
+#include "common/ThreadExecutor.h"
 #include "common/Value.h"
 #include "common/ValueJson.h"
 #include "common/metrics/MetricsRegistry.h"
@@ -256,6 +261,8 @@ public:
     mesh_port_.reset();
     host_.AbortInflightCircuitRequests();
     host_.Stop();
+    blocking_->Stop(); // after the mesh: what they run posts to it
+    work_->Stop();
     connectivity_.ResetAfterMeshStop();
     connectivity_.Clear();
     std::lock_guard lock(held_->mu);
@@ -326,6 +333,10 @@ public:
       Reachability();
     } else if (name == "relays") {
       Relays(cmd);
+    } else if (name == "stall") {
+      Stall(cmd);
+    } else if (name == "path") {
+      Path(cmd);
     } else if (name == "climb") {
       host_.StartReachabilityProbe();
       Object o = Event("climb");
@@ -687,6 +698,53 @@ private:
     Emit(o);
   }
 
+  /**
+   * A reliable frame to the peer (a channel's open: its ack comes back at once), then the IO lane held `ms`: the ack
+   * waits in the socket until the lane is back, as on a phone whose app was suspended.
+   */
+  void Stall(const Object& cmd) {
+    const std::string peer = cmd.getString("peer").value_or("");
+    const auto ms = std::chrono::milliseconds(cmd.getNonNegInt("ms").value_or(8000));
+    auto lane = connectivity_.Lane();
+    if (!lane || peer.empty()) {
+      Fail("stall", "no mesh lane, or no peer");
+      return;
+    }
+    pp::amp::AmpRuntime& runtime = pp::mesh::MeshHostInternal::Amp(host_)->Runtime();
+    lane->Post([&runtime, lane, peer, ms]() {
+      runtime.OpenChannel(peer, "/pp-lab/stall/1.0.0", pp::amp::BulkChannelPolicy(), [](pp::amp::ChannelRoe) {});
+      lane->Post([ms]() { std::this_thread::sleep_for(ms); }); // after the open's own work on the lane
+    });
+    Object o = Event("stall");
+    o.set("ok", true);
+    Emit(o);
+  }
+
+  /** The path figures of this node's direct links to the peer (the first one found). */
+  void Path(const Object& cmd) {
+    const std::string peer = cmd.getString("peer").value_or("");
+    pp::amp::AmpRuntime& runtime = pp::mesh::MeshHostInternal::Amp(host_)->Runtime();
+    std::optional<pp::adp::ConnectionStats> stats;
+    host_.RunOnLane([&]() {
+      for (const auto& snap : runtime.LinksOfPeer(peer)) {
+        if (snap.transport != pp::amp::TransportClass::Carrier && !stats) {
+          stats = runtime.PublishedConnectionStats(snap.handle);
+        }
+      }
+    });
+    if (!stats) {
+      Fail("path", "no direct link to the peer");
+      return;
+    }
+    Object o = Event("path");
+    o.set("ok", true);
+    o.set("path_limit_bytes_per_s", static_cast<int64_t>(stats->path_limit_bytes_per_s));
+    o.set("queue_delay_ms", stats->queue_delay_ms);
+    o.set("srtt_ms", stats->srtt_ms);
+    o.set("rtt_samples", static_cast<int64_t>(stats->rtt_samples));
+    Emit(o);
+  }
+
   // ---- a call on the live paths (L5) -------------------------------------------------------------------------------
 
   /** What a call's media looked like at this end (its events run on the lane; read on the stdin thread). */
@@ -957,6 +1015,7 @@ private:
     o.set("external_port", static_cast<int64_t>(snap.signals.mapping.external_port));
     o.set("mapping_error", snap.signals.mapping.error);
     o.set("dial_back_error", snap.signals.dial_back_error);
+    o.set("dial_back_unproven", snap.signals.dial_back_unproven);
     o.set("dial_back_dialed", snap.signals.dial_back_dialed);
     o.set("dial_back_observed", snap.signals.dial_back_observed);
     auto advertised = std::make_shared<pp::common::Array>();
@@ -1007,7 +1066,14 @@ private:
   }
 
   Options options_;
-  pp::mesh::MeshHost host_{pp::mesh::MeshExecutors{}, pp::MetricsRegistry::Global()};
+  /**
+   * Threads of the node's own, as a product gives its mesh: with none, work meant for them (UPnP discovery, seconds)
+   * runs inline on the I/O lane, and the node goes deaf while it does.
+   */
+  std::shared_ptr<pp::ThreadExecutor> work_ = std::make_shared<pp::ThreadExecutor>();
+  std::shared_ptr<pp::ThreadExecutor> blocking_ = std::make_shared<pp::ThreadExecutor>();
+  pp::mesh::MeshHost host_{pp::mesh::MeshExecutors{.work = work_, .blocking = blocking_},
+                           pp::MetricsRegistry::Global()};
   pp::mesh::MeshConnectivity connectivity_;
   std::unique_ptr<pp::mesh::PeerReachCoordinator> reach_;
   std::shared_ptr<pp::amp::ProtocolPort> port_;

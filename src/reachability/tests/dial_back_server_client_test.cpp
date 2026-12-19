@@ -22,7 +22,7 @@ TEST(DialBackServerClientTest, ProbeRoundTripOk) {
   ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
   ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("client", harness->ma_a)));
 
-  DialBackServer seed(*harness->runtime_b);
+  DialBackServer seed(*harness->runtime_b, harness->ProbeNodesOnB());
   DialBackClient client(*harness->runtime_a);
   seed.Start();
   client.Start();
@@ -33,9 +33,38 @@ TEST(DialBackServerClientTest, ProbeRoundTripOk) {
   ASSERT_TRUE(static_cast<bool>(probed)) << probed.error().message;
   EXPECT_TRUE(probed->ok) << probed->error;
   EXPECT_EQ(probed->dialed, harness->ma_a);
-  // The seed's probe dial key lasts for the probe only (one set per requester, forever, otherwise).
+  EXPECT_TRUE(probed->from_other_socket);
+  // The probe dialed from a node of its own: the seed's table has no probe key, and the asker's link to it stands.
   harness->PumpBoth();
   EXPECT_FALSE(harness->runtime_b->GetLinkSnapshot("dialback:probe:" + harness->peer_id_a + ":0").has_endpoint);
+  EXPECT_TRUE(harness->runtime_a->IsConnected("seed"));
+
+  client.Stop();
+  seed.Stop();
+}
+
+// The asker is linked to the seed already. A probe of an address where nothing listens — the asker's own address on
+// another port, as behind a NAT that gave the seed's flow a port of its own — is not reached: the seed's own node used
+// to answer every target from that link, and told every asker behind a NAT it was reached (v14.4).
+TEST(DialBackServerClientTest, AProbeIsNotAnsweredByTheLinkTheAskerAlreadyHas) {
+  auto created = pp::mesh::test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto harness = std::move(*created);
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
+  DialBackServer seed(*harness->runtime_b, harness->ProbeNodesOnB());
+  DialBackClient client(*harness->runtime_a);
+  seed.Start();
+  client.Start();
+
+  pp::adp::IpEndpoint nowhere = harness->addr_a;
+  nowhere.port = static_cast<uint16_t>(harness->addr_a.port + 1);
+  auto target = pp::amp::FormatAdpMultiaddr(nowhere, harness->peer_id_a);
+  ASSERT_TRUE(static_cast<bool>(target));
+  auto probed = test::WhilePumping([&] { return client.Probe("seed", {*target}, 1000); }, [&] { harness->PumpBoth(); });
+  ASSERT_TRUE(static_cast<bool>(probed)) << probed.error().message;
+  EXPECT_FALSE(probed->ok) << "dialed " << probed->dialed;
+  EXPECT_EQ(probed->dialed, *target);
+  EXPECT_TRUE(harness->runtime_a->IsConnected("seed")) << "the asker's link to the seed is untouched";
 
   client.Stop();
   seed.Stop();
@@ -84,7 +113,7 @@ TEST(DialBackServerClientTest, ProbeRejectsNonAdpTarget) {
 
   ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
 
-  DialBackServer seed(*harness->runtime_b);
+  DialBackServer seed(*harness->runtime_b, harness->ProbeNodesOnB());
   DialBackClient client(*harness->runtime_a);
   seed.Start();
   client.Start();
@@ -110,7 +139,7 @@ TEST(DialBackServerClientTest, ProbeRejectsTargetNotMatchingObservedHost) {
   ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
   ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("client", harness->ma_a)));
 
-  DialBackServer seed(*harness->runtime_b);
+  DialBackServer seed(*harness->runtime_b, harness->ProbeNodesOnB());
   DialBackClient client(*harness->runtime_a);
   seed.Start();
   client.Start();
@@ -130,6 +159,33 @@ TEST(DialBackServerClientTest, ProbeRejectsTargetNotMatchingObservedHost) {
   seed.Stop();
 }
 
+// A host lists its global IPv6 addresses first, and a phone or a desktop has four or more (temporary ones): they filled
+// the cap and its IPv4 address was never tried. The cap takes the families in turn, and the targets are dialed at once:
+// the IPv6 ones (unanswered here, as behind a home router's IPv6 firewall) don't hold up the IPv4 one (v14.4).
+TEST(DialBackServerClientTest, ManyIpv6TargetsLeaveRoomForTheIpv4One) {
+  auto created = pp::mesh::test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto harness = std::move(*created);
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
+  DialBackServer seed(*harness->runtime_b, harness->ProbeNodesOnB());
+  DialBackClient client(*harness->runtime_a);
+  seed.Start();
+  client.Start();
+
+  std::vector<std::string> targets;
+  for (int i = 0; i < 6; ++i) {
+    targets.push_back("/ip6/2001:db8:1::" + std::to_string(10 + i) + "/udp/1000/adp/2/p2p/" + harness->peer_id_a);
+  }
+  targets.push_back(harness->ma_a);
+  auto probed = test::WhilePumping([&] { return client.Probe("seed", targets, 2000); }, [&] { harness->PumpBoth(); });
+  ASSERT_TRUE(static_cast<bool>(probed)) << probed.error().message;
+  EXPECT_TRUE(probed->ok) << probed->error;
+  EXPECT_EQ(probed->dialed, harness->ma_a);
+
+  client.Stop();
+  seed.Stop();
+}
+
 TEST(DialBackServerClientTest, ProbeFiltersToObservedHostBeforeCappingTargetCount) {
   // Regression: targets must be filtered to the requester's observed host BEFORE capping to
   // kMaxDialBackTargets (4). Capping first would let a requester pad the request with 4+
@@ -142,7 +198,7 @@ TEST(DialBackServerClientTest, ProbeFiltersToObservedHostBeforeCappingTargetCoun
   ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
   ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("client", harness->ma_a)));
 
-  DialBackServer seed(*harness->runtime_b);
+  DialBackServer seed(*harness->runtime_b, harness->ProbeNodesOnB());
   DialBackClient client(*harness->runtime_a);
   seed.Start();
   client.Start();
@@ -209,7 +265,7 @@ TEST(DialBackServerClientTest, GlobalV6TargetIsDialedOverAV4Link) {
   ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
   ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("client", harness->ma_a)));
 
-  DialBackServer seed(*harness->runtime_b);
+  DialBackServer seed(*harness->runtime_b, harness->ProbeNodesOnB());
   DialBackClient client(*harness->runtime_a);
   seed.Start();
   client.Start();
