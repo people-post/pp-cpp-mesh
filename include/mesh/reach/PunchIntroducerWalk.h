@@ -36,8 +36,8 @@ struct PunchIntroducerDeps {
  * The walk skips an introducer the reach record holds down (unless its link is up) and dials at
  * most kReachMaxColdDialsPerRound introducers that are not connected (docs/PEER_REACH.md § 5).
  *
- * Threading: called from reach on the Amp IO strand; completions from the punch
- * coordinator. Deps and the signaling hook are set by the owner before traffic.
+ * Threading: called from reach on the Amp IO strand; completions from the punch coordinator, and the
+ * signaling fallback's posted back to the strand. Deps and the signaling hook are set by the owner before traffic.
  */
 class PunchIntroducerWalk : public Module {
 public:
@@ -86,6 +86,8 @@ public:
 
 private:
   MeshHost* mesh() const { return deps_.mesh ? deps_.mesh() : nullptr; }
+  /** The mesh's lane post (none: run in place, e.g. a test without a lane). */
+  std::function<void(std::function<void()>)> PostIo() const;
 
   PunchIntroducerDeps deps_;
   SignalingPunchFn signaling_punch_;

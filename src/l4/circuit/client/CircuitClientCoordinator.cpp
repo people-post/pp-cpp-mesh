@@ -1,4 +1,5 @@
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"
+#include "amp/link/IoLaneMutex.h"
 
 #include "mesh/l4/circuit/CircuitChannelPolicy.h"
 
@@ -562,6 +563,7 @@ bool CircuitClientCoordinator::IsStarted() const {
 }
 
 void CircuitClientCoordinator::AbortInflight() {
+  pp::amp::IoLaneMutex::SetupScope teardown; // Leave / shutdown: may wait off the lane (#816)
   // Null Finish cbs: CircuitRendezvousCoordinator / AmpCircuitHopReach may already be destroyed
   // (hard-w5 offerer SIGSEGV after Leave). Reach uses AbortPending gen; reserve cbs use
   // CircuitRendezvousCoordinator Lifetime.

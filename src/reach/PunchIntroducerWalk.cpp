@@ -62,6 +62,12 @@ void PunchIntroducerWalk::SetSignalingPunch(SignalingPunchFn punch) {
   signaling_punch_ = std::move(punch);
 }
 
+std::function<void(std::function<void()>)> PunchIntroducerWalk::PostIo() const {
+  MeshHost* m = mesh();
+  auto chat = m ? MeshHostInternal::ChatDeps(*m) : std::nullopt;
+  return chat ? chat->io.post_io : std::function<void(std::function<void()>)>{};
+}
+
 void PunchIntroducerWalk::TryColdPunchAsync(const std::string& target_peer_id, Done on_done) {
   MeshHost* m = mesh();
   auto circuit = m ? MeshHostInternal::CircuitDeps(*m) : std::nullopt;
@@ -105,12 +111,21 @@ void PunchIntroducerWalk::TryColdPunchAsync(const std::string& target_peer_id, D
     if (!intro) {
       if (signaling_punch_) {
         log().info << "punch introducers exhausted — H012 signaling fallback target=" << target_peer_id;
-        signaling_punch_(target_peer_id, punch->LocalCandidateAddrs(), [on_done](Roe<void> signaled) {
-          on_done(signaled
-                      ? WalkRoe()
-                      : WalkRoe(Failure::Of(Err::Failed, detail::AppendFrom("punch walk: signaling punch failed",
-                                                                            "signaling", signaled.error().message))));
-        });
+        // The consumer answers on its own thread: the walk's caller continues on the lane (#816).
+        signaling_punch_(
+            target_peer_id, punch->LocalCandidateAddrs(), [on_done, post_io = PostIo()](Roe<void> signaled) {
+              auto finish = [on_done, signaled = std::move(signaled)]() {
+                on_done(signaled ? WalkRoe()
+                                 : WalkRoe(Failure::Of(Err::Failed,
+                                                       detail::AppendFrom("punch walk: signaling punch failed",
+                                                                          "signaling", signaled.error().message))));
+              };
+              if (post_io) {
+                post_io(std::move(finish));
+              } else {
+                finish();
+              }
+            });
         return;
       }
       on_done(self->tried.empty() ? Failure::Of(Err::NoIntroducer, "no punch introducer")

@@ -7,6 +7,7 @@
 #include "mesh/l4/shared/ChannelSessionSlot.h"
 #include "mesh/l4/shared/ProductChannelPolicies.h"
 #include "mesh/l4/shared/WireVersion.h"
+#include "amp/link/IoLaneMutex.h"
 #include "amp/L3/ChannelSession.h"
 #include "mesh/l4/media_relay/MediaRelayBundleLogic.h"
 #include "mesh/l4/media_relay/MediaRelayFrames.h"
@@ -1346,6 +1347,7 @@ void MediaRelayServer::AbortInflight() {
   runtime_.WithIoLock([&]() {
     std::lock_guard lock(impl_->mu);
     impl_->DetachLocalLocked();
+  pp::amp::IoLaneMutex::SetupScope teardown; // Leave / shutdown: may wait off the lane (#816)
     impl_->ClearHostsLocked();
   });
   // Poison already-queued PostIo(self) work; new posts after this capture a fresh snap.
