@@ -24,16 +24,31 @@ File references (**M**) are this repo's.
 
 | List | Built at | Sources, order | Cap / cadence | Used by |
 |------|----------|----------------|---------------|---------|
-| Effective seeds | M `MeshHost::EffectiveSeeds` (`mesh/host/MeshBootstrap.h`) | the directory's nodes the host pushes (`SetDirectoryRows`), then config `bootstrap_peers`; one per PeerId | none; follows the rows and the config | the query peers; the app's candidate list |
+| Effective seeds | M `MeshHost::EffectiveSeeds` (`mesh/host/MeshBootstrap.h`, `MeshSeedsFor(Relay, …)`) | the directory's nodes the host pushes (`SetDirectoryRows`) whose row offers `circuit_relay`, then config `bootstrap_peers`; one per PeerId (§ 1.1a) | none; follows the rows and the config | the app's candidate list |
 | `MeshHopPolicy::Seeds()` | the app's candidate list, role `kReachRoleSeed` | the app's sources and order (e.g. configured seeds only under `trusted_relays_only`) | pushed whenever its inputs change | seed warm / park (M `src/reach/CircuitRendezvousCoordinator.cpp`) |
 | `MeshHopPolicy::Rendezvous()` | the app's candidate list, role `kReachRoleRendezvous` | contacts ∪ directory ∪ DHT ∪ seeds, the circuit relays the app allows | none | reserve, park, `DialableRelayIds` |
 | Park surface | M `CircuitRendezvousCoordinator::OrderedParkSurface`, `OrderColdWalk` | sticky R1, then Connected, then the rest; full / draining relays skipped; the cold walk seeds first, last good relays first in each band, open before busy | reserve on every Connected relay; ≤3 cold dials a round, staggered 750 ms, stopping at 2 live (§ 5) | PeerReach park gate, Accept |
 | Circuit reach relays | M `src/reach/AmpCircuitHopReach.cpp` (`PutAdvertisedRelaysFirst`, `OrderCircuitRelayAttempts`, `CircuitRelayRefusals`) | the relays the target advertised (`PeerReachRequest::advertised_relays`: a call's accept names where the callee is parked), in its order; then sticky R1, Connected, the rest; a relay that refused a circuit in the last 10 min goes behind all but the advertised | 4 bridges in a 14 s envelope, two at once; a `not registered` miss retries once only on an advertised relay | `EnsureViaCircuit` |
 | `MeshHopPolicy::Introducers()` | the app's candidate list, role `kReachRoleIntroducer` | contacts, then the others (seeds); Connected first in each | walk with a tried set; ≤3 cold dials per walk | cold punch (M `src/reach/PunchIntroducerWalk.cpp`) |
-| Directory query peers | M `MeshHost::QueryPeerKeys` | a host's first ones (`AddQueryPeers`: its directory providers), the effective seeds, a host's last ones; a list asks the ones `choose_query_peers` picks (§ 5) | every 300 s | directory refresh |
-| DHT query peers | M `MeshHost::QueryPeerKeys` | the same | per lookup; held-down ones skipped (§ 2) | DHT store / find_peer |
+| Directory query peers | M `MeshHost::DirectoryQueryPeerKeys` | a host's first ones (`AddQueryPeers`: its directory providers), the configured seeds, a host's last ones; no directory node (§ 1.1a); a list asks the ones `choose_query_peers` picks (§ 5) | every 300 s | directory refresh |
+| DHT query peers | M `MeshHost::QueryPeerKeys` | a host's first ones, the directory's nodes whose row offers `dht`, the configured seeds, a host's last ones (§ 1.1a) | per lookup; held-down ones skipped (§ 2); one that said it serves no DHT held 1–30 min (docs/DHT.md § 4.3) | DHT store / find_peer |
 | Reachability probe seed | M `src/reachability/ReachabilityEngine.cpp` (`FirstAdpBootstrap`) | first ADP addr of config `bootstrap_peers` | Node at start; any role on network change | sets `seed_dial_ok` |
 | Media hops | the app | the same merge, ranked by capacity × affinity, filtered by media_relay ads | per call | calls, soft migration |
+
+### 1.1a Asked only for what it offers (v14.5.0)
+
+A host asks a directory node only for what the node's row says it offers (`MeshRowOffers`): relays, rendezvous and
+introducers for `circuit_relay`, DHT lookups and stores for `dht`. No row says it serves the directory, so the
+directory's query peers are the host's own and its configured seeds. A seed the host's operator configured
+(`bootstrap_peers`) is asked for everything, whatever its row says: the operator named it. Being listed no longer
+makes a home node the target of every host's walks; only what it offers is asked of it.
+
+Every released publisher of a mesh row sends its ads, so a row without one offers nothing; this reading has no
+fallback for an older row. A directory that drops `dht` from the rows it serves leaves the DHT to the configured
+seeds and the host's own query peers until it carries the ad.
+
+When a node's row changes what it offers, `SetDirectoryRows` ends any hold the DHT client keeps on it (a node that
+said it serves no DHT is asked again at once).
 
 ### 1.2 What is remembered
 

@@ -104,9 +104,9 @@ the query peers at start). Thread-safe: the server and the client share one tabl
 - **Liveness (D5):** a peer the reach record holds down (`reach_held_down`, wired by the host) and with no link up is
   not dialled, not stored at, and leaves the table (swept every 30 s, `SweepHeldDown`).
 - **Diversity:** at most 2 entries per IPv4 /24 (or IPv6 /48) per bucket (`kMaxPerSubnet`).
-- **Bootstrap:** the query peers (`MeshHost::QueryPeerKeys`: a host's own first ones, the effective seeds — the
-  directory rows the host pushed and the configured `bootstrap_peers` — and a host's last ones; docs/PEER_REACH.md
-  § 1.1) are the first contacts; the walk to our own key at each publish fills the table around us.
+- **Bootstrap:** the query peers (`MeshHost::QueryPeerKeys`: a host's own first ones, the directory rows the host
+  pushed that offer `dht`, the configured `bootstrap_peers`, and a host's last ones; docs/PEER_REACH.md § 1.1,
+  § 1.1a) are the first contacts; the walk to our own key at each publish fills the table around us.
 
 ### 4.3 Wire
 
@@ -120,7 +120,10 @@ the query peers at start). Thread-safe: the server and the client share one tabl
 
 Every request and answer carries `op` (string), `req_id` (string, a UUID; the answer echoes it) and `version` (= 1,
 `kDhtWireVersion`). The server checks `version` first (§ 4.5a). A peer that serves no DHT refuses the channel open
-(no handler): the client's `NotServed`, a refusal, not silence.
+(no handler): the client's `NotServed`, a refusal, not silence. The client then holds that peer (v14.5.0): it is
+not dialed again, and every request to it fails `NotServed` at once, for 1 min, then twice as long after each further
+`NotServed`, at most 30 min (`DhtClient::NextNotServedHoldMs`). An ask it serves ends the hold, and so does its
+directory row changing what it offers (`MeshHost::SetDirectoryRows` → `ForgetNotServed`).
 
 **`ping`** → `{"op":"pong","req_id":…,"version":1,"peer_id":"<its PeerId>","participant":true|false}`. Not rate
 limited.

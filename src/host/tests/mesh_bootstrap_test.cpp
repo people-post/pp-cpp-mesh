@@ -29,6 +29,12 @@ MeshDirectoryNode Row(const std::string& peer_id, std::vector<std::string> multi
   return row;
 }
 
+MeshDirectoryNode Relay(const std::string& peer_id, std::vector<std::string> multiaddrs) {
+  MeshDirectoryNode row = Row(peer_id, std::move(multiaddrs));
+  row.circuit_relay = true;
+  return row;
+}
+
 // The directory's nodes first, one per PeerId at its own preferred address; then the configured seeds not already
 // there. A node with nothing to dial leaves its PeerId to a configured seed.
 TEST(MeshBootstrapTest, EffectiveSeedsPutTheDirectoryFirstAndTellEachOrigin) {
@@ -59,7 +65,7 @@ TEST(MeshBootstrapTest, EffectiveSeedsPutTheDirectoryFirstAndTellEachOrigin) {
 // the host's trust (a relay-only-through-trusted call must not lose it).
 TEST(MeshBootstrapTest, AConfiguredSeedInTheDirectoryStaysConfiguredAndTrusted) {
   const std::vector<std::string> configured = {Adp("54.0.0.9", kSeed)};
-  const std::vector<MeshDirectoryNode> rows = {Row(kNode1, {Adp("54.0.0.1", kNode1)}),
+  const std::vector<MeshDirectoryNode> rows = {Relay(kNode1, {Adp("54.0.0.1", kNode1)}),
                                                Row(kSeed, {Adp("54.0.0.10", kSeed)})};
   const auto seeds = EffectiveMeshSeeds(configured, rows);
   ASSERT_EQ(seeds.size(), 2u);
@@ -70,6 +76,34 @@ TEST(MeshBootstrapTest, AConfiguredSeedInTheDirectoryStaysConfiguredAndTrusted) 
   EXPECT_EQ(seeds[1].multiaddr, Adp("54.0.0.10", kSeed)) << "the directory's address and place";
   EXPECT_EQ(seeds[1].origin, MeshSeedOrigin::Configured) << "the host configured it";
   EXPECT_TRUE(seeds[1].trusted_relay);
+}
+
+// A host asks a directory node only for what its row says it offers: relays for circuit_relay, DHT lookups for dht,
+// the directory never (no row says it serves one). A configured seed is asked for everything: the operator named it.
+TEST(MeshBootstrapTest, ANodeIsAskedOnlyForWhatItsRowOffers) {
+  MeshDirectoryNode relay = Relay(kNode1, {Adp("54.0.0.1", kNode1)});
+  MeshDirectoryNode dht = Row(kNode2, {Adp("54.0.0.2", kNode2)});
+  dht.dht = true;
+  MeshDirectoryNode home = Row("12D3KooWHome", {Adp("54.0.0.3", "12D3KooWHome")});
+  home.media_relay = true; // offers neither circuit relay nor the DHT
+  const MeshDirectoryNode silent = Row("12D3KooWSilent", {Adp("54.0.0.4", "12D3KooWSilent")}); // no ads: nothing
+  const MeshDirectoryNode named = Row(kSeed, {Adp("54.0.0.10", kSeed)}); // configured: whatever its row says
+  const std::vector<MeshDirectoryNode> rows = {relay, dht, home, silent, named};
+  const std::vector<std::string> configured = {Adp("54.0.0.9", kSeed)};
+
+  const auto ids = [&](MeshSeedUse use) {
+    std::vector<std::string> out;
+    for (const MeshSeed& seed : MeshSeedsFor(use, configured, rows)) {
+      out.push_back(seed.peer_id);
+    }
+    return out;
+  };
+  EXPECT_EQ(ids(MeshSeedUse::Relay), (std::vector<std::string>{kNode1, kSeed}));
+  EXPECT_EQ(ids(MeshSeedUse::Dht), (std::vector<std::string>{kNode2, kSeed}));
+  EXPECT_EQ(ids(MeshSeedUse::Directory), (std::vector<std::string>{kSeed}));
+  EXPECT_EQ(MeshSeedsFor(MeshSeedUse::Directory, configured, rows)[0].multiaddr, Adp("54.0.0.10", kSeed))
+      << "still the directory's address for a configured seed";
+  EXPECT_EQ(EffectiveMeshSeeds(configured, rows).size(), 2u) << "the effective seeds are the relay ones";
 }
 
 // A host's first query peers, the seeds', then its last; each once.

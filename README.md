@@ -121,10 +121,13 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
 - **The bootstrap, the host's own row, its protocols** (v13.9; pp-specs mesh-node-boundary MB001–MB003): what every
   host wrote for itself, now the mesh's.
   - `SetDirectoryRows(rows)`: the directory's nodes the host knows. The mesh registers their endpoints (dial-worthy,
-    ranked) and the configured seeds' (`bootstrap_peers`), and derives the effective seeds — the directory's nodes,
-    then the configured seeds, one per PeerId: `EffectiveSeeds()`, each with its origin and whether a host relaying
-    only through trusted relays may use it — and the DHT's and directory's query peers (`QueryPeerKeys()`): used by
-    `ConfigureAmpDht` / `ConfigureAmpDirectory` when a host gives none, and kept current as they change.
+    ranked) and the configured seeds' (`bootstrap_peers`), and derives the effective seeds — the directory's nodes
+    whose row offers `circuit_relay`, then the configured seeds, one per PeerId: `EffectiveSeeds()`, each with its
+    origin and whether a host relaying only through trusted relays may use it — the DHT's query peers
+    (`QueryPeerKeys()`: rows offering `dht`, then the configured seeds) and the directory's (`DirectoryQueryPeerKeys()`:
+    the configured seeds): used by `ConfigureAmpDht` / `ConfigureAmpDirectory` when a host gives none, and kept current
+    as they change. A node is asked only for what its row offers; a configured seed for everything
+    (docs/PEER_REACH.md § 1.1a, v14.5.0).
   - `AddQueryPeers(keys, rank)`: a host's own query peers, before or after the derived ones, while the returned
     `MeshRegistration` lasts.
   - `AdvertisedAddresses()`: the configured `advertise_multiaddrs` first, then usable observed addresses, dial-worthy

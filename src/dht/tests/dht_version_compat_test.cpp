@@ -298,6 +298,40 @@ TEST_F(DhtVersionCompatTest, APeerThatServesNoDhtIsNotServed) {
   client.Stop();
 }
 
+// A peer that said it serves no DHT is not dialed again while held (from 1 min, doubling to 30 min): a host's every
+// walk no longer asks it. Its row changing what it offers (ForgetNotServed) ends the hold at once.
+TEST_F(DhtVersionCompatTest, APeerThatServesNoDhtIsHeldUntilItsOffersChange) {
+  EXPECT_EQ(DhtClient::NextNotServedHoldMs(0), 60'000);
+  EXPECT_EQ(DhtClient::NextNotServedHoldMs(60'000), 120'000);
+  EXPECT_EQ(DhtClient::NextNotServedHoldMs(16 * 60'000), 30 * 60'000);
+  EXPECT_EQ(DhtClient::NextNotServedHoldMs(30 * 60'000), 30 * 60'000);
+
+  h_->runtime_b->SetRefuseUnhandledOpens(true);
+  AmpDhtProtocol client(*h_->runtime_a);
+  client.Configure(ClientConfig(false));
+  client.Start();
+  auto first = Find(client, "QmSomeone");
+  ASSERT_FALSE(static_cast<bool>(first));
+  EXPECT_EQ(first.error().GetCode(), DhtClient::Err::NotServed) << first.error().message;
+
+  // It starts serving; held, it is not asked.
+  FakeSeed([](const common::Object& request) {
+    return R"({"op":"error","req_id":")" + request.getString("req_id").value_or("") +
+           R"(","version":1,"code":"bad_version","message":"unsupported dht version 1","supported_versions":[2]})";
+  });
+  auto held = Find(client, "QmSomeone");
+  ASSERT_FALSE(static_cast<bool>(held));
+  EXPECT_EQ(held.error().GetCode(), DhtClient::Err::NotServed) << held.error().message;
+  EXPECT_TRUE(fake_sessions_.empty()) << "not dialed while held";
+
+  client.ForgetNotServed("seed"); // its row now offers dht
+  auto asked = Find(client, "QmSomeone");
+  ASSERT_FALSE(static_cast<bool>(asked));
+  EXPECT_EQ(asked.error().GetCode(), DhtClient::Err::VersionMismatch) << asked.error().message;
+  EXPECT_FALSE(fake_sessions_.empty());
+  client.Stop();
+}
+
 // A record the client cannot read is "update needed": skipped, and the peer that served it is not penalized — unlike
 // a malformed one, whose third strike puts the peer in its cooldown.
 TEST_F(DhtVersionCompatTest, ARecordWeCannotReadIsSkippedAndNotCountedAgainstThePeer) {

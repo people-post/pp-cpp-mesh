@@ -210,6 +210,10 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
     on_response(RpcRoe::error(Failure::Of(Err::EndpointNotRegistered, "dht peer endpoint not registered")));
     return;
   }
+  if (NotServedHeld(peer_key)) { // it said it serves no DHT: not dialed again before its hold ends
+    on_response(RpcRoe::error(Failure::Of(Err::NotServed, "dht: peer does not serve the dht (held)")));
+    return;
+  }
   const auto timeout = ControlTimeout(config_.tunables);
   const auto deadline = Clock::now() + timeout + std::chrono::milliseconds(2000);
   const std::string request_json = common::DumpJson(request);
@@ -256,10 +260,14 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
                 }
                 if (!opened) {
                   const bool not_served = opened.error().GetCode() == pp::amp::ChannelOpenErr::RefusedNoHandler;
+                  if (not_served) {
+                    NoteNotServed(peer_key);
+                  }
                   finish(RpcRoe::error(not_served ? Failure::Of(Err::NotServed, "dht: peer does not serve the dht")
                                                   : Failure::Of(Err::ChannelFailed, "dht channel open failed")));
                   return;
                 }
+                NoteServed(peer_key);
                 *session_holder = runtime_.BindChannel(
                     peer_key, channel_id, pp::amp::ControlJsonChannelPolicy(timeout),
                     [finish](Roe<std::vector<uint8_t>> frame) {
@@ -445,6 +453,32 @@ void DhtClient::NoteWarmResult(const std::string& peer_key, const bool found) {
   WarmMiss& miss = warm_misses_[peer_key];
   miss.delay_ms = NextWarmMissDelayMs(miss.delay_ms);
   miss.next_ms = NowMs() + miss.delay_ms;
+}
+
+int64_t DhtClient::NextNotServedHoldMs(const int64_t previous_ms) {
+  return previous_ms <= 0 ? kNotServedFirstMs : std::min(previous_ms * 2, kNotServedMaxMs);
+}
+
+void DhtClient::NoteNotServed(const std::string& peer_id) {
+  std::lock_guard lock(not_served_mutex_);
+  NotServedHold& hold = not_served_[peer_id];
+  hold.hold_ms = NextNotServedHoldMs(hold.hold_ms);
+  hold.until_ms = NowMs() + hold.hold_ms;
+}
+
+void DhtClient::NoteServed(const std::string& peer_id) {
+  std::lock_guard lock(not_served_mutex_);
+  not_served_.erase(peer_id);
+}
+
+void DhtClient::ForgetNotServed(const std::string& peer_id) {
+  NoteServed(peer_id);
+}
+
+bool DhtClient::NotServedHeld(const std::string& peer_id) const {
+  std::lock_guard lock(not_served_mutex_);
+  const auto it = not_served_.find(peer_id);
+  return it != not_served_.end() && NowMs() < it->second.until_ms;
 }
 
 bool DhtClient::HeldDown(const std::string& peer_id) const {
