@@ -8,7 +8,7 @@
 
 ## Direction
 
-Hop **reachability** = **Amp mesh stack work** (H001/H007). App-layer `call_hop_addrs` prototype **removed**; do not re-land without ADR. Preference: **publish → punch → circuit → fail** (H002).
+Hop **reachability** = **Amp mesh stack work** (H001/H007). App-layer `call_hop_addrs` prototype **removed**; do not re-land without ADR. Preference (H002, amended): a peer — **publish (dial) → circuit → punch → fail**; a media hop with no address — punch, then circuit.
 
 **Spec:** [DESIGN.md](DESIGN.md) (concept-first). **Build order:** [PHASES.md](PHASES.md).
 

@@ -110,7 +110,7 @@ Evolve custom circuit toward **PeerId-first** dial when a relay already has the 
 | **R1 rendezvous** | Dialer picks immediate R1; answerer parks shared surface | Spec — [CIRCUIT_R1_RENDEZVOUS.md](CIRCUIT_R1_RENDEZVOUS.md) / H011 |
 | **Multi-hop v2** | Transitive paths via `bridge_path`, nested subcontract | Planned — [MULTI_HOP_CIRCUIT.md](MULTI_HOP_CIRCUIT.md) |
 
-**Preference order:** stack address book + Reachable ads → **Amp Coordinated Punch** → circuit → soft migration failure (H002). Circuit may enable dial to hop PeerId; prefer contact then seed bridges. When several relays are dialable, **dialer chooses R1** and answerer **covers** that choice set (H011) — not bilateral hop voting.
+**Preference order:** stack address book + Reachable ads → **Amp Coordinated Punch** → circuit → soft migration failure (H002) — a media hop's; a peer's reach tries the circuit before the punch (H002, amended 2026-09-20). Circuit may enable dial to hop PeerId; prefer contact then seed bridges. When several relays are dialable, **dialer chooses R1** and answerer **covers** that choice set (H011) — not bilateral hop voting.
 
 **Billing note:** Direct attach (A pays hop B) vs brokered attach (A pays immediate relay R1 only when R1 orchestrates path) — see H005. Successful punch favors **direct attach**.
 

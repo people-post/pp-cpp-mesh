@@ -17,10 +17,16 @@ The app's call and mesh decisions this builds on: call media on libp2p; mesh: li
 
 ## H002 — Publish in-stack > punch > circuit > fail
 
-**Status:** Accepted (updated 2026-09-04 — insert ACP before circuit)  
+**Status:** Accepted (updated 2026-09-04 — insert ACP before circuit; amended 2026-09-20 — a peer's reach runs the circuit before the punch)  
 **Decision:** Prefer **stack address book + Reachable ads**, then **Amp Coordinated Punch** ([H009](#h009--amp-coordinated-punch-acp)), then **circuit**, then soft migration failure. No product dependency on mid-call addr gather.  
 **Rationale:** Direct PeerLinks are cheaper/lower-latency than TURN-analogue circuit when NATs are punchable; circuit remains the PeerId-path fallback.  
 **Alternatives:** App `call_hop_addrs` primary (rejected); punch after multi-hop only (rejected — parallel tracks).
+
+**Amended 2026-09-20:** a peer's reach (a call's peer, a mesh port's open: `PeerReachCoordinator`,
+`AmpCircuitHopReach::TryEnsurePeerReachable`) dials first (a 12 s budget), then builds the circuit, and punches only
+after a circuit miss. Run together on the same Amp UDP path (the introducer is often the circuit's relay), punch and
+circuit stalled a call's channel open for ~10 s; a relayed link can still move to direct later (H009's upgrade). A
+media hop with no address (`TryEnsureHopReachable`) keeps this order: punch, then circuit.
 
 ---
 
@@ -115,7 +121,7 @@ Idle background reachability still uses **outbound dial + circuit** (and later p
 
 **Not product paths:** WebRTC/ICE, app STUN, `call_hop_addrs`, libp2p Host DCUtR.
 
-**Preference:** Inserted in [H002](#h002--publish-in-stack--punch--circuit--fail) between publish and circuit.
+**Preference:** Inserted in [H002](#h002--publish-in-stack--punch--circuit--fail) between publish and circuit — for a media hop; a peer's reach punches only after a circuit miss (H002, amended 2026-09-20).
 
 **Rationale:** Since the move onto Amp the underlay is Amp UDP; DCUtR-class behavior must be Amp-native. Soft migration must not grow a parallel NAT toolkit. Keepalive/`MaybeLearnPath` are not punch.  
 **Alternatives:** App ICE gather (rejected — H004/H007); wait forever on UPnP/IPv6 only (rejected — many outbound-only homes); circuit-only forever (rejected — cost/latency); public STUN farm (rejected — second trust plane).  

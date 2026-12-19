@@ -46,6 +46,9 @@ This doc plans **Amp Coordinated Punch (ACP)** — a DCUtR-*shaped* protocol own
 
 Circuit remains the TURN-analogue for PeerId paths when punch fails or is skipped.
 
+That is a media hop's order. A peer's reach (a call's peer, a mesh port's open) dials, then builds the circuit, and
+punches only after a circuit miss (H002, amended 2026-09-20).
+
 ## Topology model
 
 ### Roles
