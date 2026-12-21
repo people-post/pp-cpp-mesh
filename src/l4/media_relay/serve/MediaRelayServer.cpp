@@ -1,7 +1,5 @@
 #include "mesh/l4/media_relay/serve/MediaRelayServer.h"
 
-#include "common/Utilities.h"
-
 #include "mesh/l4/media_relay/MediaRelayErr.h"
 
 #include "mesh/l4/shared/ChannelSessionSlot.h"
@@ -47,7 +45,7 @@ std::string BodyToJson(const std::vector<uint8_t>& body) {
 
 /** Unguessable (a counter was "s1", "s2", …): it is what lets an accepted channel attach. */
 std::string MakeSessionToken() {
-  return "s-" + util::GenerateUuid();
+  return NewMediaRelayId("s-");
 }
 
 } // namespace
