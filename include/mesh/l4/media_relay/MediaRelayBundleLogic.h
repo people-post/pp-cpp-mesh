@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -102,6 +103,12 @@ struct MediaRelayBundleCloseContext {
 };
 
 MediaRelayBundleCloseDecision DecideMediaRelayBundleClose(const MediaRelayBundleCloseContext& ctx);
+
+/**
+ * An id a peer must not guess (a quote's, a session's token): `prefix` and 16 random bytes in hex, from libsodium's
+ * randombytes, as every random byte of the mesh's.
+ */
+std::string NewMediaRelayId(std::string_view prefix);
 
 bool MediaRelayBundlePhaseIsActive(MediaRelayBundlePhase phase);
 

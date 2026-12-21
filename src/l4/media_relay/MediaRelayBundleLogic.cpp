@@ -2,21 +2,27 @@
 
 #include "mesh/l4/media_relay/MediaRelayLogic.h"
 
+#include "crypto/SodiumUtil.h"
+
+#include <sodium.h>
+
 #include <algorithm>
-#include <atomic>
-#include <sstream>
+#include <array>
+#include <cstdint>
 
 namespace pp::mesh {
-namespace {
-
-std::string MakeQuoteId() {
-  static std::atomic<uint64_t> seq{1};
-  std::ostringstream oss;
-  oss << "q" << seq.fetch_add(1, std::memory_order_relaxed);
-  return oss.str();
+std::string NewMediaRelayId(const std::string_view prefix) {
+  crypto::EnsureSodiumInit();
+  std::array<uint8_t, 16> bytes{};
+  randombytes_buf(bytes.data(), bytes.size());
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string id(prefix);
+  for (const uint8_t byte : bytes) {
+    id.push_back(kHex[byte >> 4]);
+    id.push_back(kHex[byte & 0x0f]);
+  }
+  return id;
 }
-
-} // namespace
 
 MediaRelayOpAdmitDecision DecideMediaRelayOpAdmit(const MediaRelayOpAdmitContext& ctx) {
   if (!ctx.service_started || ctx.stopping) {
@@ -81,7 +87,7 @@ bool MediaRelayBundlePhaseIsActive(const MediaRelayBundlePhase phase) {
 MediaRelayQuote BuildMediaRelayQuote(const MediaRelayQuoteRequest& req, const MediaRelayTerms& terms) {
   MediaRelayQuote q;
   q.ok = true;
-  q.quote_id = MakeQuoteId();
+  q.quote_id = NewMediaRelayId("q-"); // a stranger who guessed it could take a quote meant for another
   q.a_up_bps = terms.user_up_bps;
   q.a_down_bps = terms.user_down_bps;
   q.b_up_bps = terms.session_up_bps;
