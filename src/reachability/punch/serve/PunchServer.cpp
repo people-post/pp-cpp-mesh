@@ -65,6 +65,7 @@ struct PunchServer::Impl {
   pp::Lifetime deferred;
   std::vector<std::string>* local_addrs = nullptr;
   std::atomic<const AddressDisclosureGate*> disclosure{nullptr};
+  std::atomic<bool> introducer{true};
 
   /** Non-teardown SM work on AmpRuntime IO strand (connect/offer continuations). */
   void PostStrand(std::function<void()> fn) {
@@ -383,6 +384,11 @@ struct PunchServer::Impl {
     }
     const std::string op = PunchOp(*root).value_or("");
     if (op == "connect" && *phase == "await_first") {
+      if (!introducer.load(std::memory_order_acquire)) {
+        // A target only: as an introducer that cannot reach the target, so the initiator asks another.
+        refuse(PunchRefusal::TargetUnknown, "punch: this node introduces no one");
+        return;
+      }
       auto req = DecodePunchConnect(*root);
       if (!req) {
         refuse(PunchRefusal::BadRequest, "punch: invalid connect");
@@ -473,6 +479,14 @@ PunchServer::~PunchServer() {
 
 void PunchServer::SetAddressDisclosure(const AddressDisclosureGate* gate) {
   impl_->disclosure.store(gate, std::memory_order_release);
+}
+
+void PunchServer::SetIntroducer(const bool on) {
+  impl_->introducer.store(on, std::memory_order_release);
+}
+
+bool PunchServer::Introduces() const {
+  return impl_->introducer.load(std::memory_order_acquire);
 }
 
 void PunchServer::SetLocalCandidateAddrs(std::vector<std::string> addrs) {

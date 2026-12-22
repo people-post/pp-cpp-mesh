@@ -67,9 +67,17 @@ struct MeshHostConfig {
    * for role ServingNode. A host builds the servers it serves (pp-specs mesh-node-boundary MB006, v13.12): the circuit
    * relay's server only when it serves it (at Start, or when SetCircuitRelayServeInbound first turns it on); the
    * dial-back server only on a ServingNode. The media relay's server is built on every host (it is also a device's own
-   * in-call hop), and the punch server too (every host is a punch target, and contacts introduce each other).
+   * in-call hop), and the punch server too (every host is a punch target, and contacts introduce each other; see
+   * `punch_introducer`).
    */
   MeshServing services{};
+  /**
+   * Introduce linked peers to each other in a hole punch (the punch server's introducer role; v14.8). Off: this host
+   * is a punch target only, for a host that carries no one else's traffic — a `connect` is refused as `target_unknown`,
+   * so the initiator asks another introducer. Its target role is unchanged (SetAddressDisclosure still decides whom it
+   * answers). Any role.
+   */
+  bool punch_introducer = true;
   /**
    * Deprecated (never read): a host pushes its relay terms (MeshHost::SetMediaRelayTerms). Kept while hosts' configs
    * still carry it; it goes in a later major.
@@ -568,6 +576,8 @@ private:
   size_t max_links_ = 0;
   /** This host serves others (seed, relay, DHT, directory): its link table and the admission gate are a server's. */
   bool serves_others_ = false;
+  /** MeshHostConfig::punch_introducer, from Start (applied when the punch coordinator is built). */
+  bool punch_introducer_ = true;
   /** The role it runs as (a ServingNode when it serves others): its link table and Amp's budgets. */
   MeshRole role_ = MeshRole::Desktop;
   /** The limits it runs with: the role's preset with MeshHostConfig::limits applied (EffectiveLimits). */

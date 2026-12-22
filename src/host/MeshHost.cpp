@@ -391,6 +391,7 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   }
   const bool serves_others = role == MeshRole::ServingNode;
   serves_others_ = serves_others;
+  punch_introducer_ = config.punch_introducer;
   role_ = role;
   // The role's preset with the configuration's overrides (MeshLimits), checked before the socket is bound: a bad value
   // fails the start instead of running with it.
@@ -712,6 +713,7 @@ void MeshHost::EnsureAmpL4Coordinators() {
   if (!amp_punch_) {
     amp_punch_ = std::make_unique<AmpPunchCoordinator>(amp_->Runtime(), metrics_);
     amp_punch_->SetAddressDisclosure(address_disclosure_);
+    amp_punch_->SetIntroducer(punch_introducer_);
   }
   if (!amp_dht_) {
     amp_dht_ = std::make_unique<AmpDhtProtocol>(amp_->Runtime(), post_worker);

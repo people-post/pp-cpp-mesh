@@ -14,7 +14,8 @@ namespace pp::mesh {
 
 /**
  * Amp Coordinated Punch L4 (`/pp-mesh/reach/1.0.0` family, `kAmpPunchProtocolId`) — H009 /
- * L3.25a–d. A node plays every role: `serve/PunchServer` is the introducer and the target,
+ * L3.25a–d. A node plays every role (a host may switch its introducer off): `serve/PunchServer` is the
+ * introducer and the target,
  * `client/PunchClientCoordinator` the initiator; this owner shares the local candidate addresses
  * (offered as a target, read by the media plane). Dual-dial election is PeerLinkManager A026;
  * loser teardown is parent-owned A027. MeshHost owns one when Amp is up.
@@ -49,6 +50,9 @@ public:
   void SetLocalCandidateAddrs(std::vector<std::string> addrs) { server_.SetLocalCandidateAddrs(std::move(addrs)); }
   const std::vector<std::string>& LocalCandidateAddrs() const { return server_.LocalCandidateAddrs(); }
   void SetAddressDisclosure(const AddressDisclosureGate* gate) { server_.SetAddressDisclosure(gate); }
+  /** Introduce linked peers to each other (on by default); off, a punch target only (PunchServer::SetIntroducer). */
+  void SetIntroducer(bool on) { server_.SetIntroducer(on); }
+  bool Introduces() const { return server_.Introduces(); }
 
   PunchClientCoordinator& Client() { return client_; }
 
