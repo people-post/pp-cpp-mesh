@@ -657,6 +657,8 @@ TEST(MeshHostMethodsTest, AHostRunsAsItsRoleAndAServingHostMustSaySo) {
   EXPECT_TRUE(advertises(phone, kAmpPunchProtocolId));
   EXPECT_FALSE(phone.Serving().dht) << "its DHT and directory are clients only";
   EXPECT_FALSE(phone.Serving().directory);
+  ASSERT_NE(MeshHostInternal::AmpPunch(phone), nullptr);
+  EXPECT_TRUE(MeshHostInternal::AmpPunch(phone)->Introduces()) << "a host introduces unless its configuration says not";
   phone.Stop();
 
   MeshHost relay{MeshExecutors{}, MetricsRegistry::Global()};
@@ -679,6 +681,26 @@ TEST(MeshHostMethodsTest, AHostRunsAsItsRoleAndAServingHostMustSaySo) {
 
   MeshHost serving_phone{MeshExecutors{}, MetricsRegistry::Global()};
   EXPECT_FALSE(start(serving_phone, MeshRole::Phone, MeshServing{.media_relay = true}).isOk());
+}
+
+// A host that carries no one else's traffic switches its introducer off: a punch target only, still advertising the
+// punch protocol (it is reached by a punch), introducing no one.
+TEST(MeshHostMethodsTest, AHostWithItsIntroducerOffIsAPunchTargetOnly) {
+  auto keys = crypto::MlDsa::GenerateKeyPair();
+  ASSERT_TRUE(keys);
+  MeshHostConfig config;
+  config.mesh_enabled = true;
+  config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
+  config.host.device_ml_dsa_public_key = std::move(keys->public_key);
+  config.punch_introducer = false;
+  MeshHost host{MeshExecutors{}, MetricsRegistry::Global()};
+  ASSERT_TRUE(host.Start(config).isOk());
+  ASSERT_NE(MeshHostInternal::AmpPunch(host), nullptr);
+  EXPECT_FALSE(MeshHostInternal::AmpPunch(host)->Introduces());
+  const auto protocols = MeshHostInternal::Amp(host)->Runtime().LocalCapability().protocols;
+  EXPECT_NE(std::find(protocols.begin(), protocols.end(), kAmpPunchProtocolId), protocols.end())
+      << "a target is still reached by a punch";
+  host.Stop();
 }
 
 // The v12 host methods: RegisterEndpoints, PublishLinkState and the DHT's record (FindPeerRecord) answer safely while

@@ -6,6 +6,7 @@ pp_mesh_add_folder_library(host
     DeviceTrafficPolicy.cpp
     MeshHost.cpp
     MeshLinkEventLog.cpp
+    MeshOperatorMetrics.cpp
     MeshParties.cpp
     DisclosureGatedPeerLinks.cpp
     MeshPorts.cpp
