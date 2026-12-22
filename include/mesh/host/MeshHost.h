@@ -13,6 +13,7 @@
 #include "mesh/host/AmpLinkConfig.h"
 #include "mesh/host/MeshHostViews.h"
 #include "mesh/host/MeshIdentityConfig.h"
+#include "mesh/host/MeshLinkEventLog.h"
 #include "mesh/host/MeshParties.h"
 #include "mesh/host/MeshPorts.h"
 #include "mesh/host/MeshBootstrap.h"
@@ -617,6 +618,12 @@ private:
   std::string last_error_;
   std::vector<std::string> bootstrap_peers_;
   std::vector<std::string> advertise_multiaddrs_;
+  /**
+   * The addresses the link-event log writes whole (pp-specs cpp-source-layout CS031): the configured seeds and the
+   * configured advertised addresses, from Start to Stop. Its own lock: the log reads it on the io lane.
+   */
+  mutable std::mutex published_mu_;
+  LinkEndpointPublished published_;
 };
 
 } // namespace pp::mesh

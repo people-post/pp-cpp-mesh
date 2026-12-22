@@ -30,6 +30,7 @@
 #include "amp/link/AdpMultiaddr.h"
 #include "crypto/PeerId.h"
 #include "common/Logger.h"
+#include "common/LogText.h"
 namespace pp::mesh {
 
 namespace {
@@ -321,6 +322,12 @@ Roe<void> MeshHost::Start(const MeshHostConfig& config) {
     bootstrap_peers_ = config.bootstrap_peers;
   }
   advertise_multiaddrs_ = config.advertise_multiaddrs;
+  {
+    std::vector<std::string> published = config.bootstrap_peers;
+    published.insert(published.end(), config.advertise_multiaddrs.begin(), config.advertise_multiaddrs.end());
+    std::lock_guard lock(published_mu_);
+    published_ = PublishedAmong(published);
+  }
   reachability_ = std::make_unique<ReachabilityEngine>();
   // Always refresh ch0 / punch candidates when dial-back or UPnP lands, then notify product.
   // Runs on the io lane (the probe's): the link / punch updates belong there too, after it.
@@ -411,8 +418,9 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   gate->SetOnRefused([refused_sends](const pp::adp::IpEndpoint& peer, const bool first) {
     refused_sends->Inc();
     if (first) {
-      MeshHostLog().info << "local network not allowed: refused sending to " << FormatLinkEndpointForLog(peer)
-                         << " (each destination logged once; pp_local_network_sends_refused counts every send)";
+      MeshHostLog().info
+          << "local network not allowed: refused sending to " << LogLinkEndpoint(peer)
+          << " (each destination logged once; pp_local_network_sends_refused counts every send)"; // log-text: LogLinkEndpoint writes it by LogIpv4 / LogIpv6
     }
   });
   {
@@ -457,7 +465,10 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   ApplyLinkStatePublishing();
   WatchSocketChecks();
   ApplyAddressDisclosureToAmp();
-  InstallMeshLinkEventLog(amp_->Runtime());
+  InstallMeshLinkEventLog(amp_->Runtime(), [this](const pp::adp::IpEndpoint& endpoint) {
+    std::lock_guard lock(published_mu_);
+    return published_ && published_(endpoint);
+  });
   InstallMeshLinkMetrics(amp_->Runtime(), metrics_);
   parties_->Clear(); // from this start
   MeshPartiesLog::Install(parties_, amp_->Runtime());
@@ -888,7 +899,10 @@ Roe<void> MeshHost::AttachAmpStack(std::unique_ptr<pp::amp::AmpStack> stack, std
   parties_->Clear();
   MeshPartiesLog::Install(parties_, amp_->Runtime());
   if (drive == AttachDrive::MeshPump) {
-    InstallMeshLinkEventLog(amp_->Runtime());
+    InstallMeshLinkEventLog(amp_->Runtime(), [this](const pp::adp::IpEndpoint& endpoint) {
+      std::lock_guard lock(published_mu_);
+      return published_ && published_(endpoint);
+    });
     StartOwnedThreads();
     return Roe<void>();
   }
@@ -949,6 +963,10 @@ void MeshHost::Stop() {
     directory_derives_keys_ = false;
   }
   advertise_multiaddrs_.clear();
+  {
+    std::lock_guard lock(published_mu_);
+    published_ = {};
+  }
 }
 
 void MeshHost::Tick() {
@@ -1033,7 +1051,7 @@ void MeshHost::ApplyAddressDisclosureToAmp() {
     (void)runtime.AddLinkEventListener([this, &runtime](const pp::amp::LinkEvent& event) {
       const AddressDisclosureGate* gate = address_disclosure_;
       if (event.kind == pp::amp::LinkEvent::Kind::Connected && gate && gate->IsBlocked(event.peer_id)) {
-        MeshHostLog().info << "dropping a Blocked peer's link peer=" << event.peer_id;
+        MeshHostLog().info << "dropping a Blocked peer's link peer=" << logging::LogId(event.peer_id);
         (void)runtime.RequestDropLink(event.peer_id);
       }
     });

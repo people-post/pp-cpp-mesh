@@ -1,9 +1,15 @@
 #include "mesh/host/MeshLinkEventLog.h"
+#include "amp/link/AdpMultiaddr.h"
 #include "amp/link/IoLaneMutex.h"
 
+#include "common/LogText.h"
 #include "common/Logger.h"
 #include "common/metrics/MetricsRegistry.h"
+#include "mesh/shared/LogKey.h"
+
+#include <algorithm>
 #include <cstdio>
+#include <span>
 #include <sstream>
 
 namespace pp::mesh {
@@ -72,17 +78,45 @@ std::string FormatLinkEndpointForLog(const pp::adp::IpEndpoint& endpoint) {
   return out.str();
 }
 
-std::string FormatLinkEventForLog(const pp::amp::LinkEvent& event) {
+LinkEndpointPublished PublishedAmong(const std::vector<std::string>& multiaddrs) {
+  std::vector<pp::adp::IpEndpoint> endpoints;
+  for (const std::string& multiaddr : multiaddrs) {
+    if (auto parsed = pp::amp::ParseAdpMultiaddr(multiaddr); parsed && !parsed->IsHostname()) {
+      endpoints.push_back(parsed->endpoint);
+    }
+  }
+  return [endpoints = std::move(endpoints)](const pp::adp::IpEndpoint& endpoint) {
+    return std::any_of(endpoints.begin(), endpoints.end(), [&](const pp::adp::IpEndpoint& published) {
+      return published.family == endpoint.family && published.addr == endpoint.addr && published.port == endpoint.port;
+    });
+  };
+}
+
+std::string LogLinkEndpoint(const pp::adp::IpEndpoint& endpoint, const bool published) {
+  const auto how = published ? logging::Published::kYes : logging::Published::kNo;
+  if (endpoint.family == pp::adp::IpEndpoint::Family::V4) {
+    const uint32_t host_order =
+        (static_cast<uint32_t>(endpoint.addr[0]) << 24) | (static_cast<uint32_t>(endpoint.addr[1]) << 16) |
+        (static_cast<uint32_t>(endpoint.addr[2]) << 8) | static_cast<uint32_t>(endpoint.addr[3]);
+    return logging::LogIpv4(host_order, endpoint.port, how);
+  }
+  return logging::LogIpv6(std::span<const uint8_t, 16>(endpoint.addr), endpoint.port, how);
+}
+
+std::string FormatLinkEventForLog(const pp::amp::LinkEvent& event, const LinkEndpointPublished& published) {
+  const auto log_endpoint = [&published](const pp::adp::IpEndpoint& endpoint) {
+    return LogLinkEndpoint(endpoint, published && published(endpoint));
+  };
   std::ostringstream out;
-  out << "link " << pp::amp::LinkEventKindName(event.kind) << " key=" << event.dial_key
-      << " peer=" << (event.peer_id.empty() ? "-" : event.peer_id) << " path=" << PathKindName(event.path_kind)
-      << " dir=" << (event.outbound ? "out" : "in") << " id=" << event.handle.id.value << '.'
-      << event.handle.generation;
+  out << "link " << pp::amp::LinkEventKindName(event.kind) << " key=" << LogKey(event.dial_key)
+      << " peer=" << (event.peer_id.empty() ? "-" : logging::LogId(event.peer_id))
+      << " path=" << PathKindName(event.path_kind) << " dir=" << (event.outbound ? "out" : "in")
+      << " id=" << event.handle.id.value << '.' << event.handle.generation;
   if (event.previous_remote) {
-    out << " from=" << FormatLinkEndpointForLog(*event.previous_remote);
+    out << " from=" << log_endpoint(*event.previous_remote);
   }
   if (event.remote) {
-    out << (event.previous_remote ? " to=" : " remote=") << FormatLinkEndpointForLog(*event.remote);
+    out << (event.previous_remote ? " to=" : " remote=") << log_endpoint(*event.remote);
   }
   if (event.kind == pp::amp::LinkEvent::Kind::Dropped) {
     out << " reason=" << pp::amp::LinkDropReasonName(event.reason)
@@ -99,12 +133,16 @@ std::string FormatLinkEventForLog(const pp::amp::LinkEvent& event) {
   return out.str();
 }
 
-void InstallMeshLinkEventLog(pp::amp::AmpRuntime& runtime) {
-  (void)runtime.AddLinkEventListener([](const pp::amp::LinkEvent& event) {
-    const std::string line = FormatLinkEventForLog(event);
+void InstallMeshLinkEventLog(pp::amp::AmpRuntime& runtime, LinkEndpointPublished published) {
+  (void)runtime.AddLinkEventListener([published = std::move(published)](const pp::amp::LinkEvent& event) {
+    const std::string line = FormatLinkEventForLog(event, published);
+    // A cold link (no keepalive) that went quiet was idle, not lost: its close is news, not a warning.
+    const bool idle_close = event.reason == pp::amp::LinkDropReason::ConnectionDead && event.keepalive_interval_ms == 0;
     if (event.kind == pp::amp::LinkEvent::Kind::DialFailed) {
       MeshLinkLog().warning << line;
     } else if (event.kind != pp::amp::LinkEvent::Kind::Dropped) {
+      MeshLinkLog().info << line;
+    } else if (event.was_connected && idle_close) {
       MeshLinkLog().info << line;
     } else if (event.was_connected) {
       MeshLinkLog().warning << line;
