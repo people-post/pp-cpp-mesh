@@ -44,9 +44,9 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build &
 ```
 
 Warnings are errors (`PP_MESH_WARNINGS_AS_ERRORS`). CI builds and tests on Linux, Windows and macOS, and runs an
-address and undefined-behaviour sanitizer build (Debug), a build with UPnP on, and `cmake/consumers/basic`. `required`
-gathers them; docs-only changes skip the builds. `tools/lab` is the mesh's own lab node (`PP_MESH_BUILD_LAB`), run
-nightly by `lab-nightly`.
+address and undefined-behaviour sanitizer build (Debug), the fuzz targets under libFuzzer (`tests/fuzz/`), a build
+with UPnP on, and `cmake/consumers/basic`. `required` gathers them; docs-only changes skip the builds. `tools/lab` is
+the mesh's own lab node (`PP_MESH_BUILD_LAB`), run nightly by `lab-nightly`.
 
 ## Rules here
 
@@ -70,5 +70,6 @@ nightly by `lab-nightly`.
 | Circuit and media relays | `src/l4/circuit/`, `src/l4/media_relay/` |
 | Directory, DHT | `src/discovery/`, `src/dht/`, `docs/DIRECTORY.md`, `docs/DHT.md` |
 | The host surface | `include/mesh/host/`, `src/host/` |
+| A decoder of outside bytes (its fuzz target) | [tests/fuzz/README.md](tests/fuzz/README.md) |
 | A lab scenario | `tools/lab/README.md` |
 | Release | README, "Versions": version bump last, tag the green merge commit |
