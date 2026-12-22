@@ -1,0 +1,51 @@
+# Fuzz targets of the mesh's decoders of outside bytes (pp-specs cpp-source-layout CS027), built by pp-cpp-common's
+# pp_fuzz_target() (its docs/FUZZ.md): with -DPP_FUZZ=ON (clang) libFuzzer runs each from a fixed seed on every pull
+# request; in every other build each replays its seeds as a test. README.md lists the decoders and their targets.
+
+if(NOT COMMAND pp_fuzz_target)
+  message(FATAL_ERROR "pp-cpp-mesh's fuzz targets need pp_fuzz_target() from pp-cpp-common >= v1.14.0")
+endif()
+
+# What the targets stand on: the mesh with its internal headers, two Amp nodes on in-memory I/O.
+add_library(pp_mesh_fuzz_support STATIC support/mesh_fuzz_host.cpp support/served.cpp)
+target_include_directories(pp_mesh_fuzz_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+pp_mesh_use_internal_headers(pp_mesh_fuzz_support)
+target_link_libraries(pp_mesh_fuzz_support PUBLIC pp_mesh pp_mesh_testing sodium)
+
+# What a node serves to anyone who opens the channel (README.md, group A). Each input runs a fresh pair of nodes and a
+# handshake (about 10 ms with the sanitizers): 2000 inputs each.
+pp_fuzz_target(pp_mesh_fuzz_dht_server
+  SOURCES dht_server_fuzz.cpp
+  LINK pp_mesh_fuzz_support
+  SEEDS dht_server
+  RUNS 2000)
+pp_fuzz_target(pp_mesh_fuzz_directory_server
+  SOURCES directory_server_fuzz.cpp
+  LINK pp_mesh_fuzz_support
+  SEEDS directory_server
+  RUNS 2000)
+pp_fuzz_target(pp_mesh_fuzz_circuit_relay_server
+  SOURCES circuit_relay_server_fuzz.cpp
+  LINK pp_mesh_fuzz_support
+  SEEDS circuit_relay_server
+  RUNS 2000)
+pp_fuzz_target(pp_mesh_fuzz_media_relay_server
+  SOURCES media_relay_server_fuzz.cpp
+  LINK pp_mesh_fuzz_support
+  SEEDS media_relay_server
+  RUNS 2000)
+pp_fuzz_target(pp_mesh_fuzz_punch_server
+  SOURCES punch_server_fuzz.cpp
+  LINK pp_mesh_fuzz_support
+  SEEDS punch_server
+  RUNS 2000)
+pp_fuzz_target(pp_mesh_fuzz_dial_back_server
+  SOURCES dial_back_server_fuzz.cpp
+  LINK pp_mesh_fuzz_support
+  SEEDS dial_back_server
+  RUNS 2000)
+
+# Writes the seeds above from what clients say and what the servers answer: `cmake --build <dir> --target
+# pp_mesh_fuzz_seeds && <dir>/tests/fuzz/pp_mesh_fuzz_seeds <this directory>`. Not part of a build.
+add_executable(pp_mesh_fuzz_seeds EXCLUDE_FROM_ALL make_seeds.cpp)
+target_link_libraries(pp_mesh_fuzz_seeds PRIVATE pp_mesh_fuzz_support)
