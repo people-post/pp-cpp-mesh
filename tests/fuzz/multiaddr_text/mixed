@@ -1,0 +1,7 @@
+/ip4/10.0.0.1/udp/1000/adp/2/p2p/Qmf6VjGE9UkhaATm3YYNNwZCuTXDAMQ15kBHgvU7zMNsUd
+/ip4/10.0.0.2/udp/2000/adp/2/p2p/QmS88Yf9d3QwLZzBbhFX6AC6iQeVWu8q7eGhXTtmsZo9mP
+/ip6/2001:db8::7/udp/443/adp/2/p2p/QmS88Yf9d3QwLZzBbhFX6AC6iQeVWu8q7eGhXTtmsZo9mP
+/ip4/192.168.1.20/udp/2000/adp/2
+/dns4/relay.example/udp/443/adp/2/p2p/Qmf6VjGE9UkhaATm3YYNNwZCuTXDAMQ15kBHgvU7zMNsUd
+/ip4/203.0.113.7/tcp/443
+/p2p/Qmf6VjGE9UkhaATm3YYNNwZCuTXDAMQ15kBHgvU7zMNsUd/p2p-circuit/p2p/QmS88Yf9d3QwLZzBbhFX6AC6iQeVWu8q7eGhXTtmsZo9mP
