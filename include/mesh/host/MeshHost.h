@@ -420,6 +420,14 @@ public:
   /** One copy of what an operator reads (MeshOperatorSnapshot). Not from the io lane's own callbacks. */
   MeshOperatorSnapshot OperatorSnapshot();
   /**
+   * Turn on the mesh's scrape-time operator metrics (v14.8; WriteMeshOperatorMetrics): at each scrape of this host's
+   * registry, one OperatorSnapshot written as series, on the scraping thread, never the io lane. While the mesh runs:
+   * from Start to Stop, again at the next Start (kept across them, like the call). `service_protocols`: the host's own
+   * services' protocol ids and labels for `pp_amp_channels_open`, beside the mesh's own; their strings outlive the
+   * host. Calling again replaces them. From the host's thread, as Start and Stop.
+   */
+  void CollectOperatorMetrics(std::vector<MetricLabelKey> service_protocols = {});
+  /**
    * The guest view of this node's Amp (pp-cpp-amp's AmpGuest, v7.6): what a library hosted on
    * this mesh uses — ports, the lane, the clock, dial registration, counts — and a transport's link-state reads. None
    * while Amp is down. It and every port it made are good until Stop: stop the hosted library first.
@@ -480,6 +488,11 @@ private:
   /** PublishLinkState was asked: kept across Stop and Start (ApplyLinkStatePublishing turns it on in each Amp). */
   std::atomic<bool> publish_link_state_{false};
   void ApplyLinkStatePublishing();
+
+  /** CollectOperatorMetrics was called: its labels, and the collector, installed while the mesh runs. */
+  std::optional<std::vector<MetricLabelKey>> operator_metrics_protocols_;
+  ScopedMetricsCollector operator_metrics_;
+  void InstallOperatorMetrics();
 
   /** The io lane's last open-channel count (OperatorSnapshot posts the next). */
   struct LaneCounts {

@@ -3,6 +3,7 @@
 #include "mesh/reachability/AmpObservedAddrs.h"
 #include "mesh/reachability/Reachability.h"
 #include "mesh/host/MeshHost.h"
+#include "mesh/host/MeshOperatorMetrics.h"
 
 #include "common/ValueJson.h"
 
@@ -348,7 +349,26 @@ Roe<void> MeshHost::Start(const MeshHostConfig& config) {
   if (config.start_reachability_probe) {
     StartReachabilityProbe(router_mapping_);
   }
+  InstallOperatorMetrics();
   return {};
+}
+
+void MeshHost::CollectOperatorMetrics(std::vector<MetricLabelKey> service_protocols) {
+  operator_metrics_protocols_ = std::move(service_protocols);
+  if (IsRunning()) {
+    InstallOperatorMetrics();
+  }
+}
+
+void MeshHost::InstallOperatorMetrics() {
+  if (!operator_metrics_protocols_) {
+    return;
+  }
+  operator_metrics_.Reset(); // waits out a scrape running the one it replaces
+  operator_metrics_ =
+      ScopedMetricsCollector(metrics_, [this, protocols = *operator_metrics_protocols_](MetricsRegistry& registry) {
+        WriteMeshOperatorMetrics(registry, OperatorSnapshot(), protocols);
+      });
 }
 
 Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
@@ -937,6 +957,8 @@ void MeshHost::ApplyAmpAdvertisement(const MeshHostConfig& config) {
 }
 
 void MeshHost::Stop() {
+  // The scrape-time metrics read what goes below: removed first (waiting out a scrape under way), back at Start.
+  operator_metrics_.Reset();
   climb_gen_.fetch_add(1, std::memory_order_acq_rel); // no more periodic climbs
   // The router mapping goes with the host (HR001): deleted, not left to its lease. Then retire the probe (its
   // destructor waits for a step running on the lane), so no `on_updated` runs while the Amp stack below goes away.

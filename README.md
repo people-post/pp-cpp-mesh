@@ -84,6 +84,12 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
   `Parties(max)` / `PartiesJson(max)` (v14.6.0): the peers it talked to in the last 24 hours, who opened each link,
   why it asked (`lookup`, `directory`, `reach_probe`, `punch`, `relay`, `media_relay`, or a product protocol's id),
   what the peer opened here, how often, when last, and whether it is a configured seed — most frequent first.
+  `CollectOperatorMetrics(service_protocols)` (v14.8): the same snapshot as scrape-time series in the host's
+  registry while the mesh runs (reachability, Amp's datagrams, budgets, traffic classes and open channels, the
+  relays' and DHT's load; `WriteMeshOperatorMetrics` lists them), read on the scraping thread, never the io lane. Their
+  names, help texts and labels are API: a change is a rename every reader hears of first.
+- **A punch target only** (v14.8): `MeshHostConfig::punch_introducer = false` — a host that carries no one else's
+  traffic introduces no one; a `connect` is refused as `target_unknown`, so the initiator asks another introducer.
 - **Reach of a serving host** (v14.1–v14.2, projects/home-reach): `MeshHostConfig::router_mapping` maps the Amp port
   on the router (PCP, NAT-PMP, UPnP-IGD; IPv6 pinholes) when the host is not reached directly, deletes it on `Stop`,
   and climbs every 30 min. Short of mapped, the host parks on relays and names them (`AdvertisedRelays`) in its
