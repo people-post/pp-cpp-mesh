@@ -74,6 +74,19 @@ run once it is released (the call layer's rule, kept). The app's threads may cal
 wait apart, each with its own cap, and audio frames run as tier-1 posts, before the turn's others — pp-specs
 traffic-classes TC014), every other call posts to the lane. `Create`, `Serve` and `Stop` are lifecycle edges.
 
+**Calls that never wait for the lane's turn.** An app thread (a status bar, a capture thread) may make these while the
+lane is busy, and they answer at once:
+
+- `MeshHost::OperatorSnapshot`: Amp's link count, the lane's own counts asked for and not waited for.
+- With the link state published (`MeshHost::PublishLinkState`, or `AmpRuntime::PublishLinkState` under a set of live
+  paths), `MeshPort::IsConnected` and `IsReachable`, and a live set's `Counters`. These read Amp's published views.
+  Unpublished, they read live and wait while a turn runs.
+- A live set's `Send`: the frame is posted.
+
+Tests hold the lane on another thread (`mesh/testing/lane_held.h`) and check each one answers:
+`TheOperatorSnapshotNeverWaitsForTheLane`, `PublishedAPortsLinkReadsNeverWaitForTheLane` and
+`ACallsSendAndCountersNeverWaitForTheLane`. A call added to this list gets a check there too.
+
 ## Lifecycle edges stay synchronous
 
 The waits left are lifecycle edges only — start, stop and teardown, a rewire on a settings change —

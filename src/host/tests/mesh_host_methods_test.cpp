@@ -15,6 +15,7 @@
 #include "crypto/PeerId.h"
 #include "mesh/host/MeshHost.h"
 #include "mesh/testing/host_testing.h"
+#include "mesh/testing/lane_held.h"
 #include "mesh/testing/mesh_harness_support.h"
 
 #include "mesh/reachability/AmpObservedAddrs.h"
@@ -844,6 +845,30 @@ TEST(MeshHostTestingTest, AProbeWorksItsLinksByHand) {
   EXPECT_FALSE(*aborted);
   h.a.Stop();
   h.b.Stop();
+}
+
+// The operator snapshot (a status bar's, a node's metrics) never waits for the lane: while another thread holds the
+// lane's turn it still answers, with the link count Amp keeps and the lane's own counts asked for, not waited for.
+TEST(MeshHostMethodsTest, TheOperatorSnapshotNeverWaitsForTheLane) {
+  for (const MeshRole role : {MeshRole::Desktop, MeshRole::ServingNode}) {
+    SCOPED_TRACE(role == MeshRole::Desktop ? "desktop" : "serving node");
+    auto keys = crypto::MlDsa::GenerateKeyPair();
+    ASSERT_TRUE(keys);
+    MeshHost host{MeshExecutors{}, MetricsRegistry::Global()};
+    MeshHostConfig config;
+    config.mesh_enabled = true;
+    config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
+    config.host.device_ml_dsa_public_key = std::move(keys->public_key);
+    config.role = role;
+    ASSERT_TRUE(host.Start(config).isOk());
+    MeshOperatorSnapshot snap;
+    EXPECT_TRUE(test::AnswersWhileTheLaneIsHeld(
+        MeshHostInternal::Amp(host)->Runtime(), [&host] { return host.OperatorSnapshot(); }, snap))
+        << "the snapshot waited for the lane's turn";
+    EXPECT_TRUE(snap.running);
+    EXPECT_EQ(snap.role, role);
+    host.Stop();
+  }
 }
 
 } // namespace
