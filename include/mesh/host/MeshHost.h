@@ -422,7 +422,9 @@ public:
   /**
    * Turn on the mesh's scrape-time operator metrics (v14.8; WriteMeshOperatorMetrics): at each scrape of this host's
    * registry, one OperatorSnapshot written as series, on the scraping thread, never the io lane. While the mesh runs:
-   * from Start to Stop, again at the next Start (kept across them, like the call). `service_protocols`: the host's own
+   * from Start to Stop, again at the next Start (kept across them, like the call); while it is stopped, a stopped
+   * mesh's empty snapshot, written at Stop (reachability `unknown`; the Amp and service series as they last were).
+   * `service_protocols`: the host's own
    * services' protocol ids and labels for `pp_amp_channels_open`, beside the mesh's own; their strings outlive the
    * host. Calling again replaces them. From the host's thread, as Start and Stop.
    */
@@ -493,6 +495,7 @@ private:
   std::optional<std::vector<MetricLabelKey>> operator_metrics_protocols_;
   ScopedMetricsCollector operator_metrics_;
   void InstallOperatorMetrics();
+  void WriteStoppedOperatorMetrics();
 
   /** The io lane's last open-channel count (OperatorSnapshot posts the next). */
   struct LaneCounts {

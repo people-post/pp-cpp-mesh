@@ -243,10 +243,16 @@ TEST(MeshOperatorMetricsTest, AHostCollectsWhileItsMeshRuns) {
   MetricsRegistry registry;
   MeshHost host{MeshExecutors{}, registry};
   host.CollectOperatorMetrics();
+  // Asked while stopped: the stopped mesh's empty snapshot, as a scrape of it reads.
+  const std::string before = registry.RenderPrometheus();
+  EXPECT_NE(before.find("pp_reachability_status{status=\"unknown\"} 1\n"), std::string::npos) << before;
+  EXPECT_EQ(before.find("pp_link_active"), std::string::npos) << before;
   ASSERT_EQ(StartMesh(host), "");
   EXPECT_NE(registry.RenderPrometheus().find("pp_link_active 0\n"), std::string::npos);
   host.Stop();
-  (void)registry.RenderPrometheus(); // the collector is gone with the mesh: a scrape now reads nothing of it
+  // The collector went with the mesh; the stopped mesh's snapshot was written once.
+  const std::string after = registry.RenderPrometheus();
+  EXPECT_NE(after.find("pp_reachability_status{status=\"unknown\"} 1\n"), std::string::npos) << after;
 
   MetricsRegistry second;
   MeshHost again{MeshExecutors{}, second};

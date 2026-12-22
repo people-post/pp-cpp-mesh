@@ -357,6 +357,16 @@ void MeshHost::CollectOperatorMetrics(std::vector<MetricLabelKey> service_protoc
   operator_metrics_protocols_ = std::move(service_protocols);
   if (IsRunning()) {
     InstallOperatorMetrics();
+  } else {
+    WriteStoppedOperatorMetrics();
+  }
+}
+
+void MeshHost::WriteStoppedOperatorMetrics() {
+  if (operator_metrics_protocols_) {
+    // What a scrape of a stopped mesh reads: its empty snapshot (reachability `unknown`), written once — nothing of a
+    // stopped mesh changes until it starts again.
+    WriteMeshOperatorMetrics(metrics_, MeshOperatorSnapshot{}, *operator_metrics_protocols_);
   }
 }
 
@@ -957,8 +967,10 @@ void MeshHost::ApplyAmpAdvertisement(const MeshHostConfig& config) {
 }
 
 void MeshHost::Stop() {
-  // The scrape-time metrics read what goes below: removed first (waiting out a scrape under way), back at Start.
+  // The scrape-time metrics read what goes below: removed first (waiting out a scrape under way), the stopped mesh's
+  // written once, and the collector back at Start.
   operator_metrics_.Reset();
+  WriteStoppedOperatorMetrics();
   climb_gen_.fetch_add(1, std::memory_order_acq_rel); // no more periodic climbs
   // The router mapping goes with the host (HR001): deleted, not left to its lease. Then retire the probe (its
   // destructor waits for a step running on the lane), so no `on_updated` runs while the Amp stack below goes away.
