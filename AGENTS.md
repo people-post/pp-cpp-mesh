@@ -41,6 +41,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build &
 ./scripts/check_format.sh                 # clang-format 23.1.5; --fix to format
 ./scripts/check_common_cmake_copies.sh    # cmake/PpFetchPin.cmake is pp-cpp-common's, at the pin
 ./scripts/check_layers.sh                 # include edges follow each folder library's DEPS
+python3 scripts/check_log_text.py         # ids and addresses in log lines go through LogId / LogAddress (pp-cpp-common's)
 ```
 
 Warnings are errors (`PP_MESH_WARNINGS_AS_ERRORS`). CI builds and tests on Linux, Windows and macOS, and runs an
