@@ -83,9 +83,39 @@ pp_fuzz_target(pp_mesh_fuzz_dial_back_client
   SEEDS dial_back_client
   RUNS 2000)
 
+# Decoders on their own (README.md, groups D–G): a call's peer, the LAN, the router, multiaddr text. 20000 inputs each.
+pp_fuzz_target(pp_mesh_fuzz_live_path_messages
+  SOURCES live_path_messages_fuzz.cpp
+  LINK pp_mesh
+  SEEDS live_path_messages)
+pp_fuzz_target(pp_mesh_fuzz_media_frames
+  SOURCES media_frames_fuzz.cpp
+  LINK pp_mesh
+  SEEDS media_frames)
+pp_fuzz_target(pp_mesh_fuzz_lan_mdns
+  SOURCES lan_mdns_fuzz.cpp
+  LINK pp_mesh
+  SEEDS lan_mdns)
+pp_fuzz_target(pp_mesh_fuzz_router_replies
+  SOURCES router_replies_fuzz.cpp
+  LINK pp_mesh
+  SEEDS router_replies)
+pp_mesh_use_internal_headers(pp_mesh_fuzz_router_replies)
+pp_fuzz_target(pp_mesh_fuzz_multiaddr_text
+  SOURCES multiaddr_text_fuzz.cpp
+  LINK pp_mesh
+  SEEDS multiaddr_text)
+if(PP_MESH_WITH_UPNP AND TARGET miniupnpc::miniupnpc)
+  pp_fuzz_target(pp_mesh_fuzz_upnp_replies
+    SOURCES upnp_replies_fuzz.cpp
+    LINK miniupnpc::miniupnpc
+    SEEDS upnp_replies)
+endif()
+
 # Writes the seeds above from what clients say and what the servers answer: `cmake --build <dir> --target
 # pp_mesh_fuzz_seeds && <dir>/tests/fuzz/pp_mesh_fuzz_seeds <this directory>`. Not part of a build.
 add_executable(pp_mesh_fuzz_seeds EXCLUDE_FROM_ALL make_seeds.cpp)
 target_link_libraries(pp_mesh_fuzz_seeds PRIVATE pp_mesh_fuzz_support)
+pp_mesh_use_internal_headers(pp_mesh_fuzz_seeds)
 # pp-specs' frozen vectors (cmake/PpSpecs.cmake): DHT records and KEM bindings become answers' seeds.
 target_compile_definitions(pp_mesh_fuzz_seeds PRIVATE PP_SPECS_VECTORS_DIR="${PP_SPECS_VECTORS_DIR}")
