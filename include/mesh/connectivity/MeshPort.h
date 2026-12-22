@@ -8,12 +8,12 @@
 #include "mesh/reach/PeerReachCoordinator.h"
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <shared_mutex>
 #include <string>
 #include <unordered_set>
 
@@ -170,11 +170,11 @@ private:
    */
   void Detach();
   /**
-   * After Detach, on the thread that stops (never the lane): wait for the reads still in flight (`reads_`). A read
-   * that starts later sees the port detached and touches nothing.
+   * After Detach, on the thread that stops (never the lane): wait for the reads still in flight (`reads_in_flight_`).
+   * A read that starts later sees the port detached and touches nothing; no read ever waits for this.
    */
   void DrainReads();
-  /** A read through the guest, held in the read gate for the whole read; `none` once detached. */
+  /** A read through the guest, counted in flight for the whole read (the read gate); `none` once detached. */
   template <typename T, typename Read>
   T ReadThroughGuest(T none, const Read& read) const;
 
@@ -217,10 +217,13 @@ private:
   std::unordered_set<AttemptPtr> pending_;     // mu_: the opens not answered yet
   bool detached_ = false;                      // mu_
   /**
-   * The reads' gate: each read (ReadThroughGuest) holds it shared for its whole read; DrainReads takes it once,
-   * alone. Apart from mu_, which the lane takes while holding the io lock, and a read may wait for that lock.
+   * The read gate: the reads (ReadThroughGuest) still in flight, counted under mu_ only while one starts or ends, never
+   * across the read (the lane takes mu_ while holding the io lock, and a read may wait for that lock). DrainReads waits
+   * for 0 on `reads_done_`. No read waits on it: a lock a waiting drain would hold readers back on (a shared_mutex
+   * on libc++ or Windows) could close a cycle with a read made on the lane.
    */
-  mutable std::shared_mutex reads_;
+  mutable int reads_in_flight_ = 0;            // mu_
+  mutable std::condition_variable reads_done_; // with mu_: reads_in_flight_ fell to 0
 
   /** The lane's: one reach coordinator per port, made on first Open, destroyed by Detach (or with the port). */
   std::unique_ptr<PeerReachCoordinator> reach_;

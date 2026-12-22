@@ -347,13 +347,30 @@ std::optional<pp::amp::AmpGuest> MeshPort::Guest() const {
 
 template <typename T, typename Read>
 T MeshPort::ReadThroughGuest(T none, const Read& read) const {
-  std::shared_lock gate(reads_); // the stop waits for this read (DrainReads) before the runtime can go
-  const auto guest = Guest();
-  return guest ? read(*guest) : none;
+  std::optional<pp::amp::AmpGuest> guest;
+  {
+    std::lock_guard lock(mu_);
+    guest = mesh_ ? mesh_->AmpGuest() : std::nullopt;
+    if (!guest) {
+      return none; // detached (or Amp down): nothing to read, nothing to wait for
+    }
+    ++reads_in_flight_; // the stop waits for this read (DrainReads) before the runtime can go
+  }
+  struct Ended {
+    const MeshPort& port;
+    ~Ended() {
+      std::lock_guard lock(port.mu_);
+      if (--port.reads_in_flight_ == 0) {
+        port.reads_done_.notify_all();
+      }
+    }
+  } ended{*this};
+  return read(*guest);
 }
 
 void MeshPort::DrainReads() {
-  std::unique_lock gate(reads_); // taken once every read in flight let go
+  std::unique_lock lock(mu_);
+  reads_done_.wait(lock, [this] { return reads_in_flight_ == 0; }); // detached: none starts now
 }
 
 bool MeshPort::IsConnected(const std::string& key) const {

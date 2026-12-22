@@ -494,7 +494,8 @@ void ParkTheReader(pp::amp::IoLaneMutex::CallSite /*where*/) {
  * A reader asks A's port about B, the link state unpublished, while a turn runs: it is parked inside its read, its
  * guest taken, as it is about to wait for that turn. Then `edge` runs on another thread and detaches A's ports: it must
  * not return before the read let go (MeshPort's read gate, v14.9), and must not deadlock against the read either (an
- * edge waits off the lane). A read after the detach answers false and touches nothing.
+ * edge waits off the lane). While it waits, a read made on A's lane finishes (it waits for nothing the stop holds). A
+ * read after the detach answers false and touches nothing.
  */
 void CheckTheEdgeWaitsForAReadInFlight(Node& a, Node& b, const std::function<void()>& edge) {
   auto served = std::make_shared<Served>();
@@ -540,6 +541,17 @@ void CheckTheEdgeWaitsForAReadInFlight(Node& a, Node& b, const std::function<voi
   EXPECT_TRUE(port->Detached()) << "the edge detached the port";
   EXPECT_EQ(edge_done.wait_for(200ms), std::future_status::timeout)
       << "the edge returned while a read was still in the runtime";
+
+  // The drain waits for the parked read. A read made on A's lane now, as any thread may, must not wait for the drain:
+  // the parked read needs that lane's turn, so a lane held back by the drain would never let it go.
+  auto lane_read = std::make_shared<std::promise<bool>>();
+  auto lane_answer = lane_read->get_future();
+  a.host.IoLane()->Post([port, peer, lane_read] { lane_read->set_value(port->IsConnected(peer)); });
+  const bool lane_read_ended = lane_answer.wait_for(10s) == std::future_status::ready;
+  EXPECT_TRUE(lane_read_ended) << "a read on the lane waited for the drain";
+  if (lane_read_ended) {
+    EXPECT_FALSE(lane_answer.get()) << "the port is detached: the read on the lane touched nothing";
+  }
 
   let_go.set_value();
   if (edge_done.wait_for(10s) != std::future_status::ready) {
