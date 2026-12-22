@@ -3,6 +3,8 @@
 #include "mesh/l4/circuit/CircuitServeDialPolicy.h"
 #include "common/Utilities.h"
 #include "mesh/types/MeshHopDial.h"
+#include "common/LogText.h"
+#include "mesh/shared/LogKey.h"
 
 #include <algorithm>
 #include <cassert>
@@ -266,9 +268,9 @@ void PeerReachCoordinator::AbandonDial(const std::string& key) {
   dial->AbortInflightDial(key);
   dial->ClearDialBackoff(key);
   if (auto ma = dial->PreferredMultiaddr(key)) {
-    log().info << "abandon dial peer=" << key << " ma=" << *ma;
+    log().info << "abandon dial peer=" << LogKey(key) << " ma=" << logging::LogAddress(*ma);
   } else {
-    log().info << "abandon dial peer=" << key << " ma=(none) dialable=" << (dial->IsDialable(key) ? 1 : 0);
+    log().info << "abandon dial peer=" << LogKey(key) << " ma=(none) dialable=" << (dial->IsDialable(key) ? 1 : 0);
   }
 }
 
@@ -322,7 +324,7 @@ void PeerReachCoordinator::UpgradeToDirect(const std::string& peer_id, std::func
                               : Failure::Of(Err::Unavailable, "circuit reach not available"));
       return;
     }
-    log().info << "direct upgrade punch peer=" << peer_id;
+    log().info << "direct upgrade punch peer=" << logging::LogId(peer_id);
     // Circuit reach answers from inside its own handling: run the caller's continuation after it.
     circuit->TryUpgradeToDirectAsync(
         peer_id, [alive, lane, on_done = std::move(on_done)](CircuitReachRoe result) mutable {
@@ -356,12 +358,12 @@ std::string PeerReachCoordinator::PreferDialKey(const std::string& alias, const 
     }
   }
   const bool peer_dialable = dial->IsDialable(peer_id);
-  log().info << "dial key alias=" << alias << " peer_id=" << peer_id << " alias_dialable=" << (alias_dialable ? 1 : 0)
-             << " peer_dialable=" << (peer_dialable ? 1 : 0);
+  log().info << "dial key alias=" << LogKey(alias) << " peer_id=" << logging::LogId(peer_id)
+             << " alias_dialable=" << (alias_dialable ? 1 : 0) << " peer_dialable=" << (peer_dialable ? 1 : 0);
   if (peer_dialable || !alias_dialable) {
     return peer_id;
   }
-  log().info << "dial key keep alias (PeerId still undialable) alias=" << alias;
+  log().info << "dial key keep alias (PeerId still undialable) alias=" << LogKey(alias);
   return alias;
 }
 

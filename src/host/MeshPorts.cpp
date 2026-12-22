@@ -8,6 +8,8 @@
 #include "common/Logger.h"
 #include "mesh/host/AmpLinkErr.h"
 #include "mesh/shared/AmpChannelOpen.h"
+#include "common/LogText.h"
+#include "mesh/shared/LogKey.h"
 
 #include <chrono>
 #include <mutex>
@@ -406,7 +408,7 @@ public:
     OnLane("drop a link", [&runtime = runtime_, peer_key] {
       const size_t n = runtime.RequestDropLink(peer_key);
       if (n > 0) {
-        MeshPortsLog().info << "amp link drop requested peer_key=" << peer_key << " links=" << n;
+        MeshPortsLog().info << "amp link drop requested peer_key=" << LogKey(peer_key) << " links=" << n;
       }
     });
   }
@@ -517,7 +519,7 @@ private:
   /** A posted registration the check let through is refused only if the check and the book disagree: say so. */
   static void LogIfRefused(const Roe<void>& registered, const std::string& peer_key) {
     if (!registered) {
-      MeshPortsLog().warning << "amp endpoint registration refused on the lane peer_key=" << peer_key << ": "
+      MeshPortsLog().warning << "amp endpoint registration refused on the lane peer_key=" << LogKey(peer_key) << ": "
                              << registered.error().message;
     }
   }

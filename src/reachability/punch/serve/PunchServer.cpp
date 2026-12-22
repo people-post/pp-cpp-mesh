@@ -11,6 +11,7 @@
 #include "common/ValueJson.h"
 #include "common/Lifetime.h"
 #include "mesh/shared/AmpChannelOpen.h"
+#include "common/LogText.h"
 
 #include <atomic>
 #include <chrono>
@@ -139,10 +140,12 @@ struct PunchServer::Impl {
     sync_to_target.epoch_id = epoch_id;
     sync_to_target.peer_addrs = WithObservedPunchAddr(ObservedAddrFor(initiator_peer_id), req.addrs);
     AmpPunchLog().info << "punch introduce epoch=" << epoch_id << " initiator_addrs="
-                       << (sync_to_target.peer_addrs.empty() ? std::string("-") : sync_to_target.peer_addrs.front())
+                       << (sync_to_target.peer_addrs.empty() ? std::string("-")
+                                                             : logging::LogAddress(sync_to_target.peer_addrs.front()))
                        << " (" << sync_to_target.peer_addrs.size() << ") target_addrs="
-                       << (sync_to_initiator.peer_addrs.empty() ? std::string("-")
-                                                                : sync_to_initiator.peer_addrs.front())
+                       << (sync_to_initiator.peer_addrs.empty()
+                               ? std::string("-")
+                               : logging::LogAddress(sync_to_initiator.peer_addrs.front()))
                        << " (" << sync_to_initiator.peer_addrs.size() << ")";
     sync_to_target.window_ms = window_ms;
 

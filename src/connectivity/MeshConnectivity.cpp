@@ -12,6 +12,8 @@
 #include "mesh/reachability/ReachabilityEngine.h"
 #include "mesh/dht/DhtRecordCodec.h"
 #include "mesh/types/RelayNames.h"
+#include "common/LogText.h"
+#include "mesh/shared/LogKey.h"
 
 #include <algorithm>
 #include <cassert>
@@ -257,8 +259,9 @@ void MeshConnectivity::WireReachRecord(MeshHost* m) {
     record->OnLinkEvent(event, PeerReachRecord::NowMs(), gen);
     const PeerReachFacts after = record->Facts(peer, gen);
     if (after.state != before && (after.state == PeerReachState::Down || before == PeerReachState::Down)) {
-      PeerReachLog().info << "peer " << peer << " " << PeerReachStateName(before) << "->"
-                          << PeerReachStateName(after.state) << " failure=" << PeerReachFailureName(after.last_failure);
+      PeerReachLog().info << "peer " << LogKey(peer) << " " << PeerReachStateName(before) << "->"
+                          << PeerReachStateName(after.state) << " failure="
+                          << PeerReachFailureName(after.last_failure); // log-text: a dial key, through LogId in LogKey
     }
   });
 }
@@ -453,7 +456,7 @@ void MeshConnectivity::WireCircuitHopReach(MeshHost* m, const MeshIoContext& io)
             return;
           }
           rendezvous_.NoteChosenRelay(relay_peer_key);
-          log().info << "circuit rendezvous chosen R1=" << relay_peer_key;
+          log().info << "circuit rendezvous chosen R1=" << LogKey(relay_peer_key);
           if (on_relay_chosen_) {
             on_relay_chosen_(relay_peer_key);
           }
@@ -621,7 +624,7 @@ std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::stri
       stored.push_back(ma);
     }
     if (IsLikelyUndialableLanIpv4(IpHostFromMultiaddrPrefix(ma))) {
-      log().info << "Peer listen addr skipped undialable dial_key=" << key << " ma=" << ma;
+      log().info << "Peer listen addr skipped undialable dial_key=" << LogKey(key) << " ma=" << logging::LogAddress(ma);
       continue;
     }
     dialable.push_back(ma);
@@ -651,7 +654,7 @@ std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::stri
     }
   }
   for (const std::string& ma : dialable) {
-    log().info << "Peer listen addr registered dial_key=" << key << " ma=" << ma;
+    log().info << "Peer listen addr registered dial_key=" << LogKey(key) << " ma=" << logging::LogAddress(ma);
   }
   return peer_id;
 }
@@ -708,7 +711,7 @@ void MeshConnectivity::LookUpPeer(const std::string& peer_id, std::function<void
     // On the lane: the lookup starts at once, and answers where it finishes (the lane, or here when it cannot start).
     dht->FindPeer(peer_id, deferred_.Bind([this, peer_id, tell](const AmpDhtProtocol::FindPeerRoe& found) {
       if (!found || found.value().record.multiaddrs.empty()) {
-        log().info << "DHT lookup found no address peer=" << peer_id
+        log().info << "DHT lookup found no address peer=" << logging::LogId(peer_id)
                    << (found ? std::string() : " error=" + found.error().message);
         Post([tell]() { tell(false); });
         return;

@@ -14,6 +14,7 @@
 #include "mesh/shared/LaneFramePoster.h"
 #include "common/Lifetime.h"
 #include "common/Logger.h"
+#include "mesh/shared/LogKey.h"
 
 #include <atomic>
 #include <algorithm>
@@ -491,7 +492,8 @@ struct MediaRelayClientCoordinator::Impl {
     if (!client_.attach_done || client_.attach_deadline == Clock::time_point{} || now < client_.attach_deadline) {
       return;
     }
-    LaneLog().info << "media_relay data lane: not open in the attach's time: attach failed call_id=" << client_.call_id;
+    LaneLog().info << "media_relay data lane: not open in the attach's time: attach failed call_id="
+                   << LogKey(client_.call_id);
     FinishPendingAttachLocked(Failure::Of(Err::Timeout, "media-relay: data lane did not open"));
     DetachClientLocked();
   }
@@ -551,7 +553,7 @@ struct MediaRelayClientCoordinator::Impl {
     {
       std::lock_guard lock(mu);
       if (!still_ours()) {
-        LaneLog().info << "media_relay data lane: not opened (the attach moved on) call_id=" << call_id;
+        LaneLog().info << "media_relay data lane: not opened (the attach moved on) call_id=" << LogKey(call_id);
         return;
       }
       client_.lane_opening = true;
@@ -633,7 +635,7 @@ struct MediaRelayClientCoordinator::Impl {
     }
     client_.lane_opening = false;
     if (hop_serves_none) {
-      LaneLog().info << "media_relay data lane: " << what << ": not a media hop call_id=" << client_.call_id;
+      LaneLog().info << "media_relay data lane: " << what << ": not a media hop call_id=" << LogKey(client_.call_id);
       if (client_.attach_done) {
         FinishPendingAttachLocked(Failure::Of(Err::HopRefused, "media-relay: the hop serves no data lane"));
       } else {
