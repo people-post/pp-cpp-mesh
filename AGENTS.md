@@ -61,6 +61,9 @@ the mesh's own lab node (`PP_MESH_BUILD_LAB`), run nightly by `lab-nightly`.
 - **Tests drive Amp by hand** on a virtual clock (`src/testing/`). A sync call runs on its own thread while the test
   pumps (`test::WhilePumping`); never let a test spin the clock ahead of real time.
 - **Servers by role** (pp-specs mesh-node-boundary MB006): a host builds only the servers it serves. Keep it so.
+- **A peer's words are one safe line.** Free text off the wire (an `error`, a `message`, a refusal's text) is read
+  through `LogOutsideText` where it is decoded, and a peer's token in a log line (an epoch id) where it is written:
+  it reaches log lines and the failures consumers get.
 
 ## Common tasks
 

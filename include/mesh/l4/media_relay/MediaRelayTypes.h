@@ -101,6 +101,7 @@ struct MediaRelayQuoteRequest {
 
 struct MediaRelayQuote {
   bool ok = false;
+  /** Not ok: the hop's words, decoded as one safe line (LogOutsideText). */
   std::string error;
   std::string quote_id;
   int64_t a_up_bps = 0;

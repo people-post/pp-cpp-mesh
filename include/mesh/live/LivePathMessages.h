@@ -35,7 +35,7 @@ struct LivePathMessage {
   /** Migrate / PathAdd: 0 when absent. */
   uint32_t media_epoch = 0;
   uint32_t path_gen = 0;
-  /** Acks. */
+  /** Acks. `error`: the peer's words, decoded as one safe line (LogOutsideText). */
   bool ok = false;
   std::string error;
   /** Heartbeat. */

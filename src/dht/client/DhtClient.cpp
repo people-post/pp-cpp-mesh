@@ -6,6 +6,7 @@
 #include "amp/link/PeerId.h"
 #include "mesh/dht/DhtKey.h"
 #include "mesh/dht/DhtRecordCodec.h"
+#include "common/LogText.h"
 #include "common/Utilities.h"
 #include "crypto/SodiumUtil.h"
 #include "mesh/l4/shared/WireVersion.h"
@@ -65,7 +66,9 @@ DhtClient::Failure DhtClient::FailureFromErrorReply(const common::Object& reply,
                        context + ": peer does not read dht version " + std::to_string(kDhtWireVersion) +
                            (versions.empty() ? std::string() : " (it reads " + versions + ")") + ", update needed");
   }
-  return Failure::Of(Err::ProtocolError, context + ": " + (code.empty() ? std::string("unexpected answer") : code));
+  return Failure::Of(
+      Err::ProtocolError,
+      context + ": " + (code.empty() ? std::string("unexpected answer") : logging::LogOutsideText(code)));
 }
 
 int64_t DhtClient::NextPublishBackoffSeconds(const int64_t previous_seconds, const int ttl_seconds) {

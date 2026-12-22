@@ -1,5 +1,6 @@
 #include "mesh/live/LivePathMessages.h"
 
+#include "common/LogText.h"
 #include "common/ValueJson.h"
 
 namespace pp::mesh {
@@ -46,7 +47,7 @@ std::optional<LivePathMessage> DecodeLivePathMessage(const std::string& json) {
   message.media_epoch = static_cast<uint32_t>(root->getNonNegInt("media_epoch").value_or(0));
   message.path_gen = static_cast<uint32_t>(root->getNonNegInt("path_gen").value_or(0));
   message.ok = root->getIf<bool>("ok").value_or(false);
-  message.error = root->getString("error").value_or("");
+  message.error = logging::LogOutsideText(root->getString("error").value_or("")); // the peer's words: one safe line
   message.active = root->getIf<bool>("active").value_or(false);
   return message;
 }

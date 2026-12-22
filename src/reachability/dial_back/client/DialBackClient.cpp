@@ -2,6 +2,7 @@
 
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/L3/ChannelSession.h"
+#include "common/LogText.h"
 #include "common/SettledWait.h"
 #include "common/ValueJson.h"
 #include "mesh/l4/shared/WireVersion.h"
@@ -130,7 +131,7 @@ void DialBackClient::ProbeAsync(const std::string& seed_peer_key, const std::vec
                       parsed.dialed = root->getString("dialed").value_or("");
                       parsed.observed = root->getString("observed").value_or("");
                       parsed.from_other_socket = root->getString("from").value_or("") == "other_socket";
-                      parsed.error = root->getString("error").value_or("");
+                      parsed.error = logging::LogOutsideText(root->getString("error").value_or("")); // the seed's words
                       if (!parsed.ok) {
                         parsed.refusal = DialBackRefusalFromCode(root->getString("code").value_or(""));
                       }

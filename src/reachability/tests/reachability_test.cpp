@@ -365,7 +365,7 @@ TEST(ReachVerdictTest, DialBackToTheSeedFlowIsNoProof) {
 // A global IPv6 address is no exemption: a home router's IPv6 firewall may let the seed's address in on any port once
 // the host has talked to it (RFC 6092), so a pass at the host's own flow to the seed proves nothing there either. Only
 // a public IPv4 address on the host's interface is trusted that way; if that ever reaches IPv6, the verdict needs a
-// probe from another address (Architect, 2026-12-19).
+// probe from another address (home-reach HR008, 2026-12-19 update).
 TEST(ReachVerdictTest, AGlobalIpv6AddressIsNoExemptionFromTheSeedFlowRule) {
   pp::mesh::ReachabilitySignals signals;
   signals.dial_back_ok = true;

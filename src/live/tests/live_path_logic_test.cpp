@@ -1,6 +1,7 @@
 // The live paths' wire and decisions. The path messages are pinned byte for byte as the call layer's coordinator
 // writes them (pinned there too): a call between an app on that coordinator and one on the mesh's live paths moves its
 // paths only while these stay equal. The decisions are the call layer's, with their tests.
+#include "common/LogText.h"
 #include "mesh/live/LivePathLogic.h"
 #include "mesh/live/LivePathMessages.h"
 
@@ -61,6 +62,19 @@ TEST(LivePathMessagesTest, TheCallLayersMessagesDecodeAsItMeantThem) {
   EXPECT_TRUE(hb->active);
   EXPECT_FALSE(DecodeLivePathMessage(R"({"v":1,"type":"hb"})")->active);
   EXPECT_EQ(DecodeLivePathMessage(R"({"type":"migrate","call_id":"c"})")->media_epoch, 0u) << "absent: 0";
+}
+
+// A refusal's text is the peer's words, and it reaches a log line ("migrate abandoned ... reason=") and the failure the
+// caller gets: decoded as one safe line, line breaks and bidirectional marks a space, capped.
+TEST(LivePathMessagesTest, APeersRefusalTextIsDecodedAsOneSafeLine) {
+  const auto forged = DecodeLivePathMessage(
+      R"({"v":1,"type":"migrate_ack","ok":false,"path_gen":7,"error":"busy\nINFO forged\u202ex"})");
+  ASSERT_TRUE(forged);
+  EXPECT_EQ(forged->error, "busy INFO forged x");
+  const auto long_text = DecodeLivePathMessage(R"({"v":1,"type":"migrate_ack","ok":false,"path_gen":7,"error":")" +
+                                               std::string(1000, 'a') + R"("})");
+  ASSERT_TRUE(long_text);
+  EXPECT_EQ(long_text->error, std::string(pp::logging::kLogOutsideTextBytes, 'a') + "...");
 }
 
 // The call's own messages are no path messages: they pass up unread; what is not JSON is nobody's.

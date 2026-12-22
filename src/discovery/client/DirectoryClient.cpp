@@ -4,6 +4,7 @@
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/L3/ChannelSession.h"
 #include "mesh/discovery/MeshNodeHitCodec.h"
+#include "common/LogText.h"
 #include "common/SettledWait.h"
 #include "common/Utilities.h"
 #include "mesh/l4/shared/WireVersion.h"
@@ -218,7 +219,8 @@ void DirectoryClient::ListMeshNodesAsync(std::function<void(ListRoe)> on_done) {
               state->last_failure = Failure::Of(Err::ProtocolError, "missing nodes");
             }
           } else if (op == "error") {
-            const std::string message = resp->getString("message").value_or(resp->getString("code").value_or("error"));
+            const std::string message =
+                logging::LogOutsideText(resp->getString("message").value_or(resp->getString("code").value_or("error")));
             if (resp->getString("code").value_or("") == kBadVersionCode) {
               // The peer needs an update — not a protocol error. The reply names the versions it reads.
               const std::string versions = SupportedVersionsText(*resp);

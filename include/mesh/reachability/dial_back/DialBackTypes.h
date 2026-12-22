@@ -77,6 +77,7 @@ struct DialBackProbeResult {
   bool from_other_socket = false;
   /** Not ok: why, by the answer's `code` (`Generic` when it has none); `Ok` when ok. */
   DialBackRefusal refusal = DialBackRefusal::Ok;
+  /** Not ok: the seed's words, decoded as one safe line (LogOutsideText). */
   std::string error;
 };
 

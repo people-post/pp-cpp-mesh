@@ -9,6 +9,7 @@
 #include "amp/link/IoLaneMutex.h"
 #include "amp/L3/ChannelSession.h"
 #include "mesh/l4/media_relay/MediaRelayFrames.h"
+#include "common/LogText.h"
 #include "common/ValueJson.h"
 #include "mesh/shared/AmpChannelOpen.h"
 #include "mesh/shared/LaneFramePoster.h"
@@ -43,7 +44,7 @@ std::string BodyToJson(const std::vector<uint8_t>& body) {
 MediaRelayQuote ParseQuoteResponse(const common::Object& root) {
   MediaRelayQuote q;
   q.ok = root.getIf<bool>("ok").value_or(false);
-  q.error = root.getString("error").value_or("");
+  q.error = logging::LogOutsideText(root.getString("error").value_or("")); // the hop's words: one safe line
   q.quote_id = root.getString("quote_id").value_or("");
   q.a_up_bps = root.getIf<int64_t>("A_up").value_or(0);
   q.a_down_bps = root.getIf<int64_t>("A_down").value_or(0);
@@ -68,7 +69,7 @@ Failure Aborted() {
 
 /** A hop's refusal from its reply: classified by its code; the text only says more. */
 Failure Refusal(const common::Object& root, const char* fallback) {
-  const std::string text = root.getString("error").value_or("");
+  const std::string text = logging::LogOutsideText(root.getString("error").value_or(""));
   return Failure::Of(MediaRelayErrFromCode(root.getString("code").value_or("")),
                      detail::AppendFrom("media-relay: refused", "hop", text.empty() ? std::string(fallback) : text));
 }

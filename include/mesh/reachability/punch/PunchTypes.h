@@ -112,7 +112,7 @@ struct PunchResult {
   std::string epoch_id;
   bool ok = false;
   std::string winner_multiaddr; // ADP multiaddr of winning path when ok
-  /** Not ok: why (its wire `code`), and text for logs. */
+  /** Not ok: why (its wire `code`), and text for logs (the peer's words, decoded as one safe line: LogOutsideText). */
   PunchRefusal refusal = PunchRefusal::Ok;
   std::string error;
 };

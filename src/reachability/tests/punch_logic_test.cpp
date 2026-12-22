@@ -122,6 +122,13 @@ TEST(PunchLogicTest, AFailedResultCarriesItsCode) {
   EXPECT_FALSE(decoded->ok);
   EXPECT_EQ(decoded->refusal, PunchRefusal::TargetUnknown) << "by its code, not its text";
 
+  // The text is the peer's words: decoded as one safe line.
+  auto forged = common::TryParseObject(R"({"op":"result","epoch_id":"ep-4","ok":false,"error":"no\r\nWARN forged"})");
+  ASSERT_TRUE(forged);
+  auto forged_decoded = DecodePunchResult(*forged);
+  ASSERT_TRUE(forged_decoded);
+  EXPECT_EQ(forged_decoded->error, "no  WARN forged");
+
   EXPECT_EQ(PunchRefusalFromResult(""), PunchRefusal::Generic) << "text alone says nothing";
   EXPECT_EQ(PunchRefusalFromResult("from_the_future"), PunchRefusal::Generic);
   PunchResult no_code;
