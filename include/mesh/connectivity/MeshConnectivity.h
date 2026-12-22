@@ -156,7 +156,10 @@ public:
    */
   void SetOnRelayParked(std::function<void(const std::string& relay_peer_id)> callback);
 
-  /** (Re)create the dial registry and circuit reach from the running mesh; arm re-park. */
+  /**
+   * (Re)create the dial registry and circuit reach from the running mesh; arm re-park. Rewired onto another mesh
+   * without a reset, it detaches the old mesh's ports on the old lane and waits on the caller for their reads in flight.
+   */
   void Wire();
   /** Tests / harness without MeshHost objects: use these instead (not owned), reach running on `lane`. */
   void BindTestPath(IDialRegistry* dial, ICircuitHopReach* circuit_reach,
@@ -172,7 +175,10 @@ public:
   void ResetDialRegistry();
   /** After the mesh stopped: dial registry and circuit reach (they referenced its links / tunnel). */
   void ResetAfterMeshStop();
-  /** Everything, including the listen book (owner teardown). */
+  /**
+   * Everything, including the listen book (owner teardown). Like InvalidateAsyncOps, it waits on the caller for the
+   * ports' reads still in flight once its edge is done; never call it from the lane.
+   */
   void Clear();
 
   IDialRegistry* Dial() const;
@@ -302,6 +308,16 @@ private:
    * caller that then waits for their reads (InvalidateAsyncOps).
    */
   std::vector<std::shared_ptr<MeshPort>> DetachPorts();
+  /**
+   * InvalidateAsyncOps' edge (Clear's too): in an edge, on the lane while there is one. Returns the ports it detached,
+   * for its caller to drain once the edge is done.
+   */
+  std::vector<std::shared_ptr<MeshPort>> InvalidateOnEdge();
+  /**
+   * After the edge that detached `ports`, on the caller, never the lane: wait for their reads still in flight
+   * (MeshPort's read gate). Every edge that detaches a mesh's ports before that mesh can stop ends with it.
+   */
+  static void DrainReads(const std::vector<std::shared_ptr<MeshPort>>& ports);
 
   MeshConnectivityDeps deps_;
   std::function<void(const std::string&)> on_relay_chosen_;
@@ -320,7 +336,10 @@ private:
   /** KeepHomeParkedOnLane (state lane): the last park asked, and whether one was since the host wanted parking. */
   std::chrono::steady_clock::time_point home_parked_at_{};
   bool home_park_asked_ = false;
-  /** Serializes edges (they nest: Clear runs InvalidateAsyncOps). Never taken on the lane. */
+  /**
+   * Serializes edges (they nest: Clear and Wire hold it around RunEdge). Never taken on the lane, so an edge may wait
+   * on the caller while holding it (the ports' reads drain: DrainReads).
+   */
   std::recursive_mutex edge_mu_;
   /** Guards `lane_` only: a leaf, never held while running anything. */
   mutable std::mutex lane_mu_;

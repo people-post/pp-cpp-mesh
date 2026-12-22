@@ -14,6 +14,9 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -487,16 +490,14 @@ void ParkTheReader(pp::amp::IoLaneMutex::CallSite /*where*/) {
   g_let_go.wait();
 }
 
-// A read in flight when the mesh stops ends before the stop can free the runtime it reads (v14.9: the port's read
-// gate). A reader asks, the link state unpublished, while a turn runs: it is parked inside its read, its guest taken,
-// as it is about to wait for that turn. The stop's InvalidateAsyncOps detaches the port, then waits for the read: it
-// returns only once the read let go. A read after the detach answers false and touches nothing.
-TEST_F(MeshPortTest, TheStopWaitsForAReadInFlight) {
+/**
+ * A reader asks A's port about B, the link state unpublished, while a turn runs: it is parked inside its read, its
+ * guest taken, as it is about to wait for that turn. Then `edge` runs on another thread and detaches A's ports: it must
+ * not return before the read let go (MeshPort's read gate, v14.9), and must not deadlock against the read either (an
+ * edge waits off the lane). A read after the detach answers false and touches nothing.
+ */
+void CheckTheEdgeWaitsForAReadInFlight(Node& a, Node& b, const std::function<void()>& edge) {
   auto served = std::make_shared<Served>();
-  Node a;
-  Node b;
-  ASSERT_TRUE(a.Start());
-  ASSERT_TRUE(b.Start());
   auto server = b.connectivity.Port(kEcho, kCall);
   ASSERT_NE(server, nullptr);
   ASSERT_TRUE(server->Serve(served->Inbound(served)));
@@ -526,27 +527,69 @@ TEST_F(MeshPortTest, TheStopWaitsForAReadInFlight) {
     parked.get_future().wait();
   } // the lane goes on; the reader stays parked inside its read
 
-  std::atomic<bool> stopped{false};
-  std::thread stopper([&] {
-    a.connectivity.InvalidateAsyncOps();
-    stopped.store(true);
+  std::promise<void> returned;
+  auto edge_done = returned.get_future();
+  std::thread edger([&] {
+    edge();
+    returned.set_value();
   });
   const auto deadline = std::chrono::steady_clock::now() + 10s;
   while (!port->Detached() && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::sleep_for(1ms);
   }
-  EXPECT_TRUE(port->Detached()) << "the stop's edge ran";
-  std::this_thread::sleep_for(200ms);
-  EXPECT_FALSE(stopped.load()) << "the stop returned while a read was still in the runtime";
+  EXPECT_TRUE(port->Detached()) << "the edge detached the port";
+  EXPECT_EQ(edge_done.wait_for(200ms), std::future_status::timeout)
+      << "the edge returned while a read was still in the runtime";
 
   let_go.set_value();
+  if (edge_done.wait_for(10s) != std::future_status::ready) {
+    // The edge and the read wait for each other: nothing can end this process cleanly now.
+    ADD_FAILURE() << "the edge and the read in flight deadlocked";
+    std::fflush(nullptr);
+    std::_Exit(1);
+  }
   reader.join();
-  stopper.join();
+  edger.join();
   pp::amp::IoLaneMutex::SetOffLaneReporter(nullptr);
-  EXPECT_TRUE(stopped.load());
   EXPECT_TRUE(connected) << "the read in flight answered from the runtime, still there";
   EXPECT_FALSE(port->IsConnected(peer)) << "a read after the detach answers false";
   EXPECT_EQ(port->LinkSnapshot(peer).phase, pp::amp::PeerLinkSnapshot{}.phase);
+}
+
+// The stop's InvalidateAsyncOps: the mesh's stop, which comes next, never frees the runtime under a read.
+TEST_F(MeshPortTest, TheStopWaitsForAReadInFlight) {
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  CheckTheEdgeWaitsForAReadInFlight(a, b, [&a] { a.connectivity.InvalidateAsyncOps(); });
+}
+
+// An owner's teardown (Clear) detaches the ports inside its own edge, on the lane: it waits for their reads after that
+// edge, off the lane, where the read can still take the lane's turn.
+TEST_F(MeshPortTest, AClearWaitsForAReadInFlightOffTheLane) {
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  CheckTheEdgeWaitsForAReadInFlight(a, b, [&a] { a.connectivity.Clear(); });
+}
+
+// Rewired onto another mesh without a reset, the old mesh's ports are detached on its lane and their reads end before
+// the rewire returns: the old mesh may stop next.
+TEST_F(MeshPortTest, ARewireOntoAnotherMeshWaitsForTheOldPortsReads) {
+  Node other; // outlives `a`, whose connectivity ends up wired to it
+  Node a;
+  Node b;
+  ASSERT_TRUE(other.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  CheckTheEdgeWaitsForAReadInFlight(a, b, [&a, &other] {
+    MeshConnectivityDeps deps;
+    deps.mesh = [&other]() { return &other.host; };
+    a.connectivity.SetDeps(std::move(deps));
+    a.connectivity.Wire();
+  });
 }
 
 // No address for a peer: the open looks it up in the DHT first (what an app did itself before an invite). B

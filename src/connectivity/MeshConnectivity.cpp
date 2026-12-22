@@ -191,11 +191,13 @@ void MeshConnectivity::Wire() {
   // From now on the state lives on this mesh's io lane (docs/THREADING.md).
   auto lane = m ? m->IoLane() : nullptr;
   if (auto old = StateLane(); old && old != lane) {
-    old->RunAndWait([this]() { // rewired onto another mesh unreset
+    std::vector<std::shared_ptr<MeshPort>> detached;
+    old->RunAndWait([&]() { // rewired onto another mesh unreset
       deferred_.Invalidate();
-      DetachPorts();   // their reach lives on the old lane
-      AnswerPending(); // so did their callbacks
+      detached = DetachPorts(); // their reach lives on the old lane
+      AnswerPending();          // so did their callbacks
     });
+    DrainReads(detached); // the old mesh may stop next: its ports' reads end first
   }
   SetStateLane(lane);
   RunEdge([&]() {
@@ -525,25 +527,32 @@ ICircuitHopReach* MeshConnectivity::CircuitReach() const {
 
 void MeshConnectivity::InvalidateAsyncOps() {
   std::vector<std::shared_ptr<MeshPort>> detached;
-  RunEdge([&]() {
-    detached = DetachPorts(); // first: their reach parks on the rendezvous and dials through the objects below
-    rendezvous_.Invalidate();
-    wired_ = false;
-    PublishLocalView({}); // consumers stop seeing the mesh about to be torn down
-    if (const auto lane = StateLane(); lane && local_view_timer_ != 0) {
-      lane->CancelTimer(local_view_timer_);
-    }
-    local_view_timer_ = 0;
-    if (auto* amp = dynamic_cast<AmpCircuitHopReach*>(circuit_hop_reach_.get())) {
-      amp->SetOnRelayChosen({});
-    }
-    deferred_.Invalidate();
-    objects_.Invalidate(); // mesh stop: in-flight attaches/probes must not reach the objects after reset
-    AnswerPending();       // their answers were bound to what was just invalidated
-  });
-  // Off the lane, its edge done: a read that took its guest before the detach ends before the mesh's stop can free the
-  // runtime it reads (MeshPort's read gate). One that starts now sees the port detached.
-  for (const auto& port : detached) {
+  RunEdge([&]() { detached = InvalidateOnEdge(); });
+  DrainReads(detached);
+}
+
+std::vector<std::shared_ptr<MeshPort>> MeshConnectivity::InvalidateOnEdge() {
+  auto detached = DetachPorts(); // first: their reach parks on the rendezvous and dials through the objects below
+  rendezvous_.Invalidate();
+  wired_ = false;
+  PublishLocalView({}); // consumers stop seeing the mesh about to be torn down
+  if (const auto lane = StateLane(); lane && local_view_timer_ != 0) {
+    lane->CancelTimer(local_view_timer_);
+  }
+  local_view_timer_ = 0;
+  if (auto* amp = dynamic_cast<AmpCircuitHopReach*>(circuit_hop_reach_.get())) {
+    amp->SetOnRelayChosen({});
+  }
+  deferred_.Invalidate();
+  objects_.Invalidate(); // mesh stop: in-flight attaches/probes must not reach the objects after reset
+  AnswerPending();       // their answers were bound to what was just invalidated
+  return detached;
+}
+
+void MeshConnectivity::DrainReads(const std::vector<std::shared_ptr<MeshPort>>& ports) {
+  // Off the lane, the edge done: a read that took its guest before the detach ends before the mesh's stop can free the
+  // runtime it reads. One that starts now sees the port detached.
+  for (const auto& port : ports) {
     port->DrainReads();
   }
 }
@@ -572,8 +581,9 @@ void MeshConnectivity::ResetAfterMeshStop() {
 
 void MeshConnectivity::Clear() {
   std::lock_guard edge(edge_mu_);
+  std::vector<std::shared_ptr<MeshPort>> detached;
   RunEdge([&]() {
-    InvalidateAsyncOps();
+    detached = InvalidateOnEdge(); // drained below, off the lane
     dial_registry_.reset();
     circuit_hop_reach_.reset();
     test_dial_ = nullptr;
@@ -584,6 +594,7 @@ void MeshConnectivity::Clear() {
     peer_relays_.clear();
     PublishListenBook();
   });
+  DrainReads(detached);
   SetStateLane(nullptr);
   AnswerPending(); // posted to the lane just left: they would never run now
   SetHopPolicy({});
