@@ -163,7 +163,9 @@ public:
                     std::shared_ptr<pp::SerialExecutor> lane = nullptr);
   /**
    * Drop async callbacks, relay-chosen notices and the re-park listener (mesh stop / teardown); detach the ports and
-   * answer the lookups still pending (false), inside the edge.
+   * answer the lookups still pending (false), inside the edge. Then, on the caller, wait for the ports' reads still
+   * in flight (MeshPort's read gate, v14.9), so none reaches the runtime the mesh's stop frees next. A read waits at
+   * most for the lane's turn (unpublished link state), so the caller must not hold the lane: never call it from there.
    */
   void InvalidateAsyncOps();
   /** Dial registry (capability refresh); Wire makes a new one. */
@@ -296,9 +298,10 @@ private:
   void WireReachRecord(MeshHost* m);
   /**
    * In an edge, before the objects the ports reach through (dial registry, circuit reach, the mesh)
-   * are replaced or stopped: detach every port made so far (on the lane while there is one).
+   * are replaced or stopped: detach every port made so far (on the lane while there is one). Returns them, for a
+   * caller that then waits for their reads (InvalidateAsyncOps).
    */
-  void DetachPorts();
+  std::vector<std::shared_ptr<MeshPort>> DetachPorts();
 
   MeshConnectivityDeps deps_;
   std::function<void(const std::string&)> on_relay_chosen_;

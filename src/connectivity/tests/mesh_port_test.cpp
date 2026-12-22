@@ -473,6 +473,82 @@ TEST_F(MeshPortTest, PublishedAPortsLinkReadsNeverWaitForTheLane) {
   a.host.RunOnLane([&channel]() { channel.reset(); });
 }
 
+// The off-lane reporter of the next test: the one reader it watches is told, as it is about to wait for the lane's turn
+// inside its read, and is parked there until let go.
+std::atomic<std::thread::id> g_reader{};
+std::promise<void>* g_parked = nullptr;
+std::shared_future<void> g_let_go;
+void ParkTheReader(pp::amp::IoLaneMutex::CallSite /*where*/) {
+  if (std::this_thread::get_id() != g_reader.load()) {
+    return;
+  }
+  g_reader.store(std::thread::id{}); // once
+  g_parked->set_value();
+  g_let_go.wait();
+}
+
+// A read in flight when the mesh stops ends before the stop can free the runtime it reads (v14.9: the port's read
+// gate). A reader asks, the link state unpublished, while a turn runs: it is parked inside its read, its guest taken,
+// as it is about to wait for that turn. The stop's InvalidateAsyncOps detaches the port, then waits for the read: it
+// returns only once the read let go. A read after the detach answers false and touches nothing.
+TEST_F(MeshPortTest, TheStopWaitsForAReadInFlight) {
+  auto served = std::make_shared<Served>();
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  ASSERT_TRUE(a.host.AmpGuest()->RegisterEndpoint(b.host.LocalPeerId(), b.LoopbackMultiaddr()));
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  const std::string peer = b.host.LocalPeerId();
+  const auto dialed = OpenByClassAndWait(*port, peer, PeerReachRequest{}, pp::amp::ChannelClass::Control, 20s);
+  ASSERT_TRUE(dialed.has_value());
+  ASSERT_TRUE(*dialed) << dialed->error().message;
+  auto channel = dialed->value().channel.session;
+  a.host.RunOnLane([&channel]() { channel.reset(); });
+
+  std::promise<void> parked;
+  std::promise<void> let_go;
+  g_parked = &parked;
+  g_let_go = let_go.get_future().share();
+  bool connected = false;
+  std::thread reader;
+  {
+    const test::LaneHeld held(MeshHostInternal::Amp(a.host)->Runtime()); // a turn runs: the read must wait for it
+    pp::amp::IoLaneMutex::SetOffLaneReporter(&ParkTheReader);
+    reader = std::thread([&] {
+      g_reader.store(std::this_thread::get_id());
+      connected = port->IsConnected(peer);
+    });
+    parked.get_future().wait();
+  } // the lane goes on; the reader stays parked inside its read
+
+  std::atomic<bool> stopped{false};
+  std::thread stopper([&] {
+    a.connectivity.InvalidateAsyncOps();
+    stopped.store(true);
+  });
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  while (!port->Detached() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(1ms);
+  }
+  EXPECT_TRUE(port->Detached()) << "the stop's edge ran";
+  std::this_thread::sleep_for(200ms);
+  EXPECT_FALSE(stopped.load()) << "the stop returned while a read was still in the runtime";
+
+  let_go.set_value();
+  reader.join();
+  stopper.join();
+  pp::amp::IoLaneMutex::SetOffLaneReporter(nullptr);
+  EXPECT_TRUE(stopped.load());
+  EXPECT_TRUE(connected) << "the read in flight answered from the runtime, still there";
+  EXPECT_FALSE(port->IsConnected(peer)) << "a read after the detach answers false";
+  EXPECT_EQ(port->LinkSnapshot(peer).phase, pp::amp::PeerLinkSnapshot{}.phase);
+}
+
 // No address for a peer: the open looks it up in the DHT first (what an app did itself before an invite). B
 // publishes its record at S; A, which knows only S, opens to B by PeerId, finds B's address there and goes direct.
 // With the app's policy off, the same open answers NoAddress.

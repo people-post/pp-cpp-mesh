@@ -503,14 +503,16 @@ std::shared_ptr<MeshPort> MeshConnectivity::Port(const std::string& protocol_id,
   return port;
 }
 
-void MeshConnectivity::DetachPorts() {
+std::vector<std::shared_ptr<MeshPort>> MeshConnectivity::DetachPorts() {
   // In an edge: on the lane, or on the caller once the lane dropped it (a stopped mesh).
-  auto ports = std::exchange(ports_, {});
-  for (const auto& weak : ports) {
+  std::vector<std::shared_ptr<MeshPort>> detached;
+  for (const auto& weak : std::exchange(ports_, {})) {
     if (auto port = weak.lock()) {
       port->Detach();
+      detached.push_back(std::move(port));
     }
   }
+  return detached;
 }
 
 IDialRegistry* MeshConnectivity::Dial() const {
@@ -522,8 +524,9 @@ ICircuitHopReach* MeshConnectivity::CircuitReach() const {
 }
 
 void MeshConnectivity::InvalidateAsyncOps() {
+  std::vector<std::shared_ptr<MeshPort>> detached;
   RunEdge([&]() {
-    DetachPorts(); // first: their reach parks on the rendezvous and dials through the objects below
+    detached = DetachPorts(); // first: their reach parks on the rendezvous and dials through the objects below
     rendezvous_.Invalidate();
     wired_ = false;
     PublishLocalView({}); // consumers stop seeing the mesh about to be torn down
@@ -538,6 +541,11 @@ void MeshConnectivity::InvalidateAsyncOps() {
     objects_.Invalidate(); // mesh stop: in-flight attaches/probes must not reach the objects after reset
     AnswerPending();       // their answers were bound to what was just invalidated
   });
+  // Off the lane, its edge done: a read that took its guest before the detach ends before the mesh's stop can free the
+  // runtime it reads (MeshPort's read gate). One that starts now sees the port detached.
+  for (const auto& port : detached) {
+    port->DrainReads();
+  }
 }
 
 void MeshConnectivity::ResetDialRegistry() {

@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <unordered_set>
 
@@ -132,8 +133,17 @@ public:
   // What a transport reads before it opens (v12), from any thread: Amp's link-state reads (the guest's), which off
   // the lane answer as the lane last published while the host publishes link state (MeshHost::PublishLinkState), and
   // never wait for the lane's turn then. False, empty or a blank snapshot once detached.
+  //
+  // Safe across the mesh's stop (v14.9): each read holds the port's read gate for the whole read, and the stop's
+  // MeshConnectivity::InvalidateAsyncOps waits for the reads in flight before the runtime can go. So a read may wait
+  // for one thing only: the lane's turn, when the link state is not published (Amp's live read). The stop must not
+  // hold the lane while it waits (it is an edge, never called from the lane).
 
-  /** The guest view of the node this port opens on (reads, dial registration, the lane); none once detached. */
+  /**
+   * The guest view of the node this port opens on, for work on the lane (dial registration, a task posted to it);
+   * none once detached. It names the runtime without keeping it: good only until the port detaches. A reader off the
+   * lane uses the port's reads below, which the stop waits for.
+   */
   std::optional<pp::amp::AmpGuest> Guest() const;
   /** A link under `key` (a dial key or a PeerId) is Connected. */
   bool IsConnected(const std::string& key) const;
@@ -159,6 +169,14 @@ private:
    * and Amp's port, answer the opens in flight LinkGone. Idempotent.
    */
   void Detach();
+  /**
+   * After Detach, on the thread that stops (never the lane): wait for the reads still in flight (`reads_`). A read
+   * that starts later sees the port detached and touches nothing.
+   */
+  void DrainReads();
+  /** A read through the guest, held in the read gate for the whole read; `none` once detached. */
+  template <typename T, typename Read>
+  T ReadThroughGuest(T none, const Read& read) const;
 
   /** Every open: arm its deadline and post it to the lane (or answer it at once: detached, stopped). */
   void Begin(const AttemptPtr& attempt, std::chrono::milliseconds within);
@@ -198,6 +216,11 @@ private:
   std::shared_ptr<pp::amp::ProtocolPort> amp_; // mu_; null once detached
   std::unordered_set<AttemptPtr> pending_;     // mu_: the opens not answered yet
   bool detached_ = false;                      // mu_
+  /**
+   * The reads' gate: each read (ReadThroughGuest) holds it shared for its whole read; DrainReads takes it once,
+   * alone. Apart from mu_, which the lane takes while holding the io lock, and a read may wait for that lock.
+   */
+  mutable std::shared_mutex reads_;
 
   /** The lane's: one reach coordinator per port, made on first Open, destroyed by Detach (or with the port). */
   std::unique_ptr<PeerReachCoordinator> reach_;
