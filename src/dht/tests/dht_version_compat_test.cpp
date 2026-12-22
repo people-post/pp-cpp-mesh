@@ -283,6 +283,10 @@ TEST_F(DhtVersionCompatTest, ASeedsBadVersionIsAVersionMismatchNotAProtocolError
   // Any other error code stays what it was.
   EXPECT_EQ(DhtClient::FailureFromErrorReply(Parse(R"({"op":"error","code":"rate_limited"})"), "find_peer").GetCode(),
             DhtClient::Err::ProtocolError);
+  // Its code is the peer's words in the failure's text: one safe line.
+  EXPECT_EQ(
+      DhtClient::FailureFromErrorReply(Parse(R"({"op":"error","code":"busy\nWARN forged"})"), "find_peer").message,
+      "find_peer: busy WARN forged");
   client.Stop();
   h_->runtime_b->RemoveProtocolHandler(kDhtProtocolId);
 }

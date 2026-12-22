@@ -5,6 +5,7 @@
 
 #include "mesh/l4/shared/ChannelSessionSlot.h"
 #include "mesh/l4/shared/ProductChannelPolicies.h"
+#include "common/LogText.h"
 #include "common/ValueJson.h"
 #include "mesh/shared/AmpChannelOpen.h"
 #include "common/Lifetime.h"
@@ -313,7 +314,7 @@ struct CircuitClientCoordinator::Impl {
       return true;
     }
     if (decision == CircuitBridgeAckDecision::Fail) {
-      const std::string text = root->getString("error").value_or("");
+      const std::string text = logging::LogOutsideText(root->getString("error").value_or("")); // the relay's words
       TearDown(tunnel, false, false, FromRefusal(CircuitRefusalFromAck(root->getString("code").value_or("")), text));
       return false;
     }

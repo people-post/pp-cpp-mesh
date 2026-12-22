@@ -1,5 +1,6 @@
 #include "mesh/reach/SignalingPunchExchange.h"
 
+#include "common/LogText.h"
 #include "common/Utilities.h"
 
 #include <utility>
@@ -64,7 +65,7 @@ Roe<void> SignalingPunchExchange::OnOffer(const PunchSignal& offer, const std::s
     return Error("signaling punch burst unavailable");
   }
   if (ports_.may_answer && !ports_.may_answer(sender_key)) {
-    log().info << "signaling punch declined epoch=" << offer.epoch_id
+    log().info << "signaling punch declined epoch=" << logging::LogOutsideText(offer.epoch_id)
                << " (peer outside the direct-connections audience)";
     return Error("signaling punch: declined (address not disclosed to this peer)");
   }
@@ -88,20 +89,22 @@ Roe<void> SignalingPunchExchange::OnOffer(const PunchSignal& offer, const std::s
   if (auto sent = ports_.send_answer(answer); !sent) {
     return sent.error();
   }
-  log().info << "punch answer sent epoch=" << offer.epoch_id << " peer_addrs=" << offer.addrs.size();
-  ports_.burst(offer.addrs, answer.window_ms, alive_.Bind([this, epoch = offer.epoch_id](Roe<void> r) {
-    if (!r) {
-      log().warning << "punch answer-side burst failed epoch=" << epoch << " err=" << r.error().message;
-    } else {
-      log().info << "punch answer-side burst ok epoch=" << epoch;
-    }
-  }));
+  log().info << "punch answer sent epoch=" << logging::LogOutsideText(offer.epoch_id)
+             << " peer_addrs=" << offer.addrs.size();
+  ports_.burst(offer.addrs, answer.window_ms,
+               alive_.Bind([this, epoch = logging::LogOutsideText(offer.epoch_id)](Roe<void> r) {
+                 if (!r) {
+                   log().warning << "punch answer-side burst failed epoch=" << epoch << " err=" << r.error().message;
+                 } else {
+                   log().info << "punch answer-side burst ok epoch=" << epoch;
+                 }
+               }));
   return {};
 }
 
 Roe<void> SignalingPunchExchange::OnAnswer(const PunchSignal& answer) {
   if (!pending_ || pending_->epoch_id != answer.epoch_id) {
-    log().info << "punch answer ignored; no pending epoch=" << answer.epoch_id;
+    log().info << "punch answer ignored; no pending epoch=" << logging::LogOutsideText(answer.epoch_id);
     return {};
   }
   if (!ports_.burst) {

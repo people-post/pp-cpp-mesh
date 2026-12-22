@@ -93,8 +93,8 @@ struct PunchServer::Impl {
 
   void FailSession(const std::shared_ptr<pp::amp::ChannelSession>& session, const std::string& epoch_id,
                    const PunchRefusal refusal, const std::string& error) {
-    AmpPunchLog().warning << "punch introduce failed epoch=" << epoch_id << " code=" << PunchRefusalWire(refusal)
-                          << " error=" << error;
+    AmpPunchLog().warning << "punch introduce failed epoch=" << logging::LogOutsideText(epoch_id)
+                          << " code=" << PunchRefusalWire(refusal) << " error=" << error;
     PunchResult result;
     result.epoch_id = epoch_id;
     result.ok = false;
@@ -407,7 +407,7 @@ struct PunchServer::Impl {
       }
       if (!AllowsDirect(disclosure.load(std::memory_order_acquire), offer->initiator_peer_id)) {
         // Our candidates and burst would hand this initiator our IP.
-        AmpPunchLog().info << "punch target declined epoch=" << offer->epoch_id
+        AmpPunchLog().info << "punch target declined epoch=" << logging::LogOutsideText(offer->epoch_id)
                            << " (initiator outside the direct-connections audience)";
         CountServed("target_declined");
         *phase = "refused";

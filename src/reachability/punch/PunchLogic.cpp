@@ -1,6 +1,7 @@
 #include "mesh/reachability/punch/PunchLogic.h"
 
 #include "amp/link/AdpMultiaddr.h"
+#include "common/LogText.h"
 #include "mesh/l4/shared/WireVersion.h"
 #include "mesh/reachability/AmpObservedAddrs.h"
 #include <algorithm>
@@ -163,7 +164,7 @@ std::optional<PunchResult> DecodePunchResult(const common::Object& root) {
   msg.epoch_id = root.getString("epoch_id").value_or("");
   msg.ok = root.getIf<bool>("ok").value_or(false);
   msg.winner_multiaddr = root.getString("winner_multiaddr").value_or("");
-  msg.error = root.getString("error").value_or("");
+  msg.error = logging::LogOutsideText(root.getString("error").value_or("")); // the peer's words: one safe line
   if (!msg.ok) {
     msg.refusal = PunchRefusalFromResult(root.getString("code").value_or(""));
   }
