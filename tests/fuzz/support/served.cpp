@@ -26,7 +26,7 @@ std::vector<FuzzRecord> Records(const std::span<const uint8_t> input, const size
 
 size_t ServeDht(const std::span<const uint8_t> input, Heard* heard) {
   auto pair = MakeFuzzPair();
-  AmpDhtProtocol server(*pair->runtime_b);
+  AmpDhtProtocol server(*pair->runtime_b, {}, FuzzDhtClocks(*pair));
   AmpDhtProtocolConfig config;
   config.local_peer_id = pair->peer_id_b;
   config.listen_multiaddrs = {pair->ma_b};

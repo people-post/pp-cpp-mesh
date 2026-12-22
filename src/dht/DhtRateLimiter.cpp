@@ -4,7 +4,8 @@
 
 namespace pp::mesh {
 
-DhtRateLimiter::DhtRateLimiter(const int max_ops_per_window, const int window_seconds) {
+DhtRateLimiter::DhtRateLimiter(const int max_ops_per_window, const int window_seconds, DhtClocks clocks)
+    : clocks_(std::move(clocks)) {
   Configure(max_ops_per_window, window_seconds);
 }
 
@@ -14,8 +15,8 @@ void DhtRateLimiter::Configure(const int max_ops_per_window, const int window_se
   window_seconds_ = window_seconds > 0 ? window_seconds : 60;
 }
 
-void DhtRateLimiter::PruneLocked(std::deque<Clock::time_point>& times, const Clock::time_point now) const {
-  const auto cutoff = now - std::chrono::seconds(window_seconds_);
+void DhtRateLimiter::PruneLocked(std::deque<int64_t>& times, const int64_t now_ms) const {
+  const int64_t cutoff = now_ms - int64_t{window_seconds_} * 1000;
   while (!times.empty() && times.front() < cutoff) {
     times.pop_front();
   }
@@ -24,7 +25,7 @@ void DhtRateLimiter::PruneLocked(std::deque<Clock::time_point>& times, const Clo
 bool DhtRateLimiter::Allow(const std::string& peer_key) {
   const std::string key = peer_key.empty() ? "_" : peer_key;
   std::lock_guard lock(mutex_);
-  const auto now = Clock::now();
+  const int64_t now = clocks_.SteadyMs();
   auto& times = by_peer_[key];
   PruneLocked(times, now);
   if (static_cast<int>(times.size()) >= max_ops_per_window_) {

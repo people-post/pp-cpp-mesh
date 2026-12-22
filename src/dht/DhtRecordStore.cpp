@@ -2,7 +2,6 @@
 
 #include "mesh/dht/DhtRecordCodec.h"
 
-#include <ctime>
 #include <limits>
 
 namespace pp::mesh {
@@ -32,7 +31,7 @@ bool DhtRecordStore::Put(PeerRoutingRecord record) {
   if (record.peer_id.empty()) {
     return false;
   }
-  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const int64_t now = clocks_.WallSeconds();
   if (PeerRoutingRecordExpired(record, now)) {
     return false;
   }
@@ -72,7 +71,7 @@ void DhtRecordStore::PruneExpiredLocked(const int64_t now) {
 }
 
 std::vector<PeerRoutingRecord> DhtRecordStore::Snapshot() const {
-  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const int64_t now = clocks_.WallSeconds();
   std::lock_guard lock(mutex_);
   std::vector<PeerRoutingRecord> out;
   out.reserve(by_peer_id_.size());
@@ -86,7 +85,7 @@ std::vector<PeerRoutingRecord> DhtRecordStore::Snapshot() const {
 }
 
 size_t DhtRecordStore::Size() const {
-  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const int64_t now = clocks_.WallSeconds();
   std::lock_guard lock(mutex_);
   size_t count = 0;
   for (const auto& [peer_id, stored] : by_peer_id_) {
@@ -107,7 +106,7 @@ std::optional<PeerRoutingRecord> DhtRecordStore::Get(const std::string& peer_id)
   if (it == by_peer_id_.end()) {
     return std::nullopt;
   }
-  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const int64_t now = clocks_.WallSeconds();
   if (StoredExpired(it->second.effective_expiry_seconds, now)) {
     return std::nullopt;
   }

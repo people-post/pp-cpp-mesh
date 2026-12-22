@@ -284,7 +284,8 @@ TEST(AmpDhtProtocolTest, ARecordIsPublishedAtTheClosestBehindTheGate) {
 
   AmpDhtProtocol node_a(*h->runtime_a);
   AmpDhtProtocol node_r(*h->runtime_r);
-  AmpDhtProtocol node_b(*h->runtime_b);
+  // B's schedule runs on the harness's virtual clock (CS028): the test steps it past the gate check, never sleeps.
+  AmpDhtProtocol node_b(*h->runtime_b, {}, DhtClocks{.steady_ms = [clock = h->clock] { return clock->NowMs(); }});
   const auto config_for = [](const std::string& peer_id, const std::string& ma, const pp::amp::MshIdentity& id,
                              std::vector<std::string> query_peers) {
     AmpDhtProtocolConfig cfg;
@@ -325,7 +326,7 @@ TEST(AmpDhtProtocolTest, ARecordIsPublishedAtTheClosestBehindTheGate) {
   EXPECT_FALSE(node_r.LocalRecord(h->peer_id_b).has_value());
 
   open = true;
-  std::this_thread::sleep_for(std::chrono::milliseconds(DhtClient::kGateCheckMs + 50));
+  h->clock->Advance(DhtClient::kGateCheckMs + 50);
   node_b.Tick();
   h->PumpUntil(
       [&]() { return node_a.LocalRecord(h->peer_id_b).has_value() && node_r.LocalRecord(h->peer_id_b).has_value(); },
@@ -341,7 +342,7 @@ TEST(AmpDhtProtocolTest, ARecordIsPublishedAtTheClosestBehindTheGate) {
     std::lock_guard lock(b_addrs_mu);
     b_addrs = {h->ma_b, moved_to};
   }
-  std::this_thread::sleep_for(std::chrono::milliseconds(DhtClient::kGateCheckMs + 50));
+  h->clock->Advance(DhtClient::kGateCheckMs + 50);
   node_b.Tick();
   h->PumpUntil([&]() { return node_r.LocalRecord(h->peer_id_b)->seq > first_seq; }, 4000);
   const auto republished = node_r.LocalRecord(h->peer_id_b);
@@ -355,7 +356,7 @@ TEST(AmpDhtProtocolTest, ARecordIsPublishedAtTheClosestBehindTheGate) {
     std::lock_guard lock(b_addrs_mu);
     b_relays = {h->peer_id_r};
   }
-  std::this_thread::sleep_for(std::chrono::milliseconds(DhtClient::kGateCheckMs + 50));
+  h->clock->Advance(DhtClient::kGateCheckMs + 50);
   node_b.Tick();
   h->PumpUntil([&]() { return node_r.LocalRecord(h->peer_id_b)->seq > republished->seq; }, 4000);
   const auto named = node_r.LocalRecord(h->peer_id_b);

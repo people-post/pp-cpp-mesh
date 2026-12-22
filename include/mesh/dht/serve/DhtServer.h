@@ -1,5 +1,7 @@
 #pragma once
 
+#include "mesh/dht/DhtClocks.h"
+
 #include "amp/link/AmpRuntime.h"
 #include "mesh/dht/DhtRateLimiter.h"
 #include "mesh/dht/DhtRecordStore.h"
@@ -34,8 +36,9 @@ public:
     uint64_t store_rejected = 0;
   };
 
+  /** `clocks`: wall for a stored record's expiry, steady for the per-peer rate window (DhtClocks). */
   DhtServer(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, const DhtRoutingTable& table, NoteHeard note_heard,
-            WorkerPost post_worker = {});
+            WorkerPost post_worker = {}, DhtClocks clocks = {});
   ~DhtServer();
 
   DhtServer(const DhtServer&) = delete;

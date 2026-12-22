@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <ctime>
 #include <mutex>
 namespace pp::mesh {
 namespace {
@@ -66,6 +65,9 @@ common::Value RecordsToJsonArray(const std::vector<PeerRoutingRecord>& records) 
 } // namespace
 
 struct DhtServer::Impl {
+  explicit Impl(DhtClocks handed) : clocks(std::move(handed)), limiter(60, 60, clocks) {}
+
+  DhtClocks clocks;
   pp::amp::AmpRuntime* runtime = nullptr;
   DhtRecordStore* store = nullptr;
   const DhtRoutingTable* table = nullptr;
@@ -77,7 +79,7 @@ struct DhtServer::Impl {
   /** Guards protocol-handler raw Impl* past Stop (docs/LIFETIME.md; cpp-source-layout § 12 rule 7). */
   pp::Lifetime deferred;
   std::string local_peer_id;
-  DhtRateLimiter limiter;
+  DhtRateLimiter limiter; // after clocks: built from them
   mutable std::mutex stats_mutex;
   Stats stats;
 
@@ -190,7 +192,7 @@ struct DhtServer::Impl {
                   reject_text = parsed.error().message;
                 } else if (parsed->peer_id != remote_peer) {
                   reject_code = "not_self";
-                } else if (PeerRoutingRecordExpired(*parsed, static_cast<int64_t>(std::time(nullptr)))) {
+                } else if (PeerRoutingRecordExpired(*parsed, clocks.WallSeconds())) {
                   reject_code = "expired";
                 } else if (auto verified = VerifyPeerRoutingRecord(*parsed, remote_pk); !verified) {
                   if (verified.error().GetCode() == PeerRoutingRecordErr::BadSignature) {
@@ -247,8 +249,8 @@ struct DhtServer::Impl {
 };
 
 DhtServer::DhtServer(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, const DhtRoutingTable& table,
-                     NoteHeard note_heard, WorkerPost post_worker)
-    : impl_(std::make_unique<Impl>()), runtime_(runtime) {
+                     NoteHeard note_heard, WorkerPost post_worker, DhtClocks clocks)
+    : impl_(std::make_unique<Impl>(std::move(clocks))), runtime_(runtime) {
   impl_->runtime = &runtime_;
   impl_->store = &store;
   impl_->table = &table;

@@ -3,8 +3,12 @@
 #include "common/ValueJson.h"
 namespace pp::mesh {
 
-AmpDhtProtocol::AmpDhtProtocol(pp::amp::AmpRuntime& runtime, WorkerPost post_worker)
-    : client_(runtime, store_, table_), post_worker_(std::move(post_worker)), runtime_(runtime) {}
+AmpDhtProtocol::AmpDhtProtocol(pp::amp::AmpRuntime& runtime, WorkerPost post_worker, DhtClocks clocks)
+    : clocks_(std::move(clocks)),
+      store_(clocks_),
+      client_(runtime, store_, table_, clocks_),
+      post_worker_(std::move(post_worker)),
+      runtime_(runtime) {}
 
 void AmpDhtProtocol::Configure(AmpDhtProtocolConfig config) {
   config_ = std::move(config);
@@ -31,7 +35,7 @@ void AmpDhtProtocol::ApplyServing() {
     auto server = std::make_unique<DhtServer>(
         runtime_, store_, table_,
         [this](const std::string& peer_id, const std::string& dial_addr) { client_.NoteHeard(peer_id, dial_addr); },
-        post_worker_);
+        post_worker_, clocks_);
     if (configured_) {
       server->Configure(config_);
     }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mesh/dht/DhtClocks.h"
 #include "mesh/dht/DhtRecordStore.h"
 #include "mesh/dht/DhtRoutingTable.h"
 #include "mesh/dht/DhtTypes.h"
@@ -39,7 +40,8 @@ public:
   /** Map immediate link-manager failure → DHT Err (never inspect ADP/PeerLink codes). */
   static Failure WrapLinkFailure(const pp::amp::LinkFailure& child) { return DhtClient::WrapLinkFailure(child); }
 
-  AmpDhtProtocol(pp::amp::AmpRuntime& runtime, WorkerPost post_worker = {});
+  /** `clocks`: the DHT's two times (CS028), handed to its store, client and server; none: the system's. */
+  AmpDhtProtocol(pp::amp::AmpRuntime& runtime, WorkerPost post_worker = {}, DhtClocks clocks = {});
 
   AmpDhtProtocol(const AmpDhtProtocol&) = delete;
   AmpDhtProtocol& operator=(const AmpDhtProtocol&) = delete;
@@ -95,6 +97,7 @@ public:
   std::string FormatOpsStatusJson() const;
 
 private:
+  DhtClocks clocks_;
   DhtRecordStore store_;
   DhtRoutingTable table_;
   AmpDhtProtocolConfig config_;

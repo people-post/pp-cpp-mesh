@@ -1,5 +1,7 @@
 #pragma once
 
+#include "mesh/dht/DhtClocks.h"
+
 #include "amp/link/AmpRuntime.h"
 #include "mesh/dht/DhtRecordStore.h"
 #include "mesh/dht/DhtRoutingTable.h"
@@ -120,7 +122,8 @@ public:
   /** The hold after another NotServed: the first, then doubling, at most the max. */
   static int64_t NextNotServedHoldMs(int64_t previous_ms);
 
-  DhtClient(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, DhtRoutingTable& table);
+  /** `clocks`: wall for its self record's issue time and records' expiry; steady for its schedules (DhtClocks). */
+  DhtClient(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, DhtRoutingTable& table, DhtClocks clocks = {});
 
   DhtClient(const DhtClient&) = delete;
   DhtClient& operator=(const DhtClient&) = delete;
@@ -162,7 +165,7 @@ private:
   /** A `DhtLookup` toward `target_peer_id` from the query peers and the table (no cache, no cap). */
   void Walk(const std::string& target_peer_id, DhtLookup::Limits limits, std::function<void(WalkOutcome)> done);
   std::vector<std::string> PublishableAddrs() const;
-  void WarmQueryPeersIfDue(std::chrono::steady_clock::time_point now);
+  void WarmQueryPeersIfDue(int64_t now_steady_ms);
   /** A warm-up lookup of `peer_key` answered: found clears its backoff, a miss doubles it. */
   void NoteWarmResult(const std::string& peer_key, bool found);
   /** `reach_held_down` says so and no link is up: not dialled, not kept. */
@@ -189,8 +192,10 @@ private:
   AmpDhtProtocolConfig config_;
   std::atomic<bool> started_{false};
   int64_t self_seq_ = 0;
-  std::chrono::steady_clock::time_point next_self_publish_{};
-  std::chrono::steady_clock::time_point next_gate_check_{};
+  DhtClocks clocks_;
+  // Its schedule, in steady ms.
+  int64_t next_self_publish_ms_ = 0;
+  int64_t next_gate_check_ms_ = 0;
   std::vector<std::string> published_addrs_;
   std::vector<std::string> published_relays_;
   std::atomic<bool> publishing_{false};
@@ -199,11 +204,11 @@ private:
   std::atomic<int64_t> publish_retry_seconds_{kPublishRetrySeconds};
   /** The refused backoff now (0: the last publish was heard, or failed otherwise). */
   std::atomic<int64_t> publish_backoff_seconds_{0};
-  std::chrono::steady_clock::time_point next_warm_{};
-  std::chrono::steady_clock::time_point next_refresh_check_{};
-  std::chrono::steady_clock::time_point refresh_window_end_{};
+  int64_t next_warm_ms_ = 0;
+  int64_t next_refresh_check_ms_ = 0;
+  int64_t refresh_window_end_ms_ = 0;
   int refreshes_in_window_ = 0;
-  std::chrono::steady_clock::time_point next_sweep_{};
+  int64_t next_sweep_ms_ = 0;
 
   mutable std::mutex stats_mutex_;
   uint64_t find_peer_issued_ = 0;
@@ -216,7 +221,7 @@ private:
   mutable std::mutex reputation_mutex_;
   struct SoftRep {
     int bad_count = 0;
-    std::chrono::steady_clock::time_point cooldown_until{};
+    int64_t cooldown_until_ms = 0; // steady
   };
   std::unordered_map<std::string, SoftRep> soft_reputation_;
 

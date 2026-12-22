@@ -126,7 +126,7 @@ void PumpUntil(test::AmpMeshHarness& pair, const bool& done, const size_t rounds
 void AskDht(const std::span<const uint8_t> input) {
   auto pair = MakeFuzzPair();
   auto answers = AnswerWith(*pair->runtime_b, {SpeakLane{kDhtProtocolId}}, Records(input));
-  AmpDhtProtocol client(*pair->runtime_a);
+  AmpDhtProtocol client(*pair->runtime_a, {}, FuzzDhtClocks(*pair));
   AmpDhtProtocolConfig config;
   config.local_peer_id = pair->peer_id_a;
   config.listen_multiaddrs = {pair->ma_a};

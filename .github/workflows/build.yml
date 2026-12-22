@@ -287,11 +287,8 @@ jobs:
             -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags"
       - name: Build the fuzz targets
         run: cmake --build build-fuzz --target pp_fuzz_targets -j 4
-      # Not the DHT's two: the DHT reads the wall clock (std::time) and its lookup budget the real one, so their runs
-      # need not repeat, and a red check here must. Back in once the DHT is handed its time (pp-specs CS028); their
-      # seeds replay as tests in every other build meanwhile.
       - name: Run them
-        run: ctest --test-dir build-fuzz -L fuzz -E 'pp_mesh_fuzz_dht_(server|client)$' --output-on-failure --no-tests=error -j 4
+        run: ctest --test-dir build-fuzz -L fuzz --output-on-failure --no-tests=error -j 4
 
   # Another project adds this repository the documented way (docs/BUILD.md; pp-specs cpp-source-layout CS019).
   consumer:

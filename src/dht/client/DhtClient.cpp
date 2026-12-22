@@ -12,19 +12,12 @@
 #include "mesh/shared/AmpChannelOpen.h"
 
 #include <algorithm>
-#include <ctime>
 #include <optional>
 namespace pp::mesh {
 namespace {
 
-using Clock = std::chrono::steady_clock;
-
 std::vector<uint8_t> JsonToBody(const std::string& json_utf8) {
   return std::vector<uint8_t>(json_utf8.begin(), json_utf8.end());
-}
-
-int64_t NowMs() {
-  return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
 }
 
 std::chrono::milliseconds ControlTimeout(const MeshDhtConfig& tunables) {
@@ -80,8 +73,8 @@ int64_t DhtClient::NextPublishBackoffSeconds(const int64_t previous_seconds, con
   return previous_seconds <= 0 ? kPublishRetrySeconds : std::min(previous_seconds * 2, cap);
 }
 
-DhtClient::DhtClient(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, DhtRoutingTable& table)
-    : runtime_(runtime), store_(store), table_(table) {}
+DhtClient::DhtClient(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, DhtRoutingTable& table, DhtClocks clocks)
+    : runtime_(runtime), store_(store), table_(table), clocks_(std::move(clocks)) {}
 
 void DhtClient::Configure(const AmpDhtProtocolConfig& config) {
   config_ = config;
@@ -107,7 +100,7 @@ void DhtClient::NoteSoftReputationBad(const std::string& peer_key) {
   SoftRep& rep = soft_reputation_[peer_key];
   ++rep.bad_count;
   if (rep.bad_count >= threshold) {
-    rep.cooldown_until = Clock::now() + std::chrono::seconds(cooldown_s);
+    rep.cooldown_until_ms = clocks_.SteadyMs() + int64_t{cooldown_s} * 1000;
     rep.bad_count = 0;
   }
 }
@@ -121,7 +114,7 @@ bool DhtClient::SoftReputationAllows(const std::string& peer_key) const {
   if (it == soft_reputation_.end()) {
     return true;
   }
-  return Clock::now() >= it->second.cooldown_until;
+  return clocks_.SteadyMs() >= it->second.cooldown_until_ms;
 }
 
 std::vector<std::string> DhtClient::FilteredQueryPeerKeys() {
@@ -142,7 +135,7 @@ void DhtClient::NoteHeard(const std::string& peer_id, const std::string& dial_ad
   if (peer_id.empty() || dial_addr.empty()) {
     return;
   }
-  const int64_t now_ms = NowMs();
+  const int64_t now_ms = clocks_.SteadyMs();
   const DhtRoutingTable::HeardResult heard = table_.NoteHeard(peer_id, dial_addr, now_ms);
   if (heard.heard == DhtRoutingTable::Heard::Pending && heard.ping &&
       now_ms - heard.ping->last_heard_ms >= kQuietBeforePingMs) {
@@ -194,7 +187,7 @@ void DhtClient::PingContact(const DhtContact& contact) {
     }
     if (resp && resp->getString("op").value_or("") == "pong" &&
         resp->getString("peer_id").value_or("") == contact.peer_id) {
-      table_.NoteHeard(contact.peer_id, contact.multiaddr, NowMs());
+      table_.NoteHeard(contact.peer_id, contact.multiaddr, clocks_.SteadyMs());
     } else if (resp || resp.error().GetCode() != Err::NotStarted) {
       table_.Remove(contact.peer_id); // a replacement moves in
     }
@@ -215,7 +208,8 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
     return;
   }
   const auto timeout = ControlTimeout(config_.tunables);
-  const auto deadline = Clock::now() + timeout + std::chrono::milliseconds(2000);
+  // Amp's own time: AmpAwaitChannelOpen takes a deadline on the runtime's steady clock.
+  const auto deadline = std::chrono::steady_clock::now() + timeout + std::chrono::milliseconds(2000);
   const std::string request_json = common::DumpJson(request);
   auto session_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
   auto settled = std::make_shared<std::atomic<bool>>(false);
@@ -316,21 +310,21 @@ void DhtClient::PublishSelfIfDue() {
   if (!IsStarted() || !config_.participate || config_.local_peer_id.empty()) {
     return;
   }
-  const auto now = Clock::now();
-  if (now < next_gate_check_) {
+  const int64_t now = clocks_.SteadyMs();
+  if (now < next_gate_check_ms_) {
     return;
   }
-  next_gate_check_ = now + std::chrono::milliseconds(kGateCheckMs);
+  next_gate_check_ms_ = now + kGateCheckMs;
   WarmQueryPeersIfDue(now);
   if (retry_publish_.exchange(false, std::memory_order_acq_rel)) {
-    next_self_publish_ = std::min(next_self_publish_,
-                                  now + std::chrono::seconds(publish_retry_seconds_.load(std::memory_order_acquire)));
+    next_self_publish_ms_ =
+        std::min(next_self_publish_ms_, now + publish_retry_seconds_.load(std::memory_order_acquire) * 1000);
   }
   std::vector<std::string> addrs = PublishableAddrs();
   std::vector<std::string> relays = config_.current_relays ? config_.current_relays() : std::vector<std::string>{};
   // A network change, or other relays named.
   const bool moved = !published_addrs_.empty() && (addrs != published_addrs_ || relays != published_relays_);
-  if (now < next_self_publish_ && !moved) {
+  if (now < next_self_publish_ms_ && !moved) {
     return;
   }
   // The gate (docs/DHT.md § 4.5): something dialable, and not Blocked. Closed: look at the next check.
@@ -341,7 +335,7 @@ void DhtClient::PublishSelfIfDue() {
     return; // the last one is still walking
   }
   const int ttl = config_.tunables.record_ttl_seconds > 0 ? config_.tunables.record_ttl_seconds : 3600;
-  next_self_publish_ = now + std::chrono::seconds(std::max(30, ttl / 2));
+  next_self_publish_ms_ = now + int64_t{std::max(30, ttl / 2)} * 1000;
   published_addrs_ = addrs;
   published_relays_ = relays;
 
@@ -349,7 +343,7 @@ void DhtClient::PublishSelfIfDue() {
   record.peer_id = config_.local_peer_id;
   record.seq = ++self_seq_;
   record.ttl_seconds = ttl;
-  record.issued_at = static_cast<int64_t>(std::time(nullptr));
+  record.issued_at = clocks_.WallSeconds();
   record.multiaddrs = std::move(addrs);
   if (config_.publish_circuit_relay || config_.publish_media_relay) {
     PeerRoutingCapabilities caps;
@@ -412,15 +406,15 @@ void DhtClient::PublishSelfIfDue() {
        });
 }
 
-void DhtClient::WarmQueryPeersIfDue(const std::chrono::steady_clock::time_point now) {
-  if (now < next_warm_) {
+void DhtClient::WarmQueryPeersIfDue(const int64_t now) {
+  if (now < next_warm_ms_) {
     return;
   }
-  next_warm_ = now + std::chrono::seconds(kWarmSeconds);
+  next_warm_ms_ = now + int64_t{kWarmSeconds} * 1000;
   // The query peers' own records in the local store: their addresses for the table, dial
   // warm-up. Looked for again until found — a startup miss must not wait for the next publish.
-  const int64_t now_sec = static_cast<int64_t>(std::time(nullptr));
-  const int64_t now_ms = NowMs();
+  const int64_t now_sec = clocks_.WallSeconds();
+  const int64_t now_ms = clocks_.SteadyMs();
   for (const std::string& peer_key : FilteredQueryPeerKeys()) {
     if (peer_key.empty() || peer_key == config_.local_peer_id || HeldDown(peer_key)) {
       continue;
@@ -452,7 +446,7 @@ void DhtClient::NoteWarmResult(const std::string& peer_key, const bool found) {
   }
   WarmMiss& miss = warm_misses_[peer_key];
   miss.delay_ms = NextWarmMissDelayMs(miss.delay_ms);
-  miss.next_ms = NowMs() + miss.delay_ms;
+  miss.next_ms = clocks_.SteadyMs() + miss.delay_ms;
 }
 
 int64_t DhtClient::NextNotServedHoldMs(const int64_t previous_ms) {
@@ -463,7 +457,7 @@ void DhtClient::NoteNotServed(const std::string& peer_id) {
   std::lock_guard lock(not_served_mutex_);
   NotServedHold& hold = not_served_[peer_id];
   hold.hold_ms = NextNotServedHoldMs(hold.hold_ms);
-  hold.until_ms = NowMs() + hold.hold_ms;
+  hold.until_ms = clocks_.SteadyMs() + hold.hold_ms;
 }
 
 void DhtClient::NoteServed(const std::string& peer_id) {
@@ -478,7 +472,7 @@ void DhtClient::ForgetNotServed(const std::string& peer_id) {
 bool DhtClient::NotServedHeld(const std::string& peer_id) const {
   std::lock_guard lock(not_served_mutex_);
   const auto it = not_served_.find(peer_id);
-  return it != not_served_.end() && NowMs() < it->second.until_ms;
+  return it != not_served_.end() && clocks_.SteadyMs() < it->second.until_ms;
 }
 
 bool DhtClient::HeldDown(const std::string& peer_id) const {
@@ -486,11 +480,11 @@ bool DhtClient::HeldDown(const std::string& peer_id) const {
 }
 
 void DhtClient::SweepIfDue() {
-  const auto now = Clock::now();
-  if (!IsStarted() || !config_.reach_held_down || now < next_sweep_) {
+  const int64_t now = clocks_.SteadyMs();
+  if (!IsStarted() || !config_.reach_held_down || now < next_sweep_ms_) {
     return;
   }
-  next_sweep_ = now + std::chrono::seconds(kSweepSeconds);
+  next_sweep_ms_ = now + int64_t{kSweepSeconds} * 1000;
   SweepHeldDown();
 }
 
@@ -510,18 +504,18 @@ void DhtClient::RefreshIfDue() {
   if (!IsStarted() || !config_.participate) {
     return;
   }
-  const auto now = Clock::now();
-  if (now < next_refresh_check_) {
+  const int64_t now = clocks_.SteadyMs();
+  if (now < next_refresh_check_ms_) {
     return;
   }
-  next_refresh_check_ = now + std::chrono::seconds(kRefreshCheckSeconds);
-  if (now >= refresh_window_end_) {
-    refresh_window_end_ = now + std::chrono::hours(1);
+  next_refresh_check_ms_ = now + int64_t{kRefreshCheckSeconds} * 1000;
+  if (now >= refresh_window_end_ms_) {
+    refresh_window_end_ms_ = now + int64_t{3600} * 1000;
     refreshes_in_window_ = 0;
   }
   // A bucket nobody in it was heard from for an hour: walk to one of its contacts — its key is
   // in the bucket's range, so the walk meets that part of the space (and checks the contact).
-  const int64_t now_ms = NowMs();
+  const int64_t now_ms = clocks_.SteadyMs();
   for (const int bucket : table_.StaleBuckets(now_ms - kStaleBucketMs)) {
     if (refreshes_in_window_ >= kMaxRefreshesPerHour) {
       return;
@@ -566,7 +560,7 @@ void DhtClient::FindPeer(const std::string& target_peer_id, std::function<void(F
     }
   }
 
-  const int64_t now_ms = NowMs();
+  const int64_t now_ms = clocks_.SteadyMs();
   {
     std::lock_guard lock(not_found_mutex_);
     std::erase_if(not_found_until_ms_, [&](const auto& entry) { return entry.second <= now_ms; });
@@ -594,7 +588,7 @@ void DhtClient::FindPeer(const std::string& target_peer_id, std::function<void(F
     if (outcome.answered > 0) { // someone answered and nobody had it — not just our link down
       {
         std::lock_guard lock(not_found_mutex_);
-        not_found_until_ms_[target_peer_id] = NowMs() + kNotFoundCacheMs;
+        not_found_until_ms_[target_peer_id] = clocks_.SteadyMs() + kNotFoundCacheMs;
       }
       on_done(FindPeerRoe::error(Failure::Of(Err::NotFound, "find_peer not found")));
       return;
@@ -627,6 +621,7 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
   auto refused = std::make_shared<std::atomic<size_t>>(0);
   limits.follow_hints = limits.follow_hints && config_.participate;
   limits.budget = std::chrono::milliseconds(kLookupBudgetMs);
+  limits.clocks = clocks_;
   DhtLookup::Run(
       target_peer_id, std::move(seeds), limits,
       [this, target_peer_id, last_failure, refused](const DhtLookupCandidate& candidate, DhtLookup::AnswerCb answer) {
@@ -686,7 +681,7 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
         std::optional<PeerRoutingRecord> self_answer; // the responder's own, verified
         const pp::amp::LinkSnapshotEx answering_link = runtime_.SnapshotByDialKey(peer_key);
         const std::string responder = answering_link.peer_id;
-        const int64_t now_sec = static_cast<int64_t>(std::time(nullptr));
+        const int64_t now_sec = clocks_.WallSeconds();
         if (const common::Array* records = resp->getArray("records")) {
           for (const common::Value& item : records->elements) {
             const common::Object* obj = common::asObject(item);
@@ -768,10 +763,10 @@ DhtClient::Stats DhtClient::OutboundStats() const {
   }
   stats.publish_backoff_seconds = publish_backoff_seconds_.load(std::memory_order_acquire);
   std::lock_guard lock(reputation_mutex_);
-  const auto now = Clock::now();
+  const int64_t now = clocks_.SteadyMs();
   for (const auto& [peer, rep] : soft_reputation_) {
     (void)peer;
-    if (now < rep.cooldown_until) {
+    if (now < rep.cooldown_until_ms) {
       ++stats.soft_reputation_penalized_peers;
     }
   }
