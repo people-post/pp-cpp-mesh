@@ -87,6 +87,19 @@ Tests hold the lane on another thread (`mesh/testing/lane_held.h`) and check eac
 `TheOperatorSnapshotNeverWaitsForTheLane`, `PublishedAPortsLinkReadsNeverWaitForTheLane` and
 `ACallsSendAndCountersNeverWaitForTheLane`. A call added to this list gets a check there too.
 
+**A port's reads across the mesh's stop** (v14.9). `MeshPort`'s reads (`IsConnected`, `IsReachable`, `HasEndpoint`,
+`PreferredMultiaddr`, `LinkSnapshot`) each count themselves in flight for the whole read (the port's read gate: a
+count under the port's mutex, taken only to count, never across the read; no read ever waits on it).
+`MeshConnectivity::InvalidateAsyncOps` detaches the ports in its edge, then waits on the caller for the reads still in
+flight. The mesh's stop, which comes next, never frees the runtime under a read. `Clear` and a `Wire` onto another
+mesh detach ports too, and do the same: the edge on the lane, the wait after it on the caller. The only thing a read waits for is the
+lane's turn (unpublished), so this wait is short, and the stop must not hold the lane while it waits. `MeshPort::Guest`
+names the runtime without keeping it, so it is for work on the lane; a reader off the lane uses the port's reads.
+A read made on the lane while a drain waits finishes at once (the port is detached by then); a gate that held new
+reads back behind a waiting drain would stop the lane, and with it the read the drain waits for. Tests:
+`TheStopWaitsForAReadInFlight`, `AClearWaitsForAReadInFlightOffTheLane` and
+`ARewireOntoAnotherMeshWaitsForTheOldPortsReads`.
+
 ## Lifecycle edges stay synchronous
 
 The waits left are lifecycle edges only — start, stop and teardown, a rewire on a settings change —

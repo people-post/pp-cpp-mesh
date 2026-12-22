@@ -345,14 +345,42 @@ std::optional<pp::amp::AmpGuest> MeshPort::Guest() const {
   return mesh_ ? mesh_->AmpGuest() : std::nullopt;
 }
 
+template <typename T, typename Read>
+T MeshPort::ReadThroughGuest(T none, const Read& read) const {
+  std::optional<pp::amp::AmpGuest> guest;
+  {
+    std::lock_guard lock(mu_);
+    guest = mesh_ ? mesh_->AmpGuest() : std::nullopt;
+    if (!guest) {
+      return none; // detached (or Amp down): nothing to read, nothing to wait for
+    }
+    ++reads_in_flight_; // the stop waits for this read (DrainReads) before the runtime can go
+  }
+  struct Ended {
+    const MeshPort& port;
+    ~Ended() {
+      std::lock_guard lock(port.mu_);
+      if (--port.reads_in_flight_ == 0) {
+        port.reads_done_.notify_all();
+      }
+    }
+  } ended{*this};
+  return read(*guest);
+}
+
+void MeshPort::DrainReads() {
+  std::unique_lock lock(mu_);
+  reads_done_.wait(lock, [this] { return reads_in_flight_ == 0; }); // detached: none starts now
+}
+
 bool MeshPort::IsConnected(const std::string& key) const {
-  const auto guest = Guest();
-  return guest && !key.empty() && guest->IsConnected(key);
+  return !key.empty() &&
+         ReadThroughGuest(false, [&key](const pp::amp::AmpGuest& guest) { return guest.IsConnected(key); });
 }
 
 bool MeshPort::IsReachable(const std::string& peer_id) const {
-  const auto guest = Guest();
-  return guest && !peer_id.empty() && guest->IsReachable(peer_id);
+  return !peer_id.empty() &&
+         ReadThroughGuest(false, [&peer_id](const pp::amp::AmpGuest& guest) { return guest.IsReachable(peer_id); });
 }
 
 bool MeshPort::HasEndpoint(const std::string& key) const {
@@ -360,13 +388,19 @@ bool MeshPort::HasEndpoint(const std::string& key) const {
 }
 
 std::optional<std::string> MeshPort::PreferredMultiaddr(const std::string& key) const {
-  const auto guest = Guest();
-  return guest && !key.empty() ? guest->PreferredMultiaddr(key) : std::nullopt;
+  if (key.empty()) {
+    return std::nullopt;
+  }
+  return ReadThroughGuest(std::optional<std::string>{},
+                          [&key](const pp::amp::AmpGuest& guest) { return guest.PreferredMultiaddr(key); });
 }
 
 pp::amp::PeerLinkSnapshot MeshPort::LinkSnapshot(const std::string& key) const {
-  const auto guest = Guest();
-  return guest && !key.empty() ? guest->GetLinkSnapshot(key) : pp::amp::PeerLinkSnapshot{};
+  if (key.empty()) {
+    return {};
+  }
+  return ReadThroughGuest(pp::amp::PeerLinkSnapshot{},
+                          [&key](const pp::amp::AmpGuest& guest) { return guest.GetLinkSnapshot(key); });
 }
 
 bool MeshPort::LookUpAfterMiss(const AttemptPtr& attempt, const PeerReachCoordinator::Failure& failure) {
