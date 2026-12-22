@@ -72,7 +72,11 @@ std::shared_ptr<ProbeNodeSlot> TakeProbeNodeSlot(const std::shared_ptr<std::atom
   return std::make_shared<ProbeNodeSlot>(count);
 }
 
-/** One inbound probe's walk over its targets (IO strand only). */
+/**
+ * One inbound probe's walk over its targets (IO strand only). Held by the seed's lane only: the probe node's pump task
+ * and the walk's deadline while it runs, then the task that drops its node. The probe node's own callbacks hold it
+ * weakly, so a seed whose lane goes mid-probe frees the walk, its probe node and its slot with that lane's tasks.
+ */
 struct DialTargetsWalk {
   /** The seed's runtime: its IO lane runs the walk, its timers drive the probe node. */
   pp::amp::AmpRuntime* runtime = nullptr;
@@ -183,22 +187,26 @@ void DialAllTargets(const std::shared_ptr<DialTargetsWalk>& walk) {
   }
   *pending = dials.size();
   for (const auto& [key, ma] : dials) {
-    probe.EnsureAssociation(key, [walk, pending, ma = ma](pp::amp::LinkRoe linked) {
-      if (walk->finished) {
-        return;
-      }
-      walk->result.dialed = ma;
-      if (linked) {
-        walk->result.ok = true;
-        walk->result.error.clear();
-        FinishWalk(walk);
-        return;
-      }
-      walk->result.error = WrapDialBackLinkFailure(linked.error()).message;
-      if (--*pending == 0) {
-        FinishWalk(walk);
-      }
-    });
+    // The probe node holds its callbacks, and the walk holds the node: weakly here, or the two keep each other alive
+    // past a seed whose lane stopped before the walk ended (its pump and deadline tasks were the walk's other holders).
+    probe.EnsureAssociation(key,
+                            [weak = std::weak_ptr<DialTargetsWalk>(walk), pending, ma = ma](pp::amp::LinkRoe linked) {
+                              const auto walk = weak.lock();
+                              if (!walk || walk->finished) {
+                                return; // the walk is gone (its seed stopped) or answered
+                              }
+                              walk->result.dialed = ma;
+                              if (linked) {
+                                walk->result.ok = true;
+                                walk->result.error.clear();
+                                FinishWalk(walk);
+                                return;
+                              }
+                              walk->result.error = WrapDialBackLinkFailure(linked.error()).message;
+                              if (--*pending == 0) {
+                                FinishWalk(walk);
+                              }
+                            });
     if (walk->finished) {
       return; // answered at once
     }
