@@ -5,6 +5,7 @@
 
 #include "support/fuzz_records.h"
 #include "support/mesh_fuzz_host.h"
+#include "support/answered.h"
 #include "support/served.h"
 
 #include "amp/link/Types.h"
@@ -19,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -73,12 +75,41 @@ std::string Field(const fuzz::Heard& heard, const char* field) {
 /** A's and B's ids and addresses, as every target's pair has them (the stream starts again for each pair). */
 struct PairNames {
   std::string peer_a, peer_b, ma_a, ma_b;
-  pp::amp::MshIdentity alice;
+  pp::amp::MshIdentity alice, bob;
 };
 
 PairNames Names() {
   auto pair = fuzz::MakeFuzzPair();
-  return {pair->peer_id_a, pair->peer_id_b, pair->ma_a, pair->ma_b, pair->alice};
+  return {pair->peer_id_a, pair->peer_id_b, pair->ma_a, pair->ma_b, pair->alice, pair->bob};
+}
+
+/** `peer`'s routing record at `ma`, signed now by `identity` (a record's age is the wall clock's: README.md). */
+PeerRoutingRecord SignedRecord(const std::string& peer, const std::string& ma, const pp::amp::MshIdentity& identity) {
+  PeerRoutingRecord record;
+  record.peer_id = peer;
+  record.seq = 1;
+  record.ttl_seconds = 3600;
+  record.issued_at = static_cast<int64_t>(std::time(nullptr));
+  record.multiaddrs = {ma};
+  auto signed_record = SignPeerRoutingRecord(record, identity.ml_dsa_secret_key);
+  if (!signed_record) {
+    std::fprintf(stderr, "cannot sign the record\n");
+    std::exit(1);
+  }
+  signed_record->public_key_b64 = PeerRoutingPublicKeyB64(identity.ml_dsa_public_key).valueOr("");
+  return *signed_record;
+}
+
+/** A pp-specs vector file, parsed. */
+pp::common::Object Vectors(const char* file) {
+  std::ifstream in(std::filesystem::path(PP_SPECS_VECTORS_DIR) / file, std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  auto root = pp::common::TryParseObject(text);
+  if (!root) {
+    std::fprintf(stderr, "cannot read %s\n", file);
+    std::exit(1);
+  }
+  return *root;
 }
 
 // ---- group A: what a node serves ----
@@ -95,23 +126,12 @@ void DhtServer(const PairNames& names) {
                 {0, Bytes(R"({"op":"frobnicate","req_id":"r3","version":1})")}});
 
   // A's own record, stored and found again. Its age is the wall clock's (DhtRecordStore, DhtServer): signed now.
-  PeerRoutingRecord record;
-  record.peer_id = names.peer_a;
-  record.seq = 1;
-  record.ttl_seconds = 3600;
-  record.issued_at = static_cast<int64_t>(std::time(nullptr));
-  record.multiaddrs = {names.ma_a};
-  auto signed_record = SignPeerRoutingRecord(record, names.alice.ml_dsa_secret_key);
-  if (!signed_record) {
-    std::fprintf(stderr, "cannot sign the record\n");
-    std::exit(1);
-  }
-  signed_record->public_key_b64 = PeerRoutingPublicKeyB64(names.alice.ml_dsa_public_key).valueOr("");
+  const PeerRoutingRecord signed_record = SignedRecord(names.peer_a, names.ma_a, names.alice);
   pp::common::Object store;
   store.set("op", "store");
   store.set("req_id", "s1");
   store.set("version", int64_t{1});
-  store.set("record", PeerRoutingRecordToObject(*signed_record));
+  store.set("record", PeerRoutingRecordToObject(signed_record));
   WriteRecords(dir, "store_find",
                {{0, Json(store)},
                 {0, Bytes(R"({"op":"find_peer","req_id":"f1","version":1,"peer_id":")" + names.peer_a + "\"}")}});
@@ -213,6 +233,137 @@ void DialBackServer(const PairNames& names) {
                 {fuzz::kSpeakNewChannel, Bytes(R"({"v":1,"op":"frobnicate"})")}});
 }
 
+// ---- group B: what the peers a node asks answer ----
+
+void DhtClient(const PairNames& names) {
+  const std::string dir = "dht_client";
+  const std::string head = R"({"op":"find_peer_result","version":1,"participant":true,"peer_id":")" + names.peer_b + "\",";
+  const PeerRoutingRecord own = SignedRecord(names.peer_b, names.ma_b, names.bob);
+  WriteRecords(dir, "found", {{0, Bytes(head + R"("records":[)" + pp::common::DumpJson(PeerRoutingRecordToObject(own)) + "]}")}});
+  WriteRecords(dir, "none", {{0, Bytes(head + R"("records":[]})")}});
+  WriteRecords(dir, "refused", {{0, Bytes(R"({"op":"error","code":"rate_limited","message":"dht rate limited"})")}});
+  // pp-specs' record vectors (the frozen form, a signed one, refusals), each as an answer's only record.
+  const pp::common::Object vectors = Vectors("dht_record_vectors.json");
+  if (const pp::common::Array* records = vectors.getArray("records")) {
+    for (const pp::common::Value& item : records->elements) {
+      const pp::common::Object* entry = pp::common::asObject(item);
+      const pp::common::Object* record = entry ? entry->getObject("record") : nullptr;
+      if (record) {
+        WriteRecords(dir, "vector_" + entry->getString("name").value_or("record"),
+                     {{0, Bytes(head + R"("records":[)" + pp::common::DumpJson(*record) + "]}")}});
+      }
+    }
+  }
+}
+
+void DirectoryClient() {
+  const std::string dir = "directory_client";
+  const fuzz::Heard listed = Replay(&fuzz::ServeDirectory, {{0, Bytes(R"({"op":"list_mesh_nodes","req_id":"r","version":1})")}});
+  if (listed.empty()) {
+    std::fprintf(stderr, "directory: no answer\n");
+    std::exit(1);
+  }
+  WriteRecords(dir, "served", {{0, Bytes(listed.front())}});
+  WriteRecords(dir, "refused", {{0, Bytes(R"({"op":"error","code":"bad_version","message":"x","supported_versions":[1]})")}});
+  // pp-specs' KEM binding vectors, each a row's keys.
+  const pp::common::Object vectors = Vectors("kem_binding_vectors.json");
+  if (const pp::common::Array* rows = vectors.getArray("receive")) {
+    for (const pp::common::Value& item : rows->elements) {
+      const pp::common::Object* entry = pp::common::asObject(item);
+      if (!entry) {
+        continue;
+      }
+      pp::common::Object row = *entry;
+      row.set("entity_kind", "mesh_node");
+      row.set("endpoints", pp::common::makeArray({}));
+      WriteRecords(dir, "keys_" + entry->getString("name").value_or("row"),
+                   {{0, Bytes(R"({"op":"list_mesh_nodes_result","version":1,"nodes":[)" + pp::common::DumpJson(row) + "]}")}});
+    }
+  }
+}
+
+void CircuitClient(const PairNames& names) {
+  // The first byte picks what A asks (support/answered.h): 0 a reservation, 1 a bridge; the relay's answers follow.
+  const auto with = [](const uint8_t ask, const Records& answers) {
+    std::vector<uint8_t> input{ask};
+    const std::vector<uint8_t> records = fuzz::JoinRecords(answers);
+    input.insert(input.end(), records.begin(), records.end());
+    return input;
+  };
+  const fuzz::Heard reserved = Replay(&fuzz::ServeCircuitRelay, {{0, Bytes(R"({"v":1,"op":"reserve","timeout_ms":5000})")}});
+  if (reserved.empty()) {
+    std::fprintf(stderr, "circuit: no answer\n");
+    std::exit(1);
+  }
+  Write("circuit_client", "reserved", with(0, {{0, Bytes(reserved.front())}}));
+  Write("circuit_client", "bridged",
+        with(1, {{0, Bytes(R"({"v":1,"ok":true,"resolved_multiaddr":")" + names.ma_b + R"(","tiers":true})")},
+                 {fuzz::kAnswerVerbatim, Bytes("bytes on the tunnel")}}));
+  Write("circuit_client", "refused", with(1, {{0, Bytes(R"({"v":1,"ok":false,"code":"refused","error":"x"})")}}));
+}
+
+void MediaRelayClient() {
+  const std::string dir = "media_relay_client";
+  // A hop's real answers to a quote, an accept and an attach (the served target's seed), then a frame of media on the
+  // data lane as the lane opens.
+  const std::filesystem::path seed = g_root / "media_relay_server" / "attach_media";
+  std::ifstream in(seed, std::ios::binary);
+  const std::vector<uint8_t> input((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  fuzz::Heard heard;
+  (void)fuzz::ServeMediaRelay(input, &heard);
+  if (heard.size() < 3) {
+    std::fprintf(stderr, "media relay: %zu answers\n", heard.size());
+    std::exit(1);
+  }
+  Records answers;
+  for (size_t i = 0; i < heard.size(); ++i) {
+    // The attach's ack and what follows it (announcements) go out together.
+    answers.push_back({i >= 2 && i + 1 < heard.size() ? fuzz::kAnswerMore : 0, Bytes(heard[i])});
+  }
+  MediaDataFrame frame;
+  frame.stream_id = 1;
+  frame.channel_id = 1;
+  frame.seq = 1;
+  frame.payload = {9, 8, 7};
+  answers.push_back({fuzz::kAnswerSecondLane, EncodeMediaDataFrame(frame)});
+  WriteRecords(dir, "attached", answers);
+  WriteRecords(dir, "refused", {{0, Bytes(R"({"v":1,"ok":false,"code":"bad_version","error":"x","supported_versions":[1]})")}});
+}
+
+void PunchClients(const PairNames& names) {
+  PunchCandidates candidates;
+  candidates.peer_id = names.peer_b;
+  candidates.addrs = {names.ma_b};
+  candidates.nonce = "n-1";
+  PunchSync sync;
+  sync.epoch_id = "ep-1";
+  sync.peer_addrs = {names.ma_b};
+  PunchResult ok;
+  ok.epoch_id = "ep-1";
+  ok.ok = true;
+  ok.winner_multiaddr = names.ma_b;
+  PunchResult refused;
+  refused.error = "punch: target endpoint unknown to introducer";
+  WriteRecords("punch_client", "sync_result",
+               {{fuzz::kAnswerMore, Bytes(EncodePunchSync(sync))}, {0, Bytes(EncodePunchResult(ok))}});
+  WriteRecords("punch_client", "refused", {{0, Bytes(EncodePunchResult(refused))}});
+  WriteRecords("punch_target", "candidates",
+               {{0, Bytes(EncodePunchCandidates(candidates))}, {0, Bytes(EncodePunchResult(ok))}});
+  WriteRecords("punch_target", "refused", {{0, Bytes(R"({"v":1,"op":"result","epoch_id":"","ok":false,"error":"x"})")}});
+}
+
+void DialBackClient(const PairNames& names) {
+  const fuzz::Heard probed = Replay(&fuzz::ServeDialBack, {{0, Bytes(R"({"v":1,"op":"probe","target_multiaddrs":[")" +
+                                                                      names.ma_a + R"("],"timeout_ms":2000})")}});
+  if (probed.empty()) {
+    std::fprintf(stderr, "dial-back: no answer\n");
+    std::exit(1);
+  }
+  WriteRecords("dial_back_client", "probed", {{0, Bytes(probed.front())}});
+  WriteRecords("dial_back_client", "refused",
+               {{0, Bytes(R"({"v":1,"ok":false,"dialed":"","observed":"","code":"bad_version","supported_versions":[1],"error":"x"})")}});
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -228,6 +379,12 @@ int main(int argc, char** argv) {
   MediaRelayServer(names);
   PunchServer(names);
   DialBackServer(names);
+  DhtClient(names);
+  DirectoryClient();
+  CircuitClient(names);
+  MediaRelayClient();
+  PunchClients(names);
+  DialBackClient(names);
   std::printf("%d seeds written\n", g_written);
   return 0;
 }

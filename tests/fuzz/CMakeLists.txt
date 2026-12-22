@@ -7,7 +7,7 @@ if(NOT COMMAND pp_fuzz_target)
 endif()
 
 # What the targets stand on: the mesh with its internal headers, two Amp nodes on in-memory I/O.
-add_library(pp_mesh_fuzz_support STATIC support/mesh_fuzz_host.cpp support/served.cpp)
+add_library(pp_mesh_fuzz_support STATIC support/mesh_fuzz_host.cpp support/served.cpp support/answered.cpp)
 target_include_directories(pp_mesh_fuzz_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 pp_mesh_use_internal_headers(pp_mesh_fuzz_support)
 target_link_libraries(pp_mesh_fuzz_support PUBLIC pp_mesh pp_mesh_testing sodium)
@@ -45,7 +45,47 @@ pp_fuzz_target(pp_mesh_fuzz_dial_back_server
   SEEDS dial_back_server
   RUNS 2000)
 
+# What the peers a node asks answer it (README.md, group B; group C, the directory's rows, rides directory_client).
+# A fresh pair each input, as above: 2000 inputs each.
+pp_fuzz_target(pp_mesh_fuzz_dht_client
+  SOURCES dht_client_fuzz.cpp
+  LINK pp_mesh_fuzz_support
+  SEEDS dht_client
+  RUNS 2000)
+pp_fuzz_target(pp_mesh_fuzz_directory_client
+  SOURCES directory_client_fuzz.cpp
+  LINK pp_mesh_fuzz_support
+  SEEDS directory_client
+  RUNS 2000)
+pp_fuzz_target(pp_mesh_fuzz_circuit_client
+  SOURCES circuit_client_fuzz.cpp
+  LINK pp_mesh_fuzz_support
+  SEEDS circuit_client
+  RUNS 2000)
+pp_fuzz_target(pp_mesh_fuzz_media_relay_client
+  SOURCES media_relay_client_fuzz.cpp
+  LINK pp_mesh_fuzz_support
+  SEEDS media_relay_client
+  RUNS 2000)
+pp_fuzz_target(pp_mesh_fuzz_punch_client
+  SOURCES punch_client_fuzz.cpp
+  LINK pp_mesh_fuzz_support
+  SEEDS punch_client
+  RUNS 2000)
+pp_fuzz_target(pp_mesh_fuzz_punch_target
+  SOURCES punch_target_fuzz.cpp
+  LINK pp_mesh_fuzz_support
+  SEEDS punch_target
+  RUNS 2000)
+pp_fuzz_target(pp_mesh_fuzz_dial_back_client
+  SOURCES dial_back_client_fuzz.cpp
+  LINK pp_mesh_fuzz_support
+  SEEDS dial_back_client
+  RUNS 2000)
+
 # Writes the seeds above from what clients say and what the servers answer: `cmake --build <dir> --target
 # pp_mesh_fuzz_seeds && <dir>/tests/fuzz/pp_mesh_fuzz_seeds <this directory>`. Not part of a build.
 add_executable(pp_mesh_fuzz_seeds EXCLUDE_FROM_ALL make_seeds.cpp)
 target_link_libraries(pp_mesh_fuzz_seeds PRIVATE pp_mesh_fuzz_support)
+# pp-specs' frozen vectors (cmake/PpSpecs.cmake): DHT records and KEM bindings become answers' seeds.
+target_compile_definitions(pp_mesh_fuzz_seeds PRIVATE PP_SPECS_VECTORS_DIR="${PP_SPECS_VECTORS_DIR}")
