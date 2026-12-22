@@ -11,6 +11,7 @@
 #include "mesh/l4/shared/ProductChannelPolicies.h"
 #include "mesh/testing/live_paths_harness.h"
 #include "mesh/types/MediaChannel.h"
+#include "mesh/testing/lane_held.h"
 #include "mesh/testing/mesh_test_harness.h"
 
 #include <gtest/gtest.h>
@@ -612,6 +613,28 @@ TEST_F(LivePathsTest, CallersOnOtherThreadsWhileTheLaneRunsOnItsOwn) {
     call.set->Close(/*say_bye=*/true);
     EXPECT_TRUE(wait_for([&] { return a_->paths->SetCount() == 0 && b_->paths->SetCount() == 0; })) << round;
   }
+}
+
+// A call's frames and counters never wait for the lane: while another thread holds the lane's turn, a frame is posted
+// (at most so many waiting) and, the link state published (as a product's mesh owner turns it on), the counters read
+// the stats Amp published. A capture thread never stalls on a turn.
+TEST_F(LivePathsTest, ACallsSendAndCountersNeverWaitForTheLane) {
+  auto& runtime = *harness_->runtime_a;
+  runtime.PublishLinkState();
+  auto call = ReadyCall("call-lane-held");
+  bool sent = false;
+  EXPECT_TRUE(test::AnswersWhileTheLaneIsHeld(
+      runtime, [&] { return static_cast<bool>(call.set->Send(LiveTestFrame(0, 1))); }, sent))
+      << "Send waited for the lane's turn";
+  EXPECT_TRUE(sent);
+  bool available = false;
+  EXPECT_TRUE(test::AnswersWhileTheLaneIsHeld(
+      runtime, [&] { return call.set->Counters().available; }, available))
+      << "Counters waited for the lane's turn";
+  EXPECT_TRUE(available);
+  auto answer = b_->Get("call-lane-held");
+  harness_->PumpUntil([&] { return answer.log->Frames() == 1; });
+  EXPECT_EQ(answer.log->Seqs(), std::vector<uint32_t>{1}) << "the frame posted while the lane was held went";
 }
 
 // A stopped service answers every call with a done at once (NotStarted), sends nothing, and its sets read Closed.

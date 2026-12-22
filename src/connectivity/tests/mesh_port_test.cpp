@@ -1,6 +1,7 @@
 #include "mesh/connectivity/MeshConnectivity.h"
 #include "mesh/host/MeshHostInternal.h"
 #include "mesh/connectivity/MeshPort.h"
+#include "mesh/testing/lane_held.h"
 
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/link/AmpRuntime.h"
@@ -433,6 +434,43 @@ TEST_F(MeshPortTest, ExistingLinkOnlyNeverDialsAndOpensOnALinkThatIsUp) {
     first.reset();
     second.reset();
   });
+}
+
+// Published (MeshHost::PublishLinkState, as a product's mesh owner turns it on), a port's link-state reads never wait
+// for the lane: while another thread holds the lane's turn, a send path asking whether its peer is up still gets its
+// answer, from Amp's published views (pp-cpp-amp's off-lane reads).
+TEST_F(MeshPortTest, PublishedAPortsLinkReadsNeverWaitForTheLane) {
+  auto served = std::make_shared<Served>();
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  a.host.PublishLinkState();
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  ASSERT_TRUE(a.host.AmpGuest()->RegisterEndpoint(b.host.LocalPeerId(), b.LoopbackMultiaddr()));
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  const std::string peer = b.host.LocalPeerId();
+  const auto dialed = OpenByClassAndWait(*port, peer, PeerReachRequest{}, pp::amp::ChannelClass::Control, 20s);
+  ASSERT_TRUE(dialed.has_value());
+  ASSERT_TRUE(*dialed) << dialed->error().message;
+
+  auto& runtime = MeshHostInternal::Amp(a.host)->Runtime();
+  bool connected = false;
+  EXPECT_TRUE(test::AnswersWhileTheLaneIsHeld(
+      runtime, [&] { return port->IsConnected(peer); }, connected))
+      << "IsConnected waited for the lane's turn";
+  EXPECT_TRUE(connected);
+  bool reachable = false;
+  EXPECT_TRUE(test::AnswersWhileTheLaneIsHeld(
+      runtime, [&] { return port->IsReachable(peer); }, reachable))
+      << "IsReachable waited for the lane's turn";
+  EXPECT_TRUE(reachable);
+
+  auto channel = dialed->value().channel.session;
+  a.host.RunOnLane([&channel]() { channel.reset(); });
 }
 
 // No address for a peer: the open looks it up in the DHT first (what an app did itself before an invite). B
