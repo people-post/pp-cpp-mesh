@@ -22,7 +22,8 @@ DhtLookup::DhtLookup(const std::string& target_peer_id, const Limits limits, Ask
       ask_(std::move(ask)),
       skip_(std::move(skip)),
       done_(std::move(done)),
-      deadline_(std::chrono::steady_clock::now() + limits.budget) {
+      deadline_ms_(0) {
+  deadline_ms_ = limits_.clocks.SteadyMs() + limits_.budget.count();
   limits_.alpha = std::max<size_t>(limits_.alpha, 1);
   limits_.k = std::max<size_t>(limits_.k, 1);
 }
@@ -48,7 +49,7 @@ void DhtLookup::AddLocked(DhtLookupCandidate candidate) {
 
 bool DhtLookup::StopIssuingLocked() const {
   return finished_ || (limits_.stop_at_record && (best_self_ || best_other_)) || asked_ >= limits_.max_asks ||
-         std::chrono::steady_clock::now() >= deadline_;
+         limits_.clocks.SteadyMs() >= deadline_ms_;
 }
 
 void DhtLookup::Pump() {

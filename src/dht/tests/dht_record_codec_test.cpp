@@ -298,6 +298,25 @@ TEST(DhtRecordStoreTest, ClampsEffectiveExpiryWithoutRewritingSignedTtl) {
   EXPECT_FALSE(store.Put(record));
 }
 
+// A stored record's age is the wall clock the store is handed: live until its lifetime passes, then gone.
+TEST(DhtRecordStoreTest, ARecordExpiresOnTheHandedWallClock) {
+  int64_t wall_ms = int64_t{1'800'000'000} * 1000;
+  DhtRecordStore store(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  PeerRoutingRecord record;
+  record.peer_id = "12D3KooWAging";
+  record.seq = 1;
+  record.ttl_seconds = 60;
+  record.issued_at = wall_ms / 1000;
+  record.multiaddrs = {"/ip4/203.0.113.7/udp/443/adp/2/p2p/12D3KooWAging"};
+  ASSERT_TRUE(store.Put(record));
+  wall_ms += 60'000;
+  EXPECT_TRUE(store.Get(record.peer_id).has_value()) << "at its last second";
+  wall_ms += 1'000;
+  EXPECT_FALSE(store.Get(record.peer_id).has_value()) << "past its lifetime";
+  EXPECT_TRUE(store.Snapshot().empty());
+  EXPECT_FALSE(store.Put(record)) << "an expired record is not stored";
+}
+
 TEST(DhtRecordStoreTest, FreshRecordWithLongTtlIsStillLive) {
   DhtRecordStore store;
   PeerRoutingRecord record;

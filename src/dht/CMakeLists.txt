@@ -1,5 +1,6 @@
 pp_mesh_add_folder_library(dht
   SOURCES
+    DhtClocks.cpp
     DhtRecordCodec.cpp
     DhtRecordStore.cpp
     DhtKey.cpp

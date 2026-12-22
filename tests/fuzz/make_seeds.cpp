@@ -20,7 +20,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
-#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -87,13 +86,13 @@ PairNames Names() {
   return {pair->peer_id_a, pair->peer_id_b, pair->ma_a, pair->ma_b, pair->alice, pair->bob};
 }
 
-/** `peer`'s routing record at `ma`, signed now by `identity` (a record's age is the wall clock's: README.md). */
+/** `peer`'s routing record at `ma`, signed by `identity` at the wall time the targets run at (fuzz::kFuzzWallMs). */
 PeerRoutingRecord SignedRecord(const std::string& peer, const std::string& ma, const pp::amp::MshIdentity& identity) {
   PeerRoutingRecord record;
   record.peer_id = peer;
   record.seq = 1;
   record.ttl_seconds = 3600;
-  record.issued_at = static_cast<int64_t>(std::time(nullptr));
+  record.issued_at = fuzz::kFuzzWallMs / 1000;
   record.multiaddrs = {ma};
   auto signed_record = SignPeerRoutingRecord(record, identity.ml_dsa_secret_key);
   if (!signed_record) {
@@ -129,7 +128,7 @@ void DhtServer(const PairNames& names) {
                 {0, Bytes("not json")},
                 {0, Bytes(R"({"op":"frobnicate","req_id":"r3","version":1})")}});
 
-  // A's own record, stored and found again. Its age is the wall clock's (DhtRecordStore, DhtServer): signed now.
+  // A's own record, stored and found again: signed at the targets' wall time, so it is live when replayed.
   const PeerRoutingRecord signed_record = SignedRecord(names.peer_a, names.ma_a, names.alice);
   pp::common::Object store;
   store.set("op", "store");

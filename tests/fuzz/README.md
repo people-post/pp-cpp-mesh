@@ -17,10 +17,9 @@ A target calls a decoder as its caller does, so one target covers the helpers be
 and the answers it reads are fuzzed through the real thing: two Amp nodes on in-memory I/O and a virtual clock
 (`support/mesh_fuzz_host.h`), one serving or answering with the input's bytes. Those inputs are records
 (`support/fuzz_records.h`): a flags byte, a little-endian length, the bytes, one frame each. Every random byte comes
-from a stream reset for each input, so a run repeats. The one exception is the DHT, which reads the wall clock
-(`std::time`) for a record's lifetime and the real one for a lookup's budget: `dht_server` and `dht_client` need not
-repeat, so CI's fuzz job leaves them out until the DHT is handed its time (pp-specs cpp-source-layout CS028); their
-seeds replay as tests in every other build. A fresh pair of nodes for each input costs a few milliseconds, so
+from a stream reset for each input, so a run repeats. The DHT is handed its clocks (pp-specs cpp-source-layout
+CS028): steady time is the pair's virtual clock and wall time starts at `kFuzzWallMs`, so its targets repeat too, and a
+wait in an input ages records. A fresh pair of nodes for each input costs a few milliseconds, so
 those targets run 2000 inputs and the plain decoders 20000.
 
 ## The decoders and their targets
@@ -64,6 +63,5 @@ records, KEM bindings) and the mesh's own encoders:
 cmake --build <build> --target pp_mesh_fuzz_seeds && <build>/tests/fuzz/pp_mesh_fuzz_seeds tests/fuzz
 ```
 
-It writes the same bytes every time, except the DHT records' `issued_at`, which the DHT reads from the wall clock
-(`std::time`); written again, those seeds change, and a seed older than its record's lifetime reaches the expired
-path rather than the store. An input kept after a fault is named for what it found and stays for good.
+The DHT records are signed at `kFuzzWallMs`, the wall time the targets run at, so a seed's record is live when it is
+replayed. An input kept after a fault is named for what it found and stays for good.

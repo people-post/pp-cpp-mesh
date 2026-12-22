@@ -5,6 +5,7 @@
 #include "fuzz_records.h"
 
 #include "amp/L3/ChannelPolicy.h"
+#include "mesh/dht/DhtClocks.h"
 #include "mesh/testing/mesh_test_harness.h"
 
 #include <cstddef>
@@ -27,6 +28,18 @@ void FuzzResetRandom();
  * Aborts when the harness cannot be built (not the decoder's fault: the target cannot run).
  */
 std::unique_ptr<test::AmpMeshHarness> MakeFuzzPair();
+
+/** The wall time every input starts at (UTC Unix ms, 2027-01-15): make_seeds signs the seeds' records at it. */
+inline constexpr int64_t kFuzzWallMs = 1'800'000'000'000;
+
+/**
+ * The DHT's clocks for one pair (CS028): steady is the pair's virtual clock, wall is kFuzzWallMs plus the virtual time
+ * passed, so an input runs the same every time and a wait in it ages records.
+ */
+inline DhtClocks FuzzDhtClocks(const test::AmpMeshHarness& pair) {
+  return DhtClocks{.wall_ms = [clock = pair.clock] { return kFuzzWallMs + clock->NowMs(); },
+                   .steady_ms = [clock = pair.clock] { return clock->NowMs(); }};
+}
 
 /** Runs the pair `rounds` times (each 1 ms of virtual time). */
 void Pump(test::AmpMeshHarness& pair, size_t rounds);

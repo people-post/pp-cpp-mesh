@@ -1,5 +1,7 @@
 #pragma once
 
+#include "mesh/dht/DhtClocks.h"
+
 #include <chrono>
 #include <mutex>
 #include <string>
@@ -9,12 +11,12 @@
 namespace pp::mesh {
 
 /**
- * Per-peer sliding-window rate limit for DHT control ops. Window is wall-clock seconds; counts completed Allow()
- * grants.
+ * Per-peer sliding-window rate limit for DHT control ops. The window is steady time (the clock it is handed), in
+ * seconds; counts completed Allow() grants.
  */
 class DhtRateLimiter {
 public:
-  explicit DhtRateLimiter(int max_ops_per_window = 60, int window_seconds = 60);
+  explicit DhtRateLimiter(int max_ops_per_window = 60, int window_seconds = 60, DhtClocks clocks = {});
 
   void Configure(int max_ops_per_window, int window_seconds);
 
@@ -30,14 +32,15 @@ public:
   static constexpr size_t kSweepEveryGrants = 256;
 
 private:
-  using Clock = std::chrono::steady_clock;
+  void PruneLocked(std::deque<int64_t>& times, int64_t now_ms) const;
 
-  void PruneLocked(std::deque<Clock::time_point>& times, Clock::time_point now) const;
+  DhtClocks clocks_;
 
   mutable std::mutex mutex_;
   int max_ops_per_window_ = 60;
   int window_seconds_ = 60;
-  std::unordered_map<std::string, std::deque<Clock::time_point>> by_peer_;
+  /** Each peer's grants in the window, steady ms. */
+  std::unordered_map<std::string, std::deque<int64_t>> by_peer_;
   /** Grants since peers with no op left in the window were last dropped. */
   size_t grants_since_sweep_ = 0;
 };

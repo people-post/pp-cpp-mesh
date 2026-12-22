@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mesh/dht/DhtClocks.h"
 #include "mesh/dht/DhtKey.h"
 #include "mesh/dht/DhtTypes.h"
 
@@ -51,6 +52,8 @@ public:
     size_t k = 20;
     size_t max_asks = 30;
     std::chrono::milliseconds budget{8000};
+    /** Its owner's clocks (CS028): `budget` is measured on the steady one. */
+    DhtClocks clocks;
     /** Off: ask only the seeds (a Client never walks strangers — DHT.md D2). */
     bool follow_hints = true;
     /** Off: a record does not end the walk (publishing, refresh). */
@@ -105,7 +108,8 @@ private:
   Ask ask_;
   Skip skip_;
   Done done_;
-  std::chrono::steady_clock::time_point deadline_;
+  /** Steady ms: the start, plus the budget. */
+  int64_t deadline_ms_ = 0;
 
   std::mutex mutex_;
   /** Closest first; unkeyed entries (non-PeerId dial keys) last, in arrival order. */

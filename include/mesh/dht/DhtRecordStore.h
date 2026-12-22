@@ -1,5 +1,7 @@
 #pragma once
 
+#include "mesh/dht/DhtClocks.h"
+
 #include "mesh/dht/DhtTypes.h"
 
 #include <mutex>
@@ -9,9 +11,11 @@
 
 namespace pp::mesh {
 
-/** Thread-safe peer_routing record cache (best seq wins per peer_id). */
+/** Thread-safe peer_routing record cache (best seq wins per peer_id). Expiry is read on the wall clock it is handed. */
 class DhtRecordStore {
 public:
+  explicit DhtRecordStore(DhtClocks clocks = {}) : clocks_(std::move(clocks)) {}
+
   bool Put(PeerRoutingRecord record);
   std::optional<PeerRoutingRecord> Get(const std::string& peer_id) const;
   std::vector<PeerRoutingRecord> Snapshot() const;
@@ -29,6 +33,7 @@ private:
 
   void PruneExpiredLocked(int64_t now);
 
+  DhtClocks clocks_;
   mutable std::mutex mutex_;
   std::unordered_map<std::string, StoredRecord> by_peer_id_;
 };
