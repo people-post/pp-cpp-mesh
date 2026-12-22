@@ -20,6 +20,7 @@
 #include "common/Logger.h"
 #include "mesh/shared/AmpChannelOpen.h"
 #include "common/Lifetime.h"
+#include "common/LogText.h"
 
 #include <algorithm>
 #include <atomic>
@@ -773,11 +774,11 @@ struct CircuitRelayServer::Impl {
 
     const bool peer_id_only = tunnel.target.target_multiaddr.empty() && !tunnel.target.target_peer_id.empty();
     const size_t connected_for_target = peer_id_only ? runtime->LinksOfPeer(tunnel.target.target_peer_id).size() : 0;
-    CircuitTunnelLog().info << "circuit ServeDial dialer=" << tunnel.dialer_peer_id
-                            << " serve_target=" << tunnel.target.target_peer_id
+    CircuitTunnelLog().info << "circuit ServeDial dialer=" << logging::LogId(tunnel.dialer_peer_id)
+                            << " serve_target=" << logging::LogId(tunnel.target.target_peer_id)
                             << " peer_id_only=" << (peer_id_only ? 1 : 0)
                             << " reservation_hit=" << (reservation_hit ? 1 : 0)
-                            << " connected_for_target=" << connected_for_target;
+                            << " connected_for_target=" << connected_for_target; // log-text: peer_id_only is a flag
     if (peer_id_only && WaitForFarLeg(tunnel)) {
       return;
     }
@@ -833,7 +834,7 @@ struct CircuitRelayServer::Impl {
                      const common::Object& root) {
     // The version first, before the op and admission: a newer request is named, not misread.
     if (auto newer = NewerWireVersion(root, "v", kCircuitWireVersion)) {
-      CircuitTunnelLog().info << "circuit request refused dialer=" << remote << " v=" << *newer;
+      CircuitTunnelLog().info << "circuit request refused dialer=" << logging::LogId(remote) << " v=" << *newer;
       near_session->Send(
           ErrorBody(CircuitRefusal::BadVersion, "unsupported circuit-relay version " + std::to_string(*newer)));
       near_session->Close();
@@ -867,7 +868,7 @@ struct CircuitRelayServer::Impl {
     };
     if (decision == CircuitAdmitDecision::RefuseStandbyFull) {
       metrics.bridge_refused_standby_full.Inc();
-      CircuitTunnelLog().info << "circuit standby refused dialer=" << remote
+      CircuitTunnelLog().info << "circuit standby refused dialer=" << logging::LogId(remote)
                               << " priority=" << CircuitStandbyPriorityWire(admit.standby_priority)
                               << " standby=" << admit.standby_total;
       refuse(CircuitRefusal::Busy, "relay busy: standby refused");
@@ -891,7 +892,8 @@ struct CircuitRelayServer::Impl {
     const std::string target_protocol = root.getString("target_protocol").value_or(kCircuitRelayProtocolId);
     if (!CircuitTargetProtocolAllowed(target_protocol)) {
       metrics.bridge_refused_admission.Inc();
-      CircuitTunnelLog().warning << "circuit bridge refused dialer=" << remote << " protocol=" << target_protocol;
+      CircuitTunnelLog().warning << "circuit bridge refused dialer=" << logging::LogId(remote)
+                                 << " protocol=" << target_protocol;
       refuse(CircuitRefusal::BadRequest, "circuit bridge: target protocol not relayed");
       return;
     }
@@ -899,7 +901,8 @@ struct CircuitRelayServer::Impl {
       // Full or draining for relaying: what it says is what it does
       // (docs/PEER_REACH.md § Service load).
       metrics.bridge_refused_admission.Inc();
-      CircuitTunnelLog().warning << "circuit bridge refused dialer=" << remote << " load=" << ServiceLoadWire(level);
+      CircuitTunnelLog().warning << "circuit bridge refused dialer=" << logging::LogId(remote)
+                                 << " load=" << ServiceLoadWire(level);
       refuse(CircuitRefusal::Busy, std::string("relay busy: relay ") + ServiceLoadWire(level));
       return;
     }
@@ -908,14 +911,15 @@ struct CircuitRelayServer::Impl {
       const auto [total, from_dialer] = CountLiveTunnelsLocked(remote);
       if (total >= max_tunnels || from_dialer >= kCircuitMaxTunnelsPerDialer) {
         metrics.bridge_refused_admission.Inc();
-        CircuitTunnelLog().warning << "circuit bridge refused dialer=" << remote << " tunnels=" << total
+        CircuitTunnelLog().warning << "circuit bridge refused dialer=" << logging::LogId(remote) << " tunnels=" << total
                                    << " from_dialer=" << from_dialer;
         refuse(CircuitRefusal::Busy, "relay busy: too many bridges");
         return;
       }
       if (!root.getString("target_multiaddr").value_or("").empty() && !TakeNewTargetLocked(remote)) {
         metrics.bridge_refused_admission.Inc();
-        CircuitTunnelLog().warning << "circuit bridge refused dialer=" << remote << " reason=target-rate";
+        CircuitTunnelLog().warning << "circuit bridge refused dialer=" << logging::LogId(remote)
+                                   << " reason=target-rate";
         refuse(CircuitRefusal::Busy, "relay busy: too many new targets");
         return;
       }
@@ -979,7 +983,8 @@ struct CircuitRelayServer::Impl {
       // node is full or draining.
       if (!reservations.contains(remote) && ServiceLoadRefusesNew(level)) {
         metrics.reserve_refused.Inc();
-        CircuitTunnelLog().warning << "circuit reserve refused key=" << remote << " load=" << ServiceLoadWire(level);
+        CircuitTunnelLog().warning << "circuit reserve refused key=" << logging::LogId(remote)
+                                   << " load=" << ServiceLoadWire(level);
         refuse(CircuitRefusal::Busy, std::string("relay busy: park ") + ServiceLoadWire(level));
         return;
       }
@@ -995,7 +1000,7 @@ struct CircuitRelayServer::Impl {
       reservations[remote] = std::move(res);
     }
     metrics.reserve_accepted.Inc();
-    CircuitTunnelLog().info << "circuit reserve key=" << remote << " timeout_ms=" << timeout_ms;
+    CircuitTunnelLog().info << "circuit reserve key=" << logging::LogId(remote) << " timeout_ms=" << timeout_ms;
     common::Object ack;
     ack.set("v", int64_t{kCircuitWireVersion});
     ack.set("ok", true);

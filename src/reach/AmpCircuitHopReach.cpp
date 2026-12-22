@@ -10,6 +10,8 @@
 #include "mesh/shared/AmpUntilSettled.h"
 #include "common/SettledWait.h"
 #include "common/Logger.h"
+#include "common/LogText.h"
+#include "mesh/shared/LogKey.h"
 
 #include <algorithm>
 #include <atomic>
@@ -242,7 +244,7 @@ void AmpCircuitHopReach::TryEnsurePeerReachableViaAsync(const std::string& peer_
         }
         return;
       }
-      AmpReachLog().info << "TryEnsurePeerReachable punch after circuit miss target=" << peer_key;
+      AmpReachLog().info << "TryEnsurePeerReachable punch after circuit miss target=" << LogKey(peer_key);
       try_punch_(peer_key,
                  [this, peer_key, finish, settled, last_err, aborted](PunchIntroducerWalk::WalkRoe punched) mutable {
                    if (settled->load(std::memory_order_acquire)) {
@@ -269,7 +271,7 @@ void AmpCircuitHopReach::TryEnsurePeerReachableViaAsync(const std::string& peer_
     };
 
     if (!allow_circuit) {
-      AmpReachLog().info << "TryEnsurePeerReachable punch-only (no circuit dial) target=" << peer_key;
+      AmpReachLog().info << "TryEnsurePeerReachable punch-only (no circuit dial) target=" << LogKey(peer_key);
       run_punch(nullptr);
       return;
     }
@@ -321,7 +323,7 @@ void AmpCircuitHopReach::TryEnsureCircuitOnlyAsync(const std::string& peer_key, 
       on_done(CircuitReachRoe());
       return;
     }
-    AmpReachLog().info << "TryEnsureCircuitOnly circuit beside the direct dial target=" << peer_key;
+    AmpReachLog().info << "TryEnsureCircuitOnly circuit beside the direct dial target=" << LogKey(peer_key);
     EnsureViaCircuitAsync(
         peer_key,
         [this, peer_key, on_done = std::move(on_done)](CircuitReachRoe via) mutable {
@@ -354,7 +356,7 @@ void AmpCircuitHopReach::TryEnsureRelayedAsync(const std::string& peer_key, Circ
       on_done(CircuitReachRoe());
       return;
     }
-    AmpReachLog().info << "TryEnsureRelayed circuit (a relayed link beside any direct one) target=" << peer_key;
+    AmpReachLog().info << "TryEnsureRelayed circuit (a relayed link beside any direct one) target=" << LogKey(peer_key);
     EnsureViaCircuitAsync(
         peer_key,
         [this, peer_key, on_done = std::move(on_done)](CircuitReachRoe via) mutable {
@@ -416,7 +418,7 @@ void AmpCircuitHopReach::EnsureViaCircuitAsync(const std::string& target_peer_id
       }
     }
     if (collected.empty()) {
-      AmpReachLog().info << "EnsureViaCircuit no dialable circuit relays target=" << target_peer_id;
+      AmpReachLog().info << "EnsureViaCircuit no dialable circuit relays target=" << logging::LogId(target_peer_id);
       on_done(Failure::Of(Err::NoRelays, "no dialable circuit relays"));
       return;
     }
@@ -455,9 +457,9 @@ void AmpCircuitHopReach::EnsureViaCircuitAsync(const std::string& target_peer_id
     walk->aborted = [tok = deferred_.token(), gen = deferred_.Snapshot()]() { return !pp::Lifetime::Alive(tok, gen); };
     walk->on_done = std::move(on_done);
 
-    AmpReachLog().info << "EnsureViaCircuit start target=" << target_peer_id << " relays=" << walk->relays.size()
-                       << " advertised=" << walk->advertised.size() << " sticky=" << sticky
-                       << " envelope_ms=" << kCircuitReachEnvelopeMs
+    AmpReachLog().info << "EnsureViaCircuit start target=" << logging::LogId(target_peer_id)
+                       << " relays=" << walk->relays.size() << " advertised=" << walk->advertised.size()
+                       << " sticky=" << sticky << " envelope_ms=" << kCircuitReachEnvelopeMs
                        << " max_bridges=" << kCircuitMaxStartBridgeAttempts << " at_once=" << kCircuitParallelBridges;
     FillBridges(walk);
   };
@@ -483,12 +485,12 @@ void AmpCircuitHopReach::AfterMs(const int64_t delay_ms, const std::shared_ptr<s
 
 bool AmpCircuitHopReach::RelayUsable(BridgeWalk& walk, const std::string& relay_key) {
   if (relay_key == walk.target_peer_id) {
-    AmpReachLog().info << "EnsureViaCircuit skip self-relay target=" << walk.target_peer_id;
+    AmpReachLog().info << "EnsureViaCircuit skip self-relay target=" << logging::LogId(walk.target_peer_id);
     walk.last_fail = Failure::Of(Err::RelayUnusable, "circuit hop reach failed: relay is target");
     return false;
   }
   if (!links_.GetLinkSnapshot(relay_key).has_endpoint) {
-    AmpReachLog().info << "EnsureViaCircuit skip relay=" << relay_key << " reason=!endpoint";
+    AmpReachLog().info << "EnsureViaCircuit skip relay=" << LogKey(relay_key) << " reason=!endpoint";
     walk.last_fail = Failure::Of(Err::RelayUnusable, "circuit hop reach failed: relay !endpoint");
     return false;
   }
@@ -497,8 +499,8 @@ bool AmpCircuitHopReach::RelayUsable(BridgeWalk& walk, const std::string& relay_
   if (!links_.IsConnected(relay_key)) {
     if (auto relay_ma = links_.PreferredMultiaddr(relay_key);
         relay_ma && !CircuitHopMultiaddrIsUdpDialable(*relay_ma)) {
-      AmpReachLog().info << "EnsureViaCircuit skip relay=" << relay_key
-                         << " reason=undialable_preferred preferred_ma=" << *relay_ma;
+      AmpReachLog().info << "EnsureViaCircuit skip relay=" << LogKey(relay_key)
+                         << " reason=undialable_preferred preferred_ma=" << logging::LogAddress(*relay_ma);
       walk.last_fail = Failure::Of(Err::RelayUnusable, "circuit hop reach failed: relay preferred undialable");
       return false;
     }
@@ -511,7 +513,7 @@ void AmpCircuitHopReach::FillBridges(const WalkPtr& walk) {
     return;
   }
   if (walk->aborted()) {
-    AmpReachLog().info << "EnsureViaCircuit aborted target=" << walk->target_peer_id;
+    AmpReachLog().info << "EnsureViaCircuit aborted target=" << logging::LogId(walk->target_peer_id);
     FinishWalk(walk, Aborted());
     return;
   }
@@ -553,7 +555,7 @@ void AmpCircuitHopReach::FillBridges(const WalkPtr& walk) {
 void AmpCircuitHopReach::FinishWalkOutOfRelays(const WalkPtr& walk, const WalkStop stop, const int64_t remaining_ms) {
   using Stop = WalkStop;
   if (stop == Stop::Envelope) {
-    AmpReachLog().info << "EnsureViaCircuit envelope exhausted target=" << walk->target_peer_id
+    AmpReachLog().info << "EnsureViaCircuit envelope exhausted target=" << logging::LogId(walk->target_peer_id)
                        << " remaining_ms=" << remaining_ms << " bridges=" << walk->bridges_started
                        << " last=" << walk->last_fail.message;
     // The envelope ran out: a timeout, unless a relay said something more telling.
@@ -564,10 +566,10 @@ void AmpCircuitHopReach::FinishWalkOutOfRelays(const WalkPtr& walk, const WalkSt
     return;
   }
   if (stop == Stop::Cap) {
-    AmpReachLog().info << "EnsureViaCircuit bridge cap target=" << walk->target_peer_id
+    AmpReachLog().info << "EnsureViaCircuit bridge cap target=" << logging::LogId(walk->target_peer_id)
                        << " bridges=" << walk->bridges_started << " last=" << walk->last_fail.message;
   } else {
-    AmpReachLog().info << "EnsureViaCircuit exhausted relays target=" << walk->target_peer_id
+    AmpReachLog().info << "EnsureViaCircuit exhausted relays target=" << logging::LogId(walk->target_peer_id)
                        << " tried_bridges=" << walk->bridges_started << " last=" << walk->last_fail.message;
   }
   FinishWalk(walk, walk->last_fail);
@@ -580,9 +582,10 @@ void AmpCircuitHopReach::LaunchBridge(const WalkPtr& walk, const std::string& re
   // that ScheduleDropLink's a Backoff link while FinishDial's drop is still pending;
   // EnsureAssociation then DropLink-sync + redial, and Tick destroys the new dial (131904).
   links_.ClearDialBackoff(relay_key);
-  AmpReachLog().info << "EnsureViaCircuit try relay=" << relay_key << " target=" << walk->target_peer_id
-                     << " bridge_timeout_ms=" << bridge_timeout_ms << " bridges_started=" << walk->bridges_started
-                     << " in_flight=" << walk->out.size() << " remaining_ms=" << remaining_ms;
+  AmpReachLog().info << "EnsureViaCircuit try relay=" << LogKey(relay_key)
+                     << " target=" << logging::LogId(walk->target_peer_id) << " bridge_timeout_ms=" << bridge_timeout_ms
+                     << " bridges_started=" << walk->bridges_started << " in_flight=" << walk->out.size()
+                     << " remaining_ms=" << remaining_ms;
   auto bridge = std::make_shared<WalkBridge>();
   bridge->relay = relay_key;
   ++walk->bridges_started;
@@ -594,7 +597,7 @@ void AmpCircuitHopReach::LaunchBridge(const WalkPtr& walk, const std::string& re
       static_cast<int>(bridge_timeout_ms));
   if (!bridge->id) {
     walk->last_fail = Failure::Of(Err::RelayUnusable, "circuit hop reach failed: StartBridge rejected");
-    AmpReachLog().info << "EnsureViaCircuit StartBridge reject relay=" << relay_key;
+    AmpReachLog().info << "EnsureViaCircuit StartBridge reject relay=" << LogKey(relay_key);
     return;
   }
   walk->out.push_back(bridge);
@@ -634,7 +637,7 @@ void AmpCircuitHopReach::OnBridgeFinished(const WalkPtr& walk, const BridgePtr& 
   }
   if (walk->aborted()) {
     ReleaseBridge(bridge->id, session);
-    AmpReachLog().info << "EnsureViaCircuit aborted after tunnel relay=" << bridge->relay;
+    AmpReachLog().info << "EnsureViaCircuit aborted after tunnel relay=" << LogKey(bridge->relay);
     FinishWalk(walk, Aborted());
     return;
   }
@@ -644,7 +647,7 @@ void AmpCircuitHopReach::OnBridgeFinished(const WalkPtr& walk, const BridgePtr& 
   }
   if (walk->nesting) {
     // Another bridge acked first and the nested link is being established over it: one is enough.
-    AmpReachLog().info << "EnsureViaCircuit second bridge acked while nesting relay=" << bridge->relay
+    AmpReachLog().info << "EnsureViaCircuit second bridge acked while nesting relay=" << LogKey(bridge->relay)
                        << " (cancelled)";
     ReleaseBridge(bridge->id, session);
     return;
@@ -659,8 +662,8 @@ void AmpCircuitHopReach::OnBridgeMissed(const WalkPtr& walk, const WalkBridge& b
   walk->last_fail = !result ? WrapTunnelFailure(result.error())
                             : Failure::Of(Err::RelayUnreachable, "circuit hop reach failed: tunnel no session");
   const std::string relay_ma = links_.PreferredMultiaddr(bridge.relay).value_or("");
-  AmpReachLog().info << "EnsureViaCircuit tunnel miss relay=" << bridge.relay << " preferred_ma=" << relay_ma
-                     << " err=" << walk->last_fail.message;
+  AmpReachLog().info << "EnsureViaCircuit tunnel miss relay=" << LogKey(bridge.relay)
+                     << " preferred_ma=" << logging::LogAddress(relay_ma) << " err=" << walk->last_fail.message;
   if (!result && (tunnel_code == CircuitTunnelErr::RelayRefused || tunnel_code == CircuitTunnelErr::VersionMismatch)) {
     // Not ready, not for us, or it needs an update: the next reach tries it after the others.
     refusals_.Note(bridge.relay,
@@ -674,7 +677,7 @@ void AmpCircuitHopReach::OnBridgeMissed(const WalkPtr& walk, const WalkBridge& b
   if (CircuitShouldRetrySameRelayOnNotReg(not_reg, IsAdvertisedRelay(walk->advertised, bridge.relay),
                                           IsAdvertisedRelay(walk->not_reg_retried, bridge.relay))) {
     walk->not_reg_retried.push_back(bridge.relay);
-    AmpReachLog().info << "EnsureViaCircuit not-reg retry advertised relay=" << bridge.relay
+    AmpReachLog().info << "EnsureViaCircuit not-reg retry advertised relay=" << LogKey(bridge.relay)
                        << " bridges=" << walk->bridges_started;
     // Announce this R1 so answerer PreferLateReserve re-parks while we retry once.
     if (on_relay_chosen_) {
@@ -684,7 +687,7 @@ void AmpCircuitHopReach::OnBridgeMissed(const WalkPtr& walk, const WalkBridge& b
   } else if (CircuitShouldRetryStickyOnce(bridge.relay, walk->sticky, walk->sticky_retried, fast_fail,
                                           walk->bridges_started)) {
     walk->sticky_retried = true;
-    AmpReachLog().info << "EnsureViaCircuit sticky retry once relay=" << bridge.relay;
+    AmpReachLog().info << "EnsureViaCircuit sticky retry once relay=" << LogKey(bridge.relay);
     walk->again.push_back(bridge.relay);
   }
   RefillSoon(walk);
@@ -706,7 +709,7 @@ void AmpCircuitHopReach::OnBridgeTimeout(const WalkPtr& walk, const BridgePtr& b
     return;
   }
   walk->last_fail = Failure::Of(Err::Timeout, "circuit hop reach failed: tunnel timeout");
-  AmpReachLog().info << "EnsureViaCircuit tunnel timeout relay=" << bridge->relay
+  AmpReachLog().info << "EnsureViaCircuit tunnel timeout relay=" << LogKey(bridge->relay)
                      << " cancelling tunnel before next relay";
   // Timeouts are not sticky-retry — hop was dialing / hung.
   RefillSoon(walk);
@@ -717,7 +720,7 @@ void AmpCircuitHopReach::NestOverBridge(const WalkPtr& walk, const BridgePtr& br
   const int64_t nest_ms = CircuitNestedEstablishTimeoutMs(walk->envelope_deadline_ms - NowMs());
   if (nest_ms <= 0) {
     walk->last_fail = Failure::Of(Err::Timeout, "circuit hop reach failed: nested timeout");
-    AmpReachLog().info << "EnsureViaCircuit nested envelope miss relay=" << bridge->relay;
+    AmpReachLog().info << "EnsureViaCircuit nested envelope miss relay=" << LogKey(bridge->relay);
     ReleaseBridge(bridge->id, session);
     RefillSoon(walk);
     return;
@@ -736,7 +739,7 @@ void AmpCircuitHopReach::NestOverBridge(const WalkPtr& walk, const BridgePtr& br
     if (nested_settled->exchange(true, std::memory_order_acq_rel)) {
       return;
     }
-    AmpReachLog().info << "EnsureViaCircuit nested timeout relay=" << bridge->relay
+    AmpReachLog().info << "EnsureViaCircuit nested timeout relay=" << LogKey(bridge->relay)
                        << " cancelling tunnel before next relay";
     OnNestedDone(walk, *bridge, session, IChatPeerLinks::Failure::Of(IChatPeerLinks::Err::Generic, "nested timeout"),
                  true);
@@ -758,8 +761,8 @@ void AmpCircuitHopReach::OnNestedDone(const WalkPtr& walk, const WalkBridge& bri
                                 : Failure::Of(Err::NestedFailed, detail::AppendFrom("circuit hop reach failed: nested",
                                                                                     "link", nested.error().message));
     if (!timed_out) {
-      AmpReachLog().info << "EnsureViaCircuit nested miss relay=" << bridge.relay << " target=" << walk->target_peer_id
-                         << " err=" << walk->last_fail.message;
+      AmpReachLog().info << "EnsureViaCircuit nested miss relay=" << LogKey(bridge.relay)
+                         << " target=" << logging::LogId(walk->target_peer_id) << " err=" << walk->last_fail.message;
     }
     ReleaseBridge(bridge.id, session);
     RefillSoon(walk);
@@ -767,8 +770,8 @@ void AmpCircuitHopReach::OnNestedDone(const WalkPtr& walk, const WalkBridge& bri
   }
   (void)hops_.Install(walk->target_peer_id, bridge.relay, pp::amp::kAmpCircuitCarrierProtocolId, session, bridge.id);
   NoteRelayChosen(bridge.relay);
-  AmpReachLog().info << "EnsureViaCircuit nested ok relay=" << bridge.relay << " target=" << walk->target_peer_id
-                     << " tiers=" << bridge.relay_takes_tiers;
+  AmpReachLog().info << "EnsureViaCircuit nested ok relay=" << LogKey(bridge.relay)
+                     << " target=" << logging::LogId(walk->target_peer_id) << " tiers=" << bridge.relay_takes_tiers;
   if (bridge.relay_takes_tiers) {
     AddTierCarriers(walk->target_peer_id, bridge.relay);
   }
@@ -789,7 +792,7 @@ void AmpCircuitHopReach::AddTierCarriers(const std::string& target, const std::s
         relay, bridge_target, {}, {},
         [this, target, tier, id](CircuitClientCoordinator::BridgeRoe result) {
           if (!result || !result->session) {
-            AmpReachLog().info << "EnsureViaCircuit tier carrier miss target=" << target
+            AmpReachLog().info << "EnsureViaCircuit tier carrier miss target=" << LogKey(target)
                                << " tier=" << static_cast<int>(tier);
             return; // the tier stays on the first carrier
           }
@@ -827,7 +830,7 @@ void AmpCircuitHopReach::FinishWalk(const WalkPtr& walk, CircuitReachRoe result)
     bridge->settled->store(true, std::memory_order_release);
     ClearInflightTunnel(bridge->id);
     circuit_.CancelTunnel(bridge->id);
-    AmpReachLog().info << "EnsureViaCircuit cancel the other bridge relay=" << bridge->relay;
+    AmpReachLog().info << "EnsureViaCircuit cancel the other bridge relay=" << LogKey(bridge->relay);
   }
   if (auto done = std::exchange(walk->on_done, nullptr)) { // exchange: a moved-from std::function may keep its target
     done(std::move(result));
@@ -947,8 +950,8 @@ std::vector<std::string> AmpCircuitHopReach::ParkedRelaysFor(const std::string& 
 void AmpCircuitHopReach::UpgradeVia(std::shared_ptr<const std::vector<std::string>> introducers, const size_t next,
                                     const std::string& peer_key, CircuitReachDone on_done) {
   const std::string& relay = (*introducers)[next];
-  AmpReachLog().info << "upgrade punch via relay=" << relay << " target=" << peer_key << " (" << next + 1 << "/"
-                     << introducers->size() << ")";
+  AmpReachLog().info << "upgrade punch via relay=" << LogKey(relay) << " target=" << LogKey(peer_key) << " ("
+                     << next + 1 << "/" << introducers->size() << ")";
   try_punch_via_introducer_(
       relay, peer_key,
       [this, introducers, next, peer_key, on_done = std::move(on_done)](PunchIntroducerWalk::WalkRoe punched) mutable {

@@ -12,6 +12,8 @@
 #include "mesh/l4/shared/MediaFrame.h"
 #include "mesh/live/LivePathMessages.h"
 #include "mesh/shared/PendingDones.h"
+#include "common/LogText.h"
+#include "mesh/shared/LogKey.h"
 
 #include <algorithm>
 #include <atomic>
@@ -914,7 +916,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     }
     request.exclude_direct = request.exclude_direct || set->options.relay_only;
     const uint64_t token = NextId();
-    Log().info << "live paths: open set=" << id << " tag=" << set->options.tag << " peer=" << peer_id
+    Log().info << "live paths: open set=" << id << " tag=" << set->options.tag << " peer=" << logging::LogId(peer_id)
                << " relay_only=" << (set->options.relay_only ? 1 : 0);
     Defer([self = shared_from_this(), id, token, peer_id, request, within]() {
       self->port->Open(peer_id, request, pp::amp::ChannelClass::RealtimeControl, within,
@@ -1327,7 +1329,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     placeholders.erase(held_it);
     const uint32_t gen = message.path_gen;
     const auto reject = [&](const char* why) {
-      Log().info << "live paths: migrate reject tag=" << message.call_id << " reason=" << why;
+      Log().info << "live paths: migrate reject tag=" << LogKey(message.call_id) << " reason=" << why;
       (void)held.session->Send(Bytes(EncodeLivePathMigrateAck(false, gen, why)));
       CloseQuietSlot(held.session);
     };

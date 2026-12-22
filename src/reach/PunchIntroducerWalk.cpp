@@ -5,6 +5,7 @@
 #include "mesh/reach/PeerReachSelect.h"
 #include "mesh/reachability/punch/AmpPunchCoordinator.h"
 #include "mesh/reachability/punch/PunchLogic.h"
+#include "common/LogText.h"
 
 #include <memory>
 #include <unordered_set>
@@ -110,7 +111,7 @@ void PunchIntroducerWalk::TryColdPunchAsync(const std::string& target_peer_id, D
     }
     if (!intro) {
       if (signaling_punch_) {
-        log().info << "punch introducers exhausted — H012 signaling fallback target=" << target_peer_id;
+        log().info << "punch introducers exhausted — H012 signaling fallback target=" << logging::LogId(target_peer_id);
         // The consumer answers on its own thread: the walk's caller continues on the lane (#816).
         signaling_punch_(
             target_peer_id, punch->LocalCandidateAddrs(), [on_done, post_io = PostIo()](Roe<void> signaled) {

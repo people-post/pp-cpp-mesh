@@ -1,6 +1,8 @@
 #include "mesh/l4/media_relay/serve/MediaRelayAttachSm.h"
 
 #include "common/Logger.h"
+#include "common/LogText.h"
+#include "mesh/shared/LogKey.h"
 namespace pp::mesh {
 
 namespace {
@@ -60,12 +62,13 @@ void MediaRelayAttachSm::SetPhase(const MediaRelayAttachPhase next, const MediaR
   phase = next;
   if (prev == next) {
     AttachLog().info << "media_relay_attach phase=" << MediaRelayAttachPhaseName(prev)
-                     << " event=" << MediaRelayAttachEventName(ev) << " call_id=" << call_id << " peer=" << remote;
+                     << " event=" << MediaRelayAttachEventName(ev) << " call_id=" << LogKey(call_id)
+                     << " peer=" << logging::LogId(remote);
     return;
   }
   AttachLog().info << "media_relay_attach phase=" << MediaRelayAttachPhaseName(prev) << "->"
                    << MediaRelayAttachPhaseName(next) << " event=" << MediaRelayAttachEventName(ev)
-                   << " call_id=" << call_id << " peer=" << remote;
+                   << " call_id=" << LogKey(call_id) << " peer=" << logging::LogId(remote);
 }
 
 bool MediaRelayAttachSm::Apply(const MediaRelayAttachEvent ev) {

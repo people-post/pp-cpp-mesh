@@ -2,6 +2,7 @@
 
 #include "common/SettledWait.h"
 #include "mesh/shared/AmpUntilSettled.h"
+#include "mesh/shared/LogKey.h"
 
 #include <atomic>
 #include <chrono>
@@ -14,7 +15,8 @@ using Err = MediaRelayErr;
 using Failure = MediaRelayFailure;
 
 Failure TimedOut(const char* what, const std::string& hop_peer_key) {
-  return Failure::Of(Err::Timeout, std::string("media-relay ") + what + " timed out (hop=" + hop_peer_key + ")");
+  return Failure::Of(Err::Timeout,
+                     std::string("media-relay ") + what + " timed out (hop=" + LogKey(hop_peer_key) + ")");
 }
 
 } // namespace

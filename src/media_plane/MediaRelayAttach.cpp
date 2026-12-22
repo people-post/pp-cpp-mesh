@@ -1,6 +1,7 @@
 #include "mesh/media_plane/MediaRelayAttach.h"
 
 #include "common/Logger.h"
+#include "common/LogText.h"
 
 #include <memory>
 #include <utility>
@@ -52,8 +53,8 @@ void QuoteThenAttach(MediaRelayAttachPorts ports, MediaRelayAttachRequest reques
         }
         if (hooks.accept_quote) {
           if (auto accepted = hooks.accept_quote(*quote); !accepted) {
-            AttachLog().info << "quote not accepted hop=" << request.hop_peer_id << " rate=" << quote->rate
-                             << " err=" << accepted.error().message;
+            AttachLog().info << "quote not accepted hop=" << logging::LogId(request.hop_peer_id)
+                             << " rate=" << quote->rate << " err=" << accepted.error().message;
             on_done(Failure::Of(Err::QuoteDeclined, accepted.error().message));
             return;
           }
@@ -82,7 +83,8 @@ void QuoteThenAttach(MediaRelayAttachPorts ports, MediaRelayAttachRequest reques
                 on_done(Failure::Of(Err::BadReply, result->error.empty() ? "attach not ok" : result->error));
                 return;
               }
-              AttachLog().info << "AcceptAndAttach ok hop=" << attached.hop_peer_id << " quote=" << attached.quote_id;
+              AttachLog().info << "AcceptAndAttach ok hop=" << logging::LogId(attached.hop_peer_id)
+                               << " quote=" << logging::LogId(attached.quote_id);
               on_done(std::move(attached));
             },
             kAttachTimeoutMs);

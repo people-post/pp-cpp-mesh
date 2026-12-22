@@ -7,6 +7,8 @@
 #include "mesh/l4/circuit/CircuitRendezvousPolicy.h"
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"
 #include "mesh/reach/PeerReachSelect.h"
+#include "common/LogText.h"
+#include "mesh/shared/LogKey.h"
 
 #include <algorithm>
 #include <atomic>
@@ -251,7 +253,7 @@ void CircuitRendezvousCoordinator::ReplaceParkSoon(const std::string& relay, con
     return;
   }
   replace_park_at_ms_ = now + kReplaceParkEveryMs;
-  log().info << "circuit rendezvous replace peer=" << relay << " load=" << ServiceLoadWire(load);
+  log().info << "circuit rendezvous replace peer=" << LogKey(relay) << " load=" << ServiceLoadWire(load);
   ReserveOnBootstrapSeeds();
 }
 
@@ -292,26 +294,27 @@ void CircuitRendezvousCoordinator::WarmBootstrapSeedSessionsOnIo() {
       continue;
     }
     if (!chat->links.IsConnected(hop.peer_id) && ReachHeldDown(Facts(hop.peer_id), now)) {
-      log().info << "bootstrap warm skip peer=" << hop.peer_id << " reason=held-down";
+      log().info << "bootstrap warm skip peer=" << logging::LogId(hop.peer_id) << " reason=held-down";
       continue;
     }
     if (!chat->links.GetLinkSnapshot(hop.peer_id).has_endpoint) {
-      log().info << "bootstrap warm skip peer=" << hop.peer_id << " reason=!endpoint";
+      log().info << "bootstrap warm skip peer=" << logging::LogId(hop.peer_id) << " reason=!endpoint";
       continue;
     }
     if (chat->links.IsConnected(hop.peer_id)) {
-      log().info << "bootstrap warm already connected peer=" << hop.peer_id;
+      log().info << "bootstrap warm already connected peer=" << logging::LogId(hop.peer_id);
       continue; // still warm remaining seeds (dialer may pick hop2 — seen in dogfooding)
     }
     IChatPeerLinks* links = &chat->links;
-    log().info << "bootstrap warm assoc start peer=" << hop.peer_id << " (serial)";
+    log().info << "bootstrap warm assoc start peer=" << logging::LogId(hop.peer_id) << " (serial)";
     chat->links.EnsureAssociation(hop.peer_id, [this, links, hop](IChatPeerLinks::LinkRoe assoc) {
       if (!assoc) {
-        log().warning << "bootstrap warm assoc miss peer=" << hop.peer_id << " err=" << assoc.error().message;
+        log().warning << "bootstrap warm assoc miss peer=" << logging::LogId(hop.peer_id)
+                      << " err=" << assoc.error().message;
         return;
       }
       RegisterDialableEndpoint(*links, hop);
-      log().info << "bootstrap warm assoc ok peer=" << hop.peer_id;
+      log().info << "bootstrap warm assoc ok peer=" << logging::LogId(hop.peer_id);
     });
     return; // one cold dial at a time
   }
@@ -381,8 +384,8 @@ void CircuitRendezvousCoordinator::ReserveOnBootstrapSeedsOnIo() {
       if (MeshHostInternal::AmpCircuitClient(*m)->HoldsReservation(hop.peer_id)) {
         StartReserveOnRelay(hop.peer_id, "circuit reserve (draining)");
       }
-      log().info << "circuit rendezvous skip peer=" << hop.peer_id
-                 << " load=" << ServiceLoadWire(ParkLoad(hop.peer_id));
+      log().info << "circuit rendezvous skip peer=" << logging::LogId(hop.peer_id)
+                 << " load=" << ServiceLoadWire(ParkLoad(hop.peer_id)); // log-text: the load of the peer, not its id
       continue;
     }
     view.push_back({hop.peer_id,
@@ -449,7 +452,7 @@ void CircuitRendezvousCoordinator::ReserveColdSurface(const std::shared_ptr<Cold
       return;
     }
     if (!chat->links.GetLinkSnapshot(hop.peer_id).has_endpoint) {
-      log().info << "circuit reserve skip peer=" << hop.peer_id << " reason=!endpoint";
+      log().info << "circuit reserve skip peer=" << logging::LogId(hop.peer_id) << " reason=!endpoint";
       continue;
     }
     if (chat->links.IsConnected(hop.peer_id)) {
@@ -459,11 +462,12 @@ void CircuitRendezvousCoordinator::ReserveColdSurface(const std::shared_ptr<Cold
     }
     IChatPeerLinks* links = &chat->links;
     const size_t index = park->next++;
-    log().info << "circuit reserve assoc start peer=" << hop.peer_id << " (cold=" << index + 1 << "/"
+    log().info << "circuit reserve assoc start peer=" << logging::LogId(hop.peer_id) << " (cold=" << index + 1 << "/"
                << park->hops.size() << " live=" << park->live << ")";
     chat->links.EnsureAssociation(hop.peer_id, deferred_.Bind([this, park, links, hop](IChatPeerLinks::LinkRoe assoc) {
       if (!assoc) {
-        log().warning << "circuit reserve assoc miss peer=" << hop.peer_id << " err=" << assoc.error().message;
+        log().warning << "circuit reserve assoc miss peer=" << logging::LogId(hop.peer_id)
+                      << " err=" << assoc.error().message;
         OnSeedDialMissed(*links, hop);
       } else {
         RegisterDialableEndpoint(*links, hop);
@@ -521,11 +525,12 @@ void CircuitRendezvousCoordinator::OnSeedDialMissed(IChatPeerLinks& links, const
     }
   }
   if (redial) {
-    log().info << "bootstrap seed park redial peer=" << hop.peer_id;
+    log().info << "bootstrap seed park redial peer=" << logging::LogId(hop.peer_id);
     links.ClearDialBackoff(hop.peer_id); // the miss armed a backoff that would refuse the redial
     links.EnsureAssociation(hop.peer_id, deferred_.Bind([this, links = &links, hop](IChatPeerLinks::LinkRoe assoc) {
       if (!assoc) {
-        log().warning << "bootstrap seed park redial miss peer=" << hop.peer_id << " err=" << assoc.error().message;
+        log().warning << "bootstrap seed park redial miss peer=" << logging::LogId(hop.peer_id)
+                      << " err=" << assoc.error().message;
         OnSeedDialMissed(*links, hop);
         return;
       }
@@ -554,7 +559,7 @@ void CircuitRendezvousCoordinator::StartReserveOnRelay(const std::string& relay,
     return;
   }
   if (ReachableOnlyViaCarrier(chat->links, relay)) {
-    log().info << label << " skip peer=" << relay << " reason=carrier-only";
+    log().info << label << " skip peer=" << LogKey(relay) << " reason=carrier-only";
     return;
   }
   const std::string what = label;
@@ -565,14 +570,14 @@ void CircuitRendezvousCoordinator::StartReserveOnRelay(const std::string& relay,
         if (!result) {
           // A deployed org relay may still lack op=reserve (dogfooding: "unsupported op"). A Connected
           // PeerLink alone is enough for peer-id-only ServeDial — log and keep the link.
-          log().warning << what << " miss peer=" << relay << " err=" << result.error().message
+          log().warning << what << " miss peer=" << LogKey(relay) << " err=" << result.error().message
                         << " load=" << ServiceLoadWire(load);
           if (ServiceLoadRefusesNew(load)) {
             ReplaceParkSoon(relay, load);
           }
           return;
         }
-        log().info << what << " ok peer=" << relay << " load=" << ServiceLoadWire(load);
+        log().info << what << " ok peer=" << LogKey(relay) << " load=" << ServiceLoadWire(load);
         if (load == ServiceLoad::Draining) {
           ReplaceParkSoon(relay, load);
         }
@@ -582,10 +587,10 @@ void CircuitRendezvousCoordinator::StartReserveOnRelay(const std::string& relay,
       }),
       kParkReserveHoldMs);
   if (!id) {
-    log().warning << what << " StartReserve rejected peer=" << relay;
+    log().warning << what << " StartReserve rejected peer=" << LogKey(relay);
     return;
   }
-  log().info << what << " started peer=" << relay;
+  log().info << what << " started peer=" << LogKey(relay);
 }
 
 void CircuitRendezvousCoordinator::PreferLateReserve(const std::string& relay_peer_id) {
@@ -596,7 +601,7 @@ void CircuitRendezvousCoordinator::PreferLateReserve(const std::string& relay_pe
   MeshHost* m = mesh();
   if (!m || !MeshHostInternal::AmpCircuitClient(*m) || !MeshHostInternal::AmpCircuitClient(*m)->IsStarted() ||
       !MeshHostInternal::ChatDeps(*m)) {
-    log().warning << "circuit late-reserve skipped: tunnel not started peer=" << relay_peer_id;
+    log().warning << "circuit late-reserve skipped: tunnel not started peer=" << logging::LogId(relay_peer_id);
     return;
   }
   PostIoOrRun(deferred_.Bind([this, relay_peer_id]() { PreferLateReserveOnIo(relay_peer_id); }));
@@ -617,17 +622,18 @@ void CircuitRendezvousCoordinator::PreferLateReserveOnIo(const std::string& rela
     }
   }
   if (!chat->links.GetLinkSnapshot(relay_peer_id).has_endpoint) {
-    log().warning << "circuit late-reserve skip peer=" << relay_peer_id << " reason=!endpoint";
+    log().warning << "circuit late-reserve skip peer=" << logging::LogId(relay_peer_id) << " reason=!endpoint";
     return;
   }
   if (chat->links.IsConnected(relay_peer_id)) {
     StartReserveOnRelay(relay_peer_id, "circuit late-reserve");
     return;
   }
-  log().info << "circuit late-reserve assoc start peer=" << relay_peer_id;
+  log().info << "circuit late-reserve assoc start peer=" << logging::LogId(relay_peer_id);
   chat->links.EnsureAssociation(relay_peer_id, deferred_.Bind([this, relay_peer_id](IChatPeerLinks::LinkRoe assoc) {
     if (!assoc) {
-      log().warning << "circuit late-reserve assoc miss peer=" << relay_peer_id << " err=" << assoc.error().message;
+      log().warning << "circuit late-reserve assoc miss peer=" << logging::LogId(relay_peer_id)
+                    << " err=" << assoc.error().message;
       return;
     }
     StartReserveOnRelay(relay_peer_id, "circuit late-reserve");
@@ -718,7 +724,7 @@ void CircuitRendezvousCoordinator::VerifyParkSeedsOnIo(const std::shared_ptr<See
       PostIoOrRun(deferred_.Bind([this, park, seed, alive]() {
         park->verifying.erase(seed);
         if (!alive) {
-          log().warning << "bootstrap seed park: seed did not answer a probe peer=" << seed;
+          log().warning << "bootstrap seed park: seed did not answer a probe peer=" << LogKey(seed);
         }
         CheckSeedPark(park, /*at_deadline=*/false);
       }));
@@ -825,7 +831,7 @@ void CircuitRendezvousCoordinator::OnRendezvousPeerReconnected(const std::string
   if (deps_.wants_park && !deps_.wants_park()) {
     return; // reachable without relays: no reservation to keep
   }
-  log().info << "circuit rendezvous re-park on reconnect peer=" << peer_id;
+  log().info << "circuit rendezvous re-park on reconnect peer=" << logging::LogId(peer_id);
   PreferLateReserveOnIo(peer_id);
 }
 

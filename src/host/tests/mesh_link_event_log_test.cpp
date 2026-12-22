@@ -1,4 +1,5 @@
 #include "mesh/host/MeshLinkEventLog.h"
+#include "mesh/shared/LogKey.h"
 
 #include <gtest/gtest.h>
 
@@ -57,9 +58,42 @@ TEST(MeshLinkEventLogTest, FormatsPathChangeEndpoints) {
   v6[15] = 0x01;
   event.remote = pp::adp::IpEndpoint::V6(v6, 4002);
 
+  // Neither address published: each by its network part and port (pp-specs cpp-source-layout CS031).
   EXPECT_EQ(pp::mesh::FormatLinkEventForLog(event),
+            "link path-changed key=QmPeer peer=- path=punched dir=out id=0.0 from=203.0.113.x:4001 "
+            "to=[2001:db8:0:x:x:x:x:x]:4002");
+  // A configured seed's address was published: whole. The same host on another port was not.
+  const auto published =
+      pp::mesh::PublishedAmong({"/ip4/203.0.113.5/udp/4001/adp/2/p2p/QmSeed", "/dns4/seed.test/udp/4001/adp/2"});
+  EXPECT_EQ(pp::mesh::FormatLinkEventForLog(event, published),
             "link path-changed key=QmPeer peer=- path=punched dir=out id=0.0 from=203.0.113.5:4001 "
-            "to=[2001:db8:0:0:0:0:0:1]:4002");
+            "to=[2001:db8:0:x:x:x:x:x]:4002");
+  EXPECT_FALSE(published(pp::adp::IpEndpoint::V4(203, 0, 113, 5, 4002)));
+  // Local addresses are whole either way.
+  EXPECT_EQ(pp::mesh::LogLinkEndpoint(pp::adp::IpEndpoint::V4(192, 168, 1, 20, 4001)), "192.168.1.20:4001");
+}
+
+// The key and the peer id as a log carries them (CS029): ids at 8 characters past their shared prefix (`Qm`), a
+// key's kind and counts whole.
+TEST(MeshLinkEventLogTest, ShortensTheKeyAndPeerIds) {
+  pp::amp::LinkEvent event;
+  event.kind = pp::amp::LinkEvent::Kind::Connected;
+  event.dial_key = "carrier:QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP:3";
+  event.peer_id = "QmeKYz9h9AozszFqAkRzwxx4xGheEMYRVrLHuh7EMG7Bie";
+  event.path_kind = pp::amp::LinkPathKind::Carrier;
+  EXPECT_EQ(pp::mesh::FormatLinkEventForLog(event),
+            "link connected key=carrier:QmTWkSQAcG:3 peer=QmeKYz9h9A path=carrier dir=in id=0.0");
+}
+
+TEST(MeshLogKeyTest, KindsAndCountsStayIdsShorten) {
+  EXPECT_EQ(pp::mesh::LogKey("QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP"), "QmTWkSQAcG");
+  EXPECT_EQ(pp::mesh::LogKey("dialback:probe:QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP"),
+            "dialback:probe:QmTWkSQAcG");
+  EXPECT_EQ(pp::mesh::LogKey("amp:burst:2:QmTWkSQA"), "amp:burst:2:QmTWkSQA");
+  EXPECT_EQ(pp::mesh::LogKey("call:9f3b2c71e0d4a8b6"), "call:9f3b2c71");
+  EXPECT_EQ(pp::mesh::LogKey("server"), "server");
+  EXPECT_EQ(pp::mesh::LogKey("/ip4/203.0.113.7/udp/4001/adp/2"),
+            pp::logging::LogAddress("/ip4/203.0.113.7/udp/4001/adp/2"));
 }
 
 } // namespace
