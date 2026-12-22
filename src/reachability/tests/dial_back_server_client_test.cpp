@@ -2,12 +2,14 @@
 #include "mesh/reachability/dial_back/serve/DialBackServer.h"
 
 #include "mesh/reachability/dial_back/DialBackTypes.h"
+#include "mesh/testing/mesh_harness_support.h"
 #include "mesh/testing/mesh_test_harness.h"
 
 #include <gtest/gtest.h>
 
 #include <array>
 #include <initializer_list>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -68,6 +70,60 @@ TEST(DialBackServerClientTest, AProbeIsNotAnsweredByTheLinkTheAskerAlreadyHas) {
 
   client.Stop();
   seed.Stop();
+}
+
+// A seed stopped mid-probe, its node then gone, frees the probe node. The probe node's pending dial held the walk and
+// the walk held the node: only the walk's end broke that, from a task on the seed's lane, which never runs once the
+// lane is gone (it leaked the probe node's socket and identity at a seed's shutdown).
+TEST(DialBackServerClientTest, ASeedStoppedMidProbeFreesItsProbeNode) {
+  auto created = pp::mesh::test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto harness = std::move(*created);
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
+  // The probe node, as ProbeNodesOnB makes it, its socket watched.
+  std::weak_ptr<pp::adp::MemoryDatagramIo> probe_io;
+  auto make_probe_node = [&]() -> pp::Roe<std::unique_ptr<pp::amp::AmpStack>> {
+    auto keys = crypto::MlDsa::GenerateKeyPair();
+    if (!keys) {
+      return keys.error();
+    }
+    pp::amp::MshIdentity identity;
+    identity.ml_dsa_secret_key = std::move(keys->secret_key);
+    identity.ml_dsa_public_key = std::move(keys->public_key);
+    auto id = test::DeriveTestPeerId(identity.ml_dsa_public_key);
+    if (!id) {
+      return id.error();
+    }
+    pp::adp::IpEndpoint at = harness->addr_b;
+    at.port = 40000;
+    auto io = std::make_shared<pp::adp::MemoryDatagramIo>(harness->hub, at);
+    probe_io = io;
+    return test::MakeHarnessStack(io, harness->clock, identity, *id);
+  };
+  auto seed = std::make_unique<DialBackServer>(*harness->runtime_b, make_probe_node);
+  DialBackClient client(*harness->runtime_a);
+  seed->Start();
+  client.Start();
+
+  // Nothing listens where the probe dials: its dial stays pending, up to the probe's deadline.
+  pp::adp::IpEndpoint nowhere = harness->addr_a;
+  nowhere.port = static_cast<uint16_t>(harness->addr_a.port + 1);
+  auto target = pp::amp::FormatAdpMultiaddr(nowhere, harness->peer_id_a);
+  ASSERT_TRUE(static_cast<bool>(target));
+  client.ProbeAsync("seed", {*target}, [](DialBackClient::ProbeRoe) {}, 15000);
+  harness->PumpUntil([&] { return !probe_io.expired(); });
+  ASSERT_FALSE(probe_io.expired()) << "the probe node was made";
+  for (int i = 0; i < 20; ++i) {
+    harness->PumpBoth(); // the dial under way
+  }
+  ASSERT_FALSE(probe_io.expired()) << "still probing";
+
+  seed->Stop();
+  harness->runtime_b = nullptr;
+  harness->stack_b.reset(); // the seed's node goes, with its lane's tasks
+  EXPECT_TRUE(probe_io.expired()) << "the probe node outlived its seed";
+  seed.reset();
+  client.Stop();
 }
 
 TEST(DialBackServerClientTest, ProbeNotStartedReturnsCodedFailure) {
