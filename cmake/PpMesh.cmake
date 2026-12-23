@@ -75,5 +75,7 @@ function(pp_mesh_add_tests lib)
   pp_mesh_use_internal_headers(${lib}_test)
   pp_mesh_apply_warnings(${lib}_test)
   include(GoogleTest)
-  gtest_discover_tests(${lib}_test DISCOVERY_TIMEOUT 60)
+  # PRE_TEST: the test list is read when ctest runs, not after each build. CMake 4.4's POST_BUILD discovery drops
+  # TEST_TARGET, so every test binary in a folder writes one file and parallel builds race on it.
+  gtest_discover_tests(${lib}_test DISCOVERY_TIMEOUT 60 DISCOVERY_MODE PRE_TEST)
 endfunction()
