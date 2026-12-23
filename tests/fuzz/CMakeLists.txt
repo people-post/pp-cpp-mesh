@@ -12,13 +12,17 @@ target_include_directories(pp_mesh_fuzz_support PUBLIC ${CMAKE_CURRENT_SOURCE_DI
 pp_mesh_use_internal_headers(pp_mesh_fuzz_support)
 target_link_libraries(pp_mesh_fuzz_support PUBLIC pp_mesh pp_mesh_testing sodium)
 
+# MAX_LEN is the longest input libFuzzer tries, 4096 by default. A target whose seeds are longer sets 16384: a signed
+# DHT record or directory row (ML-DSA keys and signatures) runs to 7–9 KB, a UPnP description to 4.6 KB.
+
 # What a node serves to anyone who opens the channel (README.md, group A). Each input runs a fresh pair of nodes and a
 # handshake (about 10 ms with the sanitizers): 2000 inputs each.
 pp_fuzz_target(pp_mesh_fuzz_dht_server
   SOURCES dht_server_fuzz.cpp
   LINK pp_mesh_fuzz_support
   SEEDS dht_server
-  RUNS 2000)
+  RUNS 2000
+  MAX_LEN 16384)
 pp_fuzz_target(pp_mesh_fuzz_directory_server
   SOURCES directory_server_fuzz.cpp
   LINK pp_mesh_fuzz_support
@@ -51,12 +55,14 @@ pp_fuzz_target(pp_mesh_fuzz_dht_client
   SOURCES dht_client_fuzz.cpp
   LINK pp_mesh_fuzz_support
   SEEDS dht_client
-  RUNS 2000)
+  RUNS 2000
+  MAX_LEN 16384)
 pp_fuzz_target(pp_mesh_fuzz_directory_client
   SOURCES directory_client_fuzz.cpp
   LINK pp_mesh_fuzz_support
   SEEDS directory_client
-  RUNS 2000)
+  RUNS 2000
+  MAX_LEN 16384)
 pp_fuzz_target(pp_mesh_fuzz_circuit_client
   SOURCES circuit_client_fuzz.cpp
   LINK pp_mesh_fuzz_support
@@ -109,7 +115,8 @@ if(PP_MESH_WITH_UPNP AND TARGET miniupnpc::miniupnpc)
   pp_fuzz_target(pp_mesh_fuzz_upnp_replies
     SOURCES upnp_replies_fuzz.cpp
     LINK miniupnpc::miniupnpc
-    SEEDS upnp_replies)
+    SEEDS upnp_replies
+    MAX_LEN 16384)
 endif()
 
 # Writes the seeds above from what clients say and what the servers answer: `cmake --build <dir> --target
