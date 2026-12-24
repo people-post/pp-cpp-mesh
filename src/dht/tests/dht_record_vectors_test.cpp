@@ -1,9 +1,10 @@
 // Frozen DHT record vectors (docs/DHT.md § 4.5b), in pp-specs' vectors/dht_record_vectors.json:
 //
-//  - the signed bytes of a fixed `PeerRoutingRecord` v2 with an empty extension area, and with one unknown
-//    non-critical entry (hex): a change to the signed bytes without a version bump fails here;
+//  - the signed bytes of a fixed `PeerRoutingRecord` v2 with an empty extension area, with one non-critical entry of
+//    type 0x0001 (the relays entry from 14.2.0 to 15.0.x, unknown since v15.1.0), and with one of type 0x0042, which
+//    the registry never assigns (hex): a change to the signed bytes without a version bump fails here;
 //  - signed records (the device key of pp-cpp-crypto's seeded keygen vectors, seed 0x0b…): one that verifies, and one
-//    with the unknown non-critical entry that verifies with the entry kept;
+//    with each non-critical entry that verifies with the entry kept;
 //  - refusals, each with the step of the receiver's order (docs/DHT.md § 4.5a) that refuses it: version + 1 (update
 //    needed, before anything is verified), version − 1 and none (older), an unknown critical entry (verifies, then
 //    update needed), an unknown algorithm id in the signature or the key (update needed), id 0 and a bad area
@@ -85,6 +86,13 @@ ExtArea NonCriticalArea() {
 }
 ExtArea CriticalArea() {
   return AreaOf({{0x8001, {0xaa, 0xbb}}});
+}
+/**
+ * An entry no reader knows: 0x0042 is held for tests on pp-specs' extension type registry, never assigned. (0x0001,
+ * above, was the relays entry from 14.2.0 to 15.0.x.)
+ */
+ExtArea UnknownNonCriticalArea() {
+  return AreaOf({{0x0042, {0x01, 0x02, 0x03}}});
 }
 
 /** The receiver's class of a refusal (docs/DHT.md § 4.5a). */
@@ -199,15 +207,20 @@ Object BuildVectors() {
   input_obj.erase("signature_b64");
   root.set("input", common::ObjectValue(std::move(input_obj)));
 
-  root.set("signed_bytes",
-           common::makeArray({
-               SignedBytesRow("empty_area", "the input with the empty area (every record at release 1)", ExtArea{}),
-               SignedBytesRow("one_non_critical", "the input with one unknown non-critical entry, type 0x0001",
-                              NonCriticalArea()),
-           }));
+  root.set(
+      "signed_bytes",
+      common::makeArray({
+          SignedBytesRow("empty_area", "the input with the empty area (every record at release 1)", ExtArea{}),
+          SignedBytesRow("one_non_critical", "the input with one unknown non-critical entry, type 0x0001",
+                         NonCriticalArea()),
+          SignedBytesRow("unknown_non_critical", "the input with one non-critical entry no reader knows, type 0x0042",
+                         UnknownNonCriticalArea()),
+      }));
 
   PeerRoutingRecord with_entry = input;
   with_entry.ext = NonCriticalArea();
+  PeerRoutingRecord with_unknown = input;
+  with_unknown.ext = UnknownNonCriticalArea();
   PeerRoutingRecord with_critical = input;
   with_critical.ext = CriticalArea();
   const Object signed_obj = SignedObject(input, keys);
@@ -257,6 +270,10 @@ Object BuildVectors() {
                4),
           Case("wrong_key", "signed with another valid key, one that does not derive peer_id", wrong_key, "forgery",
                "bad_signature", 4),
+          Case("signed_unknown_non_critical",
+               "the input with the entry no reader knows (0x0042), signed: verifies, the entry kept (ext_b64 "
+               "unchanged)",
+               SignedObject(with_unknown, keys), "ok"),
       }));
   return root;
 }
@@ -325,7 +342,7 @@ TEST(DhtRecordVectorsTest, TheSignedBytesAreFrozen) {
   const Object root = ReadVectors();
   const common::Array* rows = root.getArray("signed_bytes");
   ASSERT_NE(rows, nullptr);
-  ASSERT_EQ(rows->elements.size(), 2u);
+  ASSERT_EQ(rows->elements.size(), 3u);
   for (const Value& item : rows->elements) {
     const Object* row = common::asObject(item);
     ASSERT_NE(row, nullptr);
@@ -359,7 +376,7 @@ TEST(DhtRecordVectorsTest, EveryRecordReadsAsFrozen) {
   const common::Array* signed_bytes = root.getArray("signed_bytes");
   ASSERT_NE(rows, nullptr);
   ASSERT_NE(signed_bytes, nullptr);
-  ASSERT_EQ(rows->elements.size(), 12u);
+  ASSERT_EQ(rows->elements.size(), 13u);
   const crypto::MlDsaKeyPair keys = KeysFromSeed(kSignerSeedHex);
   for (const Value& item : rows->elements) {
     const Object* row = common::asObject(item);
@@ -423,19 +440,28 @@ TEST(DhtRecordVectorsTest, TheRefusalsComeInTheReceiversOrder) {
   EXPECT_TRUE(static_cast<bool>(VerifyPeerRoutingRecordStandalone(*critical))) << "it verifies first";
   EXPECT_TRUE(PeerRoutingRecordHasUnknownCritical(*critical));
 
-  const Object with_entry = record_of("signed_one_non_critical");
-  auto kept = ReadPeerRoutingRecord(with_entry);
+  const Object with_unknown = record_of("signed_unknown_non_critical");
+  auto kept = ReadPeerRoutingRecord(with_unknown);
   ASSERT_TRUE(static_cast<bool>(kept));
   ASSERT_EQ(kept->ext.entries().size(), 1u);
-  EXPECT_EQ(kept->ext.entries()[0].type, 0x0001);
+  EXPECT_EQ(kept->ext.entries()[0].type, 0x0042);
   EXPECT_FALSE(PeerRoutingRecordHasUnknownCritical(*kept));
-  // 0x0001 is no entry this build knows (the relays are 0x0009 since v15.1.0).
   EXPECT_TRUE(PeerRoutingRecordRelays(*kept).empty());
-  Object dropped = with_entry; // an entry dropped on the way changes the signed bytes
+  Object dropped = with_unknown; // an entry dropped on the way changes the signed bytes
   dropped.erase("ext_b64");
   auto read_dropped = ReadPeerRoutingRecord(dropped);
   ASSERT_FALSE(static_cast<bool>(read_dropped));
   EXPECT_EQ(read_dropped.error().GetCode(), PeerRoutingRecordErr::BadSignature);
+
+  // 0x0001 was the relays entry from 14.2.0 to 15.0.x; since v15.1.0 the relays are 0x0009 and 0x0001 is again an
+  // entry this build does not know: the record verifies with it kept, and it names no relays.
+  auto old_type = ReadPeerRoutingRecord(record_of("signed_one_non_critical"));
+  ASSERT_TRUE(static_cast<bool>(old_type));
+  ASSERT_EQ(old_type->ext.entries().size(), 1u);
+  EXPECT_EQ(old_type->ext.entries()[0].type, 0x0001);
+  EXPECT_NE(old_type->ext.entries()[0].type, kPeerRoutingExtRelays);
+  EXPECT_FALSE(PeerRoutingRecordHasUnknownCritical(*old_type));
+  EXPECT_TRUE(PeerRoutingRecordRelays(*old_type).empty());
 }
 
 } // namespace
