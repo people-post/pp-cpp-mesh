@@ -226,10 +226,11 @@ A record sits at the closest the walk found when it went out, and a lookup ends 
 closer to our key that joined since would not hold it until `ttl / 2`. So a heard publish whose closest (those that
 answered the walk) differ from the last one's (the first publish always) goes out again in 60 s
 (`kPublishSettleFirstSeconds`), then twice as long each time while they keep changing, at most `ttl / 2`
-(`DhtClient::NextPublishSettleSeconds`): peers churning near our key cost at most one more publish per wait. One that
-finds the same closest settles it. `publish_settle_seconds` in the status shows the wait (0: settled). The publisher
-does this, not the nodes that hold its record: a record need not reach peers that joined after its publisher left,
-because it names addresses that nobody answers at.
+(`DhtClient::NextPublishSettleSeconds`): peers churning near our key, or one of the closest missing a walk on a lossy
+link, cost at most one more publish per wait. One that finds the same closest settles it. `publish_settle_seconds` in
+the status shows the wait (0: settled); only a heard publish sets it. The publisher does this, not the nodes that hold
+its record: a record need not reach peers that joined after its publisher left, because it names addresses that nobody
+answers at.
 Nothing in the DHT pauses it while a host is in the background: taking part is for always-on nodes (§ 2).
 
 A relayed host's record names its relays (`current_relays` — `MeshHost::AdvertisedRelays`, those it is parked on while
