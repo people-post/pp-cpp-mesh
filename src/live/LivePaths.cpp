@@ -1,7 +1,6 @@
 // The mesh's live paths: a call's path mechanics, ported from the call layer's coordinator (the call itself stays
 // there).
 #include "mesh/live/LivePaths.h"
-#include "mesh/host/MeshHostInternal.h"
 #include "mesh/shared/ChannelEnds.h"
 
 #include "amp/L3/ChannelSession.h"
@@ -251,8 +250,9 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     Role role = Role::Control;
   };
 
-  LivePathsImpl(pp::amp::AmpRuntime& rt, std::shared_ptr<LivePathPort> p, LivePaths::Options o, const MeshLimits& base)
-      : runtime(rt),
+  LivePathsImpl(const pp::amp::AmpGuest& g, std::shared_ptr<LivePathPort> p, LivePaths::Options o,
+                const MeshLimits& base)
+      : guest(g),
         port(std::move(p)),
         options(o),
         limits(EffectiveLimits(base, o.limits)),
@@ -275,7 +275,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     return LivePathDone([pending](LivePathRoe result) { (void)pending->Answer(std::move(result)); });
   }
 
-  pp::amp::AmpRuntime& runtime;
+  pp::amp::AmpGuest guest; // the host's guest view of Amp: its runtime outlives this
   std::shared_ptr<LivePathPort> port;
   const LivePaths::Options options;
   /** The timers (v12): the host's limits, or a Desktop's preset, with Options::limits' overrides. */
@@ -320,7 +320,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
   std::atomic<bool> ignore_path_requests_for_test{false};
   std::atomic<PeerLinkKind> silenced_kind_for_test{PeerLinkKind::Unknown};
   std::atomic<uint64_t> next_id{1};
-  pp::amp::AmpRuntime::IoTickId tick_id = 0;
+  pp::amp::AmpGuest::IoTickId tick_id = 0;
   pp::amp::LinkEventListenerId link_listener{};
   LivePaths::InboundHandler on_inbound; // mu
 
@@ -329,7 +329,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
 
   // ---- basics ------------------------------------------------------------------------------------------------------
 
-  int64_t NowMs() const { return options.timer_clock ? options.timer_clock->NowMs() : runtime.NowMs(); }
+  int64_t NowMs() const { return options.timer_clock ? options.timer_clock->NowMs() : guest.NowMs(); }
 
   uint64_t NextId() { return next_id.fetch_add(1, std::memory_order_relaxed); }
 
@@ -339,7 +339,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     if (stopped.load(std::memory_order_acquire)) {
       return;
     }
-    runtime.PostToIo([weak = weak_from_this(), task = std::move(task)]() {
+    guest.PostToIo([weak = weak_from_this(), task = std::move(task)]() {
       if (auto self = weak.lock(); self && !self->stopped.load(std::memory_order_acquire)) {
         task();
       }
@@ -404,7 +404,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     if (!path.link.valid()) {
       return true;
     }
-    for (const auto& snap : runtime.LinksOfPeer(set.peer_id)) {
+    for (const auto& snap : guest.LinksOfPeer(set.peer_id)) {
       if (snap.handle == path.link) {
         return false;
       }
@@ -415,7 +415,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
   /** The migration glare winner for `set`: offerer, then PeerId order. */
   bool LocalWins(const Set& set) const {
     return LocalWinsLivePathGlare(set.options.offerer, set.options.remote_offerer.value_or(!set.options.offerer),
-                                  runtime.LocalPeerId(), set.peer_id);
+                                  guest.LocalPeerId(), set.peer_id);
   }
 
   static void DropChannel(Channel& channel) {
@@ -496,7 +496,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
       held.session = channel.session;
       held.link = channel.link;
       held.peer_id = channel.peer_id;
-      held.kind = LivePathLinkKind(runtime, channel.peer_id, channel.link);
+      held.kind = LivePathLinkKind(guest, channel.peer_id, channel.link);
       held.deadline = NowMs() + kLivePathPlaceholderTimeoutMs;
       placeholders.emplace(token, std::move(held));
       return;
@@ -877,7 +877,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     done = std::move(*held);
     if (peer_id.empty() || set_options.tag.empty()) {
       if (done) {
-        runtime.PostToIo([done = std::move(done)]() {
+        guest.PostToIo([done = std::move(done)]() {
           done(Fail(LivePathErr::BadRequest, "live paths: a set needs a peer and a tag"));
         });
       }
@@ -1078,7 +1078,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     if (auto refused = CannotMigrate(set, standby_only)) {
       return Answer(std::move(done), *refused);
     }
-    const PeerLinkKind kind = LivePathLinkKind(runtime, set.peer_id, link);
+    const PeerLinkKind kind = LivePathLinkKind(guest, set.peer_id, link);
     if (auto refused = CannotTake(set, link, kind)) {
       return Answer(std::move(done), *refused);
     }
@@ -1580,7 +1580,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
       return std::nullopt;
     }
     const bool relayed_first = lost_kind == PeerLinkKind::Relayed;
-    const auto links = runtime.LinksOfPeer(set.peer_id);
+    const auto links = guest.LinksOfPeer(set.peer_id);
     for (const bool want_relayed : {relayed_first, !relayed_first}) {
       if (!want_relayed && set.options.relay_only) {
         continue;
@@ -1616,7 +1616,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
       return;
     }
     std::optional<pp::amp::LinkHandle> direct;
-    for (const auto& snap : runtime.LinksOfPeer(set.peer_id)) {
+    for (const auto& snap : guest.LinksOfPeer(set.peer_id)) {
       if (snap.transport != pp::amp::TransportClass::Carrier && snap.handle != set.active.link &&
           snap.handle != set.left_direct) {
         direct = snap.handle;
@@ -1766,7 +1766,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
                  : why == LivePathsGone::LinkLost      ? "peer link lost"
                                                        : "not ready in time");
     }
-    return sets.empty() && placeholders.empty() ? pp::amp::AmpRuntime::kIoTickIdle : std::chrono::milliseconds(0);
+    return sets.empty() && placeholders.empty() ? pp::amp::AmpGuest::kIoTickIdle : std::chrono::milliseconds(0);
   }
 
   /** Amp's link events, on the lane: a direct link to a relayed set's peer came up. */
@@ -1819,7 +1819,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
     // lock (a failed write closes the channel at once).
     auto framed = std::make_shared<std::vector<uint8_t>>(std::move(frame));
     const pp::amp::TrafficClass cls = MediaTrafficClassOf(header->channel_id, header->channel_type);
-    if (!frame_poster.Post(runtime, MediaLaneQueueOf(header->channel_id, audio), [session, framed, cls] {
+    if (!frame_poster.Post(guest, MediaLaneQueueOf(header->channel_id, audio), [session, framed, cls] {
           return static_cast<bool>(session->Send(std::move(*framed), cls));
         })) {
       return Fail(LivePathErr::Busy, "live paths: send queue full");
@@ -1869,7 +1869,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
       }
       link = set->active.link;
     }
-    return runtime.SendBudget(link); // published: never under the io lock, nor this lock
+    return guest.SendBudget(link); // published: never under the io lock, nor this lock
   }
 
   LivePathCounters Counters(const uint64_t id) const {
@@ -1883,7 +1883,7 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
       link = set->active.link;
     }
     // What the lane published: never under the io lock, nor this lock (the lane takes it in link callbacks).
-    const auto stats = runtime.PublishedConnectionStats(link);
+    const auto stats = guest.PublishedConnectionStats(link);
     if (!stats) {
       return {};
     }
@@ -1915,14 +1915,14 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
 
   void Start() {
     std::weak_ptr<LivePathsImpl> weak = weak_from_this();
-    tick_id = runtime.AddIoDueTick([weak]() -> std::chrono::milliseconds {
+    tick_id = guest.AddIoDueTick([weak]() -> std::chrono::milliseconds {
       auto self = weak.lock();
       if (!self || self->stopped.load(std::memory_order_acquire)) {
-        return pp::amp::AmpRuntime::kIoTickIdle;
+        return pp::amp::AmpGuest::kIoTickIdle;
       }
       return self->Tick();
     });
-    link_listener = runtime.AddLinkEventListener([weak](const pp::amp::LinkEvent& event) {
+    link_listener = guest.AddLinkEventListener([weak](const pp::amp::LinkEvent& event) {
       if (auto self = weak.lock(); self && !self->stopped.load(std::memory_order_acquire)) {
         self->OnLinkEvent(event);
       }
@@ -1934,10 +1934,10 @@ struct LivePathsImpl : std::enable_shared_from_this<LivePathsImpl> {
       return;
     }
     port->StopServing();
-    runtime.RemoveIoTick(tick_id);
-    runtime.RemoveLinkEventListener(link_listener);
+    guest.RemoveIoTick(tick_id);
+    guest.RemoveLinkEventListener(link_listener);
     // The sets' sessions are the lane's: closed under the io lock, this lock taken inside it (the lane's order).
-    runtime.IoExecutor()->RunAndWait([this]() {
+    guest.IoExecutor()->RunAndWait([this]() {
       Locked lock(*this);
       on_inbound = nullptr;
       for (auto& [_, held] : placeholders) {
@@ -1992,7 +1992,7 @@ void OnLaneOrRefuse(const std::weak_ptr<LivePathsImpl>& weak, LivePathDone done,
   if (!held) {
     return; // stopped meanwhile: answered at once
   }
-  impl->runtime.PostToIo([weak, done = std::move(*held), fn = std::move(fn)]() mutable {
+  impl->guest.PostToIo([weak, done = std::move(*held), fn = std::move(fn)]() mutable {
     auto self = weak.lock();
     if (!self || self->stopped.load(std::memory_order_acquire)) {
       if (done) {
@@ -2080,24 +2080,34 @@ void LivePathSet::Close(const bool say_bye) {
 
 // ---- LivePaths ----------------------------------------------------------------------------------------------------
 
-std::shared_ptr<LivePaths> LivePaths::Create(pp::amp::AmpRuntime& runtime, std::shared_ptr<LivePathPort> port,
+std::shared_ptr<LivePaths> LivePaths::Create(const pp::amp::AmpGuest& guest, std::shared_ptr<LivePathPort> port,
                                              Options options) {
   if (!port) {
     return nullptr;
   }
   std::shared_ptr<LivePaths> paths(new LivePaths());
-  paths->impl_ = std::make_shared<LivePathsImpl>(runtime, std::move(port), options, EffectiveLimits(MeshRole::Desktop));
+  paths->impl_ = std::make_shared<LivePathsImpl>(guest, std::move(port), options, EffectiveLimits(MeshRole::Desktop));
   paths->impl_->Start();
   return paths;
 }
 
+std::shared_ptr<LivePaths> LivePaths::Create(const pp::amp::AmpGuest& guest, std::shared_ptr<LivePathPort> port) {
+  return Create(guest, std::move(port), Options{});
+}
+
+std::shared_ptr<LivePaths> LivePaths::Create(pp::amp::AmpRuntime& runtime, std::shared_ptr<LivePathPort> port,
+                                             Options options) {
+  return Create(runtime.Guest(), std::move(port), std::move(options));
+}
+
 std::shared_ptr<LivePaths> LivePaths::Create(pp::amp::AmpRuntime& runtime, std::shared_ptr<LivePathPort> port) {
-  return Create(runtime, std::move(port), Options{});
+  return Create(runtime.Guest(), std::move(port), Options{});
 }
 
 std::shared_ptr<LivePaths> LivePaths::Create(MeshConnectivity& connectivity, Options options) {
   MeshHost* mesh = connectivity.Mesh();
-  if (!mesh || !MeshHostInternal::Amp(*mesh)) {
+  const std::optional<pp::amp::AmpGuest> guest = mesh ? mesh->AmpGuest() : std::nullopt;
+  if (!guest) {
     return nullptr;
   }
   if (!IsLivePathProtocol(options.protocol)) {
@@ -2108,7 +2118,7 @@ std::shared_ptr<LivePaths> LivePaths::Create(MeshConnectivity& connectivity, Opt
     return nullptr;
   }
   std::shared_ptr<LivePaths> paths(new LivePaths());
-  paths->impl_ = std::make_shared<LivePathsImpl>(MeshHostInternal::Amp(*mesh)->Runtime(), std::move(port), options,
+  paths->impl_ = std::make_shared<LivePathsImpl>(*guest, std::move(port), options,
                                                  mesh->Limits()); // the host's limits, its live timers included
   paths->impl_->Start();
   return paths;

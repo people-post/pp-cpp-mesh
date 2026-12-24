@@ -1,6 +1,7 @@
 #pragma once
 
 #include "amp/L1/Clock.h"
+#include "amp/link/AmpGuest.h"
 #include "amp/link/AmpRuntime.h"
 #include "common/CodedFailure.h"
 #include "mesh/host/AmpLinkConfig.h"
@@ -271,11 +272,11 @@ private:
  * Threading (docs/THREADING.md): its state lives on the Amp lane behind one lock, taken after the lane's (the lane
  * calls in with the io lock held) and never held while calling out — events and dones run after it is released.
  * Timers run on the lane: an io due tick on Amp's clock (or `Options::timer_clock`), so a VirtualClock harness drives
- * every one. Only the mesh's and Amp's supported surface: the port, AmpRuntime's lane, clock, LinksOfPeer, link events
- * and published stats.
+ * every one. Only the mesh's and Amp's supported surface: the port and the host's guest view of Amp (AmpGuest: the lane,
+ * a due tick, the clock, LinksOfPeer, link events and published stats).
  *
  * Lifetime: made for one wiring, as a port (a rewire detaches its MeshPort: make a new one). `Stop` before the mesh
- * (its Amp runtime) stops; the destructor stops it. Stop and Serve are setup and teardown: an app thread, never the lane.
+ * (its Amp runtime) stops, or a start or attach replaces it; the destructor stops it. Stop and Serve are setup and teardown: an app thread, never the lane.
  */
 class LivePaths : public std::enable_shared_from_this<LivePaths> {
 public:
@@ -283,7 +284,7 @@ public:
     /**
      * The timers' overrides (v12, MeshLimits: active / standby heartbeat, active silence to fail over and to lose,
      * reconnect window, migrate timeout): each set field replaces the host's (Create(connectivity, …): its
-     * MeshHost::Limits) or a Desktop's preset (Create(runtime, …)). Other fields are not the live paths'.
+     * MeshHost::Limits) or a Desktop's preset (Create(guest, …)). Other fields are not the live paths'.
      */
     MeshLimits limits{};
     /** Frames that may wait for the lane (LaneFramePoster), audio's and video's each. */
@@ -296,7 +297,7 @@ public:
     /**
      * The product's protocol and its policies by class (v11.5): the mesh serves and opens it. No default (v12): the
      * caller names its own. Read by Create(connectivity, …) — a caller passing its own port chose the protocol there
-     * (AmpLivePathPort(runtime, protocol)). Create answers null for one that cannot carry the paths
+     * (AmpLivePathPort(guest, protocol)). Create answers null for one that cannot carry the paths
      * (IsLivePathProtocol), an unset one included.
      */
     LivePathProtocol protocol{};
@@ -313,7 +314,14 @@ public:
    * wired, or without a protocol that can carry the paths. Setup thread.
    */
   static std::shared_ptr<LivePaths> Create(MeshConnectivity& connectivity, Options options);
-  /** On `runtime` through `port` (AmpLivePathPort for a harness or a tool). `runtime` outlives the service. */
+  /**
+   * On `guest` (the host's guest view of Amp: MeshHost::AmpGuest, AmpRuntime::Guest) through `port` (AmpLivePathPort for
+   * a harness or a tool). The guest's runtime outlives the service.
+   */
+  static std::shared_ptr<LivePaths> Create(const pp::amp::AmpGuest& guest, std::shared_ptr<LivePathPort> port,
+                                           Options options);
+  static std::shared_ptr<LivePaths> Create(const pp::amp::AmpGuest& guest, std::shared_ptr<LivePathPort> port);
+  /** Deprecated (v14.12), go at the next major: Create(runtime.Guest(), …). */
   static std::shared_ptr<LivePaths> Create(pp::amp::AmpRuntime& runtime, std::shared_ptr<LivePathPort> port,
                                            Options options);
   static std::shared_ptr<LivePaths> Create(pp::amp::AmpRuntime& runtime, std::shared_ptr<LivePathPort> port);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "amp/L3/ChannelPolicy.h"
+#include "amp/link/AmpGuest.h"
 #include "amp/link/AmpRuntime.h"
 #include "amp/link/ProtocolPort.h"
 #include "mesh/connectivity/MeshPort.h"
@@ -60,14 +61,16 @@ public:
 std::shared_ptr<LivePathPort> MeshLivePathPort(std::shared_ptr<MeshPort> port);
 
 /**
- * Amp's port of `runtime` for `protocol` as the live paths' port, with no reach: an open to a peer takes a Connected
+ * Amp's port of `guest` for `protocol` as the live paths' port, with no reach: an open to a peer takes a Connected
  * link to it (a direct one over a relayed one; only a relayed one with `exclude_direct`), or dials its key. For hosts
- * with no mesh reach (the in-memory harnesses, tools). `runtime` outlives the port. Null when `protocol` cannot carry a
- * session's paths (IsLivePathProtocol).
+ * with no mesh reach (the in-memory harnesses, tools). The guest's runtime outlives the port. Null when `protocol`
+ * cannot carry a session's paths (IsLivePathProtocol).
  */
+std::shared_ptr<LivePathPort> AmpLivePathPort(const pp::amp::AmpGuest& guest, const LivePathProtocol& protocol);
+/** Deprecated (v14.12), goes at the next major: AmpLivePathPort(runtime.Guest(), protocol). */
 std::shared_ptr<LivePathPort> AmpLivePathPort(pp::amp::AmpRuntime& runtime, const LivePathProtocol& protocol);
 
 /** On the lane: the kind of `link` to `peer_id` now (Unknown: it is not up). */
-PeerLinkKind LivePathLinkKind(const pp::amp::AmpRuntime& runtime, const std::string& peer_id, pp::amp::LinkHandle link);
+PeerLinkKind LivePathLinkKind(const pp::amp::AmpGuest& guest, const std::string& peer_id, pp::amp::LinkHandle link);
 
 } // namespace pp::mesh

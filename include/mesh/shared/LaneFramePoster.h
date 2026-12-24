@@ -1,5 +1,6 @@
 #pragma once
 
+#include "amp/link/AmpGuest.h"
 #include "amp/link/AmpRuntime.h"
 #include "amp/L3/TrafficClass.h"
 #include "amp/link/NamedTask.h"
@@ -32,9 +33,9 @@ public:
    * `enqueue` (it enqueues the frame on its session and says whether the session took it) on the lane. False when the
    * frame was refused: `cap` frames already wait, or, run at once on the lane, the session refused it.
    */
-  bool Post(pp::amp::AmpRuntime& runtime, std::function<bool()> enqueue) {
-    if (runtime.OnDriverThread()) {
-      return runtime.WithIoLock(enqueue);
+  bool Post(const pp::amp::AmpGuest& guest, std::function<bool()> enqueue) {
+    if (bool took = false; guest.TryRunOnLane([&] { took = enqueue(); })) {
+      return took; // on the lane: enqueued at once
     }
     if (waiting_->fetch_add(1, std::memory_order_acq_rel) >= cap_) {
       waiting_->fetch_sub(1, std::memory_order_acq_rel);
@@ -42,12 +43,16 @@ public:
     }
     // Counted out when the task goes, run or dropped (a runtime that stops drops what waits).
     auto slot = std::make_shared<Slot>(waiting_);
-    runtime.PostToIo(pp::amp::Named("send a media frame",
-                                    [slot = std::move(slot), enqueue = std::move(enqueue)] {
-                                      (void)enqueue(); // a session that refuses it fails its channel, as before
-                                    }),
-                     tier_);
+    guest.PostToIo(pp::amp::Named("send a media frame",
+                                  [slot = std::move(slot), enqueue = std::move(enqueue)] {
+                                    (void)enqueue(); // a session that refuses it fails its channel, as before
+                                  }),
+                   tier_);
     return true;
+  }
+
+  bool Post(pp::amp::AmpRuntime& runtime, std::function<bool()> enqueue) {
+    return Post(runtime.Guest(), std::move(enqueue));
   }
 
   /** Frames posted and not yet sent. */
@@ -92,8 +97,11 @@ public:
         data_(cap, pp::amp::TrafficTier::Immediate) {}
 
   /** LaneFramePoster::Post on the queue of `queue`. */
+  bool Post(const pp::amp::AmpGuest& guest, const MediaLaneQueue queue, std::function<bool()> enqueue) {
+    return PosterOf(queue).Post(guest, std::move(enqueue));
+  }
   bool Post(pp::amp::AmpRuntime& runtime, const MediaLaneQueue queue, std::function<bool()> enqueue) {
-    return PosterOf(queue).Post(runtime, std::move(enqueue));
+    return PosterOf(queue).Post(runtime.Guest(), std::move(enqueue));
   }
   /** On the audio poster (`audio`: a Forward channel's frame) or the video one. */
   bool Post(pp::amp::AmpRuntime& runtime, const bool audio, std::function<bool()> enqueue) {
