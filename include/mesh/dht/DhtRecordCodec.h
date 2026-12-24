@@ -122,12 +122,16 @@ bool PeerRoutingRecordExpired(const PeerRoutingRecord& record, int64_t now_secon
  * The relays the record's peer names (home-reach HR005; mesh-types RelayNames.h): an extension entry of type
  * kPeerRoutingExtRelays, not critical, so a reader that does not know it keeps it and the record still verifies.
  * Value: u8 count ‖ count × (u8 length ‖ PeerId as UTF-8). Signed with the rest: whoever passes the record on cannot
- * change them.
+ * change them. Type 0x0009 since v15.1.0 (pp-specs' extension type registry); 14.2.0–15.0.x wrote 0x0001, which a
+ * reader now keeps as an entry it does not know.
  */
-inline constexpr uint16_t kPeerRoutingExtRelays = 0x0001;
+inline constexpr uint16_t kPeerRoutingExtRelays = 0x0009;
 /** The record's named relays as a reader keeps them (NamedRelays, the record's own PeerId dropped); none: empty. */
 std::vector<std::string> PeerRoutingRecordRelays(const PeerRoutingRecord& record);
-/** Set (or, with none, remove) the relays entry, before signing. Kept as NamedRelays keeps them. */
+/**
+ * Set (or, with none, remove) the relays entry, before signing. Kept as NamedRelays keeps them. Every other entry
+ * stays as it is, a 0x0001 among them.
+ */
 void SetPeerRoutingRecordRelays(PeerRoutingRecord& record, const std::vector<std::string>& relays);
 
 /** Where a DHT contact is dialled: the record's first ADP multiaddr, else its first; empty if none. */

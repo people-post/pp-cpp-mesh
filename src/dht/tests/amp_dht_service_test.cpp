@@ -363,6 +363,8 @@ TEST(AmpDhtProtocolTest, ARecordIsPublishedAtTheClosestBehindTheGate) {
   ASSERT_TRUE(named.has_value());
   EXPECT_GT(named->seq, republished->seq);
   EXPECT_EQ(PeerRoutingRecordRelays(*named), (std::vector<std::string>{h->peer_id_r}));
+  EXPECT_NE(named->ext.Find(0x0009), nullptr); // written at the relays' type, and at no other
+  EXPECT_EQ(named->ext.Find(0x0001), nullptr);
 
   // An address configured without /p2p/ is B's own: it goes out under B's PeerId. One that names another peer stays
   // out.

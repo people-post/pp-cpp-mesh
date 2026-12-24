@@ -3,6 +3,7 @@
 
 #include "amp/link/PeerId.h"
 #include "common/ExtArea.h"
+#include "common/ValueJson.h"
 #include "crypto/AlgId.h"
 #include "crypto/MlDsa.h"
 #include "crypto/SodiumUtil.h"
@@ -187,7 +188,7 @@ TEST(DhtRecordCodecTest, TheExtensionAreaIsSignedAndKept) {
 }
 
 // closer_peers are hints from a stranger: only well-formed ones that bind their PeerId pass.
-// The relays a home node names travel in the signed extension area (entry 0x0001, not critical): kept through the JSON,
+// The relays a home node names travel in the signed extension area (entry 0x0009, not critical): kept through the JSON,
 // read back as the link contract reads them, and nobody passing the record on can change them.
 TEST(DhtRecordCodecTest, NamedRelaysAreASignedExtensionEntry) {
   auto keys = crypto::MlDsa::GenerateKeyPair();
@@ -203,6 +204,7 @@ TEST(DhtRecordCodecTest, NamedRelaysAreASignedExtensionEntry) {
   record.multiaddrs = {"/ip4/192.168.1.20/udp/443/adp/2/p2p/" + record.peer_id};
   SetPeerRoutingRecordRelays(record, {relay_a, "not-a-peer", relay_b, relay_a, record.peer_id});
   EXPECT_EQ(PeerRoutingRecordRelays(record), (std::vector<std::string>{relay_a, relay_b}));
+  EXPECT_EQ(kPeerRoutingExtRelays, 0x0009); // the wire's type (pp-specs' extension type registry)
   ASSERT_NE(record.ext.Find(kPeerRoutingExtRelays), nullptr);
   EXPECT_FALSE(record.ext.Find(kPeerRoutingExtRelays)->IsCritical());
 
@@ -223,6 +225,48 @@ TEST(DhtRecordCodecTest, NamedRelaysAreASignedExtensionEntry) {
   SetPeerRoutingRecordRelays(none, {});
   EXPECT_TRUE(none.ext.empty());
   EXPECT_TRUE(PeerRoutingRecordRelays(none).empty());
+}
+
+// 14.2.0 to 15.0.x wrote the relays as type 0x0001. Such a record reads ok and names no relays: 0x0001 is an entry this
+// build does not know, kept as signed. Setting relays on it adds 0x0009 and leaves the 0x0001 as it is.
+TEST(DhtRecordCodecTest, ARecordWithTheOldRelaysTypeNamesNoRelays) {
+  auto keys = crypto::MlDsa::GenerateKeyPair();
+  ASSERT_TRUE(static_cast<bool>(keys));
+  const std::string relay_a = "QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP";
+  const std::string relay_b = "QmeKYz9h9AozszFqAkRzwxx4xGheEMYRVrLHuh7EMG7Bie";
+  std::vector<uint8_t> old_value{1, static_cast<uint8_t>(relay_a.size())};
+  old_value.insert(old_value.end(), relay_a.begin(), relay_a.end());
+  auto area = pp::ExtArea::FromEntries({pp::ExtArea::Entry{0x0001, old_value}});
+  ASSERT_TRUE(static_cast<bool>(area));
+
+  PeerRoutingRecord record; // as a 15.0 host published it
+  record.peer_id = pp::amp::PeerIdFromIdentityKey(keys->public_key);
+  record.seq = 1;
+  record.issued_at = 1'700'000'000;
+  record.multiaddrs = {"/ip4/192.168.1.20/udp/443/adp/2/p2p/" + record.peer_id};
+  record.ext = *area;
+  auto signed_record = SignPeerRoutingRecord(record, keys->secret_key);
+  ASSERT_TRUE(static_cast<bool>(signed_record));
+  signed_record->public_key_b64 = PeerRoutingPublicKeyB64(keys->public_key).valueOr("");
+  const common::Object written = PeerRoutingRecordToObject(*signed_record);
+
+  auto read = ReadPeerRoutingRecord(written);
+  ASSERT_TRUE(static_cast<bool>(read)) << read.error().message;
+  EXPECT_TRUE(PeerRoutingRecordRelays(*read).empty());
+  EXPECT_TRUE(MeshDirectoryNodeFromDhtRecord(*read).relays.empty());
+  ASSERT_EQ(read->ext.entries().size(), 1u);
+  EXPECT_EQ(read->ext.entries()[0].type, 0x0001);
+  EXPECT_EQ(common::DumpJson(PeerRoutingRecordToObject(*read)), common::DumpJson(written)); // kept as received
+
+  SetPeerRoutingRecordRelays(record, {relay_b});
+  ASSERT_EQ(record.ext.entries().size(), 2u);
+  EXPECT_EQ(record.ext.entries()[0].type, 0x0001);
+  EXPECT_EQ(record.ext.entries()[0].value, old_value);
+  EXPECT_EQ(record.ext.entries()[1].type, kPeerRoutingExtRelays);
+  EXPECT_EQ(PeerRoutingRecordRelays(record), (std::vector<std::string>{relay_b}));
+  SetPeerRoutingRecordRelays(record, {}); // none: only the relays entry goes
+  ASSERT_EQ(record.ext.entries().size(), 1u);
+  EXPECT_EQ(record.ext.entries()[0].type, 0x0001);
 }
 
 // A relays entry cut short keeps what came before the cut, and never reads past the entry.

@@ -317,11 +317,11 @@ record type.
 
   | Type | Critical | Value | Since |
   |---|---|---|---|
-  | `0x0001` relays (`kPeerRoutingExtRelays`) | no | u8 count ‖ count × (u8 len ‖ PeerId text): the relays the host is parked on, best first, at most 4 (mesh-types `RelayNames.h`). A reader keeps the whole names it reads, then drops non-PeerIds, the host itself and repeats (`PeerRoutingRecordRelays`) | v14.2.0 |
+  | `0x0009` relays (`kPeerRoutingExtRelays`) | no | u8 count ‖ count × (u8 len ‖ PeerId text): the relays the host is parked on, best first, at most 4 (mesh-types `RelayNames.h`). A reader keeps the whole names it reads, then drops non-PeerIds, the host itself and repeats (`PeerRoutingRecordRelays`) | v15.1.0 |
 
-  Readers before v14.2.0 treat `0x0001` as unknown non-critical: kept, signed, ignored. The frozen
-  vectors' non-critical entry is type `0x0001` with the value `01 02 03`. For a v14.2.0 reader that
-  is a relays entry cut short, read as naming none: the record still verifies.
+  Versions 14.2.0 to 15.0.x wrote the relays as type `0x0001`; the DHT was never on in a deployed node. A reader
+  since v15.1.0 does not know `0x0001`: kept, signed, ignored, as is the frozen vectors' non-critical entry
+  (`0x0001`, value `01 02 03`). Readers before v14.2.0 do not know `0x0009`: kept, signed, ignored.
 
 The signed bytes (`BuildPeerRoutingSignBytes`): the header (domain, 00, version byte), v1's fields from
 `type=peer_routing` on unchanged, and the extension area last. `Len(x)` is a u32 big-endian

@@ -29,7 +29,7 @@
   (`WithRelayedRung`, `ReachabilityEngine::SetRelayPark`). If no node will hold it after a park round, the verdict is
   `unreachable`, `no_public_node`. A climb under way keeps the last verdict, so the relays stay named meanwhile.
 - **Naming the relays (HR005):** `MeshHost::AdvertisedRelays`. The host's own directory row carries them in the
-  endpoint's `relays` (mesh-types `DirectoryEndpoint::relays`). Its DHT record carries them in the signed `0x0001`
+  endpoint's `relays` (mesh-types `DirectoryEndpoint::relays`). Its DHT record carries them in the signed `0x0009`
   entry and publishes again when they change (docs/DHT.md § 4.5, § 4.5b). A relayed host publishes even while its
   status is Blocked. Rows, the directory cache and DHT reads keep the relays a node names
   (`MeshDirectoryNode::relays`).
