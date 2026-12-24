@@ -17,7 +17,7 @@
 #include "mesh/reach/PeerReachRecord.h"
 #include "mesh/host/MeshHost.h"
 #include "common/metrics/MetricsRegistry.h"
-#include "mesh/media_plane/MeshMediaRelay.h"
+#include "mesh/connectivity/MeshMediaRelay.h"
 #include "crypto/PeerId.h"
 
 #include <gtest/gtest.h>

@@ -1,5 +1,5 @@
 #include "mesh/connectivity/MeshConnectivity.h"
-#include "mesh/media_plane/MeshMediaRelay.h"
+#include "mesh/connectivity/MeshMediaRelay.h"
 
 #include <gtest/gtest.h>
 #include <atomic>
@@ -61,7 +61,7 @@ TEST(MeshConnectivityTest, WireWithoutAMeshLeavesNoSharedObjects) {
   MeshMediaRelay media_relay(connectivity);
   connectivity.Wire();
   media_relay.Wire();
-  const MediaRelayAttachPorts ports = media_relay.RelayAttachPorts();
+  const MediaRelayReachPorts ports = media_relay.RelayReachPorts();
   EXPECT_EQ(ports.relay, nullptr);
   EXPECT_EQ(ports.service_reach, nullptr);
   EXPECT_FALSE(media_relay.AmpRelayAvailable());
