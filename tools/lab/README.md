@@ -29,9 +29,13 @@ the lab should be green (its nightly, or a run by hand).
   | `{"cmd":"reachability"}` | `{"event":"reachability","path":…,"reason":…,"address":…,"relays":[…],"advertised":[…],…}` (the verdict; `probing` while a climb runs) |
   | `{"cmd":"climb"}` | `{"event":"climb","ok":true}` (climb again now) |
   | `{"cmd":"relays","peer":P,"relays":[R…]}` | `{"event":"relays","ok":true}` (the relays P names, as its row says: a port's open tries them) |
+  | `{"cmd":"dht_find","peer":P,"timeout_ms":N}` | `{"event":"dht_find","ok":…,"record_peer":…,"multiaddrs":[…],"from_cache":…}` (P's record from the DHT: a lookup, or the record this node held) |
+  | `{"cmd":"dht_status"}` | `{"event":"dht_status",…}` (the DHT's operator status: `routing_contacts`, `self_publishes`, `cached_records`, …; `advertised`, the addresses its record publishes; `query_peers`) |
   | `{"cmd":"quit"}` | exits 0 |
 
-  Flags: `--port N`, `--relay` (serve circuit relay), `--seed <multiaddr>` (repeatable: a bootstrap seed, rendezvous
+  Flags: `--port N`, `--relay` (serve circuit relay), `--dht` (take part in the DHT, as an always-on node: serve it,
+  publish its record, walk lookups; it climbs, so the record publishes the address a dial-back verified), `--dht-k N`
+  (the DHT's k), `--seed <multiaddr>` (repeatable: a bootstrap seed, rendezvous
   relay and punch introducer), `--introducer <multiaddr>` (repeatable: one that only introduces punches). It prints `{"event":"ready","peer_id":…,"listen":[…]}` first.
 - **The labs' machinery is pp-cpp-amp's** (`tools/lab` there; this build fetches it): `netlab.py` (namespaces, NAT
   and core routers, netem, conntrack, the runner), `labnode.py` (drives a node), the container, `nightly_issues.py`.
@@ -71,6 +75,7 @@ the lab should be green (its nightly, or a run by hand).
   | M9 | M5, with a released node's lab node outside too (`LAB_RELEASED_NODE`) | The released dialer, given the home's own addresses, reaches it by its own circuit walk over its seed; the new dialer by the relays the home names (HR007) |
   | M10 | M5 with a router that filters by address alone (RFC 4787's address-dependent filtering: any port of an address the home sent to gets in) | As M5, `forward_unverified`: the seed's dial-back, from another socket of its address (v14.4), gets in and counts for nothing (`dial_back_unproven`); the node outside does not reach the home at the NAT's address, direct |
   | M11 | M7's home, whose IO lane stalls 8 s just after it sent the seed a reliable frame (a suspended app) | No path limit on its link to the seed after it (the stall is no congestion); a node outside reaches it through the relay it names, frames both ways (pp-cpp-amp v9.11: before, the stall held the path at its floor rate and the nested handshake's tail was dropped at the uplink on every resend) |
+  | D1 | A seed and six nodes that take part in the DHT, each in its own /24 on one network, k = 3 | Once every node has published and holds contacts, the seed stops: every node finds every other node's record from the nodes alone, some by a walk (not held already); a node reaches another it was given no address of, direct, through its port (the open looks it up) |
 
   L1–L3 also open through the mesh's port (`port_echo`) and expect its channel on the same kind of link. L4 needs
   pp-cpp-amp v7.5 (its port takes a direct link over a relayed one under the key; v7.4 kept opening relayed).

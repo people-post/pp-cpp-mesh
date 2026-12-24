@@ -62,6 +62,14 @@ class MeshNode(LabNode):
     def snapshot(self):
         return self.command("snapshot", 10, cmd="snapshot")
 
+    def dht_find(self, peer, timeout_ms=20000):
+        """The peer's record from the DHT: `multiaddrs`, and `from_cache` when this node held it already."""
+        return self.command("dht_find", timeout_ms / 1000 + 10, cmd="dht_find", peer=peer.peer_id, timeout_ms=timeout_ms)
+
+    def dht_status(self):
+        """The DHT's operator status: routing_contacts, self_publishes, last_publish_targets, cached_records, …"""
+        return self.command("dht_status", 10, cmd="dht_status")
+
     def reachability(self):
         """The last climb's verdict (projects/home-reach): path, reason, address, mapping, advertised."""
         return self.command("reachability", 10, cmd="reachability")
@@ -544,6 +552,64 @@ def mixed_versions(s):
     reached_by_its_relays(s, c, h, "the new dialer")
 
 
+def dht_without_its_seed(s):
+    """D1 — a seed and six nodes that take part in the DHT (docs/DHT.md), each in its own /24 on one network, k = 3, so
+    no node holds every record and a lookup has to walk. Once every node has published and holds contacts, the seed
+    stops. Expect every node to find every other node's record from the nodes alone, some by a walk, and a node to reach
+    another it was given no address of, direct, through its port (the port's open looks it up)."""
+    n = s.net
+    n.bridge("inet0")
+    n.host("seed", "inet0", "11.0.0.10/16")
+    seed = s.node("seed", "seed", "--dht", "--dht-k", "3")
+    seed_addr = s.addr(seed, "11.0.0.10")
+    nodes = []
+    for i in range(1, 7):
+        name = f"d{i}"
+        n.host(name, "inet0", f"11.0.{i}.10/16")  # its own /24: the table keeps at most 2 per /24 per bucket
+        nodes.append(s.node(name, name, "--dht", "--dht-k", "3", "--seed", seed_addr))
+
+    def settled(status):  # the first to publish found only the seed: its targets are not counted
+        return (status.get("participate") and status.get("self_publishes", 0) >= 1 and
+                status.get("routing_contacts", 0) >= 2)
+
+    statuses = {}
+    end = time.monotonic() + 90
+    while time.monotonic() < end:
+        statuses = {node.name: node.dht_status() for node in nodes}
+        if all(settled(status) for status in statuses.values()):
+            break
+        time.sleep(2)
+    s.expect("every node published and holds contacts", all(settled(status) for status in statuses.values()),
+             {name: {key: status.get(key) for key in ("self_publishes", "last_publish_targets", "routing_contacts",
+                                                       "cached_records")} for name, status in statuses.items()})
+    time.sleep(5)  # the last stores land
+
+    seed.quit()
+    s.nodes.remove(seed)
+
+    found, walked, missed = 0, 0, []
+    for a in nodes:
+        for i, b in enumerate(nodes):
+            if a is b:
+                continue
+            answer = a.dht_find(b, 20000)
+            own_address = f"/ip4/11.0.{i + 1}.10/"
+            if (answer.get("ok") and answer.get("record_peer") == b.peer_id and
+                    any(ma.startswith(own_address) for ma in answer.get("multiaddrs") or [])):
+                found += 1
+                walked += 0 if answer.get("from_cache") else 1
+            else:
+                missed.append(f"{a.name} → {b.name}: {answer}")
+    pairs = len(nodes) * (len(nodes) - 1)
+    s.expect("every node finds every other node's record, the seed gone", found == pairs,
+             {"found": found, "of": pairs, "missed": missed})
+    s.expect("some found by a walk, not held already", walked > 0, {"walked": walked, "of": found})
+
+    ported = nodes[0].port_echo(nodes[-1], 20)
+    s.expect("a port reaches a node it was given no address of, direct", ported.get("received") == 20 and
+             ported.get("kind") == "direct", ported)
+
+
 SCENARIOS = {
     "L1": same_lan,
     "L2": punched,
@@ -561,6 +627,7 @@ SCENARIOS = {
     "M9": mixed_versions,
     "M10": address_filtered,
     "M11": lane_stall,
+    "D1": dht_without_its_seed,
 }
 
 if __name__ == "__main__":
