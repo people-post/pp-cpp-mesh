@@ -401,8 +401,8 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
 - Mesh compose: three Amp stacks (existing harness) — publish at the closest, find from the far
   one with no direct query peer holding the record.
 - The mesh's lab, nightly (tools/lab/README.md, D1): a seed and six nodes that take part, each in its own /24, k = 3;
-  once every node has published, settled (its last publish found the same closest as the one before, § 4.5) and holds
-  contacts, the seed stops, and every node finds every other node's record from the nodes alone, some by a walk; a
+  once every node has published where the closest are (settled, § 4.5, or a third publish, after every node joined)
+  and holds contacts, the seed stops, and every node finds every other node's record from the nodes alone, some by a walk; a
   node's port reaches another it was given no address of, direct.
 - Lab (a consumer's DHT suite): ~12 Node containers; the org seeds stop after the
   table fills; every node finds every other node's record; a call between two of them connects
