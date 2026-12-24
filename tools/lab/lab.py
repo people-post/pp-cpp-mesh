@@ -556,7 +556,9 @@ def dht_without_its_seed(s):
     """D1 — a seed and six nodes that take part in the DHT (docs/DHT.md), each in its own /24 on one network, k = 3, so
     no node holds every record and a lookup has to walk. Once every node has published and holds contacts, the seed
     stops. Expect every node to find every other node's record from the nodes alone, some by a walk, and a node to reach
-    another it was given no address of, direct, through its port (the port's open looks it up)."""
+    another it was given no address of, direct, through its port (the port's open looks it up). Every node has
+    published: and settled, its last publish finding the same closest as the one before (a record that went out before
+    its closest joined is put out again until then)."""
     n = s.net
     n.bridge("inet0")
     n.host("seed", "inet0", "11.0.0.10/16")
@@ -568,20 +570,21 @@ def dht_without_its_seed(s):
         n.host(name, "inet0", f"11.0.{i}.10/16")  # its own /24: the table keeps at most 2 per /24 per bucket
         nodes.append(s.node(name, name, "--dht", "--dht-k", "3", "--seed", seed_addr))
 
-    def settled(status):  # the first to publish found only the seed: its targets are not counted
+    def settled(status):  # published, and the closest to its key stood still since (publish_settle_seconds 0)
         return (status.get("participate") and status.get("self_publishes", 0) >= 1 and
-                status.get("routing_contacts", 0) >= 2)
+                status.get("publish_settle_seconds", -1) == 0 and status.get("routing_contacts", 0) >= 2)
 
     statuses = {}
-    end = time.monotonic() + 90
+    end = time.monotonic() + 300  # the settle publishes: 60 s, then 120 s while the closest still change
     while time.monotonic() < end:
         statuses = {node.name: node.dht_status() for node in nodes}
         if all(settled(status) for status in statuses.values()):
             break
         time.sleep(2)
-    s.expect("every node published and holds contacts", all(settled(status) for status in statuses.values()),
-             {name: {key: status.get(key) for key in ("self_publishes", "last_publish_targets", "routing_contacts",
-                                                       "cached_records")} for name, status in statuses.items()})
+    s.expect("every node published, settled, and holds contacts", all(settled(status) for status in statuses.values()),
+             {name: {key: status.get(key) for key in ("self_publishes", "publish_settle_seconds", "last_publish_targets",
+                                                       "routing_contacts", "cached_records")}
+              for name, status in statuses.items()})
     time.sleep(5)  # the last stores land
 
     seed.quit()
