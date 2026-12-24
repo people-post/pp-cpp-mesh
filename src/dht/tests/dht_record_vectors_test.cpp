@@ -429,6 +429,8 @@ TEST(DhtRecordVectorsTest, TheRefusalsComeInTheReceiversOrder) {
   ASSERT_EQ(kept->ext.entries().size(), 1u);
   EXPECT_EQ(kept->ext.entries()[0].type, 0x0001);
   EXPECT_FALSE(PeerRoutingRecordHasUnknownCritical(*kept));
+  // 0x0001 is no entry this build knows (the relays are 0x0009 since v15.1.0).
+  EXPECT_TRUE(PeerRoutingRecordRelays(*kept).empty());
   Object dropped = with_entry; // an entry dropped on the way changes the signed bytes
   dropped.erase("ext_b64");
   auto read_dropped = ReadPeerRoutingRecord(dropped);
