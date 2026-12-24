@@ -72,5 +72,7 @@ std::shared_ptr<LivePathPort> AmpLivePathPort(pp::amp::AmpRuntime& runtime, cons
 
 /** On the lane: the kind of `link` to `peer_id` now (Unknown: it is not up). */
 PeerLinkKind LivePathLinkKind(const pp::amp::AmpGuest& guest, const std::string& peer_id, pp::amp::LinkHandle link);
+/** Deprecated (v14.12), goes at the next major: LivePathLinkKind(runtime.Guest(), peer_id, link). */
+PeerLinkKind LivePathLinkKind(const pp::amp::AmpRuntime& runtime, const std::string& peer_id, pp::amp::LinkHandle link);
 
 } // namespace pp::mesh

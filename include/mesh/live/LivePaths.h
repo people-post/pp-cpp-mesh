@@ -276,7 +276,8 @@ private:
  * a due tick, the clock, LinksOfPeer, link events and published stats).
  *
  * Lifetime: made for one wiring, as a port (a rewire detaches its MeshPort: make a new one). `Stop` before the mesh
- * (its Amp runtime) stops, or a start or attach replaces it; the destructor stops it. Stop and Serve are setup and teardown: an app thread, never the lane.
+ * (its Amp runtime) stops, or a start or attach replaces it; the destructor stops it. Stop and Serve are setup and
+ * teardown: an app thread, never the lane.
  */
 class LivePaths : public std::enable_shared_from_this<LivePaths> {
 public:
@@ -341,8 +342,8 @@ public:
   /**
    * Open a set to `peer_id`: reach it as `spec` says and open the call's control channel on the reached link (class
    * RealtimeControl). `on_control_open` once, on the lane: OK when control is up (the caller then says its hello, and
-   * `OpenMedia` after its answer), else why (the set is gone); NotStarted at once on the caller once stopped. `within` bounds the whole open, up to ready; past it the
-   * set goes (`on_paths_gone(Timeout)`). Any thread.
+   * `OpenMedia` after its answer), else why (the set is gone); NotStarted at once on the caller once stopped.
+   * `within` bounds the whole open, up to ready; past it the set goes (`on_paths_gone(Timeout)`). Any thread.
    */
   std::shared_ptr<LivePathSet> Open(const std::string& peer_id, const LivePathSpec& spec, LivePathSetOptions options,
                                     std::chrono::milliseconds within, LivePathEvents events,

@@ -5,6 +5,7 @@
 #include "mesh/l4/shared/ProductChannelPolicies.h"
 
 #include <utility>
+#include <vector>
 
 namespace pp::mesh {
 
@@ -12,9 +13,10 @@ pp::amp::PortPolicies LivePathPolicies() {
   return {pp::amp::CallMediaControlChannelPolicy(), pp::amp::CallMediaChannelPolicy()};
 }
 
-PeerLinkKind LivePathLinkKind(const pp::amp::AmpGuest& guest, const std::string& peer_id,
-                              const pp::amp::LinkHandle link) {
-  for (const auto& snap : guest.LinksOfPeer(peer_id)) {
+namespace {
+
+PeerLinkKind KindOf(const std::vector<pp::amp::LinkSnapshotEx>& links, const pp::amp::LinkHandle link) {
+  for (const auto& snap : links) {
     if (snap.handle == link) {
       if (snap.transport == pp::amp::TransportClass::Carrier) {
         return PeerLinkKind::Relayed;
@@ -23,6 +25,18 @@ PeerLinkKind LivePathLinkKind(const pp::amp::AmpGuest& guest, const std::string&
     }
   }
   return PeerLinkKind::Unknown;
+}
+
+} // namespace
+
+PeerLinkKind LivePathLinkKind(const pp::amp::AmpGuest& guest, const std::string& peer_id,
+                              const pp::amp::LinkHandle link) {
+  return KindOf(guest.LinksOfPeer(peer_id), link);
+}
+
+PeerLinkKind LivePathLinkKind(const pp::amp::AmpRuntime& runtime, const std::string& peer_id,
+                              const pp::amp::LinkHandle link) {
+  return KindOf(runtime.LinksOfPeer(peer_id), link);
 }
 
 namespace {
