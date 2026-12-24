@@ -8,4 +8,4 @@ pp_mesh_add_folder_library(testing
     park_harness.cpp
     raw_json_exchange.cpp
     host_testing.cpp
-  DEPS host shared reach live)
+  DEPS host shared reach)

@@ -4,7 +4,6 @@ pp_mesh_add_folder_library(reach
     PeerReachCoordinator.cpp
     PeerReachRecord.cpp
     PunchIntroducerWalk.cpp
-    SignalingPunchExchange.cpp
     CircuitRendezvousCoordinator.cpp
   DEPS host reachability circuit shared)
 

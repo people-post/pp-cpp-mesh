@@ -12,7 +12,6 @@
 #include "common/ValueJson.h"
 #include "mesh/dht/DhtRecordCodec.h"
 #include "mesh/l4/shared/MediaFrame.h"
-#include "mesh/live/LivePathMessages.h"
 #include "mesh/reachability/LanMdnsDiscovery.h"
 #include "mesh/reachability/PcpWire.h"
 #include "mesh/reachability/punch/PunchLogic.h"
@@ -381,16 +380,6 @@ void DialBackClient(const PairNames& names) {
 
 // ---- groups D–G: decoders on their own ----
 
-void LivePathMessages() {
-  const std::string dir = "live_path_messages";
-  Write(dir, "heartbeat", Bytes(EncodeLivePathHeartbeat(true)));
-  Write(dir, "migrate", Bytes(EncodeLivePathMigrate("call:fuzz", 2, 3, false)));
-  Write(dir, "path_add", Bytes(EncodeLivePathMigrate("call:fuzz", 2, 4, true)));
-  Write(dir, "migrate_ack", Bytes(EncodeLivePathMigrateAck(false, 3, "no path")));
-  Write(dir, "release", Bytes(EncodeLivePathRelease(true, 3)));
-  Write(dir, "bye", Bytes(EncodeLivePathBye()));
-}
-
 void MediaFrames() {
   const std::string dir = "media_frames";
   const ByteVector key(32, 0x4d); // media_frames_fuzz.cpp opens under this key
@@ -497,7 +486,6 @@ int main(int argc, char** argv) {
   MediaRelayClient();
   PunchClients(names);
   DialBackClient(names);
-  LivePathMessages();
   MediaFrames();
   LanMdns(names);
   RouterReplies();

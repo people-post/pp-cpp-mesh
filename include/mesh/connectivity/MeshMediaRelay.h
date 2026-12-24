@@ -60,8 +60,6 @@ public:
   IMediaRelayClient* RelayClient() const { return test_relay_ ? test_relay_ : media_relay_client_.get(); }
   /** The media_relay client, the dial registry and the service reach, with their liveness (MediaRelayReachPorts). */
   MediaRelayReachPorts RelayReachPorts() const;
-  /** Deprecated (v14.12), goes at the next major: RelayReachPorts. */
-  MediaRelayReachPorts RelayAttachPorts() const { return RelayReachPorts(); }
   /** True when the mesh runs a started Amp media_relay coordinator. */
   bool AmpRelayAvailable() const;
 

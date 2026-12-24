@@ -15,7 +15,6 @@ request that adds the capture. Threads: [THREADING.md](THREADING.md).
 | `MeshConnectivity` | `self_` | Everything it `Post()`s | Its destructor drops what is queued and waits for one running |
 | `ReachabilityEngine` | `self_` | Its posted steps (the mapping's blocking step among them) | Its destructor drops them and waits for one running |
 | `MeshHost` | `owner_lists_lifetime_` | The owner lists' change callback: a registration released on another thread never reaches a host that went | Its destructor |
-| `SignalingPunchExchange` | `alive_` | The bursts' completions | Its destructor |
 | `CircuitRendezvousCoordinator` | `deferred_` | Its lane posts (warm, reserve, the chosen relay) and association callbacks | `Invalidate()` (stop, rewire); parks still waiting are answered then |
 | `MeshDirectoryCache` | `lifetime_` | A late result from its blocking executor (last member: invalidated first) | Its destructor |
 

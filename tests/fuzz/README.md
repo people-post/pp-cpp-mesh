@@ -44,7 +44,6 @@ By who can send the bytes, strangers first.
 | An introducer asked | `PunchClientCoordinator`: `DecodePunchResult`, `DecodePunchSync`, candidates | `punch_client` |
 | A punch target asked (the node introducing) | `PunchServer::RunIntroducerConnect`: `DecodePunchCandidates`, a result | `punch_target` |
 | A seed asked | `DialBackClient::ProbeAsync`: the verdict, the dialed and observed addresses | `dial_back_client` |
-| A call's peer | `LivePaths`' control lane: `DecodeLivePathMessage` (heartbeats, migrate and its ack, release, bye) | `live_path_messages` |
 | A call's peer or a hop | `DecodeMediaDataFrameHeader`, `DecodeMediaDataFrame` and its extensions, then `OpenMediaFrame` under a fixed key (a frame that decodes encodes back to the same frame) | `media_frames` |
 | Rows, records, offers, candidates | `UdpPortFromMultiaddr`, `IpHostFromMultiaddrPrefix`, `IsUsableAdpListen`, `RankAmpDialMultiaddrs` | `multiaddr_text` |
 
