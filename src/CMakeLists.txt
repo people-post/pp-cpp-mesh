@@ -9,8 +9,6 @@
 #   host           MeshHost: composes the services above
 #   reach          reach / rendezvous / punch walk over MeshHost
 #   connectivity   MeshConnectivity: dial registry, listen book, circuit reach
-#   media_plane    MeshMediaRelay, MediaRelayAttach
-#   live           LivePaths: a call's paths (migration, standby, liveness) on the mesh's port
 #   testing        in-memory Amp harnesses for tests here and consumers' — not in pp_mesh
 
 add_subdirectory(l4)
@@ -20,15 +18,11 @@ add_subdirectory(discovery)
 add_subdirectory(host)
 add_subdirectory(reach)
 add_subdirectory(connectivity)
-add_subdirectory(media_plane)
-add_subdirectory(live)
 add_subdirectory(testing)
 
 # Everything but the test harness.
 add_library(pp_mesh INTERFACE)
 target_link_libraries(pp_mesh INTERFACE
-  pp_mesh_live
-  pp_mesh_media_plane
   pp_mesh_connectivity
   pp_mesh_reach
   pp_mesh_host

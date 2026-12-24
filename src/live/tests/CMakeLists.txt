@@ -1,1 +1,0 @@
-pp_mesh_add_tests(pp_mesh_live LINK_LIBS pp_mesh_testing)

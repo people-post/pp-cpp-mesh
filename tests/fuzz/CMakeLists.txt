@@ -90,10 +90,6 @@ pp_fuzz_target(pp_mesh_fuzz_dial_back_client
   RUNS 2000)
 
 # Decoders on their own (README.md, groups D–G): a call's peer, the LAN, the router, multiaddr text. 20000 inputs each.
-pp_fuzz_target(pp_mesh_fuzz_live_path_messages
-  SOURCES live_path_messages_fuzz.cpp
-  LINK pp_mesh
-  SEEDS live_path_messages)
 pp_fuzz_target(pp_mesh_fuzz_media_frames
   SOURCES media_frames_fuzz.cpp
   LINK pp_mesh

@@ -48,7 +48,7 @@ MeshLimits PresetFor(const MeshRole role) {
   // The same for every role: both ends of a link must be as patient (an end that let go discards the other's packets).
   limits.unanswered_send_window = milliseconds(15000);
   limits.turn_budget = milliseconds(10);
-  // The live paths' (LivePathLogic.h's kLivePath…Ms, checked equal by its tests).
+  // A live session's paths' timers (MeshLimits' live-path fields; a session's own timers are its owner's to match).
   limits.active_heartbeat = milliseconds(500);
   limits.standby_heartbeat = milliseconds(10000);
   limits.active_silence_failover = milliseconds(1500);

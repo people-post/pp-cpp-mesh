@@ -54,9 +54,9 @@ every `kReceiveErrorCheckGap`).
    answers it; when the mesh, a service or a wiring stops first, the stop answers it with its stopped
    answer: a port's opens `LinkGone` (a detach), `LookUpPeer` false, `RegisterPeerListenMultiaddrs`' `on_registered`
    an empty PeerId, `SignalingPunchBurstAsync` an error, `TryEnsurePeerReachableAsync` `Unavailable` (v12.0.1), the
-   directory's list and the DHT's `FindPeer` `NotStarted` (`AmpDirectoryProtocol::Stop`, `AmpDhtProtocol::Stop`), a
-   live-paths call `NotStarted` (`LivePaths::Stop`). A stop answers inside its edge — on the I/O lane while there is
-   one, else on the thread that stops — so a call queued on a lane that will not run again, or a link
+   directory's list and the DHT's `FindPeer` `NotStarted` (`AmpDirectoryProtocol::Stop`, `AmpDhtProtocol::Stop`).
+   A stop answers inside its edge — on the I/O lane while there is one, else on the thread that stops — so a call
+   queued on a lane that will not run again, or a link
    that never calls back, is answered all the same (`mesh/shared/PendingDones.h`). A call made while
    stopped is answered at once, on the caller.
 
@@ -66,13 +66,6 @@ which could stall packet handling. The mesh's own control work is all reactions 
 timers, cheap and non-blocking. Rule 1 removes the callouts, and with them the reason for a second
 thread: no hops between control and I/O, one clock for the whole mesh (a `VirtualClock` test covers
 control too), and no separate serial lane the library must require of its host.
-
-**The live paths** (`LivePaths`, v11.4) keep their state on the I/O lane behind one lock of their own, taken inside the
-lane's (the lane calls in holding the io lock) and never around a call out: events and dones are collected under it and
-run once it is released (the call layer's rule, kept). The app's threads may call a set at any time: `Send`,
-`State` and `Counters` take only that lock (a frame then goes to the lane through `MediaLanePosters`: audio and video
-wait apart, each with its own cap, and audio frames run as tier-1 posts, before the turn's others — pp-specs
-traffic-classes TC014), every other call posts to the lane. `Create`, `Serve` and `Stop` are lifecycle edges.
 
 **Calls that never wait for the lane's turn.** An app thread (a status bar, a capture thread) may make these while the
 lane is busy, and they answer at once:

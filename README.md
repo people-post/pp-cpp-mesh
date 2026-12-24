@@ -37,8 +37,6 @@ serving nodes are its consumers.
 | `host/` | `pp_mesh_host` | `MeshHost`: composes the services above on one Amp stack |
 | `reach/` | `pp_mesh_reach` | Peer reach, circuit hop reach, rendezvous, punch walk |
 | `connectivity/` | `pp_mesh_connectivity` | `MeshConnectivity`: dial registry, listen book; `MeshMediaRelay`: the relay client on it, and `MediaRelayReachPorts`, what a relay user gets to reach relays (v14.12) |
-| `media_plane/` | `pp_mesh_media_plane` | `MediaRelayAttach` (`MeshMediaRelay` is `connectivity/`'s since v14.12; the old header forwards until the next major) |
-| `live/` | `pp_mesh_live` | `LivePaths`: a call's paths — migration, standby, liveness — on the mesh's port ([§ A call's paths](#a-calls-paths-the-live-paths)) |
 | `testing/` | `pp_mesh_testing` | In-memory Amp harnesses and a probe's verbs (`host_testing.h`), for these tests and consumers' (not in `pp_mesh`) |
 
 **Installed and internal** (v12): `include/mesh/` is what a consumer gets (installed, on `pp_mesh`'s
@@ -157,8 +155,6 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
     per-session bandwidth; the defaults are the quote every relay gave before; the mode label is the rate's.
     `SetMediaRelayQuoteHook`: terms per quote (on the io lane, never blocking). `MeshHostConfig::media_relay_budget` is
     never read: deprecated, kept while hosts' configs carry it (`media_relay_pricing` went in v14).
-- **A call's paths** (`LivePaths`, v11.4): the path mechanics a call needs, on one port of the product's
-  protocol — [§ A call's paths](#a-calls-paths-the-live-paths).
 - **The guest view** (`AmpGuest()`): pp-cpp-amp's `AmpGuest` of this node's Amp — ports, the lane, the clock, dial
   registration, counts, and since v14.12 (amp v9.14) a due tick, link events, the published stats and `TryRunOnLane` —
   for a library hosted on the mesh (a ledger in a serving node, a live session's paths), instead of `Amp()`. None while
@@ -189,64 +185,19 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
   `MeshLimits` itself lives so a config carries it; `capacity` keeps what the services take on — parked answerers,
   bridges, group calls). Amp checks the
   result, and a bad one fails `Start`. `MeshHost::Limits()` and the operator snapshot (`limits`) say what the host runs
-  with, beside what the budgets turned away (`budgets`) and the role. A `LivePaths` on the host takes its timers from
-  there (`LivePaths::Options::limits` overrides them).
+  with, beside what the budgets turned away (`budgets`) and the role. A live session's paths, hosted on the mesh, take
+  their timers from there (`MeshLimits`' heartbeat, silence, reconnect and migrate fields).
 
 Each answers safely while Amp is down.
 
-## A call's paths: the live paths
+## A live session's paths
 
-`LivePaths` (`mesh/live/`, v11.4) owns a call's path **mechanics**, which the call layer's coordinator
-held: the call — hello, bye, glare, busy, keys and sealing, when to add a standby, re-anchor or upgrade — stays the
-caller's. One **path set** per call (its tag), many at once. A set's paths are **active** (media is sent on it),
-**candidate** (a migration in flight), **retiring** (draining after a switch) and **standby** (warm); each is a link
-with the call's control and media channels on it, its kind (direct, punched, relayed), a generation and liveness
-stamps.
-
-- **Made** by `LivePaths::Create(connectivity)` on a wired mesh (through `MeshPort`, a policy per class:
-  `CallMediaControlChannelPolicy` for control, `CallMediaChannelPolicy` for media — `LivePathPolicies()`), or on an
-  Amp runtime with Amp's port (`AmpLivePathPort`: no reach; harnesses, tools). It belongs to one wiring, as a port.
-  `Stop` before the mesh stops: it answers every `done` still pending `NotStarted` (v11.4.1: also a call queued on the
-  lane, which may never run now).
-- **Open** `Open(peer_id, LivePathSpec, LivePathSetOptions, within, events, done)`: reach the peer as the spec says
-  (`PeerReachRequest`, plus `relay_only`) and open control on the reached link; `done` when control is up. The caller
-  says its hello (`SendControl`) and, on the answer, `OpenMedia` (media after the session's ack: the call layer's wire order).
-  `within` bounds the whole open, up to ready.
-- **Serve** `Serve(on_inbound)`: an inbound control channel is held until its first message — `migrate` / `path_add`
-  joins the set it names (same tag, same peer, live), anything else starts an inbound set the caller `Accept`s (tag,
-  role, events) or `Close`s; a media channel attaches by link to its path.
-- **Move** `MigrateTo(spec | link)` make-before-break, `AddStandby(spec | link)` (`path_add`; one per set),
-  `SetAutoUpgrade(on, backoff)` (a direct link to a relayed set's peer — told by Amp's link events, `on_direct_available`
-  — and the glare winner moves the set; never back onto the direct link it left for the relay). The glare winner is the
-  call's offerer, then the PeerId order: the caller says which side offered (`LivePathSetOptions::offerer`).
-- **Send** `Send(frame)` a media frame (sealed by the caller) on the active path from any thread (MediaLanePosters:
-  audio apart from video, and first); `SendControl(message)` the caller's own control messages. `State()`, `Counters()`,
-  `SendBudget()` (what the active path may carry now: Amp's congestion controller's, for the call's adaptation).
-  `Close(say_bye)`.
-- **Keep it alive** as the call layer did: heartbeats (500 ms active, 10 s standby), silence (1.5 s to fail over, 3 s lost),
-  failover to the standby, fall back to the retiring path, quiet rebind onto another link to the peer (the glare winner
-  drives; the loss is told only if it has not landed within 1 s), the reconnect window (a per-set parameter, 30 s by
-  default), the wait for the call's word when the peer's media closes first, and media de-duped across paths by
-  channel and seq.
-- **Events** on the lane, after the service's lock is released: `on_ready`, `on_control` (the call's own messages),
-  `on_media` (with the path's generation and kind), `on_path_changed` (kind, generation), `on_path_lost`,
-  `on_paths_gone` (Timeout, LinkLost, ClosedByPeer, Closed, ReconnectWindow), `on_direct_available`.
-- **Relay-only holds everywhere:** a relay-only set's open, moves and standbys reach with `exclude_direct` and refuse a
-  link that is not relayed; quiet rebind takes relayed links only (the call layer could land a relay-only call on a direct link);
-  auto-upgrade is off; a peer's move onto a direct link is refused (`migrate_ack` no, `relay only`).
-- **The protocol is the product's** (v11.5, `LivePaths::Options::protocol`, a `LivePathProtocol`: its id and a policy for
-  the control and the media class): no default (v12) — the mesh names no product protocol; `Create` answers null
-  without one. The call names `/pp/realtime/1.0.0` with `LivePathPolicies()` (the mesh's lab does too, for wire
-  realism; its tests run a test protocol). **The wire is the call layer's:** the classes and policies, and the path messages (`hb`, `migrate`, `path_add`, `migrate_ack`, `path_release`,
-  `path_release_ack`; `mesh/live/LivePathMessages.h`) byte for byte — pinned by `live_path_logic_test.cpp`, so a call
-  between an app on the call layer's coordinator and one on the live paths moves its paths. Every other message on the control channel passes
-  up unread.
-- **Clock and threads:** the timers run on an io due tick on Amp's clock (or `Options::timer_clock`, a monotonic one
-  where Amp's is the wall clock), so the `VirtualClock` harnesses drive them; the lock order is the lane's, then the
-  service's ([docs/THREADING.md](docs/THREADING.md)). Only the supported surface: the port, `AmpRuntime`'s lane, clock,
-  `LinksOfPeer`, link events and published stats.
-- **Tests:** `mesh/testing/live_paths_harness.h` (`LiveCallEnd`) is a minimal call on the live paths for tests here and
-  consumers'. The lab's L5 is a relayed call that upgrades to direct while media flows ([tools/lab](tools/lab/README.md)).
+Up to v14 this repository carried a live session's paths (`live/`, `LivePaths`), the media relay attach
+(`media_plane/`) and three call-only reach pieces (`SignalingPunchExchange`, `CircuitR1Hint`, `PeerMediaRelayCaps`).
+v15 removed them: they live above the mesh now (pp-specs DG007), on the stated surface v14.12 made for them —
+`MeshHost::AmpGuest()`, `MeshMediaRelay` and `MediaRelayReachPorts` (`connectivity/`), `LogKey`, `LaneFramePoster`.
+The removed names, for a consumer moving up: `MeshMediaRelay::RelayAttachPorts()` is `RelayReachPorts()`, and
+`MediaRelayAttachPorts` is `MediaRelayReachPorts`.
 
 ## Projects
 

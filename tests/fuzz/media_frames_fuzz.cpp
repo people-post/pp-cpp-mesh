@@ -1,4 +1,4 @@
-// A media frame as a call's peer or a hop sends it (LivePaths' OnMediaFrame, the hop's data lane, a member's reader):
+// A media frame as a call's peer or a hop sends it (a live session's media frames, the hop's data lane, a member's reader):
 // DecodeMediaDataFrameHeader, DecodeMediaDataFrame (and its extensions), then OpenMediaFrame under a fixed key, as a
 // member opens what it receives. A frame that decodes encodes back to bytes that decode to the same frame.
 
