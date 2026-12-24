@@ -30,6 +30,7 @@
 #include "amp/link/Types.h"
 #include "amp/link/AdpMultiaddr.h"
 #include "crypto/PeerId.h"
+#include "crypto/Secret.h"
 #include "common/Logger.h"
 #include "common/LogText.h"
 namespace pp::mesh {
@@ -387,11 +388,14 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
     return Error("mesh host: mesh_enabled requires device ML-DSA keys");
   }
 
-  pp::amp::MshIdentity identity;
-  identity.ml_dsa_secret_key.assign(host_cfg.device_ml_dsa_private_key->begin(),
-                                    host_cfg.device_ml_dsa_private_key->end());
-  identity.ml_dsa_public_key.assign(host_cfg.device_ml_dsa_public_key->begin(),
-                                    host_cfg.device_ml_dsa_public_key->end());
+  // Amp signs through the identity's signer, which holds one wiped copy of the key; no link holds the bytes.
+  auto made = pp::amp::MshIdentity::FromSecretKey(
+      crypto::SecretBytes::CopyOf(*host_cfg.device_ml_dsa_private_key),
+      pp::amp::ByteVector(host_cfg.device_ml_dsa_public_key->begin(), host_cfg.device_ml_dsa_public_key->end()));
+  if (!made) {
+    return Error("mesh host: the device ML-DSA keys are not usable: " + made.error().message);
+  }
+  pp::amp::MshIdentity identity = std::move(*made);
 
   auto peer_id = crypto::PeerIdFromMlDsaPublicKey(identity.ml_dsa_public_key);
   if (!peer_id) {

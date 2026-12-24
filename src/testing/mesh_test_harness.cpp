@@ -1,5 +1,7 @@
 #include "mesh/testing/mesh_test_harness.h"
 
+#include "crypto/Secret.h"
+
 namespace pp::mesh::test {
 
 pp::Roe<std::unique_ptr<AmpMeshHarness>> AmpMeshHarness::Create() {
@@ -76,9 +78,12 @@ std::function<pp::Roe<std::unique_ptr<pp::amp::AmpStack>>()> AmpMeshHarness::Pro
     if (!keys) {
       return keys.error();
     }
-    pp::amp::MshIdentity identity;
-    identity.ml_dsa_secret_key = std::move(keys->secret_key);
-    identity.ml_dsa_public_key = std::move(keys->public_key);
+    auto made = pp::amp::MshIdentity::FromSecretKey(crypto::SecretBytes::Take(std::move(keys->secret_key)),
+                                                    std::move(keys->public_key));
+    if (!made) {
+      return made.error();
+    }
+    pp::amp::MshIdentity identity = std::move(*made);
     auto id = DeriveTestPeerId(identity.ml_dsa_public_key);
     if (!id) {
       return id.error();

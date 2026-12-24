@@ -5,6 +5,7 @@
 #include "amp/link/AmpStack.h"
 #include "common/metrics/MetricsRegistry.h"
 #include "crypto/MlDsa.h"
+#include "crypto/Secret.h"
 #include "crypto/PeerId.h"
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"
 #include "mesh/l4/circuit/serve/CircuitRelayServer.h"
@@ -118,9 +119,12 @@ pp::Roe<std::unique_ptr<MeshHost>> ParkHarness::MakeHost(const pp::adp::IpEndpoi
   if (!keys) {
     return keys.error();
   }
-  pp::amp::MshIdentity identity;
-  identity.ml_dsa_secret_key = std::move(keys->secret_key);
-  identity.ml_dsa_public_key = std::move(keys->public_key);
+  auto made = pp::amp::MshIdentity::FromSecretKey(crypto::SecretBytes::Take(std::move(keys->secret_key)),
+                                                  std::move(keys->public_key));
+  if (!made) {
+    return made.error();
+  }
+  pp::amp::MshIdentity identity = std::move(*made);
   auto id = crypto::PeerIdFromMlDsaPublicKey(identity.ml_dsa_public_key);
   if (!id) {
     return id.error();
