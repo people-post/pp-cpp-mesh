@@ -27,7 +27,7 @@ File references (**M**) are this repo's.
 | Effective seeds | M `MeshHost::EffectiveSeeds` (`mesh/host/MeshBootstrap.h`, `MeshSeedsFor(Relay, …)`) | the directory's nodes the host pushes (`SetDirectoryRows`) whose row offers `circuit_relay`, then config `bootstrap_peers`; one per PeerId (§ 1.1a) | none; follows the rows and the config | the app's candidate list |
 | `MeshHopPolicy::Seeds()` | the app's candidate list, role `kReachRoleSeed` | the app's sources and order (e.g. configured seeds only under `trusted_relays_only`) | pushed whenever its inputs change | seed warm / park (M `src/reach/CircuitRendezvousCoordinator.cpp`) |
 | `MeshHopPolicy::Rendezvous()` | the app's candidate list, role `kReachRoleRendezvous` | contacts ∪ directory ∪ DHT ∪ seeds, the circuit relays the app allows | none | reserve, park, `DialableRelayIds` |
-| Park surface | M `CircuitRendezvousCoordinator::OrderedParkSurface`, `OrderColdWalk` | sticky R1, then Connected, then the rest; full / draining relays skipped; the cold walk seeds first, last good relays first in each band, open before busy | reserve on every Connected relay; ≤3 cold dials a round, staggered 750 ms, stopping at 2 live (§ 5) | PeerReach park gate, Accept |
+| Park surface | M `CircuitRendezvousCoordinator::OrderedParkSurface`, `OrderColdWalk` | sticky R1 (only one on the surface), then Connected, then the rest; full / draining relays skipped; the cold walk seeds first, last good relays first in each band, open before busy | reserve on every Connected relay; ≤3 cold dials a round, staggered 750 ms, stopping at 2 live (§ 5) | PeerReach park gate, Accept |
 | Circuit reach relays | M `src/reach/AmpCircuitHopReach.cpp` (`PutAdvertisedRelaysFirst`, `OrderCircuitRelayAttempts`, `CircuitRelayRefusals`) | the relays the target advertised (`PeerReachRequest::advertised_relays`: a call's accept names where the callee is parked), in its order; then sticky R1, Connected, the rest; a relay that refused a circuit in the last 10 min goes behind all but the advertised | 4 bridges in a 14 s envelope, two at once; a `not registered` miss retries once only on an advertised relay | `EnsureViaCircuit` |
 | `MeshHopPolicy::Introducers()` | the app's candidate list, role `kReachRoleIntroducer` | contacts, then the others (seeds); Connected first in each | walk with a tried set; ≤3 cold dials per walk | cold punch (M `src/reach/PunchIntroducerWalk.cpp`) |
 | Directory query peers | M `MeshHost::DirectoryQueryPeerKeys` | a host's first ones (`AddQueryPeers`: its directory providers), the configured seeds, a host's last ones; no directory node (§ 1.1a); a list asks the ones `choose_query_peers` picks (§ 5) | every 300 s | directory refresh |
@@ -247,10 +247,14 @@ Rules built on it:
   had gone (8 s handshake timeouts, every launch and network change). Within each band
   (seeds, then the other relays) those go first, then the rest — staggered as always (750 ms), so
   a last good relay that no longer answers holds the next by the stagger only. A choice made in
-  this run (the sticky R1) still leads. Bench: `ParkTest.TheLastGoodRelayIsDialedFirstAfterAStart`,
-  `…TheOthersAreStaggeredBehindTheLastGoodRelay`. Nothing in the mesh dials seeds all at once at
-  start: a Client dials them only when the app asks (a park's cold walk, ≤3 a round, staggered;
-  overlapping rounds share Amp's dial; a missed seed redialed once within a park; the directory's
+  this run (the sticky R1) still leads. A preferred relay must be one the host's relay list allows (v14.12.2):
+  `CircuitRendezvousCoordinator::PreferLateReserve` acts only on a relay on the rendezvous surface as it is then, so
+  preferring can reorder the surface but never add to it; and a chosen relay the surface no longer holds leads
+  nothing. Bench: `ParkTest.TheLastGoodRelayIsDialedFirstAfterAStart`,
+  `…TheOthersAreStaggeredBehindTheLastGoodRelay`, `…APreferredRelayOffTheSurfaceIsNeitherDialedNorReservedOn`,
+  `…APreferredRelayOnTheSurfaceIsParkedOnFirst`, `…AChosenRelayTheSurfaceDropsIsNoLongerPreferred`. Nothing in the
+  mesh dials seeds all at once at start: a Client dials them only when the app asks (a park's cold walk, ≤3 a
+  round, staggered; overlapping rounds share Amp's dial; a missed seed redialed once within a park; the directory's
   two chosen peers; the serial warm). Seed misses right after a launch that coincide with the
   app's HTTP timeouts (three inbox-poll timeouts in one case) say the network was not up yet — no dial
   order fixes that.

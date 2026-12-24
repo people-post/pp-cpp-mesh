@@ -142,6 +142,12 @@ std::vector<MeshHopCandidate> CircuitRendezvousCoordinator::RendezvousCandidates
   return hops;
 }
 
+bool CircuitRendezvousCoordinator::OnSurface(const std::string& peer_id) const {
+  const auto surface = RendezvousCandidates();
+  return std::any_of(surface.begin(), surface.end(),
+                     [&](const MeshHopCandidate& hop) { return hop.peer_id == peer_id; });
+}
+
 std::vector<std::string> CircuitRendezvousCoordinator::DialableRelayIds(const std::string& exclude_peer_id) const {
   std::vector<std::string> relay_ids;
   MeshHost* m = mesh();
@@ -597,6 +603,10 @@ void CircuitRendezvousCoordinator::PreferLateReserve(const std::string& relay_pe
   if (relay_peer_id.empty()) {
     return;
   }
+  if (!OnSurface(relay_peer_id)) {
+    log().info << "circuit late-reserve skip peer=" << logging::LogId(relay_peer_id) << " reason=not_on_surface";
+    return;
+  }
   NoteChosenRelay(relay_peer_id);
   MeshHost* m = mesh();
   if (!m || !MeshHostInternal::AmpCircuitClient(*m) || !MeshHostInternal::AmpCircuitClient(*m)->IsStarted() ||
@@ -614,13 +624,15 @@ void CircuitRendezvousCoordinator::PreferLateReserveOnIo(const std::string& rela
       !MeshHostInternal::AmpCircuitClient(*m)->IsStarted()) {
     return;
   }
-  // Ensure the chosen R1 has a dialable MA when the surface knows one.
-  for (const auto& hop : RendezvousCandidates()) {
-    if (hop.peer_id == relay_peer_id) {
-      RegisterDialableEndpoint(chat->links, hop);
-      break;
-    }
+  // Only a relay on the surface (the host's relay list, as it is now): register its dialable MA when it has one.
+  const auto surface = RendezvousCandidates();
+  const auto hop = std::find_if(surface.begin(), surface.end(),
+                                [&](const MeshHopCandidate& candidate) { return candidate.peer_id == relay_peer_id; });
+  if (hop == surface.end()) {
+    log().info << "circuit late-reserve skip peer=" << logging::LogId(relay_peer_id) << " reason=not_on_surface";
+    return;
   }
+  RegisterDialableEndpoint(chat->links, *hop);
   if (!chat->links.GetLinkSnapshot(relay_peer_id).has_endpoint) {
     log().warning << "circuit late-reserve skip peer=" << logging::LogId(relay_peer_id) << " reason=!endpoint";
     return;

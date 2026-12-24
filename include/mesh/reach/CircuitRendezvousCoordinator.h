@@ -74,7 +74,10 @@ public:
   void WarmBootstrapSeedSessions();
   /** StartReserve over the rendezvous surface so ServeDial finds us through org hops. */
   void ReserveOnBootstrapSeeds();
-  /** StartReserve a specific R1 (chosen / announced by the peer); no-op when empty. */
+  /**
+   * StartReserve a specific R1 (chosen / announced by the peer) and prefer it for the park; no-op when empty. A
+   * preferred relay must be one the host's relay list allows: one not on the rendezvous surface is logged and left.
+   */
   void PreferLateReserve(const std::string& relay_peer_id);
   /**
    * Reserve, then on_done(true) once enough bootstrap seeds are Connected (the target, or every one
@@ -97,6 +100,8 @@ private:
   MeshHost* mesh() const { return deps_.mesh ? deps_.mesh() : nullptr; }
   void PostIoOrRun(std::function<void()> task) const;
   std::vector<MeshHopCandidate> RendezvousCandidates(const std::string& exclude_peer_id = {}) const;
+  /** `peer_id` is on the rendezvous surface now. */
+  bool OnSurface(const std::string& peer_id) const;
   PeerReachFacts Facts(const std::string& peer_id) const;
   /**
    * `relay` counts toward the park's live relays by what it said of its own
