@@ -74,7 +74,8 @@ Beyond what the record keeps (the path, the failure kind), a reach result is use
 - **All roles:** the directory refresh dials every directory provider and seed every 300 s
   (60 s after a failure) — the only regular seed contact. Its outcomes are not kept per peer.
 - **Node role:** the reachability probe at start; the DHT publishes its record (at the k closest and
-  its query peers) every max(30 s, ttl/2) and when its addresses or relays change.
+  its query peers) every max(30 s, ttl/2), when its addresses or relays change, and sooner while the
+  closest to its key keep changing (from 60 s, doubling; DHT.md § 4.5).
 - **During a call:** reserve on every Connected surface peer, and on the cold ones the park dials
   until 2 are live (§ 5), renewed by the app every 10 s; a reservation is held 30 s
   (`kParkReserveHoldMs`). That keeps those links Hot (10 s keepalive, ~25 s liveness window).

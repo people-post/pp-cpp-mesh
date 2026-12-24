@@ -222,6 +222,14 @@ node with no public address still publishes its LAN one. Then: sign a record wit
 (`DhtLookup::Limits::WalkToClosest`: past any record, up to 3k asks); STORE our record at the (up to) k closest that
 answered — and at the query peers too, because a host that does not take part asks only those (D2). Held-down peers
 are skipped. Re-publish at `ttl / 2` (at least 30 s), and at once when the addresses or the named relays change.
+A record sits at the closest the walk found when it went out, and a lookup ends at the closest there are now: peers
+closer to our key that joined since would not hold it until `ttl / 2`. So a heard publish whose closest (those that
+answered the walk) differ from the last one's (the first publish always) goes out again in 60 s
+(`kPublishSettleFirstSeconds`), then twice as long each time while they keep changing, at most `ttl / 2`
+(`DhtClient::NextPublishSettleSeconds`): peers churning near our key cost at most one more publish per wait. One that
+finds the same closest settles it. `publish_settle_seconds` in the status shows the wait (0: settled). The publisher
+does this, not the nodes that hold its record: a record need not reach peers that joined after its publisher left,
+because it names addresses that nobody answers at.
 Nothing in the DHT pauses it while a host is in the background: taking part is for always-on nodes (§ 2).
 
 A relayed host's record names its relays (`current_relays` — `MeshHost::AdvertisedRelays`, those it is parked on while
@@ -358,7 +366,7 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   `DhtDiscovered` affinity, scoped Public (§ 2).
 - **Status**: `MeshHost::DhtOpsStatusJson` / `DhtOpsStats` — started, participate, cached records, routing contacts,
   inbound and outbound counts, soft-reputation skips, `records_update_needed`, `records_older`,
-  `publish_backoff_seconds`.
+  `publish_backoff_seconds`, `publish_settle_seconds`.
 
 `MeshDhtConfig` (pp-cpp-mesh-types `MeshConfigTypes.h`):
 

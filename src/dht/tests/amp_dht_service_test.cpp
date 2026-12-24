@@ -369,6 +369,84 @@ TEST(AmpDhtProtocolTest, ARecordIsPublishedAtTheClosestBehindTheGate) {
   node_r.Stop();
 }
 
+// A record put out before the closest to its key joined reaches them at the next publish, soon after: a lookup ends
+// at the closest there are now, not at those there were.
+TEST(AmpDhtProtocolTest, ARecordReachesTheClosestThatJoinedAfterItWentOut) {
+  auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto h = std::move(*created);
+  h->runtime_a->SetAcceptInbound(true);
+  ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_b->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+
+  AmpDhtProtocol node_a(*h->runtime_a);
+  AmpDhtProtocol node_r(*h->runtime_r);
+  AmpDhtProtocol node_b(*h->runtime_b, {}, DhtClocks{.steady_ms = [clock = h->clock] { return clock->NowMs(); }});
+  const auto config_for = [](const std::string& peer_id, const std::string& ma, const pp::amp::MshIdentity& id,
+                             std::vector<std::string> query_peers) {
+    AmpDhtProtocolConfig cfg;
+    cfg.local_peer_id = peer_id;
+    cfg.listen_multiaddrs = {ma};
+    cfg.device_signing_secret = id.ml_dsa_secret_key;
+    cfg.device_signing_public = id.ml_dsa_public_key;
+    cfg.query_peer_keys = std::move(query_peers);
+    cfg.participate = true;
+    return cfg;
+  };
+  // B's clock steps; each step ends in a tick, which also takes up what the last publish asked for.
+  const auto step = [&](const int64_t ms) {
+    h->clock->Advance(ms);
+    node_b.Tick();
+  };
+  constexpr int64_t kFirstMs = int64_t{DhtClient::kPublishSettleFirstSeconds} * 1000;
+
+  node_r.Configure(config_for(h->peer_id_r, h->ma_r, h->relay, {}));
+  node_r.Start();
+  node_b.Configure(config_for(h->peer_id_b, h->ma_b, h->bob, {h->peer_id_r}));
+  node_b.Start();
+  step(DhtClient::kGateCheckMs + 50);
+  h->PumpUntil([&]() { return node_b.Stats().self_publishes == 1 && node_r.LocalRecord(h->peer_id_b).has_value(); },
+               4000);
+  ASSERT_EQ(node_b.Stats().self_publishes, 1u);
+  EXPECT_EQ(node_b.Stats().last_publish_targets, 1u) << "R alone: nobody else yet";
+  EXPECT_EQ(node_b.Stats().publish_settle_seconds, DhtClient::kPublishSettleFirstSeconds) << "a first publish";
+
+  // A joins, closer to B's key than nobody.
+  node_a.Configure(config_for(h->peer_id_a, h->ma_a, h->alice, {h->peer_id_r}));
+  node_a.Start();
+  h->PumpUntil([&]() { return node_r.RoutingTable().Contains(h->peer_id_a); }, 4000);
+  ASSERT_TRUE(node_r.RoutingTable().Contains(h->peer_id_a));
+  EXPECT_FALSE(node_a.LocalRecord(h->peer_id_b).has_value());
+
+  step(DhtClient::kGateCheckMs + 50);
+  h->PumpUntil([]() { return false; }, 100);
+  EXPECT_EQ(node_b.Stats().self_publishes, 1u) << "not before the settle wait";
+
+  step(kFirstMs);
+  h->PumpUntil([&]() { return node_a.LocalRecord(h->peer_id_b).has_value(); }, 4000);
+  ASSERT_TRUE(node_a.LocalRecord(h->peer_id_b).has_value()) << "the next publish reached A, long before ttl / 2";
+  h->PumpUntil([&]() { return node_b.Stats().self_publishes == 2; }, 4000);
+  EXPECT_EQ(node_b.Stats().last_publish_targets, 2u);
+  EXPECT_EQ(node_b.Stats().publish_settle_seconds, 2 * DhtClient::kPublishSettleFirstSeconds)
+      << "the closest changed again: once more, later";
+
+  step(DhtClient::kGateCheckMs + 50);
+  step(2 * kFirstMs);
+  h->PumpUntil([&]() { return node_b.Stats().self_publishes == 3; }, 4000);
+  ASSERT_EQ(node_b.Stats().self_publishes, 3u);
+  h->PumpUntil([&]() { return node_b.Stats().publish_settle_seconds == 0; }, 1000);
+  EXPECT_EQ(node_b.Stats().publish_settle_seconds, 0) << "the same closest: settled";
+
+  step(DhtClient::kGateCheckMs + 50);
+  step(4 * kFirstMs);
+  h->PumpUntil([]() { return false; }, 100);
+  EXPECT_EQ(node_b.Stats().self_publishes, 3u) << "settled: the next is at ttl / 2";
+
+  node_a.Stop();
+  node_b.Stop();
+  node_r.Stop();
+}
+
 // Liveness comes from the reach record (docs/DHT.md D5): a peer it holds down is not dialled for
 // a walk nor stored at, and leaves the routing table once its link is down too.
 TEST(AmpDhtProtocolTest, PeersTheReachRecordHoldsDownAreSkippedAndDropped) {
