@@ -28,7 +28,7 @@ serving nodes are its consumers.
 | Folder (`include/mesh/`, `src/`) | Library | What |
 |----------------------------------|---------|------|
 | `types/` (not here) | `pp_mesh_types` | Vocabulary shared with app code: directory rows, hops, relay scope, address disclosure, public address, media channel, config, the executors a host gives a mesh (`MeshExecutors`). Its own repo since v11.1, [pp-cpp-mesh-types](https://github.com/people-post/pp-cpp-mesh-types) (pinned in `cmake/PpMeshDeps.cmake`): pp-cpp-common only, so an app's lower layers use it without Amp or the mesh |
-| `shared/`, `l4/shared/` | `pp_mesh_shared` | Protocol IDs, channel policies, frame bodies |
+| `shared/`, `l4/shared/` | `pp_mesh_shared` | Protocol IDs, channel policies, frame bodies; and the mesh's rules as helpers a library hosted on it uses too (v14.12): `PendingDones` (every callback it takes is answered exactly once) and `LogKey` (a key or id as a log line carries it, pp-specs CS029) |
 | `reachability/` | `pp_mesh_reachability` | Reachability engine (the climb), dial-back, punch, LAN mDNS, router mapping (PCP, NAT-PMP, UPnP) |
 | `dht/` | `pp_mesh_dht` | DHT records, store, server and client |
 | `discovery/` | `pp_mesh_discovery` | Directory protocol, name directory, directory cache; the row: [docs/DIRECTORY.md](docs/DIRECTORY.md); the protocol: [MESH_DIRECTORY_AMP](docs/contracts/MESH_DIRECTORY_AMP.md) |
@@ -36,8 +36,8 @@ serving nodes are its consumers.
 | `l4/media_relay/` | `pp_mesh_media_relay` | Media relay (serve / client) |
 | `host/` | `pp_mesh_host` | `MeshHost`: composes the services above on one Amp stack |
 | `reach/` | `pp_mesh_reach` | Peer reach, circuit hop reach, rendezvous, punch walk |
-| `connectivity/` | `pp_mesh_connectivity` | `MeshConnectivity`: dial registry, listen book |
-| `media_plane/` | `pp_mesh_media_plane` | `MeshMediaRelay`, `MediaRelayAttach` |
+| `connectivity/` | `pp_mesh_connectivity` | `MeshConnectivity`: dial registry, listen book; `MeshMediaRelay`: the relay client on it, and `MediaRelayReachPorts`, what a relay user gets to reach relays (v14.12) |
+| `media_plane/` | `pp_mesh_media_plane` | `MediaRelayAttach` (`MeshMediaRelay` is `connectivity/`'s since v14.12; the old header forwards until the next major) |
 | `live/` | `pp_mesh_live` | `LivePaths`: a call's paths — migration, standby, liveness — on the mesh's port ([§ A call's paths](#a-calls-paths-the-live-paths)) |
 | `testing/` | `pp_mesh_testing` | In-memory Amp harnesses and a probe's verbs (`host_testing.h`), for these tests and consumers' (not in `pp_mesh`) |
 
@@ -160,8 +160,10 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
 - **A call's paths** (`LivePaths`, v11.4): the path mechanics a call needs, on one port of the product's
   protocol — [§ A call's paths](#a-calls-paths-the-live-paths).
 - **The guest view** (`AmpGuest()`): pp-cpp-amp's `AmpGuest` of this node's Amp — ports, the lane, the clock, dial
-  registration, counts — for a library hosted on the mesh (a ledger in a serving node), instead of `Amp()`. None while
-  Amp is down; good until `Stop`.
+  registration, counts, and since v14.12 (amp v9.14) a due tick, link events, the published stats and `TryRunOnLane` —
+  for a library hosted on the mesh (a ledger in a serving node, a live session's paths), instead of `Amp()`. None while
+  Amp is down; good until `Stop`. A `Start` or `AttachAmpStack` that replaces the stack is a stop for its holders, in
+  the same order: a holder removes its ticks and listeners and drops the guest first; one used after cannot tell.
 - **The services** (`MeshHostConfig::services`, a `MeshServing`, v12): the circuit relay, the media relay, the DHT and
   the directory this node serves others — the set `Serving()` reports.
 - **The role** (`MeshHostConfig::role`): Desktop, Phone or ServingNode — said, never inferred (v12): a host

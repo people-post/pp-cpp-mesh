@@ -1,4 +1,4 @@
-#include "mesh/media_plane/MeshMediaRelay.h"
+#include "mesh/connectivity/MeshMediaRelay.h"
 #include "mesh/host/MeshHostInternal.h"
 
 #include "mesh/l4/media_relay/client/AmpMediaRelayClient.h"
@@ -58,8 +58,8 @@ bool MeshMediaRelay::AmpRelayAvailable() const {
          MeshHostInternal::AmpMediaRelayClientCoord(*m)->IsStarted();
 }
 
-MediaRelayAttachPorts MeshMediaRelay::RelayAttachPorts() const {
-  MediaRelayAttachPorts ports;
+MediaRelayReachPorts MeshMediaRelay::RelayReachPorts() const {
+  MediaRelayReachPorts ports;
   ports.relay = RelayClient();
   ports.dial = connectivity_.Dial();
   ports.service_reach = connectivity_.CircuitReach();

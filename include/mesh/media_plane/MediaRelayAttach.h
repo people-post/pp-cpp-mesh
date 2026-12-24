@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mesh/connectivity/MeshMediaRelay.h"
 #include "mesh/l4/media_relay/client/IMediaRelayClient.h"
 #include "mesh/l4/media_relay/MediaRelayTypes.h"
 #include "mesh/reach/MeshReachPorts.h"
@@ -14,24 +15,8 @@
 #include <string>
 namespace pp::mesh {
 
-/**
- * Mesh ports an attach runs over. `service_reach` may be null (no circuit / punch fallback).
- * `objects_alive` / `objects_snap`: the owner's liveness for these raw pointers (`MeshConnectivity` and
- * `MeshMediaRelay` invalidate it before freeing them). Service reach can take seconds; the continuation after it
- * (and before AcceptAndAttach) fails instead of dereferencing freed objects. Null = ungated (tests).
- * `work`: where the attach continues off the IO strand after service reach (the mesh's `work`
- * executor; null = inline, tests).
- */
-struct MediaRelayAttachPorts {
-  IMediaRelayClient* relay = nullptr;
-  IDialRegistry* dial = nullptr;
-  ICircuitHopReach* service_reach = nullptr;
-  pp::Lifetime::Token objects_alive;
-  uint64_t objects_snap = 0;
-  std::shared_ptr<pp::Executor> work;
-
-  bool Live() const { return !objects_alive || pp::Lifetime::Alive(objects_alive, objects_snap); }
-};
+/** Deprecated (v14.12), goes at the next major: MediaRelayReachPorts (mesh/connectivity/MeshMediaRelay.h). */
+using MediaRelayAttachPorts = MediaRelayReachPorts;
 
 struct MediaRelayAttachRequest {
   std::string hop_peer_id;

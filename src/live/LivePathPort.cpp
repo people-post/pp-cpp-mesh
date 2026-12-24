@@ -5,6 +5,7 @@
 #include "mesh/l4/shared/ProductChannelPolicies.h"
 
 #include <utility>
+#include <vector>
 
 namespace pp::mesh {
 
@@ -12,9 +13,10 @@ pp::amp::PortPolicies LivePathPolicies() {
   return {pp::amp::CallMediaControlChannelPolicy(), pp::amp::CallMediaChannelPolicy()};
 }
 
-PeerLinkKind LivePathLinkKind(const pp::amp::AmpRuntime& runtime, const std::string& peer_id,
-                              const pp::amp::LinkHandle link) {
-  for (const auto& snap : runtime.LinksOfPeer(peer_id)) {
+namespace {
+
+PeerLinkKind KindOf(const std::vector<pp::amp::LinkSnapshotEx>& links, const pp::amp::LinkHandle link) {
+  for (const auto& snap : links) {
     if (snap.handle == link) {
       if (snap.transport == pp::amp::TransportClass::Carrier) {
         return PeerLinkKind::Relayed;
@@ -23,6 +25,18 @@ PeerLinkKind LivePathLinkKind(const pp::amp::AmpRuntime& runtime, const std::str
     }
   }
   return PeerLinkKind::Unknown;
+}
+
+} // namespace
+
+PeerLinkKind LivePathLinkKind(const pp::amp::AmpGuest& guest, const std::string& peer_id,
+                              const pp::amp::LinkHandle link) {
+  return KindOf(guest.LinksOfPeer(peer_id), link);
+}
+
+PeerLinkKind LivePathLinkKind(const pp::amp::AmpRuntime& runtime, const std::string& peer_id,
+                              const pp::amp::LinkHandle link) {
+  return KindOf(runtime.LinksOfPeer(peer_id), link);
 }
 
 namespace {
@@ -48,8 +62,8 @@ private:
 
 class AmpPortAdapter final : public LivePathPort, public std::enable_shared_from_this<AmpPortAdapter> {
 public:
-  AmpPortAdapter(pp::amp::AmpRuntime& runtime, std::shared_ptr<pp::amp::ProtocolPort> port)
-      : runtime_(runtime), port_(std::move(port)) {}
+  AmpPortAdapter(const pp::amp::AmpGuest& guest, std::shared_ptr<pp::amp::ProtocolPort> port)
+      : guest_(guest), port_(std::move(port)) {}
 
   bool Serve(pp::amp::ProtocolPort::Inbound on_inbound) override { return port_->Serve(std::move(on_inbound)); }
   void StopServing() override { port_->StopServing(); }
@@ -63,9 +77,9 @@ public:
             const std::chrono::milliseconds within, pp::amp::PortHandlers handlers, MeshPortOpenCb done) override {
     if (request.exclude_direct) {
       // Relay-only: the peer's relayed link, never a direct one (read on the lane, where the open runs).
-      runtime_.PostToIo([self = shared_from_this(), peer_id, cls, within, handlers = std::move(handlers),
-                         done = std::move(done)]() mutable {
-        for (const auto& snap : self->runtime_.LinksOfPeer(peer_id)) {
+      guest_.PostToIo([self = shared_from_this(), peer_id, cls, within, handlers = std::move(handlers),
+                       done = std::move(done)]() mutable {
+        for (const auto& snap : self->guest_.LinksOfPeer(peer_id)) {
           if (snap.transport == pp::amp::TransportClass::Carrier) {
             self->port_->Open(snap.handle, cls, within, std::move(handlers), self->WithKind(std::move(done)));
             return;
@@ -84,7 +98,7 @@ public:
 private:
   /** Amp's answer with the link's kind, read on the lane as the answer arrives. */
   pp::amp::PortOpenCb WithKind(MeshPortOpenCb done) {
-    return [runtime = &runtime_, done = std::move(done)](pp::amp::PortOpenRoe opened) {
+    return [guest = guest_, done = std::move(done)](pp::amp::PortOpenRoe opened) {
       if (!done) {
         return;
       }
@@ -93,12 +107,12 @@ private:
         return;
       }
       MeshPortChannel channel{std::move(opened.value()), PeerLinkKind::Unknown};
-      channel.kind = LivePathLinkKind(*runtime, channel.channel.peer_id, channel.channel.link);
+      channel.kind = LivePathLinkKind(guest, channel.channel.peer_id, channel.channel.link);
       done(std::move(channel));
     };
   }
 
-  pp::amp::AmpRuntime& runtime_;
+  pp::amp::AmpGuest guest_;
   std::shared_ptr<pp::amp::ProtocolPort> port_;
 };
 
@@ -117,12 +131,16 @@ bool IsLivePathProtocol(const LivePathProtocol& protocol) {
          has(pp::amp::ChannelClass::Realtime);
 }
 
-std::shared_ptr<LivePathPort> AmpLivePathPort(pp::amp::AmpRuntime& runtime, const LivePathProtocol& protocol) {
+std::shared_ptr<LivePathPort> AmpLivePathPort(const pp::amp::AmpGuest& guest, const LivePathProtocol& protocol) {
   if (!IsLivePathProtocol(protocol)) {
     return nullptr;
   }
-  auto port = runtime.Port(protocol.protocol_id, protocol.policies);
-  return port ? std::make_shared<AmpPortAdapter>(runtime, std::move(port)) : nullptr;
+  auto port = guest.Port(protocol.protocol_id, protocol.policies);
+  return port ? std::make_shared<AmpPortAdapter>(guest, std::move(port)) : nullptr;
+}
+
+std::shared_ptr<LivePathPort> AmpLivePathPort(pp::amp::AmpRuntime& runtime, const LivePathProtocol& protocol) {
+  return AmpLivePathPort(runtime.Guest(), protocol);
 }
 
 } // namespace pp::mesh

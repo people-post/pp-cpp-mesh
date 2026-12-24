@@ -1,4 +1,3 @@
-// Internal to pp-cpp-mesh (not installed).
 #pragma once
 
 #include "common/LogText.h"
