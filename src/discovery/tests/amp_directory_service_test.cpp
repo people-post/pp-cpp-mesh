@@ -81,7 +81,6 @@ TEST(AmpDirectoryProtocolTest, ListMeshNodesReturnsSeedSnapshot) {
   auto via_client = test::WhilePumping([&] { return adapter.ListMeshNodes(); }, pump);
   ASSERT_TRUE(static_cast<bool>(via_client)) << via_client.error().message;
   EXPECT_EQ(via_client->size(), 1u);
-  EXPECT_FALSE(static_cast<bool>(adapter.SearchPeople("x")));
 
   client.Stop();
   seed.Stop();

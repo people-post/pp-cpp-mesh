@@ -133,10 +133,10 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
     whose row offers `circuit_relay`, then the configured seeds, one per PeerId: `EffectiveSeeds()`, each with its
     origin and whether a host relaying only through trusted relays may use it — the DHT's query peers
     (`QueryPeerKeys()`: rows offering `dht`, then the configured seeds) and the directory's (`DirectoryQueryPeerKeys()`:
-    the configured seeds): used by `ConfigureAmpDht` / `ConfigureAmpDirectory` when a host gives none, and kept current
-    as they change. A node is asked only for what its row offers; a configured seed for everything
-    (docs/PEER_REACH.md § 1.1a, v14.5.0). A host's own non-empty `query_peer_keys` is exactly that list; an empty one
-    with `derive_query_peers_when_empty = false` is none (v14.6.0).
+    the configured seeds): used by `ConfigureAmpDht` / `ConfigureAmpDirectory` when a host leaves `query_peer_keys`
+    unset, and kept current as they change. A node is asked only for what its row offers; a configured seed for
+    everything (docs/PEER_REACH.md § 1.1a, v14.5.0). A host's own `query_peer_keys`, once set, is exactly that list,
+    and a set empty one is none (v16.0.0; v14.6.0 said it with `derive_query_peers_when_empty`).
   - `AddQueryPeers(keys, rank)`: a host's own query peers, before or after the derived ones, while the returned
     `MeshRegistration` lasts.
   - `AdvertisedAddresses()`: the configured `advertise_multiaddrs` first, then usable observed addresses, dial-worthy
@@ -176,19 +176,15 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
   | a peer's rekeys answered at most every | 10 s | 10 s | 10 s |
   | io lane turn budget (v11.3: posted tasks and timers yield to the socket after it) | 10 ms | 10 ms | 10 ms |
 
-  | live paths (until v16.0.0, see below): heartbeat active / standby, silence to fail over / to lose, reconnect window, migrate timeout | 500 ms / 10 s, 1.5 s / 3 s, 30 s, 5 s | the same | the same |
-
-  **One `MeshLimits`** (v12) holds them all — the link table, Amp's budgets, the lane's turn budget, the live paths'
-  timers: the role's preset (`PresetFor`, every field set) and **`MeshHostConfig::limits`**, the overrides (each set
+  **One `MeshLimits`** (v12) holds them all — the link table, Amp's budgets, the lane's turn budget: the role's preset (`PresetFor`, every field set) and **`MeshHostConfig::limits`**, the overrides (each set
   field replaces the role's, one unset keeps it, 0 turns an Amp budget off) for an operator's or a product's
   configuration. `limits.max_links` sizes the table (it was `capacity.links`, which left pp-cpp-mesh-types at v2.0, where
   `MeshLimits` itself lives so a config carries it; `capacity` keeps what the services take on — parked answerers,
   bridges, group calls). Amp checks the
   result, and a bad one fails `Start`. `MeshHost::Limits()` and the operator snapshot (`limits`) say what the host runs
-  with, beside what the budgets turned away (`budgets`) and the role. A live session's paths, hosted on the mesh, take
-  their timers from there (`MeshLimits`' heartbeat, silence, reconnect and migrate fields) until v16.0.0: those six
-  leave `MeshLimits` with pp-cpp-mesh-types 3.0.0, and a live session's owner holds them in its own options (pp-specs
-  DG008).
+  with, beside what the budgets turned away (`budgets`) and the role. The live paths' six timers (heartbeat, silence,
+  reconnect and migrate) left `MeshLimits` at v16.0.0 (pp-cpp-mesh-types 3.0.0): a live session's owner holds them in
+  its own options.
 
 Each answers safely while Amp is down.
 

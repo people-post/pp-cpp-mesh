@@ -169,12 +169,12 @@ void DirectoryClient::ListMeshNodesAsync(std::function<void(ListRoe)> on_done) {
     on_done(ListRoe::error(Failure::Of(Err::NotStarted, "directory service not started")));
     return;
   }
-  if (config_.query_peer_keys.empty()) {
+  const std::vector<std::string> configured = config_.query_peer_keys.value_or(std::vector<std::string>{});
+  if (configured.empty()) {
     on_done(ListRoe::error(Failure::Of(Err::InvalidRequest, "no directory query peers configured")));
     return;
   }
-  const std::vector<std::string> ask =
-      config_.choose_query_peers ? config_.choose_query_peers(config_.query_peer_keys) : config_.query_peer_keys;
+  const std::vector<std::string> ask = config_.choose_query_peers ? config_.choose_query_peers(configured) : configured;
   if (ask.empty()) {
     on_done(ListRoe::error(Failure::Of(Err::NotFound, "no directory query peer worth asking now")));
     return;

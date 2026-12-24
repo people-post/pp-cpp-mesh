@@ -19,18 +19,8 @@ namespace {
 
 class FakeDirectoryClient : public IDirectoryClient {
 public:
-  Roe<std::vector<DirectoryHit>> SearchPeople(const std::string& /*query*/) override {
-    return std::vector<DirectoryHit>{};
-  }
-  Roe<DirectoryHit> LookupByAccount(const std::string& account_id) override {
-    if (!person.account_id || *person.account_id != account_id) {
-      return Error("not found");
-    }
-    return person;
-  }
   Roe<std::vector<MeshNodeHit>> ListMeshNodes() override { return mesh_nodes; }
 
-  DirectoryHit person;
   std::vector<MeshNodeHit> mesh_nodes;
 };
 
@@ -383,24 +373,19 @@ TEST(NameDirectoryTest, ListServiceMapsMeshNodes) {
   EXPECT_EQ(records->front().entity_kind, "mesh_node");
 }
 
-TEST(NameDirectoryTest, ResolveByAccount) {
+// Since v16.0.0 the name directory lists only: a kind other than the mesh's nodes lists nothing.
+TEST(NameDirectoryTest, OnlyTheMeshNodesAreListed) {
   FakeDirectoryClient fake;
-  fake.person.hit_id = "account:alice";
-  fake.person.account_id = "account:alice";
-  fake.person.nickname = "Alice";
-  fake.person.entity_kind = "person";
-  fake.person.seq = 2;
-  DirectoryEndpoint ep;
-  ep.peer_id = "12D3KooWAlice";
-  fake.person.endpoints.push_back(ep);
-
+  MeshNodeHit hit;
+  hit.account_id = "account:node";
+  fake.mesh_nodes.push_back(hit);
   DirectoryClientNameDirectory names(fake);
-  auto record = names.Resolve("account:alice");
-  ASSERT_TRUE(static_cast<bool>(record));
-  EXPECT_EQ(record->name, "account:alice");
-  EXPECT_EQ(record->peer_id, "12D3KooWAlice");
-  EXPECT_EQ(record->entity_kind, "person");
-  EXPECT_EQ(record->seq, 2);
+  auto people = names.ListService("person");
+  ASSERT_TRUE(static_cast<bool>(people));
+  EXPECT_TRUE(people->empty());
+  auto nodes = names.ListService("");
+  ASSERT_TRUE(static_cast<bool>(nodes));
+  EXPECT_EQ(nodes->size(), 1u) << "an empty kind is the mesh's nodes";
 }
 
 } // namespace

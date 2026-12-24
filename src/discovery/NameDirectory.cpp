@@ -5,18 +5,6 @@
 namespace pp::mesh {
 namespace {
 
-std::string PreferAccountName(const DirectoryHit& hit) {
-  if (hit.account_id && !hit.account_id->empty()) {
-    return *hit.account_id;
-  }
-  for (const ContactId& id : hit.ids) {
-    if (id.kind == ContactIdKind::Account && !id.value.empty()) {
-      return id.value;
-    }
-  }
-  return hit.hit_id;
-}
-
 /** What a node says it runs, carried from its record into each of its directory nodes. */
 void CopyClaims(const NameRecord& record, MeshDirectoryNode& node) {
   node.amp_wire = record.amp_wire;
@@ -61,33 +49,6 @@ NameRecord NameRecordFromMeshNodeHit(const MeshNodeHit& hit) {
   record.amp_wire = hit.amp_wire;
   record.node_version = hit.node_version;
   record.features = hit.features;
-  return record;
-}
-
-NameRecord NameRecordFromDirectoryHit(const DirectoryHit& hit) {
-  NameRecord record;
-  record.name = PreferAccountName(hit);
-  record.account_id = hit.account_id.value_or(record.name);
-  record.nickname = !hit.nickname.empty() ? hit.nickname : hit.display_name;
-  record.entity_kind = hit.entity_kind.empty() ? "person" : hit.entity_kind;
-  record.capabilities.circuit_relay = hit.circuit_relay;
-  record.capabilities.media_relay = hit.media_relay;
-  record.capabilities.dht = hit.dht;
-  record.capabilities.ledger_gateway = hit.ledger_gateway;
-  record.seq = hit.seq;
-  record.expires_at = hit.expires_at;
-  record.endpoints = hit.endpoints;
-  record.multiaddrs = hit.multiaddrs;
-  if (!hit.endpoints.empty()) {
-    record.peer_id = hit.endpoints.front().peer_id;
-  } else {
-    for (const ContactId& id : hit.ids) {
-      if (id.kind == ContactIdKind::PeerId && !id.value.empty()) {
-        record.peer_id = id.value;
-        break;
-      }
-    }
-  }
   return record;
 }
 
@@ -148,26 +109,6 @@ std::vector<MeshDirectoryNode> MeshDirectoryNodesFromNameRecords(const std::vect
 }
 
 DirectoryClientNameDirectory::DirectoryClientNameDirectory(IDirectoryClient& directory) : directory_(directory) {}
-
-Roe<NameRecord> DirectoryClientNameDirectory::Resolve(const std::string& name) {
-  if (name.empty()) {
-    return Error("name directory: empty name");
-  }
-  if (name.rfind("account:", 0) == 0) {
-    auto hit = directory_.LookupByAccount(name);
-    if (!hit) {
-      return hit.error();
-    }
-    return NameRecordFromDirectoryHit(*hit);
-  }
-  // Treat bare strings as Account IDs without the prefix when LookupByAccount requires it.
-  const std::string account = name.rfind("account:", 0) == 0 ? name : ("account:" + name);
-  auto hit = directory_.LookupByAccount(account);
-  if (!hit) {
-    return hit.error();
-  }
-  return NameRecordFromDirectoryHit(*hit);
-}
 
 Roe<std::vector<NameRecord>> DirectoryClientNameDirectory::ListService(const std::string& kind) {
   const std::string service = kind.empty() ? "mesh_node" : kind;

@@ -3,8 +3,11 @@
 Breaking changes this repo means to make at its next major version, and why each waits. A minor keeps every
 consumer's build; these would not. Each entry: what changes, what it replaces, since when it waits.
 
+None waits now. v16.0.0 took the three that waited for it: the person calls (`INameDirectory::Resolve`,
+`DirectoryClientNameDirectory::Resolve`, `NameRecordFromDirectoryHit`, `AmpDirectoryClient::SearchPeople` /
+`LookupByAccount`), the pin to pp-cpp-mesh-types 3.0.0 (`IDirectoryClient` keeps the node list; `MeshLimits` loses
+the live paths' six timers, so `PresetFor` sets none), and `query_peer_keys` as an optional list (pp-specs DG008,
+step 6).
+
 | Change | Replaces | Waiting since |
 |--------|----------|---------------|
-| `INameDirectory::Resolve`, `DirectoryClientNameDirectory::Resolve`, `NameRecordFromDirectoryHit`, and `AmpDirectoryClient::SearchPeople` / `LookupByAccount` go (pp-specs DG008, step 6) | a person's lookup is the people directory's; the mesh keeps the node list (`ListService`, `ListMeshNodes`). `INameDirectory` goes whole if no consumer still lists nodes through it | v15.2.0 (deprecated by doc comment) |
-| The pin moves to pp-cpp-mesh-types 3.0.0: `IDirectoryClient` keeps the node list only, and `MeshLimits` loses the six live-path timers (`PresetFor` stops setting them) | the people words in mesh-types; the timers in `MeshLimits` (a live session's owner holds them) | v15.2.0 (DG008: mesh-types 3.0.0 and this major go together) |
-| `AmpDhtProtocolConfig::query_peer_keys` and `AmpDirectoryProtocolConfig::query_peer_keys` become `std::optional<std::vector<std::string>>`: unset = the mesh derives them, set (even empty) = exactly that list | the list plus `derive_query_peers_when_empty` (a flag that only says what an empty list means) | v14.6.0; not in v15.0.0 (a removal a consumer takes as a pin move); taken at v16.0.0 with the two rows above (DG008, step 6) |

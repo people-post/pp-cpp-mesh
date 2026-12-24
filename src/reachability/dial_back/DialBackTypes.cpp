@@ -1,6 +1,6 @@
 #include "mesh/reachability/dial_back/DialBackTypes.h"
 
-#include "mesh/types/PublicAddress.h"
+#include "common/net/PublicAddress.h"
 
 #include <cstring>
 
@@ -44,9 +44,9 @@ static bool IsPublicEndpoint(const pp::adp::IpEndpoint& ep) {
   if (ep.family == pp::adp::IpEndpoint::Family::V4) {
     const uint32_t host_order = (static_cast<uint32_t>(ep.addr[0]) << 24) | (static_cast<uint32_t>(ep.addr[1]) << 16) |
                                 (static_cast<uint32_t>(ep.addr[2]) << 8) | static_cast<uint32_t>(ep.addr[3]);
-    return IsPublicIPv4(host_order);
+    return common::net::IsPublicIPv4(host_order);
   }
-  return IsPublicIPv6(ep.addr.data());
+  return common::net::IsPublicIPv6(ep.addr.data());
 }
 
 bool DialBackTargetAllowed(const pp::adp::IpEndpoint& target, const pp::adp::IpEndpoint& observed) {

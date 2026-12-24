@@ -48,13 +48,6 @@ MeshLimits PresetFor(const MeshRole role) {
   // The same for every role: both ends of a link must be as patient (an end that let go discards the other's packets).
   limits.unanswered_send_window = milliseconds(15000);
   limits.turn_budget = milliseconds(10);
-  // A live session's paths' timers (MeshLimits' live-path fields; a session's own timers are its owner's to match).
-  limits.active_heartbeat = milliseconds(500);
-  limits.standby_heartbeat = milliseconds(10000);
-  limits.active_silence_failover = milliseconds(1500);
-  limits.active_silence_lost = milliseconds(3000);
-  limits.reconnect_window = milliseconds(30000);
-  limits.migrate_timeout = milliseconds(5000);
   return limits;
 }
 
@@ -78,12 +71,6 @@ MeshLimits EffectiveLimits(const MeshLimits& preset, const MeshLimits& overrides
   over(limits.min_rekey_interval, overrides.min_rekey_interval);
   over(limits.unanswered_send_window, overrides.unanswered_send_window);
   over(limits.turn_budget, overrides.turn_budget);
-  over(limits.active_heartbeat, overrides.active_heartbeat);
-  over(limits.standby_heartbeat, overrides.standby_heartbeat);
-  over(limits.active_silence_failover, overrides.active_silence_failover);
-  over(limits.active_silence_lost, overrides.active_silence_lost);
-  over(limits.reconnect_window, overrides.reconnect_window);
-  over(limits.migrate_timeout, overrides.migrate_timeout);
   return limits;
 }
 

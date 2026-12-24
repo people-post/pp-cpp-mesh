@@ -51,8 +51,9 @@ When a node's row changes what it offers, `SetDirectoryRows` ends any hold the D
 said it serves no DHT is asked again at once).
 
 A host that asks only the parties it names (v14.6.0) gives `ConfigureAmpDht` / `ConfigureAmpDirectory` its list in
-`query_peer_keys`: a non-empty list is always exactly that list, never added to. An empty one means the mesh's own
-while `derive_query_peers_when_empty` (the default), and none when it is false.
+`query_peer_keys`: a set list is always exactly that list, never added to, and a set empty one is none. Unset (the
+default) means the mesh's own (v16.0.0; before it, an empty list meant the mesh's own unless
+`derive_query_peers_when_empty` was false).
 
 ### 1.2 What is remembered
 

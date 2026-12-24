@@ -127,8 +127,9 @@ bool DhtClient::SoftReputationAllows(const std::string& peer_key) const {
 
 std::vector<std::string> DhtClient::FilteredQueryPeerKeys() {
   std::vector<std::string> keys;
-  keys.reserve(config_.query_peer_keys.size());
-  for (const std::string& peer_key : config_.query_peer_keys) {
+  const std::vector<std::string> configured = config_.query_peer_keys.value_or(std::vector<std::string>{});
+  keys.reserve(configured.size());
+  for (const std::string& peer_key : configured) {
     if (SoftReputationAllows(peer_key)) {
       keys.push_back(peer_key);
     } else {
@@ -420,7 +421,7 @@ void DhtClient::PublishSelfIfDue() {
            }
          }
          std::vector<std::string> targets = std::move(outcome.closest);
-         for (const std::string& peer_key : config_.query_peer_keys) {
+         for (const std::string& peer_key : config_.query_peer_keys.value_or(std::vector<std::string>{})) {
            if (std::find(targets.begin(), targets.end(), peer_key) == targets.end()) {
              targets.push_back(peer_key);
            }

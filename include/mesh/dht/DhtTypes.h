@@ -135,15 +135,11 @@ struct AmpDhtProtocolConfig {
   std::vector<uint8_t> device_signing_public;
   MeshDhtConfig tunables{};
   /**
-   * Amp dial keys (AmpRuntime::RegisterEndpoint) to query. A non-empty list is always exactly that list. Empty: the
-   * mesh's own (MeshHost::QueryPeerKeys, kept current) while derive_query_peers_when_empty, else none.
+   * Amp dial keys (AmpRuntime::RegisterEndpoint) to query. Unset (the default): MeshHost::ConfigureAmpDht fills in the
+   * mesh's own (MeshHost::QueryPeerKeys) and keeps them current. Set, even empty: exactly that list, never derived —
+   * empty asks nobody (v16.0.0; before it, an empty list plus `derive_query_peers_when_empty`).
    */
-  std::vector<std::string> query_peer_keys;
-  /**
-   * What an empty query_peer_keys means to MeshHost::ConfigureAmpDht: true (the default), the mesh derives them; false, none —
-   * a host that asks nobody it did not name (v14.6.0). It says nothing about a non-empty list.
-   */
-  bool derive_query_peers_when_empty = true;
+  std::optional<std::vector<std::string>> query_peer_keys;
   bool participate = false;
   /** Published in signed record when participate (from Node mesh capabilities). */
   bool publish_circuit_relay = false;
