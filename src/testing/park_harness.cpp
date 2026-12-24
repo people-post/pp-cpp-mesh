@@ -68,6 +68,26 @@ void ParkHarness::ConnectPhoneTo(const std::string& relay_peer_id) {
   chat->links.EnsureAssociation(relay_peer_id, [](IChatPeerLinks::LinkRoe) {});
 }
 
+void ParkHarness::PhoneKnowsAddressOf(const std::string& relay_peer_id) {
+  auto chat = MeshHostInternal::ChatDeps(*phone_);
+  if (!chat) {
+    return;
+  }
+  for (const Relay& relay : relays_) {
+    if (relay.peer_id == relay_peer_id) {
+      (void)chat->links.RegisterEndpoint(relay.peer_id, relay.multiaddr);
+    }
+  }
+}
+
+void ParkHarness::SetOnSurface(const std::string& relay_peer_id, const bool on_surface) {
+  for (Relay& relay : relays_) {
+    if (relay.peer_id == relay_peer_id) {
+      relay.on_surface = on_surface;
+    }
+  }
+}
+
 bool ParkHarness::PhoneConnectedTo(const std::string& relay_peer_id) {
   auto chat = MeshHostInternal::ChatDeps(*phone_);
   return chat && chat->links.IsConnected(relay_peer_id);
@@ -167,7 +187,7 @@ pp::Roe<std::string> ParkHarness::AddRelay(const RelayKind kind, const bool seed
 std::vector<MeshHopCandidate> ParkHarness::Candidates(const bool seeds_only) const {
   std::vector<MeshHopCandidate> out;
   for (const Relay& relay : relays_) {
-    if (seeds_only && !relay.seed) {
+    if (!relay.on_surface || (seeds_only && !relay.seed)) {
       continue;
     }
     MeshHopCandidate hop;

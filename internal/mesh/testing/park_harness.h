@@ -68,6 +68,10 @@ public:
   /** The phone dials `relay_peer_id` on its own, outside any park: a reconnect the re-park listener hears. */
   void ConnectPhoneTo(const std::string& relay_peer_id);
   bool PhoneConnectedTo(const std::string& relay_peer_id);
+  /** The phone knows `relay_peer_id`'s address (as from a record it read), with no dial: registered only. */
+  void PhoneKnowsAddressOf(const std::string& relay_peer_id);
+  /** Takes `relay_peer_id` off the phone's rendezvous surface and seeds, or puts it back (a relay list change). */
+  void SetOnSurface(const std::string& relay_peer_id, bool on_surface);
 
   CircuitRendezvousCoordinator& Park() { return park_; }
   MeshHost& Phone() { return *phone_; }
@@ -88,6 +92,7 @@ private:
     std::string peer_id;
     std::string multiaddr;
     bool seed = false;
+    bool on_surface = true;
     std::unique_ptr<MeshHost> host; // null: unreachable
   };
   /** delay_ms > 0: the host's received datagrams arrive that much later (DelayedDatagramIo). */

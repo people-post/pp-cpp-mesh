@@ -117,6 +117,72 @@ TEST(ParkTest, TheChosenRelayIsParkedOnEvenWithTwoLiveAlready) {
   EXPECT_GE(bench->Parked().size(), 2u);
 }
 
+// A preferred relay must be one the host's relay list allows: a relay off the rendezvous surface, whose address the
+// phone knows, is neither dialed nor reserved on when it is preferred, and the park does not lead with it after.
+TEST(ParkTest, APreferredRelayOffTheSurfaceIsNeitherDialedNorReservedOn) {
+  auto bench = MakeBench();
+  ASSERT_NE(bench, nullptr);
+  auto seed = bench->AddRelay(RelayKind::Answers);
+  auto off = bench->AddRelay(RelayKind::Answers, /*seed=*/false);
+  ASSERT_TRUE(seed && off);
+  bench->SetOnSurface(*off, false);
+  bench->PhoneKnowsAddressOf(*off);
+
+  bench->Park().PreferLateReserve(*off);
+  bench->RunUntil([] { return false; }, 3000);
+  EXPECT_FALSE(bench->PhoneConnectedTo(*off));
+  EXPECT_FALSE(bench->ParkedOn(*off));
+
+  bench->Park().ReserveOnBootstrapSeeds();
+  ASSERT_TRUE(bench->RunUntil([&] { return bench->ParkedOn(*seed); }, 5000));
+  bench->RunUntil([] { return false; }, 2000);
+  EXPECT_FALSE(bench->PhoneConnectedTo(*off));
+  EXPECT_FALSE(bench->ParkedOn(*off));
+}
+
+// A preferred relay on the surface is reserved on, and the park leads with it: it is the first of the two live
+// relays, before either seed, though it is no seed.
+TEST(ParkTest, APreferredRelayOnTheSurfaceIsParkedOnFirst) {
+  auto bench = MakeBench();
+  ASSERT_NE(bench, nullptr);
+  auto seed_a = bench->AddRelay(RelayKind::Answers);
+  auto seed_b = bench->AddRelay(RelayKind::Answers);
+  auto preferred = bench->AddRelay(RelayKind::Answers, /*seed=*/false);
+  ASSERT_TRUE(seed_a && seed_b && preferred);
+
+  bench->Park().PreferLateReserve(*preferred);
+  ASSERT_TRUE(bench->RunUntil([&] { return bench->ParkedOn(*preferred); }, 5000));
+  bench->Park().ReserveOnBootstrapSeeds();
+  ASSERT_TRUE(bench->RunUntil([&] { return bench->Parked().size() >= 2; }, 5000));
+  bench->RunUntil([] { return false; }, 2000);
+  ASSERT_FALSE(bench->ParkedTold().empty());
+  EXPECT_EQ(bench->ParkedTold().front(), *preferred);
+  EXPECT_TRUE(bench->ParkedOn(*preferred));
+  EXPECT_EQ(bench->Parked().size(), 2u) << "the preferred relay is one of the two live, not a third";
+}
+
+// A relay chosen while it was on the surface is no longer preferred once the surface drops it (the relay list
+// changed): the park dials it no more, though the phone knows its address.
+TEST(ParkTest, AChosenRelayTheSurfaceDropsIsNoLongerPreferred) {
+  auto bench = MakeBench();
+  ASSERT_NE(bench, nullptr);
+  auto seed_a = bench->AddRelay(RelayKind::Answers);
+  auto seed_b = bench->AddRelay(RelayKind::Answers);
+  auto chosen = bench->AddRelay(RelayKind::Answers, /*seed=*/false);
+  ASSERT_TRUE(seed_a && seed_b && chosen);
+
+  bench->Park().NoteChosenRelay(*chosen);
+  bench->SetOnSurface(*chosen, false);
+  bench->PhoneKnowsAddressOf(*chosen);
+  bench->Park().ReserveOnBootstrapSeeds();
+  ASSERT_TRUE(bench->RunUntil([&] { return bench->Parked().size() >= 2; }, 5000));
+  bench->RunUntil([] { return false; }, 2000);
+  EXPECT_TRUE(bench->ParkedOn(*seed_a));
+  EXPECT_TRUE(bench->ParkedOn(*seed_b));
+  EXPECT_FALSE(bench->PhoneConnectedTo(*chosen));
+  EXPECT_FALSE(bench->ParkedOn(*chosen));
+}
+
 // A slow first seed (an ocean away) does not hold up a near one: the near one is parked on at once, and the slow
 // one too once it answers (two live is the target).
 TEST(ParkTest, ASlowFirstSeedDoesNotHoldUpANearOne) {
