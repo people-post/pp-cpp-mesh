@@ -210,11 +210,13 @@ Lookups run on the io lane; `AmpDhtProtocol::FindPeer` may be called from any th
 ### 4.5 Publish
 
 Taking part only. Gate: reachability ≠ Blocked (or relayed: parked on relays the record names, home-reach HR005)
-and at least one dialable ADP multiaddr under our own PeerId. MeshHost wires both live (`may_publish`,
-`current_listen_multiaddrs` — `MeshHost::AdvertisedAddresses`, the same list as the host's directory row since
-v13.10: configured addresses first, then usable observed ones, dial-worthy); they are looked at no more than once a
-second (`kGateCheckMs`). Dial-worthy drops a LAN address beside a public one: a LAN address in a global record is a
-dial nobody outside can use, and private topology in public. A LAN peer finds the node by mDNS; where mDNS does not
+and at least one dialable ADP multiaddr under our own PeerId (an address that names no PeerId, as one configured
+without `/p2p/`, is ours and goes out with `/p2p/<our PeerId>`; one that names another peer stays out; each goes
+out once). MeshHost wires both live (`may_publish`, `current_listen_multiaddrs` — `MeshHost::AdvertisedAddresses`,
+the same list as the host's directory row since v13.10: configured addresses first, then usable observed ones,
+dial-worthy); they are looked at no more than once a second (`kGateCheckMs`). Dial-worthy drops a LAN address
+beside a public one: a LAN address in a global record is a dial nobody outside can use, and private topology in
+public. A LAN peer finds the node by mDNS; where mDNS does not
 cross (subnets, VLANs, container networks), LAN peers reach each other at the public address or through a relay. A
 node with no public address still publishes its LAN one. Then: sign a record with the next `seq`, `ttl_seconds` =
 `MeshDhtConfig::record_ttl_seconds` (3600), `issued_at` = now, the capabilities the host publishes

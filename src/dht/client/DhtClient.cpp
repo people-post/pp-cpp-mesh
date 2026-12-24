@@ -307,11 +307,23 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
 std::vector<std::string> DhtClient::PublishableAddrs() const {
   std::vector<std::string> addrs =
       config_.current_listen_multiaddrs ? config_.current_listen_multiaddrs() : config_.listen_multiaddrs;
-  // Only addresses others can dial us at, under our own PeerId.
+  // An address that names no PeerId (one configured without `/p2p/`) is ours: it goes out under our PeerId.
+  for (std::string& ma : addrs) {
+    if (ma.find("/p2p/") == std::string::npos && !config_.local_peer_id.empty()) {
+      ma += (!ma.empty() && ma.back() == '/' ? "p2p/" : "/p2p/") + config_.local_peer_id;
+    }
+  }
+  // Only addresses others can dial us at, under our own PeerId; each once.
   std::erase_if(addrs, [&](const std::string& ma) {
     return ma.find("/adp/") == std::string::npos || pp::amp::PeerIdFromMultiaddr(ma) != config_.local_peer_id;
   });
-  return addrs;
+  std::vector<std::string> unique;
+  for (std::string& ma : addrs) {
+    if (std::find(unique.begin(), unique.end(), ma) == unique.end()) {
+      unique.push_back(std::move(ma));
+    }
+  }
+  return unique;
 }
 
 void DhtClient::PublishSelfIfDue() {
