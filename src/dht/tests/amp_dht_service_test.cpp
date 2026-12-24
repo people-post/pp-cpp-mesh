@@ -364,6 +364,35 @@ TEST(AmpDhtProtocolTest, ARecordIsPublishedAtTheClosestBehindTheGate) {
   EXPECT_GT(named->seq, republished->seq);
   EXPECT_EQ(PeerRoutingRecordRelays(*named), (std::vector<std::string>{h->peer_id_r}));
 
+  // An address configured without /p2p/ is B's own: it goes out under B's PeerId. One that names another peer stays
+  // out.
+  const std::string bare = "/ip4/198.51.100.8/udp/9/adp/2";
+  const std::string own_bare = bare + "/p2p/" + h->peer_id_b;
+  {
+    std::lock_guard lock(b_addrs_mu);
+    b_addrs = {bare, "/ip4/198.51.100.9/udp/9/adp/2/p2p/" + h->peer_id_a};
+  }
+  h->clock->Advance(DhtClient::kGateCheckMs + 50);
+  node_b.Tick();
+  h->PumpUntil([&]() { return node_r.LocalRecord(h->peer_id_b)->seq > named->seq; }, 4000);
+  const auto own = node_r.LocalRecord(h->peer_id_b);
+  ASSERT_TRUE(own.has_value());
+  ASSERT_GT(own->seq, named->seq);
+  EXPECT_EQ(own->multiaddrs, (std::vector<std::string>{own_bare}));
+
+  // The same address with and without /p2p/ goes out once.
+  {
+    std::lock_guard lock(b_addrs_mu);
+    b_addrs = {bare, own_bare, h->ma_b};
+  }
+  h->clock->Advance(DhtClient::kGateCheckMs + 50);
+  node_b.Tick();
+  h->PumpUntil([&]() { return node_r.LocalRecord(h->peer_id_b)->seq > own->seq; }, 4000);
+  const auto once = node_r.LocalRecord(h->peer_id_b);
+  ASSERT_TRUE(once.has_value());
+  ASSERT_GT(once->seq, own->seq);
+  EXPECT_EQ(once->multiaddrs, (std::vector<std::string>{own_bare, h->ma_b}));
+
   node_a.Stop();
   node_b.Stop();
   node_r.Stop();
