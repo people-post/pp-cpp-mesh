@@ -7,6 +7,9 @@
 //   --seed: a bootstrap seed that relays (rendezvous, seed, introducer); --introducer: one that only introduces punches.
 //   --map: a serving host that climbs (projects/home-reach): probes its reach and maps on its router.
 //   --advertise <multiaddr>: an address the operator configured (MeshHostConfig::advertise_multiaddrs).
+//   --dht: take part in the DHT (docs/DHT.md § 2: serve it, publish its record, walk lookups), as an always-on node;
+//          it climbs (its reach probed), so its record publishes the address a dial-back verified.
+//   --dht-k N: the DHT's k (MeshDhtConfig::k_bucket_size); a small k makes lookups walk in a lab of a few nodes.
 //
 // In:  {"cmd":"register","peer":"<PeerId>","multiaddr":"..."}
 //      {"cmd":"reach","peer":"<PeerId>","timeout_ms":30000}
@@ -31,6 +34,9 @@
 //                                                 suspended app or a long task on the lane does; answered at once)
 //      {"cmd":"path","peer":"<PeerId>"}   (the path figures of this node's links to the peer: its congestion limit, its
 //                                          queueing delay, its smoothed round trip)
+//      {"cmd":"dht_find","peer":"<PeerId>","timeout_ms":20000}   (the peer's record from the DHT: its addresses, and
+//                                                                 whether this node held it already)
+//      {"cmd":"dht_status"}   (the DHT's operator status: contacts, publishes, records held)
 // Out: {"event":"ready","peer_id":...,"listen":[...]}, then one answer per command (`"event"` names it; `"ok"`).
 
 #include "amp/L3/ChannelPolicy.h"
@@ -98,6 +104,8 @@ struct Options {
   uint16_t port = 0;
   bool relay = false;
   bool map = false;
+  bool dht = false;
+  int dht_k = 0; // 0: the default
   std::vector<std::string> advertise;
   std::vector<std::string> seeds;
   std::vector<std::string> introducers;
@@ -112,6 +120,10 @@ bool ParseArgs(int argc, char** argv, Options& out) {
       out.relay = true;
     } else if (arg == "--map") {
       out.map = true;
+    } else if (arg == "--dht") {
+      out.dht = true;
+    } else if (arg == "--dht-k" && i + 1 < argc) {
+      out.dht_k = std::atoi(argv[++i]);
     } else if (arg == "--advertise" && i + 1 < argc) {
       out.advertise.emplace_back(argv[++i]);
     } else if (arg == "--seed" && i + 1 < argc) {
@@ -119,9 +131,8 @@ bool ParseArgs(int argc, char** argv, Options& out) {
     } else if (arg == "--introducer" && i + 1 < argc) {
       out.introducers.emplace_back(argv[++i]);
     } else {
-      std::cerr << "usage: pp-mesh-lab-node [--port N] [--relay] [--map] [--advertise <multiaddr>]... [--seed "
-                   "<multiaddr>]... [--introducer "
-                   "<multiaddr>]...\n";
+      std::cerr << "usage: pp-mesh-lab-node [--port N] [--relay] [--map] [--dht] [--dht-k N] [--advertise "
+                   "<multiaddr>]... [--seed <multiaddr>]... [--introducer <multiaddr>]...\n";
       return false;
     }
   }
@@ -147,18 +158,35 @@ public:
     pp::mesh::MeshHostConfig config;
     config.mesh_enabled = true;
     config.amp_udp_port = options_.port;
-    config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
-    config.host.device_ml_dsa_public_key = std::move(keys->public_key);
+    config.host.device_ml_dsa_private_key = keys->secret_key;
+    config.host.device_ml_dsa_public_key = keys->public_key;
     config.services.circuit_relay = options_.relay;
-    config.role =
-        options_.relay || options_.map ? pp::mesh::MeshRole::ServingNode : pp::mesh::MeshRole::Desktop; // said (v12)
+    config.services.dht = options_.dht;
+    config.role = options_.relay || options_.map || options_.dht ? pp::mesh::MeshRole::ServingNode
+                                                                 : pp::mesh::MeshRole::Desktop; // said (v12)
     config.bootstrap_peers = options_.seeds;
-    config.start_reachability_probe = options_.map;
+    // A node that takes part in the DHT climbs as an always-on node does: the address its record publishes is one a
+    // dial-back verified (AdvertisedAddresses), never an interface's public address taken on its word.
+    config.start_reachability_probe = options_.map || options_.dht;
     config.router_mapping = options_.map;
     config.advertise_multiaddrs = options_.advertise;
     if (auto started = host_.Start(config); !started) {
       Fail("ready", "mesh start: " + started.error().message);
       return false;
+    }
+    if (options_.dht) {
+      // As a node that takes part configures it (docs/DHT.md § 4.7): its signing keys, its k; the mesh fills in the
+      // query peers (the seeds), the addresses it publishes and the gate.
+      pp::mesh::AmpDhtProtocolConfig dht;
+      dht.local_peer_id = host_.LocalPeerId();
+      dht.device_signing_secret = std::move(keys->secret_key);
+      dht.device_signing_public = std::move(keys->public_key);
+      if (options_.dht_k > 0) {
+        dht.tunables.k_bucket_size = options_.dht_k;
+      }
+      dht.participate = true;
+      host_.ConfigureAmpDht(std::move(dht));
+      host_.RefreshAmpDhtHosting(true);
     }
 
     // Serve the echo protocol: each frame goes back on the channel it came on.
@@ -337,6 +365,10 @@ public:
       Stall(cmd);
     } else if (name == "path") {
       Path(cmd);
+    } else if (name == "dht_find") {
+      DhtFind(cmd);
+    } else if (name == "dht_status") {
+      DhtStatus();
     } else if (name == "climb") {
       host_.StartReachabilityProbe();
       Object o = Event("climb");
@@ -353,6 +385,58 @@ private:
     std::mutex mu;
     std::vector<std::shared_ptr<pp::amp::ChannelSession>> sessions;
   };
+
+  /** The peer's record from the DHT (MeshHost::FindPeerRecord: a lookup, or the record this node holds). */
+  void DhtFind(const Object& cmd) {
+    const auto peer = cmd.getString("peer").value_or("");
+    const auto timeout = std::chrono::milliseconds(cmd.getNonNegInt("timeout_ms").value_or(20000));
+    auto answer = std::make_shared<std::promise<pp::mesh::MeshHost::PeerRecordRoe>>();
+    auto future = answer->get_future();
+    const auto began = std::chrono::steady_clock::now();
+    host_.FindPeerRecord(peer, [answer](pp::mesh::MeshHost::PeerRecordRoe r) { answer->set_value(std::move(r)); });
+    if (future.wait_for(timeout) != std::future_status::ready) {
+      Fail("dht_find", "no answer in time");
+      return;
+    }
+    const auto result = future.get();
+    Object o = Event("dht_find");
+    o.set("peer", peer);
+    o.set("ms",
+          static_cast<int64_t>(
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count()));
+    o.set("ok", static_cast<bool>(result));
+    if (result) {
+      o.set("record_peer", result->record.peer_id);
+      o.set("from_cache", result->from_cache);
+      auto addrs = std::make_shared<pp::common::Array>();
+      for (const auto& ma : result->record.multiaddrs) {
+        addrs->elements.emplace_back(ma);
+      }
+      o.set("multiaddrs", pp::common::Value(addrs));
+    } else {
+      o.set("error", result.error().message);
+    }
+    Emit(o);
+  }
+
+  /** The DHT's operator status (MeshHost::DhtOpsStatusJson), its fields beside `event`. */
+  void DhtStatus() {
+    auto status = pp::common::ParseObject(host_.DhtOpsStatusJson());
+    Object o = status ? *status : Object{};
+    auto advertised = std::make_shared<pp::common::Array>();
+    for (const auto& ma : host_.AdvertisedAddresses()) {
+      advertised->elements.emplace_back(ma);
+    }
+    o.set("advertised", pp::common::Value(advertised)); // what its record publishes
+    auto query_peers = std::make_shared<pp::common::Array>();
+    for (const auto& key : host_.QueryPeerKeys()) {
+      query_peers->elements.emplace_back(key);
+    }
+    o.set("query_peers", pp::common::Value(query_peers));
+    o.set("event", std::string("dht_status"));
+    o.set("ok", static_cast<bool>(status));
+    Emit(o);
+  }
 
   void Register(const Object& cmd) {
     const auto peer = cmd.getString("peer").value_or("");
