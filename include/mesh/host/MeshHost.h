@@ -431,8 +431,10 @@ public:
   void CollectOperatorMetrics(std::vector<MetricLabelKey> service_protocols = {});
   /**
    * The guest view of this node's Amp (pp-cpp-amp's AmpGuest, v7.6): what a library hosted on
-   * this mesh uses — ports, the lane, the clock, dial registration, counts — and a transport's link-state reads. None
-   * while Amp is down. It and every port it made are good until Stop: stop the hosted library first.
+   * this mesh uses — ports, the lane, the clock, dial registration, counts — and a transport's link-state reads, due
+   * ticks, link events and published stats (amp v9.14). None while Amp is down. It and every port it made are good
+   * until Stop: stop the hosted library first. A Start or AttachAmpStack that replaces the stack is a stop for its
+   * holders too, in the same order: a holder removes its ticks and listeners and drops the guest before it.
    */
   std::optional<pp::amp::AmpGuest> AmpGuest();
 

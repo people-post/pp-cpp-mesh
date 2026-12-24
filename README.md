@@ -160,8 +160,10 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
 - **A call's paths** (`LivePaths`, v11.4): the path mechanics a call needs, on one port of the product's
   protocol — [§ A call's paths](#a-calls-paths-the-live-paths).
 - **The guest view** (`AmpGuest()`): pp-cpp-amp's `AmpGuest` of this node's Amp — ports, the lane, the clock, dial
-  registration, counts — for a library hosted on the mesh (a ledger in a serving node), instead of `Amp()`. None while
-  Amp is down; good until `Stop`.
+  registration, counts, and since v14.12 (amp v9.14) a due tick, link events, the published stats and `TryRunOnLane` —
+  for a library hosted on the mesh (a ledger in a serving node, a live session's paths), instead of `Amp()`. None while
+  Amp is down; good until `Stop`. A `Start` or `AttachAmpStack` that replaces the stack is a stop for its holders, in
+  the same order: a holder removes its ticks and listeners and drops the guest first; one used after cannot tell.
 - **The services** (`MeshHostConfig::services`, a `MeshServing`, v12): the circuit relay, the media relay, the DHT and
   the directory this node serves others — the set `Serving()` reports.
 - **The role** (`MeshHostConfig::role`): Desktop, Phone or ServingNode — said, never inferred (v12): a host
