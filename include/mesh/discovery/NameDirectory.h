@@ -48,7 +48,12 @@ class INameDirectory {
 public:
   virtual ~INameDirectory() = default;
 
-  /** Resolve a human name / Account ID to a directory record. */
+  /**
+   * Resolve a human name / Account ID to a directory record.
+   *
+   * Deprecated since v15.2.0, removed at v16.0.0: a person's lookup is the people directory's (pp-specs DG008), not
+   * the mesh's. ListService stays.
+   */
   virtual Roe<NameRecord> Resolve(const std::string& name) = 0;
 
   /**
@@ -62,6 +67,7 @@ NameCapabilities NameCapabilitiesFromAd(const MeshCapabilitiesAd& ad);
 MeshCapabilitiesAd MeshCapabilitiesAdFromName(const NameCapabilities& caps);
 
 NameRecord NameRecordFromMeshNodeHit(const MeshNodeHit& hit);
+/** Deprecated since v15.2.0, removed at v16.0.0 with Resolve: a person's hit is the people directory's (DG008). */
 NameRecord NameRecordFromDirectoryHit(const DirectoryHit& hit);
 
 std::vector<NameRecord> NameRecordsFromMeshNodeHits(const std::vector<MeshNodeHit>& hits);
@@ -74,6 +80,7 @@ class DirectoryClientNameDirectory : public INameDirectory {
 public:
   explicit DirectoryClientNameDirectory(IDirectoryClient& directory);
 
+  /** Deprecated since v15.2.0, removed at v16.0.0 (INameDirectory::Resolve). */
   Roe<NameRecord> Resolve(const std::string& name) override;
   Roe<std::vector<NameRecord>> ListService(const std::string& kind) override;
 
