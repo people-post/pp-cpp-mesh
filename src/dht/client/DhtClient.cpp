@@ -76,6 +76,11 @@ int64_t DhtClient::NextPublishBackoffSeconds(const int64_t previous_seconds, con
   return previous_seconds <= 0 ? kPublishRetrySeconds : std::min(previous_seconds * 2, cap);
 }
 
+int64_t DhtClient::NextPublishSettleSeconds(const int64_t previous_seconds, const int ttl_seconds) {
+  const int64_t cap = std::max(30, ttl_seconds / 2);
+  return std::min<int64_t>(previous_seconds <= 0 ? kPublishSettleFirstSeconds : previous_seconds * 2, cap);
+}
+
 DhtClient::DhtClient(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, DhtRoutingTable& table, DhtClocks clocks)
     : runtime_(runtime), store_(store), table_(table), clocks_(std::move(clocks)) {}
 
@@ -388,6 +393,19 @@ void DhtClient::PublishSelfIfDue() {
            retry_publish_.store(true, std::memory_order_release);
          } else {
            publish_backoff_seconds_.store(0, std::memory_order_release);
+           // The closest moved (or this was the first): again soon, so the record reaches those that joined.
+           std::vector<std::string> closest = outcome.closest;
+           std::sort(closest.begin(), closest.end());
+           if (closest != published_closest_) {
+             published_closest_ = std::move(closest);
+             const int64_t settle =
+                 NextPublishSettleSeconds(publish_settle_seconds_.load(std::memory_order_acquire), ttl);
+             publish_settle_seconds_.store(settle, std::memory_order_release);
+             publish_retry_seconds_.store(settle, std::memory_order_release);
+             retry_publish_.store(true, std::memory_order_release);
+           } else {
+             publish_settle_seconds_.store(0, std::memory_order_release);
+           }
          }
          std::vector<std::string> targets = std::move(outcome.closest);
          for (const std::string& peer_key : config_.query_peer_keys) {
@@ -765,6 +783,7 @@ DhtClient::Stats DhtClient::OutboundStats() const {
     stats.records_older = records_older_;
   }
   stats.publish_backoff_seconds = publish_backoff_seconds_.load(std::memory_order_acquire);
+  stats.publish_settle_seconds = publish_settle_seconds_.load(std::memory_order_acquire);
   std::lock_guard lock(reputation_mutex_);
   const int64_t now = clocks_.SteadyMs();
   for (const auto& [peer, rep] : soft_reputation_) {

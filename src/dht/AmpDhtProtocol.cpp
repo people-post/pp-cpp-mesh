@@ -122,6 +122,7 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.records_update_needed = outbound.records_update_needed;
   stats.records_older = outbound.records_older;
   stats.publish_backoff_seconds = outbound.publish_backoff_seconds;
+  stats.publish_settle_seconds = outbound.publish_settle_seconds;
   return stats;
 }
 
@@ -144,6 +145,7 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
   object.set("records_update_needed", static_cast<int64_t>(stats.records_update_needed));
   object.set("records_older", static_cast<int64_t>(stats.records_older));
   object.set("publish_backoff_seconds", stats.publish_backoff_seconds);
+  object.set("publish_settle_seconds", stats.publish_settle_seconds);
   std::vector<common::Value> record_rows;
   for (const PeerRoutingRecord& record : SnapshotRecords()) {
     common::Object row;

@@ -104,6 +104,13 @@ struct DhtOpsStats {
    * 0 while publishes are heard.
    */
   int64_t publish_backoff_seconds = 0;
+  /**
+   * The wait before the next self publish while the closest to our key keep changing (DhtClient::
+   * kPublishSettleFirstSeconds); 0 once a publish found the same closest as the one before. Set by heard publishes
+   * only: after one nobody answered, it still shows the last heard one's, while the retry (or
+   * `publish_backoff_seconds`) is what runs.
+   */
+  int64_t publish_settle_seconds = 0;
 };
 
 struct AmpDhtProtocolConfig {

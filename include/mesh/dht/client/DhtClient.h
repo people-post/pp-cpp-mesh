@@ -72,6 +72,8 @@ public:
     uint64_t records_older = 0;
     /** DhtOpsStats::publish_backoff_seconds. */
     int64_t publish_backoff_seconds = 0;
+    /** DhtOpsStats::publish_settle_seconds. */
+    int64_t publish_settle_seconds = 0;
   };
 
   /** Map immediate link-manager failure → DHT Err (never inspect ADP/PeerLink codes). */
@@ -87,6 +89,15 @@ public:
    * ttl / 2 (the regular republish); a publish someone heard resets it.
    */
   static int64_t NextPublishBackoffSeconds(int64_t previous_seconds, int ttl_seconds);
+  /**
+   * A heard publish whose k closest are not the last one's — the first publish always, or peers closer to our key
+   * joined since — goes out again this soon, then twice as long each time while they keep changing, at most ttl / 2.
+   * A record sits where the walk found the closest when it went out, and a lookup ends at the closest there are now:
+   * without this, a record put out before its closest joined is not found until the ttl / 2 republish.
+   */
+  static constexpr int kPublishSettleFirstSeconds = 60;
+  /** The wait after another change of the closest: the first, then doubling, at most ttl / 2. */
+  static int64_t NextPublishSettleSeconds(int64_t previous_seconds, int ttl_seconds);
   /** An ask that failed this way is a refusal, not silence: the peer answered that it cannot serve us. */
   static bool IsRefusal(Err code) { return code == Err::VersionMismatch || code == Err::NotServed; }
   /** A DHT `op`:`error` reply as a failure: `bad_version` is VersionMismatch, any other code a ProtocolError. */
@@ -204,6 +215,12 @@ private:
   std::atomic<int64_t> publish_retry_seconds_{kPublishRetrySeconds};
   /** The refused backoff now (0: the last publish was heard, or failed otherwise). */
   std::atomic<int64_t> publish_backoff_seconds_{0};
+  /**
+   * The last heard publish's closest, sorted; touched only in its walk's callback, while `publishing_` is held.
+   * The settle wait now (kPublishSettleFirstSeconds): 0 once a publish found the same closest as the one before.
+   */
+  std::vector<std::string> published_closest_;
+  std::atomic<int64_t> publish_settle_seconds_{0};
   int64_t next_warm_ms_ = 0;
   int64_t next_refresh_check_ms_ = 0;
   int64_t refresh_window_end_ms_ = 0;

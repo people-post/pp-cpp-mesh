@@ -435,6 +435,14 @@ TEST_F(DhtVersionCompatTest, ARecordWeCannotReadIsSkippedAndNotCountedAgainstThe
   h_->runtime_b->RemoveProtocolHandler(kDhtProtocolId);
 }
 
+TEST(DhtPublishBackoffTest, APublishWhoseClosestMovedGoesAgainLaterEachTimeUpToTheRepublish) {
+  EXPECT_EQ(DhtClient::NextPublishSettleSeconds(0, 3600), DhtClient::kPublishSettleFirstSeconds);
+  EXPECT_EQ(DhtClient::NextPublishSettleSeconds(60, 3600), 120);
+  EXPECT_EQ(DhtClient::NextPublishSettleSeconds(960, 3600), 1800) << "at most ttl / 2";
+  EXPECT_EQ(DhtClient::NextPublishSettleSeconds(1800, 3600), 1800);
+  EXPECT_EQ(DhtClient::NextPublishSettleSeconds(0, 60), 30) << "a short ttl: its republish floor (30 s)";
+}
+
 TEST(DhtPublishBackoffTest, ARefusedPublishWaitsLongerEachTimeUpToTheRepublish) {
   EXPECT_EQ(DhtClient::NextPublishBackoffSeconds(0, 3600), DhtClient::kPublishRetrySeconds);
   EXPECT_EQ(DhtClient::NextPublishBackoffSeconds(10, 3600), 20);
