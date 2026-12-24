@@ -52,7 +52,10 @@ const char* MeshRoleName(MeshRole role);
 
 // A host's limits are mesh-types' MeshLimits (mesh/types/MeshLimits.h, v2.0): the role presets and the merge are here.
 
-/** The role's preset: every field set — the defaults a host takes unless its configuration overrides them. */
+/**
+ * The role's preset: every field set — the defaults a host takes unless its configuration overrides them. The six
+ * live-path timers are set until v16.0.0, when they leave MeshLimits (pp-specs DG008).
+ */
 MeshLimits PresetFor(MeshRole role);
 /**
  * `preset` with `overrides`' set fields replacing its own: what a host runs with. A table sized by `overrides` alone

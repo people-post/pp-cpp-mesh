@@ -176,7 +176,7 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
   | a peer's rekeys answered at most every | 10 s | 10 s | 10 s |
   | io lane turn budget (v11.3: posted tasks and timers yield to the socket after it) | 10 ms | 10 ms | 10 ms |
 
-  | live paths: heartbeat active / standby, silence to fail over / to lose, reconnect window, migrate timeout | 500 ms / 10 s, 1.5 s / 3 s, 30 s, 5 s | the same | the same |
+  | live paths (until v16.0.0, see below): heartbeat active / standby, silence to fail over / to lose, reconnect window, migrate timeout | 500 ms / 10 s, 1.5 s / 3 s, 30 s, 5 s | the same | the same |
 
   **One `MeshLimits`** (v12) holds them all — the link table, Amp's budgets, the lane's turn budget, the live paths'
   timers: the role's preset (`PresetFor`, every field set) and **`MeshHostConfig::limits`**, the overrides (each set
@@ -186,7 +186,9 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
   bridges, group calls). Amp checks the
   result, and a bad one fails `Start`. `MeshHost::Limits()` and the operator snapshot (`limits`) say what the host runs
   with, beside what the budgets turned away (`budgets`) and the role. A live session's paths, hosted on the mesh, take
-  their timers from there (`MeshLimits`' heartbeat, silence, reconnect and migrate fields).
+  their timers from there (`MeshLimits`' heartbeat, silence, reconnect and migrate fields) until v16.0.0: those six
+  leave `MeshLimits` with pp-cpp-mesh-types 3.0.0, and a live session's owner holds them in its own options (pp-specs
+  DG008).
 
 Each answers safely while Amp is down.
 

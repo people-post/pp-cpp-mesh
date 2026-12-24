@@ -91,7 +91,9 @@ struct MeshHostConfig {
   MeshRole role = MeshRole::Desktop;
   /**
    * Overrides of the role's preset limits (v12, MeshLimits: the link table, Amp's budgets, the lane's turn budget, the
-   * live paths' timers): each field set replaces the role's value. The operator's and the product's config.
+   * live paths' timers): each field set replaces the role's value. The operator's and the product's config. The six
+   * live-path timers leave MeshLimits at v16.0.0 (pp-cpp-mesh-types 3.0.0): a live session's owner holds them in its
+   * own options (pp-specs DG008).
    */
   MeshLimits limits{};
   /**
