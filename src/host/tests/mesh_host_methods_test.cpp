@@ -704,6 +704,24 @@ TEST(MeshHostMethodsTest, AHostWithItsIntroducerOffIsAPunchTargetOnly) {
   host.Stop();
 }
 
+// Device keys of the wrong size are refused when the host starts, not at its first handshake: amp's identity is made
+// once, with the key held by its signer.
+TEST(MeshHostMethodsTest, DeviceKeysOfTheWrongSizeAreRefusedAtStart) {
+  auto keys = crypto::MlDsa::GenerateKeyPair();
+  ASSERT_TRUE(keys);
+  for (const bool short_secret : {true, false}) {
+    MeshHostConfig config;
+    config.mesh_enabled = true;
+    config.host.device_ml_dsa_private_key = keys->secret_key;
+    config.host.device_ml_dsa_public_key = keys->public_key;
+    (short_secret ? *config.host.device_ml_dsa_private_key : *config.host.device_ml_dsa_public_key).pop_back();
+    MeshHost host{MeshExecutors{}, MetricsRegistry::Global()};
+    auto started = host.Start(config);
+    EXPECT_FALSE(started.isOk()) << (short_secret ? "a short secret key" : "a short public key");
+    EXPECT_FALSE(host.IsRunning());
+  }
+}
+
 // The v12 host methods: RegisterEndpoints, PublishLinkState and the DHT's record (FindPeerRecord) answer safely while
 // Amp is down — the lookup NotStarted at once.
 TEST(MeshHostMethodsTest, TheV12MethodsAnswerSafelyWhileAmpIsDown) {

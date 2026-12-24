@@ -14,6 +14,7 @@
 #include "common/Lifetime.h"
 #include "crypto/MlDsa.h"
 #include "crypto/PeerId.h"
+#include "crypto/Secret.h"
 
 #include <algorithm>
 #include <atomic>
@@ -451,9 +452,13 @@ Roe<std::unique_ptr<pp::amp::AmpStack>> MakeOsDialBackProbeNode() {
   if (!keys) {
     return keys.error();
   }
+  auto identity = pp::amp::MshIdentity::FromSecretKey(crypto::SecretBytes::Take(std::move(keys->secret_key)),
+                                                      std::move(keys->public_key));
+  if (!identity) {
+    return identity.error();
+  }
   pp::amp::AmpStack::Config config;
-  config.identity.ml_dsa_secret_key = std::move(keys->secret_key);
-  config.identity.ml_dsa_public_key = std::move(keys->public_key);
+  config.identity = std::move(*identity);
   auto peer_id = crypto::PeerIdFromMlDsaPublicKey(config.identity.ml_dsa_public_key);
   if (!peer_id) {
     return peer_id.error();
