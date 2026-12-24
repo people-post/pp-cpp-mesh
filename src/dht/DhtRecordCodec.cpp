@@ -239,8 +239,8 @@ Roe<PeerRoutingRecord> SignPeerRoutingRecord(PeerRoutingRecord record, std::span
     return Error("invalid signing secret size");
   }
   const auto sign_bytes = BuildPeerRoutingSignBytes(record);
-  crypto::ByteVector secret(device_signing_secret.begin(), device_signing_secret.end());
-  auto signature = crypto::MlDsa::Sign(secret, sign_bytes);
+  auto signature =
+      crypto::MlDsa::Sign(device_signing_secret, std::span<const uint8_t>(sign_bytes)); // no copy of the key
   if (!signature) {
     return signature.error();
   }
