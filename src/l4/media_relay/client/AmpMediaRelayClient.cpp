@@ -163,12 +163,13 @@ void AmpMediaRelayClient::AttachSeatAsync(const std::string& hop_peer_key, const
   if (!id) {
     return; // refused: the coordinator posts why
   }
-  // Timed out here: the attach is cancelled too, so its seat function is not called after this failure. Runs only while
-  // unsettled: the coordinator's own deadline (2 s earlier) and its Stop settle every attach, so it is still there.
+  // Timed out here: the attach is cancelled too, so its seat function is not called after this failure. The timer is the
+  // host's and may outlive this client and the coordinator (a Stop can drop the posted answer that settles it), so it
+  // holds no `this`: its cancel is bound to the coordinator's life.
   AmpScheduleUntilSettled(
       post_io_, settled, deadline,
-      [this, id, finish_once, hop_peer_key]() {
-        coordinator_.Cancel(id);
+      [cancel = coordinator_.CancelLater(id), finish_once, hop_peer_key]() {
+        cancel();
         (*finish_once)(TimedOut("attach", hop_peer_key));
       },
       post_after_);

@@ -296,6 +296,11 @@ struct MediaRelayClientCoordinator::Impl {
     std::optional<MediaRelayQuoteRequest> request;
     /** Detach or Stop came while it was in flight: it ends Aborted, and its function is never called again. */
     bool cut = false;
+    /**
+     * The PeerId the link carrying `channel` was authenticated to, read at the bind (ChannelRelayPeerId): the seat
+     * function's argument, so a key goes only on a channel to the relay it was made for. Empty: none was named.
+     */
+    std::string relay_peer_id;
   };
 
   std::unordered_map<uint64_t, std::unique_ptr<Session>> sessions;
@@ -345,6 +350,20 @@ struct MediaRelayClientCoordinator::Impl {
     }
   }
 
+  /** Requires `mu`. The seat's channel ended before the relay answered its `key`s: each is NotRecorded, now. */
+  void AnswerKeysSentLocked() {
+    for (auto& sent : client_.keys_sent) {
+      AnswerRekeyLocked(std::move(sent.done), MediaRelayRekey::NotRecorded);
+    }
+    client_.keys_sent.clear();
+  }
+
+  /** Requires `mu`. A `key` sent is still owed its answer (the tick must run to answer it at its wait). */
+  bool KeyAwaitedLocked() const {
+    return std::any_of(client_.keys_sent.begin(), client_.keys_sent.end(),
+                       [](const ClientState::SentKey& sent) { return static_cast<bool>(sent.done); });
+  }
+
   /** Io tick, without `mu`: the rekeys' answers. */
   void DeliverRekeyDones() {
     std::vector<std::function<void()>> dones;
@@ -357,17 +376,21 @@ struct MediaRelayClientCoordinator::Impl {
     }
   }
 
-  /** The relay's PeerId as the link to `hop` authenticated it; empty when no link names one. */
-  std::string RelayPeerIdOf(const std::string& hop) const {
+  /**
+   * The PeerId the link carrying `channel_id` was authenticated to: the link Amp's one rule gives `hop` (as the bind
+   * used), when `channel_id` is open on that link. Empty otherwise (no such link, the channel is on another one, or the
+   * link names no PeerId): then no seat is asked for that channel.
+   */
+  std::string ChannelRelayPeerId(const std::string& hop, const uint32_t channel_id) const {
     if (!runtime) {
       return {};
     }
-    if (const auto link = runtime->ConnectedLinkFor(hop)) {
-      if (const auto snapshot = runtime->SnapshotOf(*link); snapshot && !snapshot->peer_id.empty()) {
-        return snapshot->peer_id;
-      }
+    const auto link = runtime->ConnectedLinkFor(hop);
+    if (!link || runtime->GetChannelState(*link, channel_id) != pp::amp::ChannelState::Open) {
+      return {};
     }
-    return runtime->SnapshotByDialKey(hop).peer_id;
+    const auto snapshot = runtime->SnapshotOf(*link);
+    return snapshot ? snapshot->peer_id : std::string();
   }
 
   /** `object` with `"seat_key"` added last, as JSON: the key's text is wiped here, the body is the caller's to wipe. */
@@ -375,6 +398,8 @@ struct MediaRelayClientCoordinator::Impl {
     std::string json = common::DumpJson(object);
     std::string key_text = MediaRelaySeatKeyText(seat_key);
     json.pop_back(); // the object's closing brace
+    // Room for all of it first: a buffer that grew would free a copy of the key's text unwiped.
+    json.reserve(json.size() + key_text.size() + 16);
     json += R"(,"seat_key":")";
     json += key_text;
     json += R"("})";
@@ -470,7 +495,7 @@ struct MediaRelayClientCoordinator::Impl {
     }
     std::lock_guard lock(mu);
     const bool idle = sessions.empty() && pending_client_notices_.empty() && !client_.channel && rekey_dones_.empty() &&
-                      rekey_asks_.empty();
+                      rekey_asks_.empty() && !KeyAwaitedLocked();
     return idle ? pp::amp::AmpRuntime::kIoTickIdle : std::chrono::milliseconds(0);
   }
 
@@ -547,9 +572,7 @@ struct MediaRelayClientCoordinator::Impl {
     if (client_.channel) {
       CloseQuietSlot(client_.channel);
     }
-    for (auto& sent : client_.keys_sent) { // the seat's channel ended before the relay answered
-      AnswerRekeyLocked(std::move(sent.done), MediaRelayRekey::NotRecorded);
-    }
+    AnswerKeysSentLocked();
     client_ = {};
     publishers_held_.clear(); // the session's end ends its publishers: the next attach's full set starts afresh
     if (local_server) {
@@ -674,6 +697,7 @@ struct MediaRelayClientCoordinator::Impl {
     CloseQuietSlot(client_.channel);
     client_.subscriptions.clear();
     client_.reader_started = false;
+    AnswerKeysSentLocked(); // no answer comes on a channel that ended
     NotifyClientObserversLocked(MediaRelayClientLoss::TransportLost);
   }
 
@@ -717,7 +741,7 @@ struct MediaRelayClientCoordinator::Impl {
     MediaRelaySeatFn seat_fn = std::move(session.seat);
     const int seat_version = session.seat_version;
     const MediaRelayName seat_name = session.seat_name.value_or(MediaRelayName{});
-    const std::string relay_peer_id = RelayPeerIdOf(hop);
+    const std::string relay_peer_id = session.relay_peer_id;
     sessions.erase(id);
 
     const bool replaced = static_cast<bool>(client_.channel);
@@ -1102,6 +1126,7 @@ struct MediaRelayClientCoordinator::Impl {
                   return;
                 }
                 BindClientChannel(*session, hop, channel_id);
+                session->relay_peer_id = ChannelRelayPeerId(hop, channel_id);
                 session->phase = wait_phase;
                 std::string body = json;
                 if (body.empty()) {
@@ -1140,9 +1165,9 @@ struct MediaRelayClientCoordinator::Impl {
       TearDown(*session, true, Aborted());
       return std::nullopt;
     }
-    const std::string relay = RelayPeerIdOf(session->hop_peer_key);
+    const std::string relay = session->relay_peer_id; // the PeerId of the link carrying this channel
     if (relay.empty()) {
-      TearDown(*session, false, Failure::Of(Err::LinkFailed, "media-relay: the relay's PeerId is not known"));
+      TearDown(*session, false, Failure::Of(Err::LinkFailed, "media-relay: the channel's link names no relay"));
       return std::nullopt;
     }
     const auto answer = CallSeat(lock, session->seat, relay, MediaRelaySeatAsk::Name);
@@ -1205,9 +1230,9 @@ struct MediaRelayClientCoordinator::Impl {
       TearDown(*session, true, Aborted());
       return;
     }
-    const std::string relay = RelayPeerIdOf(session->hop_peer_key);
+    const std::string relay = session->relay_peer_id; // the PeerId of the link carrying this channel
     if (relay.empty()) {
-      TearDown(*session, false, Failure::Of(Err::LinkFailed, "media-relay: the relay's PeerId is not known"));
+      TearDown(*session, false, Failure::Of(Err::LinkFailed, "media-relay: the channel's link names no relay"));
       return;
     }
     const auto answer = CallSeat(lock, session->seat, relay, MediaRelaySeatAsk::NameAndKey);
@@ -1578,6 +1603,10 @@ void MediaRelayClientCoordinator::Rekey(const MediaRelaySeatHandle seat, std::fu
 void MediaRelayClientCoordinator::SetRekeyWaitForTest(const std::chrono::milliseconds wait) {
   std::lock_guard lock(impl_->mu);
   impl_->rekey_wait = wait;
+}
+
+std::function<void()> MediaRelayClientCoordinator::CancelLater(const MediaRelaySessionId id) {
+  return impl_->lifetime.Bind([this, id] { Cancel(id); });
 }
 
 void MediaRelayClientCoordinator::Cancel(const MediaRelaySessionId id) {

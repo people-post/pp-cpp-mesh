@@ -242,6 +242,7 @@ TEST_F(MediaRelaySeatServerTest, AnAttachNeedsItsQuotesNameAndAKeyThatReads) {
 TEST_F(MediaRelaySeatServerTest, SeatsAreLinkedWhileAKeyIsLiveForBoth) {
   hop_->SetLegacyAttach(false); // a legacy session links every seat
   hop_->SetKeyGraceForTest(50ms);
+  hop_->SetPublishersSyncSpacingForTest(0ms); // the links, not the sync's pace (KeysBackToBackSyncOncePerSpacing)
   const MediaRelayName name = NameOf("session-links");
   RawSeat& seat = Open();
   ASSERT_TRUE(Seat(seat, MediaRelayNameText(name), KeyText(1)).getIf<bool>("ok").value_or(false));
@@ -355,6 +356,7 @@ TEST_F(MediaRelaySeatServerTest, AThirdSeatOfAPeerReplacesItsOldest) {
 // A key current for seats of P peers takes no further peer (`key_full`); another key still does, and the relay's own
 // seat is never refused for room.
 TEST_F(MediaRelaySeatServerTest, AKeyTakesSeatsOfAtMostPPeers) {
+  hop_->SetLegacyAttach(false); // a session admitting older seats holds P seats in all
   hop_->SetPeersPerKeyForTest(1);
   const MediaRelayName name = NameOf("session-full");
   ASSERT_TRUE(hop_->AttachLocalSeat(name, Key(1), h_->peer_id_b, [](MediaDataFrame) {}));
@@ -371,6 +373,79 @@ TEST_F(MediaRelaySeatServerTest, AKeyTakesSeatsOfAtMostPPeers) {
   hop_->DetachLocal();
   EXPECT_TRUE(hop_->AttachLocalSeat(second, Key(1), h_->peer_id_b, [](MediaDataFrame) {}));
   EXPECT_TRUE(hop_->LocalSeatedAt(second, h_->peer_id_b));
+}
+
+// A name holds so many seats (4 × P); past that `attach` answers `busy`, and the seats it holds keep theirs. A session
+// admitting older seats links every seat to every other, and holds P seats, as v1's did.
+TEST_F(MediaRelaySeatServerTest, ANameHoldsAtMostItsSeats) {
+  for (const bool legacy : {false, true}) {
+    SCOPED_TRACE(legacy ? "admitting older seats: P" : "keyed: 4 x P");
+    hop_->SetLegacyAttach(legacy);
+    if (legacy) {
+      hop_->SetSeatsPerNameForTest(kMediaRelaySeatsPerName);
+      hop_->SetPeersPerKeyForTest(2);
+    } else {
+      hop_->SetSeatsPerNameForTest(2);
+    }
+    const MediaRelayName name = NameOf(legacy ? "session-busy-legacy" : "session-busy");
+    hop_->DetachLocal();
+    ASSERT_TRUE(hop_->AttachLocalSeat(name, Key(1), h_->peer_id_b, [](MediaDataFrame) {}));
+    RawSeat& seated = Open();
+    ASSERT_TRUE(Seat(seated, MediaRelayNameText(name), KeyText(1)).getIf<bool>("ok").value_or(false));
+    RawSeat& late = Open(); // the peer's second seat: no replacement, so it counts
+    const common::Object refused = Seat(late, MediaRelayNameText(name), KeyText(1));
+    EXPECT_EQ(refused.getString("code").value_or(""), "busy") << common::DumpJson(refused);
+    EXPECT_FALSE(IsClosed(seated));
+    EXPECT_TRUE(hop_->LocalSeatedAt(name, h_->peer_id_b));
+  }
+}
+
+// A session keeps the setting it read at its first seat only until it is empty: a seat that finds it empty, within
+// the empty grace, reads the setting again (MEDIA_FRAMES § A session).
+TEST_F(MediaRelaySeatServerTest, AnEmptySessionReadsTheSettingAgain) {
+  const auto leave = [&](RawSeat& seat) {
+    seat.session->CloseQuiet();
+    h_->PumpUntil([&] { return hop_->RuntimeStats().active_participants == 0; });
+    ASSERT_EQ(hop_->RuntimeStats().active_participants, 0u);
+  };
+  // Opened admitting older seats, emptied, then the operator turns the setting off: an older seat is refused.
+  RawSeat& first = Open();
+  ASSERT_TRUE(OlderSeat(first, "call-emptied").getIf<bool>("ok").value_or(false));
+  leave(first);
+  hop_->SetLegacyAttach(false);
+  RawSeat& refused = Open();
+  EXPECT_EQ(OlderSeat(refused, "call-emptied").getString("code").value_or(""), "refused");
+
+  // Opened without them, emptied, the setting back on: an older seat is admitted.
+  RawSeat& keyed = Open();
+  ASSERT_TRUE(Seat(keyed, MediaRelayNameText(NameOf("call-reopened")), KeyText(1)).getIf<bool>("ok").value_or(false));
+  leave(keyed);
+  hop_->SetLegacyAttach(true);
+  RawSeat& admitted = Open();
+  EXPECT_TRUE(OlderSeat(admitted, "call-reopened").getIf<bool>("ok").value_or(false));
+}
+
+// Each link change from a key re-reads every pair of the session's seats for `publishers`: a seat sending keys back to
+// back gets one such sync per spacing, the rest at the io tick once it passed.
+TEST_F(MediaRelaySeatServerTest, KeysBackToBackSyncOncePerSpacing) {
+  hop_->SetLegacyAttach(false);
+  hop_->SetKeyGraceForTest(0ms);
+  hop_->SetPublishersSyncSpacingForTest(10s);
+  const MediaRelayName name = NameOf("session-spacing");
+  ASSERT_TRUE(hop_->AttachLocalSeat(name, Key(2), h_->peer_id_b, [](MediaDataFrame) {}));
+  Publish(5);
+  RawSeat& seat = Open();
+  ASSERT_TRUE(Seat(seat, MediaRelayNameText(name), KeyText(1)).getIf<bool>("ok").value_or(false));
+  EXPECT_FALSE(HearsPublisher(seat, 5, true, 100));
+
+  // The first change is told at once; the next, inside the spacing, waits.
+  EXPECT_TRUE(Ask(seat, R"({"v":2,"op":"key","seat_key":")" + KeyText(2) + R"("})").getIf<bool>("ok").value_or(false));
+  EXPECT_TRUE(HearsPublisher(seat, 5, true));
+  EXPECT_TRUE(Ask(seat, R"({"v":2,"op":"key","seat_key":")" + KeyText(3) + R"("})").getIf<bool>("ok").value_or(false));
+  EXPECT_TRUE(HearsPublisher(seat, 5, false, 100)) << "unlinked, still told at the spacing's end";
+
+  hop_->SetPublishersSyncSpacingForTest(0ms); // the spacing passed: the tick tells it
+  EXPECT_FALSE(HearsPublisher(seat, 5, false));
 }
 
 } // namespace

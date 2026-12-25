@@ -38,6 +38,8 @@ namespace {
 using Clock = std::chrono::steady_clock;
 /** See Impl::empty_session_grace. */
 constexpr std::chrono::milliseconds kEmptySessionGrace{60000};
+/** At most one publishers sync per session for links its keys changed, per this (Impl::SyncPublishersSoonLocked). */
+constexpr std::chrono::milliseconds kPublishersSyncSpacing{50};
 
 std::vector<uint8_t> JsonToBody(const std::string& json_utf8) {
   return std::vector<uint8_t>(json_utf8.begin(), json_utf8.end());
@@ -197,8 +199,8 @@ struct MediaRelayServer::Impl {
     std::string name;
     std::string session_token;
     /**
-     * It admits older seats (`legacy_attach` when its first seat came): v1 and v2 seats alike, every seat linked to
-     * every other. Otherwise only keyed seats, linked by their keys.
+     * It admits older seats (`legacy_attach` when its first seat came, read again by a seat that finds it empty): v1
+     * and v2 seats alike, every seat linked to every other. Otherwise only keyed seats, linked by their keys.
      */
     bool legacy = true;
     /** When a key one of its seats moved past next stops being live (its links may change then). */
@@ -206,6 +208,10 @@ struct MediaRelayServer::Impl {
     std::vector<std::shared_ptr<HostParticipant>> participants;
     /** Set while the session has no participants; it is dropped once the grace has passed. */
     std::optional<Clock::time_point> empty_since;
+    /** When its seats' links last changed what they were told of publishers (SyncPublishersSoonLocked). */
+    Clock::time_point publishers_synced{};
+    /** A link changed since, and what each seat knows of publishers is due at the io tick once the spacing passed. */
+    bool publishers_due = false;
   };
 
   /** Quotes issued and not yet accepted — expire / capped. */
@@ -228,6 +234,10 @@ struct MediaRelayServer::Impl {
   std::chrono::milliseconds key_grace{kMediaRelayKeyGrace};
   /** How many peers' seats a key takes (the contract's P; a test's own). */
   size_t peers_per_key = kMediaRelayServeMaxParticipants;
+  /** How many seats a name holds (the contract's 4 × P; a test's own). */
+  size_t seats_per_name = kMediaRelaySeatsPerName;
+  /** At most one publishers sync per session for its links' changes, per this (kPublishersSyncSpacing; a test's own). */
+  std::chrono::milliseconds publishers_sync_spacing{kPublishersSyncSpacing};
   /** SetHoldKeyAnswersForTest: `key` acks held, oldest first, until released (a relay slow to answer). */
   bool hold_key_answers = false;
   std::deque<std::pair<std::shared_ptr<pp::amp::ChannelSession>, int>> held_key_answers;
@@ -246,6 +256,7 @@ struct MediaRelayServer::Impl {
     quotes.Expire(now);
     DropEmptySessionsLocked(now);
     ExpireSeatKeysLocked(now);
+    SyncPublishersDueLocked(now);
     // Also between requests: other services' replies say this level ("loads"), and a level only a request moved
     // would stay full after the calls ended, with no one asking again.
     (void)PublishLoadLocked();
@@ -275,7 +286,33 @@ struct MediaRelayServer::Impl {
         }
       }
       RecomputeKeyExpiryLocked(*session);
-      SyncPublishersLocked(*session);
+      SyncPublishersSoonLocked(*session, now);
+    }
+  }
+
+  /**
+   * Requires `mu`. A key moved or stopped being live, so links changed: what each seat knows of publishers follows, at
+   * once, or at most once per `publishers_sync_spacing` for a session (each sync reads every pair of its seats, and a
+   * seat may send keys back to back). Media and repairs read the links frame by frame and follow at once either way.
+   */
+  void SyncPublishersSoonLocked(HostSession& session, const Clock::time_point now) {
+    if (now - session.publishers_synced >= publishers_sync_spacing) {
+      SyncPublishersLocked(session);
+      session.publishers_synced = now;
+      session.publishers_due = false;
+    } else {
+      session.publishers_due = true;
+    }
+  }
+
+  /** Requires `mu`. Io tick: the syncs SyncPublishersSoonLocked put off, once their spacing passed. */
+  void SyncPublishersDueLocked(const Clock::time_point now) {
+    for (auto& [name, session] : hosts_by_name) {
+      if (session && session->publishers_due && now - session->publishers_synced >= publishers_sync_spacing) {
+        SyncPublishersLocked(*session);
+        session->publishers_synced = now;
+        session->publishers_due = false;
+      }
     }
   }
 
@@ -628,7 +665,7 @@ struct MediaRelayServer::Impl {
     }
     if (part.keys->Key(MediaRelayKeyIdOf(*seat_key), Clock::now(), key_grace) == MediaRelaySeatKeys::KeyResult::Moved) {
       RecomputeKeyExpiryLocked(session);
-      SyncPublishersLocked(session);
+      SyncPublishersSoonLocked(session, Clock::now());
     }
     if (hold_key_answers) {
       held_key_answers.emplace_back(part.channel, part.wire_version);
@@ -827,10 +864,10 @@ struct MediaRelayServer::Impl {
       session = std::make_shared<HostSession>();
       session->name = name;
       session->session_token = MakeSessionToken();
-      session->legacy = legacy_attach;
       hosts_by_name[name] = session;
       sessions_started.fetch_add(1, std::memory_order_relaxed);
     }
+    ReadLegacyIfEmptyLocked(*session);
     if (!key_id && !session->legacy) {
       return MediaRelayFailure::Of(MediaRelayErr::HopRefused, "older seats are not admitted");
     }
@@ -1118,10 +1155,22 @@ struct MediaRelayServer::Impl {
     return name ? MediaRelayNameText(*name) : std::string();
   }
 
-  /** Requires `mu`. Whether an older seat (v1) may join the session `name`: its own answer, else this relay's setting. */
+  /**
+   * Requires `mu`. Whether an older seat (v1) may join the session `name`: the answer of a session with seats, else
+   * this relay's setting (a session kept empty through its grace has no answer of its own: MEDIA_FRAMES, "until it is
+   * empty").
+   */
   bool AdmitsOlderSeatsLocked(const std::string& name) const {
     const auto it = hosts_by_name.find(name);
-    return it != hosts_by_name.end() && it->second ? it->second->legacy : legacy_attach;
+    return it != hosts_by_name.end() && it->second && !it->second->participants.empty() ? it->second->legacy
+                                                                                        : legacy_attach;
+  }
+
+  /** Requires `mu`. A seat is about to join `session`: if it is empty, the setting is read again for it. */
+  void ReadLegacyIfEmptyLocked(HostSession& session) const {
+    if (session.participants.empty()) {
+      session.legacy = legacy_attach;
+    }
   }
 
   /** Requires `mu`. */
@@ -1354,7 +1403,9 @@ struct MediaRelayServer::Impl {
       if (own < kMediaRelaySeatsPerPeer) {
         replaced.reset();
       }
-      if (host->participants.size() - (replaced ? 1 : 0) >= kMediaRelaySeatsPerName) {
+      // A session admitting older seats links every seat to every other: it holds P seats, as v1's sessions did.
+      const size_t room = host->legacy ? std::min(seats_per_name, peers_per_key) : seats_per_name;
+      if (host->participants.size() - (replaced ? 1 : 0) >= room) {
         metrics.attaches_refused.Inc();
         Reject(*channel, sm, MediaRelayRefusal::Busy, "relay busy: session full", MediaRelayAttachEvent::AttachFail);
         return false;
@@ -1370,10 +1421,10 @@ struct MediaRelayServer::Impl {
       host = std::make_shared<HostSession>();
       host->name = name;
       host->session_token = token;
-      host->legacy = legacy_attach; // read at its first seat, kept until it is empty
       hosts_by_name[name] = host;
       sessions_started.fetch_add(1, std::memory_order_relaxed);
     }
+    ReadLegacyIfEmptyLocked(*host); // read at its first seat, kept until it is empty
     if (replaced) {
       if (replaced->channel) {
         CloseQuietSlot(replaced->channel);
@@ -1750,6 +1801,16 @@ bool MediaRelayServer::ReleaseKeyAnswerForTest() {
 void MediaRelayServer::SetPeersPerKeyForTest(const size_t peers) {
   std::lock_guard lock(impl_->mu);
   impl_->peers_per_key = peers;
+}
+
+void MediaRelayServer::SetPublishersSyncSpacingForTest(const std::chrono::milliseconds spacing) {
+  std::lock_guard lock(impl_->mu);
+  impl_->publishers_sync_spacing = spacing;
+}
+
+void MediaRelayServer::SetSeatsPerNameForTest(const size_t seats) {
+  std::lock_guard lock(impl_->mu);
+  impl_->seats_per_name = seats;
 }
 
 void MediaRelayServer::DetachLocal() {

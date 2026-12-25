@@ -87,6 +87,10 @@ public:
   void SetKeyGraceForTest(std::chrono::milliseconds grace);
   /** Test: how many peers' seats a key takes before `key_full` (default kMediaRelayServeMaxParticipants, the P). */
   void SetPeersPerKeyForTest(size_t peers);
+  /** Test: how many seats a name holds before `busy` (default kMediaRelaySeatsPerName, the contract's 4 × P). */
+  void SetSeatsPerNameForTest(size_t seats);
+  /** Test: at most one publishers sync per session for its keys' link changes, per this (default 50 ms). */
+  void SetPublishersSyncSpacingForTest(std::chrono::milliseconds spacing);
   /** Test: hold each seat's `key` acks (a relay slow to answer) until ReleaseKeyAnswerForTest sends the oldest. */
   void SetHoldKeyAnswersForTest(bool hold);
   /** Test: send the oldest held `key` ack (posted to the io lane); false when none is held. */

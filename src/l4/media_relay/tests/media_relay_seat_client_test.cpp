@@ -111,9 +111,11 @@ protected:
   };
 
   MediaRelayRoe<MediaRelayQuote> Quote(MediaRelayClientCoordinator& client, MediaRelaySeatFn seat,
-                                       std::optional<std::string> v1_session_id = std::nullopt) {
+                                       std::optional<std::string> v1_session_id = std::nullopt,
+                                       const bool data = false) {
     MediaRelayQuoteRequest req;
     req.participants = 2;
+    req.data = data;
     req.seat = std::move(seat);
     req.v1_session_id = std::move(v1_session_id);
     Wait<MediaRelayQuote> wait;
@@ -123,11 +125,12 @@ protected:
     return std::move(wait.result);
   }
 
-  MediaRelayRoe<MediaRelayAttachResult> Attach(const MediaRelayQuote& quote, MediaRelaySeatFn seat,
-                                               std::optional<std::string> v1_session_id = std::nullopt) {
+  MediaRelayRoe<MediaRelayAttachResult> Attach(
+      const MediaRelayQuote& quote, MediaRelaySeatFn seat, std::optional<std::string> v1_session_id = std::nullopt,
+      std::function<void(MediaDataFrame)> on_frame = [](MediaDataFrame) {}) {
     Wait<MediaRelayAttachResult> wait;
-    EXPECT_TRUE(client_->StartSeatAttach(
-        "hop", quote, std::move(seat), std::move(v1_session_id), [](MediaDataFrame) {}, wait.Fn(), 8000));
+    EXPECT_TRUE(client_->StartSeatAttach("hop", quote, std::move(seat), std::move(v1_session_id), std::move(on_frame),
+                                         wait.Fn(), 8000));
     h_->PumpUntil([&] { return wait.done.load(); }, 2000);
     EXPECT_TRUE(wait.done.load());
     return std::move(wait.result);
@@ -331,6 +334,7 @@ TEST_F(MediaRelaySeatClientTest, AKeyedQuoteFallsBackToV1OnlyWhereAllowedAndNeed
 }
 
 TEST_F(MediaRelaySeatClientTest, AKeyFullRefusalIsItsOwnCode) {
+  hop_->SetLegacyAttach(false); // a session admitting older seats holds P seats in all
   hop_->SetPeersPerKeyForTest(1);
   Seats seats;
   auto local = hop_client_->AttachAsLocalSeat(seats.Fn(), [](MediaDataFrame) {});
@@ -431,6 +435,104 @@ TEST_F(MediaRelaySeatClientTest, ALateKeyAnswerIsItsOwnNotTheNextKeys) {
   ASSERT_TRUE(hop_->ReleaseKeyAnswerForTest());
   h_->PumpUntil([&] { return second.has_value(); }, 500);
   EXPECT_EQ(second, MediaRelayRekey::Recorded);
+}
+
+// A `key` sent when the seat's channel ends is answered then (NotRecorded), not at its wait nor at the next activity.
+TEST_F(MediaRelaySeatClientTest, AKeyWaitingWhenTheChannelEndsIsAnsweredThen) {
+  Seats seats;
+  const MediaRelaySeatHandle seat = Seated(seats);
+  ASSERT_TRUE(seat);
+  hop_->SetHoldKeyAnswersForTest(true);
+  client_->SetRekeyWaitForTest(10s);
+  std::optional<MediaRelayRekey> outcome;
+  client_->Rekey(seat, [&outcome](const MediaRelayRekey r) { outcome = r; });
+  for (int i = 0; i < 50; ++i) {
+    h_->PumpBoth();
+  }
+  ASSERT_FALSE(outcome.has_value()) << "the relay holds its answer";
+  hop_->Stop(); // the relay goes: the seat's control channel ends
+  h_->PumpUntil([&] { return outcome.has_value(); }, 200);
+  EXPECT_EQ(outcome, MediaRelayRekey::NotRecorded);
+}
+
+// What links exist for: a seat gets a publisher's media, and a `repair` is answered or asked of it, only while the two
+// are linked (MEDIA_FRAMES § Keys and links); a subscription is kept while unlinked. Here the publisher is the relay's
+// own seat, the subscriber the guest's, on its data lane.
+TEST_F(MediaRelaySeatClientTest, MediaAndRepairsStayInsideLinks) {
+  hop_->SetLegacyAttach(false); // a legacy session links every seat
+  std::mutex mu;
+  std::vector<uint32_t> at_guest;
+  std::vector<uint32_t> asked_of_hop;
+  Seats guest; // key 1
+  auto quote = Quote(*client_, guest.Fn(), std::nullopt, /*data=*/true);
+  ASSERT_TRUE(static_cast<bool>(quote)) << quote.error().message;
+  auto attached = Attach(*quote, guest.Fn(), std::nullopt, [&](MediaDataFrame frame) {
+    std::lock_guard lock(mu);
+    at_guest.push_back(frame.seq);
+  });
+  ASSERT_TRUE(static_cast<bool>(attached)) << attached.error().message;
+  client_->StartClientFrameReader();
+  h_->PumpUntil([&] { return hop_->RuntimeStats().data_lane_participants == 1; }, 800);
+  ASSERT_EQ(hop_->RuntimeStats().data_lane_participants, 1u);
+  Seats own;
+  own.key = 2; // no key live for both
+  auto local = hop_client_->AttachAsLocalSeat(own.Fn(), [](MediaDataFrame) {});
+  ASSERT_TRUE(static_cast<bool>(local)) << local.error().message;
+  hop_client_->SetRepairHandler([&](uint16_t, std::vector<uint32_t> seqs) {
+    std::lock_guard lock(mu);
+    asked_of_hop.insert(asked_of_hop.end(), seqs.begin(), seqs.end());
+  });
+  constexpr uint16_t data = DataChannel(2);
+  const auto frame = [](const uint32_t seq) {
+    MediaDataFrame out;
+    out.stream_id = 5;
+    out.channel_id = data;
+    out.channel_type = MediaChannelTypeFor(data);
+    out.seq = seq;
+    out.payload.assign(40, static_cast<uint8_t>(seq));
+    return out;
+  };
+  const auto pump = [&] {
+    for (int i = 0; i < 40; ++i) {
+      h_->PumpBoth();
+    }
+  };
+  ASSERT_TRUE(client_->Subscribe(5, data));
+  pump();
+  for (const uint32_t seq : {1u, 2u}) {
+    ASSERT_TRUE(hop_client_->SendFrame(frame(seq)));
+  }
+  pump();
+  ASSERT_TRUE(client_->RequestRepair(5, data, {1, 3}));
+  pump();
+  {
+    std::lock_guard lock(mu);
+    EXPECT_TRUE(at_guest.empty()) << "unlinked: no media, and no repair answered";
+    EXPECT_TRUE(asked_of_hop.empty()) << "unlinked: no repair asked of the publisher";
+  }
+
+  {
+    std::lock_guard lock(own.mu);
+    own.key = 1;
+  }
+  ASSERT_EQ(Rekey(*hop_client_, local->seat), MediaRelayRekey::Recorded); // key 1 is now current for both
+  ASSERT_TRUE(hop_client_->SendFrame(frame(4)));
+  h_->PumpUntil(
+      [&] {
+        std::lock_guard lock(mu);
+        return !at_guest.empty();
+      },
+      400);
+  ASSERT_TRUE(client_->RequestRepair(5, data, {1, 3}));
+  h_->PumpUntil(
+      [&] {
+        std::lock_guard lock(mu);
+        return at_guest.size() >= 2 && !asked_of_hop.empty();
+      },
+      400);
+  std::lock_guard lock(mu);
+  EXPECT_EQ(at_guest, (std::vector<uint32_t>{4, 1})) << "the subscription was kept; 1 again, from the window";
+  EXPECT_EQ(asked_of_hop, std::vector<uint32_t>{3}) << "3 asked of the linked publisher";
 }
 
 } // namespace

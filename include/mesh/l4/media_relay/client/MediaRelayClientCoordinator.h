@@ -79,6 +79,11 @@ public:
   void SetRekeyWaitForTest(std::chrono::milliseconds wait);
 
   void Cancel(MediaRelaySessionId id);
+  /**
+   * Cancel(id) for later, on any thread: bound to this coordinator's life, so a no-op once it stopped or went away (a
+   * timer of the host's may outlive it).
+   */
+  std::function<void()> CancelLater(MediaRelaySessionId id);
   void AbortInflight();
 
   MediaRelayBundlePhase Phase(MediaRelaySessionId id) const;

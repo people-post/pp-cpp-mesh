@@ -45,7 +45,7 @@ using MediaRelaySeatFn =
 
 | Rule | |
 |---|---|
-| Argument | The relay's PeerId (base58) **as the link authenticated it**, never the key it was dialled by. |
+| Argument | The relay's PeerId (base58) **as the link that carries the seat's channel authenticated it**, never the key it was dialled by. It is read once, when that channel is bound: the link the dial key resolves to then must carry that channel open, or no seat is asked and the quote or attach fails `LinkFailed`. A seat's key is therefore only ever written to a channel on a link to the relay it was made for; if that link ends, so does the channel, and nothing more is sent on it. |
 | When `Name` | At each quote: a call quotes several relays and takes a seat at one; no key goes to the others. |
 | When `NameAndKey` | At the attach (the chosen relay only), and at each `Rekey`. |
 | Empty answer | The mesh sends nothing: the quote or attach fails `NoSeatAnswer`, a `Rekey` answers `NoAnswer`. |
@@ -81,6 +81,9 @@ seat's data lane opens; observers hear `Replaced` then. Until that answer the ol
 quote, or an attach the relay refuses or that fails before that answer, leaves them as they were. A new attach that
 fails after it (its data lane does not open in time) leaves no seat: the old one is already gone.
 
+`Detach` (or a stop) ends a keyed quote or attach still in flight: it answers `Aborted`, whether its message was sent
+or not, and its seat function is not called again.
+
 The local seat (this node's own relay: `AttachAsLocalSeat`, the keyed form of `AttachAsLocalHop`) takes the same seat
 function and answers a handle too, at once (it calls the function inline, above); it is never refused for room. A later
 local or remote attach replaces it. A `Detach` or stop while its function is asked leaves no seat: it answers
@@ -97,7 +100,7 @@ void Rekey(MediaRelaySeatHandle seat, std::function<void(MediaRelayRekey)> done)
 | Outcome | When |
 |---|---|
 | `Recorded` | The relay answered the seat's `key` ok (MEDIA_FRAMES: a key it already moved past is also answered ok and changes nothing). |
-| `NotRecorded` | The relay refused the `key`, or did not answer within about 4 s, or its channel ended first. |
+| `NotRecorded` | The relay refused the `key`, or did not answer within about 4 s, or its channel ended first (answered then). |
 | `NoSeat` | That seat is gone: detached, lost, or replaced by another attach. |
 | `NoAnswer` | The seat function answered nothing (or no key). Nothing was sent. |
 | `NotAttached` | The client is not set up (not started, or closed). |
@@ -105,7 +108,9 @@ void Rekey(MediaRelaySeatHandle seat, std::function<void(MediaRelayRekey)> done)
 - `done` is called exactly once, on the mesh io lane, within about 4 s of the call (`kMediaRelayRekeyWait`), whatever
   the relay does; when the client stops first, on the stopping thread (`NotAttached`, or `NotRecorded` for a `key`
   already sent).
-- The mesh does not send a `key` again: a caller wanting one retries with another `Rekey`.
+- The mesh does not send a `key` again: a caller wanting one retries with another `Rekey`. A caller whose `key`s keep
+  going unanswered (`NotRecorded` for the wait, or every one past the 16 waiting) attaches afresh, as MEDIA_FRAMES says
+  for a `key` with no `ok` within `G`.
 - Rekeys of one seat are asked and sent in call order. A `Rekey` while an earlier one waits is sent at once; each
   `done` answers its own `key` (the relay answers a seat's messages in order). A `key` answered `NotRecorded` for its
   wait keeps its place until the relay's late answer comes, so the answers after it still meet their own keys. At most
@@ -122,7 +127,7 @@ void Rekey(MediaRelaySeatHandle seat, std::function<void(MediaRelayRekey)> done)
 |---|---|---|
 | `KeyFull` | `key_full` | The key the attach carried seats as many peers as it takes at that relay. Retrying (at the same relay, with a newer key) is the caller's. |
 | `HopRefused` | `refused`, `bad_request` | As today. `refused` also answers an older seat where the session, or the relay, admits none. |
-| `Busy` | `busy` | As today: the relay is full, or the name holds as many seats as it takes. |
+| `Busy` | `busy` | As today: the relay is full, or the name holds as many seats as it takes (4 × P; P where the session admits older seats, since it links every seat to every other). |
 | `VersionMismatch` | `bad_version` | The relay serves no keyed seat, and no `v1_session_id` was given. |
 | `NoSeatAnswer` | — | The seat function answered nothing for that relay. |
 
