@@ -138,6 +138,11 @@ inline bool CircuitBridgeMissIsFastFail(const CircuitTunnelErr code) {
  * `not registered` from a relay the target advertised (H013): its reservation there may have just
  * lapsed or be renewing, so retry **this** relay once. A relay the target did not advertise is
  * advanced past at once — nothing would make the target appear there in time.
+ *
+ * `not_reg` is also true for a bridge that timed out (since v16.3.1): the relay answers `not registered` shortly before
+ * the dialer's deadline, so a slow or lossy path delivers that answer late and the dialer sees a timeout.
+ * `already_retried`: this relay had a same-relay retry in this reach already, this one or the sticky one
+ * (CircuitShouldRetryStickyOnce) — a relay gets one.
  */
 inline bool CircuitShouldRetrySameRelayOnNotReg(const bool not_reg, const bool advertised_relay,
                                                 const bool already_retried) {
@@ -146,7 +151,8 @@ inline bool CircuitShouldRetrySameRelayOnNotReg(const bool not_reg, const bool a
 
 /**
  * After a StartBridge miss: retry the sticky hop once on other fast-fail (e.g. bridge timed
- * out), otherwise advance. `bridges_started` already includes the failed attempt.
+ * out), otherwise advance. `bridges_started` already includes the failed attempt. `sticky_retried`: the sticky relay
+ * had a same-relay retry in this reach already, this one or H013's (CircuitShouldRetrySameRelayOnNotReg).
  */
 inline bool CircuitShouldRetryStickyOnce(const std::string& relay_key, const std::string& sticky,
                                          const bool sticky_retried, const bool fast_fail,

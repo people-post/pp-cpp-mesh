@@ -1,4 +1,6 @@
 #include "mesh/reach/AmpCircuitHopReach.h"
+
+#include "mesh/reach/CircuitSameRelayRetry.h"
 #include "mesh/host/ChatPeerLinks.h"
 #include "mesh/l4/circuit/CircuitRelayTypes.h"
 #include "mesh/l4/circuit/CircuitHopAttemptBudget.h"
@@ -71,12 +73,14 @@ struct AmpCircuitHopReach::BridgeWalk {
   std::function<bool()> aborted;
   CircuitReachDone on_done;
 
-  /** The next relay in `relays` to bridge through; `again` (same-relay retries) go before it. */
+  /** The next relay in `relays` to bridge through; same-relay retries go before it (`again`) or after them all
+   * (`later`): TakeNextCircuitRelay. */
   size_t next = 0;
   std::vector<std::string> again;
+  std::vector<std::string> later;
   size_t bridges_started = 0;
-  bool sticky_retried = false;
-  std::vector<std::string> not_reg_retried;
+  /** The relays given a same-relay retry in this reach (H013's or the sticky one's): one each. */
+  std::vector<std::string> retried;
   /** The last relay's miss: what the reach reports when it runs out. */
   Failure last_fail = Failure::Of(Err::RelayUnusable, "circuit hop reach failed");
   /** Bridges started and not answered yet. */
@@ -521,7 +525,7 @@ void AmpCircuitHopReach::FillBridges(const WalkPtr& walk) {
   Stop stop = Stop::None;
   int64_t remaining_ms = 0;
   while (!walk->nesting && walk->out.size() < kCircuitParallelBridges) {
-    if (walk->again.empty() && walk->next >= walk->relays.size()) {
+    if (walk->again.empty() && walk->next >= walk->relays.size() && walk->later.empty()) {
       stop = Stop::Exhausted;
       break;
     }
@@ -535,17 +539,12 @@ void AmpCircuitHopReach::FillBridges(const WalkPtr& walk) {
       stop = Stop::Envelope;
       break;
     }
-    std::string relay_key;
-    if (!walk->again.empty()) {
-      relay_key = walk->again.front();
-      walk->again.erase(walk->again.begin());
-    } else {
-      relay_key = walk->relays[walk->next++];
-      if (!RelayUsable(*walk, relay_key)) {
-        continue;
-      }
+    const std::optional<CircuitNextRelay> pick =
+        TakeNextCircuitRelay(walk->again, walk->relays, walk->next, walk->later);
+    if (pick->untried && !RelayUsable(*walk, pick->relay)) {
+      continue;
     }
-    LaunchBridge(walk, relay_key, bridge_timeout_ms, remaining_ms);
+    LaunchBridge(walk, pick->relay, bridge_timeout_ms, remaining_ms);
   }
   if (walk->out.empty() && !walk->nesting && !walk->done) {
     FinishWalkOutOfRelays(walk, stop, remaining_ms);
@@ -670,25 +669,21 @@ void AmpCircuitHopReach::OnBridgeMissed(const WalkPtr& walk, const WalkBridge& b
                    std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
   }
   circuit_.CancelTunnel(bridge.id);
-  const bool fast_fail = !result && CircuitBridgeMissIsFastFail(tunnel_code);
-  const bool not_reg = tunnel_code == CircuitTunnelErr::TargetNotReserved;
-  // Same-relay not-reg (H013): only on a relay the target advertised — its reservation there may
-  // be renewing. Any other relay: advance, nothing would make the target appear there in time.
-  if (CircuitShouldRetrySameRelayOnNotReg(not_reg, IsAdvertisedRelay(walk->advertised, bridge.relay),
-                                          IsAdvertisedRelay(walk->not_reg_retried, bridge.relay))) {
-    walk->not_reg_retried.push_back(bridge.relay);
-    AmpReachLog().info << "EnsureViaCircuit not-reg retry advertised relay=" << LogKey(bridge.relay)
-                       << " bridges=" << walk->bridges_started;
-    // Announce this R1 so answerer PreferLateReserve re-parks while we retry once.
-    if (on_relay_chosen_) {
+  // One retry at a relay per reach (CircuitSameRelayRetry.h): H013's at a relay the target advertised, which a timeout
+  // there also takes (a `not registered` answered just before our deadline reads as one on a slow or lossy path), or
+  // the sticky one's (H010). A timeout's waits until the relays not yet tried have had their bridge.
+  const CircuitSameRelayRetry again = TakeSameRelayRetry(tunnel_code, bridge.relay, walk->advertised, walk->sticky,
+                                                         walk->bridges_started, walk->retried);
+  if (again.retry) {
+    AmpReachLog().info << "EnsureViaCircuit same-relay retry relay=" << LogKey(bridge.relay)
+                       << " bridges=" << walk->bridges_started << " announce=" << again.announce
+                       << " later=" << again.later;
+    // Announced, the target re-parks there (PreferLateReserve) while we retry. After a timeout the retry is not told
+    // as chosen: the relay may only hang.
+    if (again.announce && on_relay_chosen_) {
       on_relay_chosen_(bridge.relay);
     }
-    walk->again.push_back(bridge.relay);
-  } else if (CircuitShouldRetryStickyOnce(bridge.relay, walk->sticky, walk->sticky_retried, fast_fail,
-                                          walk->bridges_started)) {
-    walk->sticky_retried = true;
-    AmpReachLog().info << "EnsureViaCircuit sticky retry once relay=" << LogKey(bridge.relay);
-    walk->again.push_back(bridge.relay);
+    (again.later ? walk->later : walk->again).push_back(bridge.relay);
   }
   RefillSoon(walk);
 }
