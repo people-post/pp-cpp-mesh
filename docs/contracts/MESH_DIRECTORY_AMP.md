@@ -9,7 +9,7 @@
 
 ## Purpose
 
-Amp control-channel **phone book** twin of the relay's HTTP `ListMeshNodes` / person lookup. Same records as HTTP (`MeshNodeHit` / `NameRecord`). This is **not** DHT PeerId routing and **not** final name authority (chain later).
+Amp control-channel **phone book** twin of the relay's HTTP `ListMeshNodes` / person lookup. Same records as HTTP (`MeshNodeHit`). This is **not** DHT PeerId routing and **not** final name authority (chain later).
 
 | Plane | Role |
 |-------|------|
@@ -87,7 +87,7 @@ Response (error):
 
 1. Register ADP endpoints for bootstrap / seed peers (L0).
 2. Open Amp directory channel to `query_peer_keys`.
-3. `list_mesh_nodes` → feed `MeshDirectoryCache` / `INameDirectory::ListService("mesh_node")`.
+3. `list_mesh_nodes` → feed `MeshDirectoryCache` (`MeshDirectoryNodesFromHits`).
 4. On Amp failure → next `directory.providers[]` entry (typically HTTP).
 
 Config:

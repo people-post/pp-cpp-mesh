@@ -244,7 +244,10 @@ Breaking changes kept for the next major, each with why it waits: [docs/NEXT_MAJ
 **Moving a pin to v16.0.0** (pp-specs DG008 step 6):
 
 - The person calls are gone (`INameDirectory::Resolve`, `DirectoryClientNameDirectory::Resolve`,
-  `NameRecordFromDirectoryHit`, `AmpDirectoryClient::SearchPeople` / `LookupByAccount`); `ListService` stays.
+  `NameRecordFromDirectoryHit`, `AmpDirectoryClient::SearchPeople` / `LookupByAccount`), and with them the whole name
+  directory (`mesh/discovery/NameDirectory.h`: `INameDirectory`, `DirectoryClientNameDirectory`, `NameRecord`,
+  `NameCapabilities` and their converters). List the nodes with `IDirectoryClient::ListMeshNodes` and turn the hits
+  into rows with `MeshDirectoryNodesFromHits` (`mesh/discovery/MeshDirectoryCache.h`).
 - The pin to pp-cpp-mesh-types 3.0.0 comes with it: `MeshLimits` has no live-path timers and `IDirectoryClient` no
   people calls.
 - **`query_peer_keys` (`AmpDhtProtocolConfig`, `AmpDirectoryProtocolConfig`) is an optional list, and one old line
