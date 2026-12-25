@@ -135,6 +135,54 @@ MediaRelayRoe<MediaRelayAttachResult> AmpMediaRelayClient::AcceptAndAttach(
                    TimedOut("attach", hop_peer_key));
 }
 
+void AmpMediaRelayClient::AttachSeatAsync(const std::string& hop_peer_key, const MediaRelayQuote& quote,
+                                          MediaRelaySeatFn seat, std::optional<std::string> v1_session_id,
+                                          std::function<void(MediaDataFrame)> on_frame,
+                                          std::function<void(MediaRelayRoe<MediaRelayAttachResult>)> on_done,
+                                          const int timeout_ms) {
+  if (!on_done) {
+    return;
+  }
+  if (!IsStarted()) {
+    on_done(Failure::Of(Err::NotStarted, "media-relay not available"));
+    return;
+  }
+  auto settled = std::make_shared<std::atomic<bool>>(false);
+  auto finish_once = std::make_shared<std::function<void(MediaRelayRoe<MediaRelayAttachResult>)>>();
+  *finish_once = [on_done = std::move(on_done), settled](MediaRelayRoe<MediaRelayAttachResult> value) {
+    if (settled->exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+    on_done(std::move(value));
+  };
+  const int wait_ms = (timeout_ms > 0 ? timeout_ms : 8000) + 2000;
+  const auto deadline = Clock::now() + std::chrono::milliseconds(wait_ms);
+  const auto id = coordinator_.StartSeatAttach(
+      hop_peer_key, quote, std::move(seat), std::move(v1_session_id), std::move(on_frame),
+      [finish_once](MediaRelayRoe<MediaRelayAttachResult> result) { (*finish_once)(std::move(result)); }, timeout_ms);
+  if (!id) {
+    return; // refused: the coordinator posts why
+  }
+  // Timed out here: the attach is cancelled too, so its seat function is not called after this failure. Runs only while
+  // unsettled: the coordinator's own deadline (2 s earlier) and its Stop settle every attach, so it is still there.
+  AmpScheduleUntilSettled(
+      post_io_, settled, deadline,
+      [this, id, finish_once, hop_peer_key]() {
+        coordinator_.Cancel(id);
+        (*finish_once)(TimedOut("attach", hop_peer_key));
+      },
+      post_after_);
+}
+
+MediaRelayRoe<MediaRelayAttachResult> AmpMediaRelayClient::AttachAsLocalSeat(
+    MediaRelaySeatFn seat, std::function<void(MediaDataFrame)> on_frame) {
+  return coordinator_.AttachAsLocalSeat(std::move(seat), std::move(on_frame));
+}
+
+void AmpMediaRelayClient::Rekey(const MediaRelaySeatHandle seat, std::function<void(MediaRelayRekey)> done) {
+  coordinator_.Rekey(seat, std::move(done));
+}
+
 void AmpMediaRelayClient::StartClientFrameReader() {
   coordinator_.StartClientFrameReader();
 }

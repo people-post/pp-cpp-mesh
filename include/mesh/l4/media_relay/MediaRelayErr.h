@@ -50,6 +50,8 @@ enum class MediaRelayErr : int32_t {
    * newer key once there is one.
    */
   KeyFull,
+  /** A seat's function (MediaRelaySeatFn) answered nothing for that relay: nothing was sent. */
+  NoSeatAnswer,
 };
 using MediaRelayFailure = CodedFailure<MediaRelayErr>;
 template <typename T>

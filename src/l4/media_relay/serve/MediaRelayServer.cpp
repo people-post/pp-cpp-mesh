@@ -611,12 +611,14 @@ struct MediaRelayServer::Impl {
       return;
     }
     if (!part.keys) {
-      SendRefusal(*part.channel, MediaRelayRefusal::BadRequest, "key: an older seat holds no key", part.wire_version);
+      SendRefusal(*part.channel, MediaRelayRefusal::BadRequest, "key: an older seat holds no key", part.wire_version,
+                  "key");
       return;
     }
     auto seat_key = MediaRelaySeatKeyFromText(root.getString("seat_key").value_or(""));
     if (!seat_key) {
-      SendRefusal(*part.channel, MediaRelayRefusal::BadRequest, "key: seat_key does not read", part.wire_version);
+      SendRefusal(*part.channel, MediaRelayRefusal::BadRequest, "key: seat_key does not read", part.wire_version,
+                  "key");
       return;
     }
     if (part.keys->Key(MediaRelayKeyIdOf(*seat_key), Clock::now(), key_grace) == MediaRelaySeatKeys::KeyResult::Moved) {
@@ -902,11 +904,15 @@ struct MediaRelayServer::Impl {
   }
 
   /** The refusal reply alone: the channel stays as it is. */
+  /** `op`: the op refused, where the asker may have several waiting (an attached seat's `key`); else none. */
   void SendRefusal(pp::amp::ChannelSession& channel, const MediaRelayRefusal refusal, const std::string& error,
-                   const int version) {
+                   const int version, const char* op = nullptr) {
     common::Object err;
     err.set("v", int64_t{version});
     err.set("ok", false);
+    if (op) {
+      err.set("op", std::string(op));
+    }
     if (const char* code = MediaRelayRefusalWire(refusal); *code != '\0') {
       err.set("code", std::string(code));
     }

@@ -5,6 +5,7 @@
 #include "mesh/types/MeshConfigTypes.h"
 #include "mesh/types/RelayScope.h"
 #include "common/Error.h"
+#include "mesh/l4/media_relay/MediaRelaySeat.h"
 #include "mesh/l4/shared/L4ProtocolIds.h"
 #include "mesh/l4/shared/MediaFrame.h"
 #include "mesh/l4/shared/RelayAdmission.h"
@@ -102,6 +103,16 @@ struct MediaRelayQuoteRequest {
   bool data = false;
   /** Offer: tell this participant who publishes in its session (MediaRelayPublishers.h); sent as `publishers`. */
   bool publishers = false;
+  /**
+   * Set: a keyed quote (control v2, docs/contracts/MEDIA_RELAY_SEATS.md): the relay is told the session's name there,
+   * which this function gives, and never `session_id`.
+   */
+  MediaRelaySeatFn seat;
+  /**
+   * With `seat`: set, a relay serving only control v1 is quoted as before under this id (the quote says
+   * `seat_version` 1); unset, such a relay fails the quote VersionMismatch. Never sent to a relay serving v2.
+   */
+  std::optional<std::string> v1_session_id;
 };
 
 struct MediaRelayQuote {
@@ -126,12 +137,18 @@ struct MediaRelayQuote {
    * so, and sends none: a client must not wait for one).
    */
   bool publishers = false;
+  /** The control version the quote was served at: 2 a keyed quote, 1 an older one (or a keyed one's v1 fallback). */
+  int seat_version = 1;
+  /** A keyed quote (seat_version 2): the session's name at that relay, which its attach must name again. */
+  std::optional<MediaRelayName> seat_name;
 };
 
 struct MediaRelayAttachResult {
   bool ok = false;
   std::string error;
   std::string session_token;
+  /** A seat attach (StartSeatAttach, AttachAsLocalSeat): the seat taken, for Rekey. */
+  MediaRelaySeatHandle seat{};
 };
 
 /**
