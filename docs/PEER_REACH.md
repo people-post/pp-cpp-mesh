@@ -28,7 +28,7 @@ File references (**M**) are this repo's.
 | `MeshHopPolicy::Seeds()` | the app's candidate list, role `kReachRoleSeed` | the app's sources and order (e.g. configured seeds only under `trusted_relays_only`) | pushed whenever its inputs change | seed warm / park (M `src/reach/CircuitRendezvousCoordinator.cpp`) |
 | `MeshHopPolicy::Rendezvous()` | the app's candidate list, role `kReachRoleRendezvous` | contacts ∪ directory ∪ DHT ∪ seeds, the circuit relays the app allows | none | reserve, park, `DialableRelayIds` |
 | Park surface | M `CircuitRendezvousCoordinator::OrderedParkSurface`, `OrderColdWalk` | sticky R1 (only one on the surface), then Connected, then the rest; full / draining relays skipped; the cold walk seeds first, last good relays first in each band, open before busy | reserve on every Connected relay; ≤3 cold dials a round, staggered 750 ms, stopping at 2 live (§ 5) | PeerReach park gate, Accept |
-| Circuit reach relays | M `src/reach/AmpCircuitHopReach.cpp` (`PutAdvertisedRelaysFirst`, `OrderCircuitRelayAttempts`, `CircuitRelayRefusals`) | the relays the target advertised (`PeerReachRequest::advertised_relays`: a call's accept names where the callee is parked), in its order; then sticky R1, Connected, the rest; a relay that refused a circuit in the last 10 min goes behind all but the advertised | 4 bridges in a 14 s envelope, two at once; a `not registered` miss retries once only on an advertised relay | `EnsureViaCircuit` |
+| Circuit reach relays | M `src/reach/AmpCircuitHopReach.cpp` (`PutAdvertisedRelaysFirst`, `OrderCircuitRelayAttempts`, `CircuitRelayRefusals`) | the relays the target advertised (`PeerReachRequest::advertised_relays`: a call's accept names where the callee is parked), in its order; then sticky R1, Connected, the rest; a relay that refused a circuit in the last 10 min goes behind all but the advertised | 4 bridges in a 14 s envelope, two at once; a `not registered` or timed-out miss retries once only on an advertised relay, a fast miss on the sticky R1 once, and no relay more than once a reach | `EnsureViaCircuit` |
 | `MeshHopPolicy::Introducers()` | the app's candidate list, role `kReachRoleIntroducer` | contacts, then the others (seeds); Connected first in each | walk with a tried set; ≤3 cold dials per walk | cold punch (M `src/reach/PunchIntroducerWalk.cpp`) |
 | Directory query peers | M `MeshHost::DirectoryQueryPeerKeys` | a host's first ones (`AddQueryPeers`: its directory providers), the configured seeds, a host's last ones; no directory node (§ 1.1a); a list asks the ones `choose_query_peers` picks (§ 5) | every 300 s | directory refresh |
 | DHT query peers | M `MeshHost::QueryPeerKeys` | a host's first ones, the directory's nodes whose row offers `dht`, the configured seeds, a host's last ones (§ 1.1a) | per lookup; held-down ones skipped (§ 2); one that said it serves no DHT held 1–30 min (docs/DHT.md § 4.3) | DHT store / find_peer |
@@ -272,7 +272,13 @@ Rules built on it:
 - **Circuit dial:** the relays circuit reach may bridge through leave out those held down
   (unless Connected) — a StartBridge through one would only time out. Relays the target
   advertised go first (media-hop-reachability H013): the target knows where it holds a
-  reservation; the dialer only guesses. Only those get a second try on `not registered`.
+  reservation; the dialer only guesses. Only those get a second try on `not registered`, and on a timeout too (v16.3.1):
+  the relay answers `not registered` 750 ms before the dialer's deadline as the relay counts it, from when the request
+  reached it (`kCircuitServeDialFarLegDeadlineSlackMs`), so on a path whose round trip, resends included, takes longer
+  than that, the answer comes late and reads as a timeout. The retry after `not registered` is told as chosen
+  (`on_relay_chosen`, H011), so the target re-parks there meanwhile; the one after a timeout is not, since that relay
+  may only hang and what is told as chosen is also kept as a relay that worked. A relay gets one retry a reach, this one
+  or the sticky R1's (`TakeSameRelayRetry`).
   The walk bridges to the first two relays at once (`kCircuitParallelBridges`) and keeps two out
   as it goes down the list: one that never answers no longer costs its whole bridge timeout (4 s)
   before the next is tried (9.6 s for a circuit whose first relay was silent,
