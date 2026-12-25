@@ -15,17 +15,21 @@
 #include "mesh/shared/LaneFramePoster.h"
 #include "common/Lifetime.h"
 #include "common/Logger.h"
+#include "crypto/Secret.h"
 #include "mesh/shared/LogKey.h"
 
 #include <atomic>
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 namespace pp::mesh {
 
@@ -74,6 +78,42 @@ Failure Refusal(const common::Object& root, const char* fallback) {
                      detail::AppendFrom("media-relay: refused", "hop", text.empty() ? std::string(fallback) : text));
 }
 
+/** A `bad_version` refusal whose versions include keyed seats (control v2): the relay serves them, and is never asked v1. */
+bool ServesSeats(const common::Object& root) {
+  if (const common::Array* list = root.getArray("supported_versions")) {
+    for (const common::Value& item : list->elements) {
+      if (const auto* version = std::get_if<int64_t>(&item); version && *version == kMediaRelaySeatWireVersion) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** A quote of `request`'s terms: keyed (`name`, control v2), or older (`call_id`, v1). */
+std::string QuoteJson(const MediaRelayQuoteRequest& request, const std::optional<MediaRelayName>& name) {
+  common::Object req;
+  req.set("v", int64_t{name ? kMediaRelaySeatWireVersion : kMediaRelayWireVersion});
+  req.set("op", "quote");
+  if (name) {
+    req.set("name", MediaRelayNameText(*name));
+  } else {
+    req.set("call_id", request.session_id);
+  }
+  req.set("participants", int64_t{request.participants});
+  req.set("want_up_bps", request.want_up_bps);
+  req.set("want_down_bps", request.want_down_bps);
+  req.set("video_levels", VideoLevelsToJson(request.video_levels));
+  req.set("video_parallel", int64_t{request.video_parallel});
+  if (request.data) {
+    req.set("data", true); // an older relay reads no such field, and carries no data channel
+  }
+  if (request.publishers) {
+    req.set("publishers", true); // an older relay reads no such field, and tells nothing
+  }
+  return common::DumpJson(req);
+}
+
 } // namespace
 
 MediaRelayClientCoordinator::Failure MediaRelayClientCoordinator::WrapLinkFailure(const pp::amp::LinkFailure& link) {
@@ -102,6 +142,25 @@ struct MediaRelayClientCoordinator::Impl {
   mutable std::mutex mu;
   std::atomic<bool> started{false};
   std::atomic<uint64_t> next_id{1};
+  /** Seat handles: never reused in this client's life. */
+  std::atomic<uint64_t> next_seat{1};
+  /** Seat function calls running now (each with `mu` released): Detach and Stop wait them out. Guarded by `mu`. */
+  size_t seat_calls = 0;
+  /** Detach and Stop so far (guarded by `mu`): a seat whose function was asked before one of them is not taken. */
+  uint64_t seat_cuts = 0;
+  /** At most this many `key`s wait for the relay's answer; past it a Rekey sends nothing (NotRecorded). */
+  static constexpr size_t kMaxKeysAwaitingRelay = 16;
+  /** How long a `key` waits for the relay's answer (kMediaRelayRekeyWait; a test's own). */
+  std::chrono::milliseconds rekey_wait{kMediaRelayRekeyWait};
+  std::condition_variable seat_idle;
+  /** Rekeys asked and not yet run, in call order (guarded by `mu`); a Stop answers them NotAttached. */
+  struct RekeyAsk {
+    MediaRelaySeatHandle seat;
+    std::function<void(MediaRelayRekey)> done;
+  };
+  std::deque<RekeyAsk> rekey_asks_;
+  /** Rekeys' answers waiting for the next io tick, delivered without `mu` (guarded by `mu`). */
+  std::vector<std::function<void()>> rekey_dones_;
   /** Media frames dropped while the hop's data lane was not open (opening, or reopening after it ended). */
   std::atomic<uint64_t> lane_wait_drops{0};
   /** SendFrame's frames onto the data lane: posted to the io lane, never waiting for its turn. */
@@ -144,6 +203,26 @@ struct MediaRelayClientCoordinator::Impl {
     FrameHandler on_frame;
     bool reader_started = false;
     std::unordered_set<uint64_t> subscriptions;
+    /** The seat taken (StartSeatAttach, AttachAsLocalSeat): none for an older attach. */
+    MediaRelaySeatHandle seat{};
+    /** The seat's function, until the seat goes (MEDIA_RELAY_SEATS.md); none for an older seat. */
+    MediaRelaySeatFn seat_fn;
+    int seat_version = 1;
+    MediaRelayName seat_name{};
+    /** The relay's PeerId as the link authenticated it (the seat function's argument). */
+    std::string relay_peer_id;
+    /** The seat is this node's own relay's (AttachAsLocalSeat). */
+    bool local_seat = false;
+    /**
+     * Its `key`s sent and not yet answered by the relay, oldest first: the relay answers a seat's messages in order, so
+     * its next `key` answer is the front's. One past its wait was answered NotRecorded (`done` empty) and stays until
+     * the relay's late answer comes, so that the answers after it still meet their own keys.
+     */
+    struct SentKey {
+      std::function<void(MediaRelayRekey)> done;
+      Clock::time_point deadline{};
+    };
+    std::deque<SentKey> keys_sent;
   };
   /**
    * Registrations, not session state: they outlive every attach / detach of `client_` (features
@@ -205,10 +284,130 @@ struct MediaRelayClientCoordinator::Impl {
     FrameHandler on_frame;
     bool finished = false;
     bool local_cancel = false;
+    /** A seat bundle (StartSeatAttach, or a keyed quote): its attach takes a handle. */
+    bool seat_bundle = false;
+    /** 2: keyed (control v2); 1: an older one (a keyed quote's fallback, or its attach). */
+    int seat_version = 1;
+    /** The caller's function, until the bundle ends. */
+    MediaRelaySeatFn seat;
+    /** A keyed bundle's name at its relay (the quote's answer; the attach names it again). */
+    std::optional<MediaRelayName> seat_name;
+    /** A keyed quote's request: its terms, and its fallback's id. */
+    std::optional<MediaRelayQuoteRequest> request;
+    /** Detach or Stop came while it was in flight: it ends Aborted, and its function is never called again. */
+    bool cut = false;
+    /**
+     * The PeerId the link carrying `channel` was authenticated to, read at the bind (ChannelRelayPeerId): the seat
+     * function's argument, so a key goes only on a channel to the relay it was made for. Empty: none was named.
+     */
+    std::string relay_peer_id;
   };
 
   std::unordered_map<uint64_t, std::unique_ptr<Session>> sessions;
   ClientState client_;
+
+  /**
+   * `lock` holds `mu`: call the seat function `fn` with `mu` released, counted (Detach and Stop wait for a running call
+   * to return), then take `mu` again. The caller reads its state afresh after: anything may have moved meanwhile.
+   */
+  std::optional<MediaRelaySeatAnswer> CallSeat(std::unique_lock<std::mutex>& lock, const MediaRelaySeatFn& fn,
+                                               const std::string& relay_peer_id, const MediaRelaySeatAsk ask) {
+    if (!fn) {
+      return std::nullopt;
+    }
+    const MediaRelaySeatFn call = fn; // the caller's copy may go while `mu` is released
+    ++seat_calls;
+    lock.unlock();
+    std::optional<MediaRelaySeatAnswer> answer = call(relay_peer_id, ask);
+    lock.lock();
+    if (--seat_calls == 0) {
+      seat_idle.notify_all();
+    }
+    return answer;
+  }
+
+  /** Requires `mu` (by `lock`). Wait until no seat function call runs (after CutSeatsLocked: none starts again). */
+  void WaitSeatCalls(std::unique_lock<std::mutex>& lock) {
+    seat_idle.wait(lock, [this] { return seat_calls == 0; });
+  }
+
+  /** Requires `mu`. Detach or Stop: no seat function is called again, a seat bundle in flight ends Aborted. */
+  void CutSeatsLocked() {
+    ++seat_cuts;
+    for (auto& [_, session] : sessions) {
+      if (session && session->seat_bundle) {
+        session->seat = nullptr;
+        session->cut = true;
+      }
+    }
+    client_.seat_fn = nullptr;
+  }
+
+  /** Requires `mu`. `done(outcome)` on the next io tick, without `mu`. */
+  void AnswerRekeyLocked(std::function<void(MediaRelayRekey)> done, const MediaRelayRekey outcome) {
+    if (done) {
+      rekey_dones_.push_back([done = std::move(done), outcome] { done(outcome); });
+    }
+  }
+
+  /** Requires `mu`. The seat's channel ended before the relay answered its `key`s: each is NotRecorded, now. */
+  void AnswerKeysSentLocked() {
+    for (auto& sent : client_.keys_sent) {
+      AnswerRekeyLocked(std::move(sent.done), MediaRelayRekey::NotRecorded);
+    }
+    client_.keys_sent.clear();
+  }
+
+  /** Requires `mu`. A `key` sent is still owed its answer (the tick must run to answer it at its wait). */
+  bool KeyAwaitedLocked() const {
+    return std::any_of(client_.keys_sent.begin(), client_.keys_sent.end(),
+                       [](const ClientState::SentKey& sent) { return static_cast<bool>(sent.done); });
+  }
+
+  /** Io tick, without `mu`: the rekeys' answers. */
+  void DeliverRekeyDones() {
+    std::vector<std::function<void()>> dones;
+    {
+      std::lock_guard lock(mu);
+      dones.swap(rekey_dones_);
+    }
+    for (const auto& done : dones) {
+      done();
+    }
+  }
+
+  /**
+   * The PeerId the link carrying `channel_id` was authenticated to: the link Amp's one rule gives `hop` (as the bind
+   * used), when `channel_id` is open on that link. Empty otherwise (no such link, the channel is on another one, or the
+   * link names no PeerId): then no seat is asked for that channel.
+   */
+  std::string ChannelRelayPeerId(const std::string& hop, const uint32_t channel_id) const {
+    if (!runtime) {
+      return {};
+    }
+    const auto link = runtime->ConnectedLinkFor(hop);
+    if (!link || runtime->GetChannelState(*link, channel_id) != pp::amp::ChannelState::Open) {
+      return {};
+    }
+    const auto snapshot = runtime->SnapshotOf(*link);
+    return snapshot ? snapshot->peer_id : std::string();
+  }
+
+  /** `object` with `"seat_key"` added last, as JSON: the key's text is wiped here, the body is the caller's to wipe. */
+  static std::vector<uint8_t> BodyWithSeatKey(const common::Object& object, const MediaRelaySeatKey& seat_key) {
+    std::string json = common::DumpJson(object);
+    std::string key_text = MediaRelaySeatKeyText(seat_key);
+    json.pop_back(); // the object's closing brace
+    // Room for all of it first: a buffer that grew would free a copy of the key's text unwiped.
+    json.reserve(json.size() + key_text.size() + 16);
+    json += R"(,"seat_key":")";
+    json += key_text;
+    json += R"("})";
+    std::vector<uint8_t> body = JsonToBody(json);
+    crypto::WipeWhole(key_text);
+    crypto::WipeWhole(json);
+    return body;
+  }
 
   void PostIo(std::function<void()> task) {
     if (!runtime || !task) {
@@ -254,6 +453,8 @@ struct MediaRelayClientCoordinator::Impl {
   std::chrono::milliseconds TickDeadlines() {
     DeliverClientNotices();
     const auto now = Clock::now();
+    ExpireKeysSent(now);
+    DeliverRekeyDones();
     FailAttachPastDeadline(now);
     RetryDataLaneIfDue(now);
     std::vector<MediaRelaySessionId> timed_out;
@@ -293,8 +494,22 @@ struct MediaRelayClientCoordinator::Impl {
       }
     }
     std::lock_guard lock(mu);
-    return sessions.empty() && pending_client_notices_.empty() && !client_.channel ? pp::amp::AmpRuntime::kIoTickIdle
-                                                                                   : std::chrono::milliseconds(0);
+    const bool idle = sessions.empty() && pending_client_notices_.empty() && !client_.channel && rekey_dones_.empty() &&
+                      rekey_asks_.empty() && !KeyAwaitedLocked();
+    return idle ? pp::amp::AmpRuntime::kIoTickIdle : std::chrono::milliseconds(0);
+  }
+
+  /** Io tick: a `key` the relay did not answer in kMediaRelayRekeyWait is NotRecorded (the mesh sends it no more). */
+  void ExpireKeysSent(const Clock::time_point now) {
+    std::lock_guard lock(mu);
+    for (auto& sent : client_.keys_sent) { // in send order, so in deadline order
+      if (now < sent.deadline) {
+        break;
+      }
+      if (sent.done) { // answered now; kept until the relay's own answer to it comes
+        AnswerRekeyLocked(std::exchange(sent.done, nullptr), MediaRelayRekey::NotRecorded);
+      }
+    }
   }
 
   void FinishQuote(Session& session, MediaRelayRoe<MediaRelayQuote> result) {
@@ -357,6 +572,7 @@ struct MediaRelayClientCoordinator::Impl {
     if (client_.channel) {
       CloseQuietSlot(client_.channel);
     }
+    AnswerKeysSentLocked();
     client_ = {};
     publishers_held_.clear(); // the session's end ends its publishers: the next attach's full set starts afresh
     if (local_server) {
@@ -394,6 +610,16 @@ struct MediaRelayClientCoordinator::Impl {
     const std::string op = root->getString("op").value_or("");
     if (op == "publishers") {
       ApplyPublishers(MediaRelayPublishersFromJson(*root));
+      return;
+    }
+    if (op == "key") { // the relay's answer to the oldest `key` still waiting (it answers a seat's messages in order)
+      std::lock_guard lock(mu);
+      if (!client_.keys_sent.empty()) { // a late answer to one already answered NotRecorded only leaves the queue
+        AnswerRekeyLocked(std::move(client_.keys_sent.front().done), root->getIf<bool>("ok").value_or(false)
+                                                                         ? MediaRelayRekey::Recorded
+                                                                         : MediaRelayRekey::NotRecorded);
+        client_.keys_sent.pop_front();
+      }
       return;
     }
     if (op != "repair") {
@@ -471,6 +697,7 @@ struct MediaRelayClientCoordinator::Impl {
     CloseQuietSlot(client_.channel);
     client_.subscriptions.clear();
     client_.reader_started = false;
+    AnswerKeysSentLocked(); // no answer comes on a channel that ended
     NotifyClientObserversLocked(MediaRelayClientLoss::TransportLost);
   }
 
@@ -510,6 +737,11 @@ struct MediaRelayClientCoordinator::Impl {
     FrameHandler on_frame = std::move(session.on_frame);
     const uint64_t id = session.id.value;
     const auto deadline = session.deadline;
+    const bool seat_bundle = session.seat_bundle;
+    MediaRelaySeatFn seat_fn = std::move(session.seat);
+    const int seat_version = session.seat_version;
+    const MediaRelayName seat_name = session.seat_name.value_or(MediaRelayName{});
+    const std::string relay_peer_id = session.relay_peer_id;
     sessions.erase(id);
 
     const bool replaced = static_cast<bool>(client_.channel);
@@ -528,6 +760,14 @@ struct MediaRelayClientCoordinator::Impl {
     client_.channel = std::move(channel);
     client_.hop_peer_key = hop;
     client_.call_id = call_id;
+    if (seat_bundle) {
+      client_.seat = MediaRelaySeatHandle{next_seat.fetch_add(1, std::memory_order_relaxed)};
+      client_.seat_fn = seat_version >= kMediaRelaySeatWireVersion ? std::move(seat_fn) : nullptr;
+      client_.seat_version = seat_version;
+      client_.seat_name = seat_name;
+      client_.relay_peer_id = relay_peer_id;
+      result.seat = client_.seat;
+    }
     client_.on_frame = std::move(on_frame);
     client_.reader_started = false;
     client_.subscriptions.clear();
@@ -703,8 +943,12 @@ struct MediaRelayClientCoordinator::Impl {
   /** Requires `mu`. Attached to a remote hop: its attach reported (its lane opened once). */
   bool RemoteAttachedLocked() const { return client_.channel != nullptr && !client_.attach_done; }
 
-  /** Requires `mu`. Quote reply, or accept → attach replies, on a bundle's channel. */
-  bool HandleSessionFrame(const MediaRelaySessionId id, Roe<std::vector<uint8_t>> frame) {
+  /**
+   * Requires `mu`. Quote reply, or accept → attach replies, on a bundle's channel. `ask_seat`: set when a keyed attach's
+   * accept was answered: the caller asks the seat function and sends the attach (SendSeatAttach), with `mu` released
+   * for the call.
+   */
+  bool HandleSessionFrame(const MediaRelaySessionId id, Roe<std::vector<uint8_t>> frame, bool& ask_seat) {
     auto* session = Find(id);
     if (!session) {
       return false;
@@ -728,10 +972,22 @@ struct MediaRelayClientCoordinator::Impl {
         return true;
       }
       if (decision == MediaRelayQuoteAckDecision::Fail) {
+        if (session->seat_version >= kMediaRelaySeatWireVersion && session->request &&
+            session->request->v1_session_id && root->getString("code").value_or("") == "bad_version" &&
+            !ServesSeats(*root)) {
+          FallBackToOlderQuote(*session); // a relay serving only v1, and the caller allowed one
+          return false;
+        }
         TearDown(*session, false, Refusal(*root, "quote failed"));
         return false;
       }
       auto quote = ParseQuoteResponse(*root);
+      if (session->seat_bundle) {
+        quote.seat_version = session->seat_version;
+        if (session->seat_version >= kMediaRelaySeatWireVersion) {
+          quote.seat_name = session->seat_name;
+        }
+      }
       session->phase = MediaRelayBundlePhase::Closing;
       FinishQuote(*session, std::move(quote));
       // A quote channel is one-shot: the attach opens its own.
@@ -751,6 +1007,10 @@ struct MediaRelayClientCoordinator::Impl {
       }
       session->session_token = root->getString("session_token").value_or("");
       session->phase = MediaRelayBundlePhase::OutboundAttach;
+      if (session->seat_version >= kMediaRelaySeatWireVersion) {
+        ask_seat = true; // its key is asked for with `mu` released: SendSeatAttach
+        return true;
+      }
       common::Object attach_req;
       attach_req.set("v", int64_t{kMediaRelayWireVersion});
       attach_req.set("op", "attach");
@@ -774,6 +1034,10 @@ struct MediaRelayClientCoordinator::Impl {
         TearDown(*session, false, Refusal(*root, "attach failed"));
         return false;
       }
+      if (session->cut) { // Detach or Stop came meanwhile: the seat is not taken
+        TearDown(*session, true, Aborted());
+        return false;
+      }
       session->phase = MediaRelayBundlePhase::Attached;
       MediaRelayAttachResult out;
       out.ok = true;
@@ -793,8 +1057,13 @@ struct MediaRelayClientCoordinator::Impl {
     session.channel = runtime->BindChannel(
         peer_key, channel_id, pp::amp::MediaRelayClientChannelPolicy(),
         [this, id](Roe<std::vector<uint8_t>> frame) {
-          std::lock_guard lock(mu);
-          return HandleSessionFrame(id, std::move(frame));
+          std::unique_lock lock(mu);
+          bool ask_seat = false;
+          const bool keep = HandleSessionFrame(id, std::move(frame), ask_seat);
+          if (ask_seat) {
+            SendSeatAttach(lock, id);
+          }
+          return keep;
         },
         // Posted: a write that fails closes the channel inside Send, and several sends
         // run under `mu` (HandleSessionFrame, OpenAndSend) — handling it inline re-locked `mu`.
@@ -819,7 +1088,11 @@ struct MediaRelayClientCoordinator::Impl {
         }));
   }
 
-  /** Open a direct channel to the hop, then send `json` and wait in `wait_phase`. */
+  /**
+   * Open a direct channel to the hop, then send `json` and wait in `wait_phase`. A keyed quote (`json` empty) is made
+   * once the channel opened, from the name the seat function gives for the relay the link authenticated
+   * (SeatQuoteJson).
+   */
   void OpenAndSend(Session& session, const std::string& json, const MediaRelayBundlePhase wait_phase,
                    const char* send_error) {
     const MediaRelaySessionId id = session.id;
@@ -843,7 +1116,7 @@ struct MediaRelayClientCoordinator::Impl {
           }
           ScheduleWhenChannelOpen(
               hop, channel_id, deadline, [this, id, hop, channel_id, json, wait_phase, send_error](const bool open) {
-                std::lock_guard lock(mu);
+                std::unique_lock lock(mu);
                 auto* session = Find(id);
                 if (!session) {
                   return;
@@ -853,43 +1126,215 @@ struct MediaRelayClientCoordinator::Impl {
                   return;
                 }
                 BindClientChannel(*session, hop, channel_id);
+                session->relay_peer_id = ChannelRelayPeerId(hop, channel_id);
                 session->phase = wait_phase;
-                if (!session->channel || !session->channel->Send(JsonToBody(json))) {
+                std::string body = json;
+                if (body.empty()) {
+                  auto made = SeatQuoteJson(lock, id);
+                  if (!made) {
+                    return; // torn down
+                  }
+                  body = std::move(*made);
+                  session = Find(id);
+                }
+                if (!session->channel || !session->channel->Send(JsonToBody(body))) {
                   TearDown(*session, false, Failure::Of(Err::ChannelFailed, send_error));
                 }
               });
         });
   }
 
+  /** A keyed quote (`session.seat_version` 2) is made once its channel opened: OpenAndSend with no JSON. */
   void BeginQuote(Session& session, const MediaRelayQuoteRequest& request) {
     session.phase = MediaRelayBundlePhase::OutboundQuote;
-    common::Object req;
-    req.set("v", int64_t{kMediaRelayWireVersion});
-    req.set("op", "quote");
-    req.set("call_id", request.session_id);
-    req.set("participants", int64_t{request.participants});
-    req.set("want_up_bps", request.want_up_bps);
-    req.set("want_down_bps", request.want_down_bps);
-    req.set("video_levels", VideoLevelsToJson(request.video_levels));
-    req.set("video_parallel", int64_t{request.video_parallel});
-    if (request.data) {
-      req.set("data", true); // an older relay reads no such field, and carries no data channel
+    const bool keyed = session.seat_version >= kMediaRelaySeatWireVersion;
+    OpenAndSend(session, keyed ? std::string() : QuoteJson(request, std::nullopt), MediaRelayBundlePhase::WaitQuote,
+                "failed to send quote");
+  }
+
+  /**
+   * `lock` holds `mu`. A keyed quote's JSON: the seat function's name for the relay (asked with `mu` released). None
+   * when the session went meanwhile, or is torn down here: cut (Aborted), no relay PeerId, or no answer (NoSeatAnswer).
+   */
+  std::optional<std::string> SeatQuoteJson(std::unique_lock<std::mutex>& lock, const MediaRelaySessionId id) {
+    auto* session = Find(id);
+    if (!session || session->finished) {
+      return std::nullopt;
     }
-    if (request.publishers) {
-      req.set("publishers", true); // an older relay reads no such field, and tells nothing
+    if (session->cut || !session->seat || !session->request) {
+      TearDown(*session, true, Aborted());
+      return std::nullopt;
     }
-    const std::string json = common::DumpJson(req);
-    OpenAndSend(session, json, MediaRelayBundlePhase::WaitQuote, "failed to send quote");
+    const std::string relay = session->relay_peer_id; // the PeerId of the link carrying this channel
+    if (relay.empty()) {
+      TearDown(*session, false, Failure::Of(Err::LinkFailed, "media-relay: the channel's link names no relay"));
+      return std::nullopt;
+    }
+    const auto answer = CallSeat(lock, session->seat, relay, MediaRelaySeatAsk::Name);
+    session = Find(id);
+    if (!session || session->finished) {
+      return std::nullopt;
+    }
+    if (session->cut) {
+      TearDown(*session, true, Aborted());
+      return std::nullopt;
+    }
+    if (!answer) {
+      TearDown(*session, false, Failure::Of(Err::NoSeatAnswer, "media-relay: no seat answer for this relay"));
+      return std::nullopt;
+    }
+    session->seat_name = answer->name;
+    return QuoteJson(*session->request, answer->name);
+  }
+
+  /**
+   * Requires `mu`. A keyed quote refused `bad_version` by a relay serving only v1, the caller having allowed it
+   * (`v1_session_id`): quoted again there as an older seat, on a channel of its own; the quote says `seat_version` 1.
+   */
+  void FallBackToOlderQuote(Session& session) {
+    session.seat_version = kMediaRelayWireVersion;
+    session.seat = nullptr; // an older seat is never asked a name or a key
+    session.call_id = *session.request->v1_session_id;
+    session.phase = MediaRelayBundlePhase::OutboundQuote;
+    if (session.channel) {
+      CloseQuietSlot(session.channel); // quiet: its close is not this session's end
+    }
+    const MediaRelaySessionId id = session.id;
+    PostIo([this, id] {
+      Session* raw = nullptr;
+      MediaRelayQuoteRequest request;
+      {
+        std::lock_guard lock(mu);
+        raw = Find(id);
+        if (!raw || raw->finished || !raw->request) {
+          return;
+        }
+        request = *raw->request;
+        request.session_id = raw->call_id;
+      }
+      BeginQuote(*raw, request);
+    });
+  }
+
+  /**
+   * `lock` holds `mu`. A keyed attach whose accept was answered: the seat function's name and key for the relay (asked
+   * with `mu` released), then the attach. Torn down when cut (Aborted), with no relay PeerId, or no fitting answer (no
+   * key, or not the quote's name: NoSeatAnswer). The key's text and body are wiped once sent.
+   */
+  void SendSeatAttach(std::unique_lock<std::mutex>& lock, const MediaRelaySessionId id) {
+    auto* session = Find(id);
+    if (!session || session->finished) {
+      return;
+    }
+    if (session->cut || !session->seat) {
+      TearDown(*session, true, Aborted());
+      return;
+    }
+    const std::string relay = session->relay_peer_id; // the PeerId of the link carrying this channel
+    if (relay.empty()) {
+      TearDown(*session, false, Failure::Of(Err::LinkFailed, "media-relay: the channel's link names no relay"));
+      return;
+    }
+    const auto answer = CallSeat(lock, session->seat, relay, MediaRelaySeatAsk::NameAndKey);
+    session = Find(id);
+    if (!session || session->finished) {
+      return;
+    }
+    if (session->cut) {
+      TearDown(*session, true, Aborted());
+      return;
+    }
+    if (!answer || !answer->seat_key || !session->seat_name || answer->name != *session->seat_name) {
+      TearDown(*session, false, Failure::Of(Err::NoSeatAnswer, "media-relay: no seat answer for this relay"));
+      return;
+    }
+    common::Object attach_req;
+    attach_req.set("v", int64_t{kMediaRelaySeatWireVersion});
+    attach_req.set("op", "attach");
+    attach_req.set("session_token", session->session_token);
+    attach_req.set("name", MediaRelayNameText(answer->name));
+    std::vector<uint8_t> body = BodyWithSeatKey(attach_req, *answer->seat_key);
+    const bool sent = session->channel && session->channel->Send(std::span<const uint8_t>(body));
+    crypto::WipeWhole(body);
+    if (!sent) {
+      TearDown(*session, false, Failure::Of(Err::ChannelFailed, "failed to send attach"));
+      return;
+    }
+    session->phase = MediaRelayBundlePhase::WaitAttachAck;
   }
 
   void BeginAttach(Session& session) {
     session.phase = MediaRelayBundlePhase::OutboundAccept;
     common::Object accept_req;
-    accept_req.set("v", int64_t{kMediaRelayWireVersion});
+    accept_req.set("v", int64_t{session.seat_version >= kMediaRelaySeatWireVersion ? kMediaRelaySeatWireVersion
+                                                                                   : kMediaRelayWireVersion});
     accept_req.set("op", "accept");
     accept_req.set("quote_id", session.quote_id);
     const std::string json = common::DumpJson(accept_req);
     OpenAndSend(session, json, MediaRelayBundlePhase::WaitAccept, "failed to send accept");
+  }
+
+  /** Io lane: run the rekeys asked, in call order (Rekey). */
+  void RunRekeys() {
+    std::unique_lock lock(mu);
+    while (!rekey_asks_.empty()) {
+      RekeyAsk ask = std::move(rekey_asks_.front());
+      rekey_asks_.pop_front();
+      RekeyLocked(lock, std::move(ask));
+    }
+  }
+
+  /**
+   * `lock` holds `mu`; io lane. One Rekey: the seat function's key for the seat's relay (asked with `mu` released), sent
+   * as the seat's `key` (remote: answered by the relay, or NotRecorded after kMediaRelayRekeyWait) or given to this
+   * node's own relay (local: answered at once). MEDIA_RELAY_SEATS.md § Rekey.
+   */
+  void RekeyLocked(std::unique_lock<std::mutex>& lock, RekeyAsk ask) {
+    if (!started.load(std::memory_order_acquire)) {
+      AnswerRekeyLocked(std::move(ask.done), MediaRelayRekey::NotAttached);
+      return;
+    }
+    const auto current = [this, &ask] {
+      return ask.seat && client_.seat == ask.seat && (client_.local_seat || client_.channel);
+    };
+    if (!current()) {
+      AnswerRekeyLocked(std::move(ask.done), MediaRelayRekey::NoSeat);
+      return;
+    }
+    if (client_.seat_version < kMediaRelaySeatWireVersion) { // an older seat holds no key, and keeps its seat
+      AnswerRekeyLocked(std::move(ask.done), MediaRelayRekey::NotRecorded);
+      return;
+    }
+    const std::string relay = client_.local_seat ? runtime->LocalPeerId() : client_.relay_peer_id;
+    const auto answer = CallSeat(lock, client_.seat_fn, relay, MediaRelaySeatAsk::NameAndKey);
+    if (!current()) {
+      AnswerRekeyLocked(std::move(ask.done), MediaRelayRekey::NoSeat);
+      return;
+    }
+    if (!answer || !answer->seat_key || answer->name != client_.seat_name) {
+      AnswerRekeyLocked(std::move(ask.done), MediaRelayRekey::NoAnswer);
+      return;
+    }
+    if (client_.local_seat) {
+      const auto moved = local_server ? local_server->RekeyLocal(answer->name, *answer->seat_key) : std::nullopt;
+      AnswerRekeyLocked(std::move(ask.done), moved ? MediaRelayRekey::Recorded : MediaRelayRekey::NoSeat);
+      return;
+    }
+    if (client_.keys_sent.size() >= kMaxKeysAwaitingRelay) { // the relay answers none: send no more
+      AnswerRekeyLocked(std::move(ask.done), MediaRelayRekey::NotRecorded);
+      return;
+    }
+    common::Object key_req;
+    key_req.set("v", int64_t{kMediaRelaySeatWireVersion});
+    key_req.set("op", "key");
+    std::vector<uint8_t> body = BodyWithSeatKey(key_req, *answer->seat_key);
+    const bool sent = static_cast<bool>(client_.channel->Send(std::span<const uint8_t>(body)));
+    crypto::WipeWhole(body);
+    if (!sent) {
+      AnswerRekeyLocked(std::move(ask.done), MediaRelayRekey::NotRecorded);
+      return;
+    }
+    client_.keys_sent.push_back({std::move(ask.done), Clock::now() + rekey_wait});
   }
 
   /** Posts `on_finished` its failure to io and returns true when a bundle cannot start. */
@@ -961,9 +1406,16 @@ void MediaRelayClientCoordinator::AbortInflight() {
   std::vector<QuoteFinished> quote_cbs;
   std::vector<AttachFinished> attach_cbs;
   // Strand before mu (IO callbacks hold the strand); see CircuitClientCoordinator::AbortInflight.
+  std::vector<std::function<void()>> rekey_dones;
   runtime_.WithIoLock([&]() {
     std::lock_guard lock(impl_->mu);
+    impl_->CutSeatsLocked();
     impl_->DetachClientLocked();
+    for (auto& ask : impl_->rekey_asks_) { // asked, not yet run: the client is going
+      impl_->AnswerRekeyLocked(std::move(ask.done), MediaRelayRekey::NotAttached);
+    }
+    impl_->rekey_asks_.clear();
+    rekey_dones.swap(impl_->rekey_dones_);
     std::vector<uint64_t> ids;
     ids.reserve(impl_->sessions.size());
     for (auto& [id, _] : impl_->sessions) {
@@ -990,6 +1442,13 @@ void MediaRelayClientCoordinator::AbortInflight() {
       impl_->sessions.erase(id);
     }
   });
+  {
+    std::unique_lock lock(impl_->mu);
+    impl_->WaitSeatCalls(lock); // a seat function call on another thread (AttachAsLocalSeat) returns first
+  }
+  for (auto& done : rekey_dones) { // the io tick is gone: answered here
+    done();
+  }
   for (auto& cb : quote_cbs) {
     cb(Aborted());
   }
@@ -1017,6 +1476,13 @@ MediaRelaySessionId MediaRelayClientCoordinator::StartQuote(const std::string& h
           session->role = MediaRelayBundleRole::ClientQuote;
           session->hop_peer_key = hop_peer_key;
           session->call_id = request.session_id;
+          if (request.seat) { // keyed: the relay is told the name the seat function gives, never the session id
+            session->seat_bundle = true;
+            session->seat_version = kMediaRelaySeatWireVersion;
+            session->seat = request.seat;
+            session->request = request;
+            session->call_id.clear();
+          }
           session->on_quote = std::move(on_finished);
           session->deadline = Clock::now() + std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 8000);
           raw = session.get();
@@ -1064,6 +1530,83 @@ MediaRelaySessionId MediaRelayClientCoordinator::StartAttach(const std::string& 
     impl->BeginAttach(*raw);
   });
   return id;
+}
+
+MediaRelaySessionId MediaRelayClientCoordinator::StartSeatAttach(const std::string& hop_peer_key,
+                                                                 const MediaRelayQuote& quote, MediaRelaySeatFn seat,
+                                                                 std::optional<std::string> v1_session_id,
+                                                                 FrameHandler on_frame, AttachFinished on_finished,
+                                                                 const int timeout_ms) {
+  const bool keyed = quote.seat_version >= kMediaRelaySeatWireVersion;
+  const bool usable = !quote.quote_id.empty() && (keyed ? quote.seat_name.has_value() && static_cast<bool>(seat)
+                                                        : v1_session_id.has_value() && !v1_session_id->empty());
+  if (impl_->started.load(std::memory_order_acquire) && !usable) {
+    if (on_finished) {
+      runtime_.PostToIo([on_finished = std::move(on_finished), keyed]() mutable {
+        on_finished(Failure::Of(Err::BadRequest, keyed ? "missing quote_id, the quote's name or a seat function"
+                                                       : "missing quote_id or v1_session_id"));
+      });
+    }
+    return {};
+  }
+  if (impl_->RefuseStart(hop_peer_key, on_finished)) {
+    return {};
+  }
+  const MediaRelaySessionId id{impl_->next_id.fetch_add(1, std::memory_order_relaxed)};
+  impl_->PostIo([impl = impl_.get(), id, hop_peer_key, quote, keyed, seat = std::move(seat),
+                 v1_session_id = std::move(v1_session_id), on_frame = std::move(on_frame),
+                 on_finished = std::move(on_finished), timeout_ms]() mutable {
+    Impl::Session* raw = nullptr;
+    {
+      std::lock_guard lock(impl->mu);
+      auto session = std::make_unique<Impl::Session>();
+      session->id = id;
+      session->role = MediaRelayBundleRole::ClientAttach;
+      session->hop_peer_key = hop_peer_key;
+      session->quote_id = quote.quote_id;
+      session->seat_bundle = true;
+      if (keyed) {
+        session->seat_version = kMediaRelaySeatWireVersion;
+        session->seat = std::move(seat);
+        session->seat_name = quote.seat_name;
+        session->call_id = MediaRelayNameText(*quote.seat_name); // this client's own key for the attach, never sent
+      } else { // the quote fell back to v1: an older seat, under the id the caller allowed
+        session->seat_version = kMediaRelayWireVersion;
+        session->call_id = *v1_session_id;
+        session->auth_stub = *v1_session_id;
+      }
+      session->on_frame = std::move(on_frame);
+      session->on_attach = std::move(on_finished);
+      session->deadline = Clock::now() + std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 8000);
+      raw = session.get();
+      impl->sessions[id.value] = std::move(session);
+    }
+    impl->BeginAttach(*raw);
+  });
+  return id;
+}
+
+void MediaRelayClientCoordinator::Rekey(const MediaRelaySeatHandle seat, std::function<void(MediaRelayRekey)> done) {
+  if (!IsStarted()) {
+    if (done) {
+      runtime_.PostToIo([done = std::move(done)] { done(MediaRelayRekey::NotAttached); });
+    }
+    return;
+  }
+  {
+    std::lock_guard lock(impl_->mu);
+    impl_->rekey_asks_.push_back({seat, std::move(done)});
+  }
+  impl_->PostIo([impl = impl_.get()] { impl->RunRekeys(); });
+}
+
+void MediaRelayClientCoordinator::SetRekeyWaitForTest(const std::chrono::milliseconds wait) {
+  std::lock_guard lock(impl_->mu);
+  impl_->rekey_wait = wait;
+}
+
+std::function<void()> MediaRelayClientCoordinator::CancelLater(const MediaRelaySessionId id) {
+  return impl_->lifetime.Bind([this, id] { Cancel(id); });
 }
 
 void MediaRelayClientCoordinator::Cancel(const MediaRelaySessionId id) {
@@ -1132,6 +1675,59 @@ MediaRelayRoe<MediaRelayAttachResult> MediaRelayClientCoordinator::AttachAsLocal
       if (impl_->on_publisher_) {
         impl_->local_server->SetLocalPublishersHandler(impl_->LocalPublishersHandler());
       }
+      impl_->client_.seat = {}; // an older seat: no handle
+      impl_->client_.seat_fn = nullptr;
+      impl_->client_.local_seat = false;
+    }
+    return attached;
+  });
+}
+
+MediaRelayRoe<MediaRelayAttachResult> MediaRelayClientCoordinator::AttachAsLocalSeat(MediaRelaySeatFn seat,
+                                                                                     FrameHandler on_frame) {
+  if (!seat) {
+    return Failure::Of(Err::BadRequest, "missing seat function");
+  }
+  if (!IsStarted() || !impl_->local_server || !impl_->local_server->IsStarted()) {
+    return Failure::Of(Err::NotStarted, "media_relay not started");
+  }
+  const std::string local_peer = runtime_.LocalPeerId();
+  if (local_peer.empty()) {
+    return Failure::Of(Err::NotStarted, "amp media-relay: missing local peer id");
+  }
+  std::optional<MediaRelaySeatAnswer> answer;
+  uint64_t cuts_before = 0;
+  {
+    std::unique_lock lock(impl_->mu);
+    cuts_before = impl_->seat_cuts;
+    answer = impl_->CallSeat(lock, seat, local_peer, MediaRelaySeatAsk::NameAndKey); // inline, `mu` released
+  }
+  if (!answer || !answer->seat_key) {
+    return Failure::Of(Err::NoSeatAnswer, "media-relay: no seat answer for this relay");
+  }
+  // io → mu, as the io tick: replacing a remote attach closes its channels, on the link, under the io lock.
+  return runtime_.WithIoLock([&]() -> MediaRelayRoe<MediaRelayAttachResult> {
+    std::lock_guard lock(impl_->mu);
+    if (impl_->seat_cuts != cuts_before) { // a Detach or Stop came while the function was asked: no seat
+      return Failure::Of(Err::Aborted, "media-relay: detached while the seat was asked for");
+    }
+    if (!impl_->local_server->LocalSeatedAt(answer->name, local_peer)) {
+      impl_->DetachClientLocked();
+    }
+    auto attached =
+        impl_->local_server->AttachLocalSeat(answer->name, *answer->seat_key, local_peer, std::move(on_frame));
+    if (attached) {
+      impl_->local_server->SetLocalRepairHandler(impl_->on_repair_);
+      if (impl_->on_publisher_) {
+        impl_->local_server->SetLocalPublishersHandler(impl_->LocalPublishersHandler());
+      }
+      impl_->client_.seat = MediaRelaySeatHandle{impl_->next_seat.fetch_add(1, std::memory_order_relaxed)};
+      impl_->client_.seat_fn = std::move(seat);
+      impl_->client_.seat_version = kMediaRelaySeatWireVersion;
+      impl_->client_.seat_name = answer->name;
+      impl_->client_.relay_peer_id = local_peer;
+      impl_->client_.local_seat = true;
+      attached->seat = impl_->client_.seat;
     }
     return attached;
   });
@@ -1286,13 +1882,15 @@ void MediaRelayClientCoordinator::Detach() {
   std::shared_ptr<pp::amp::ChannelSession> closing;
   std::shared_ptr<pp::amp::ChannelSession> closing_lane;
   {
-    std::lock_guard lock(impl_->mu);
+    std::unique_lock lock(impl_->mu);
     closing = std::move(impl_->client_.channel);
     closing_lane = std::move(impl_->client_.data_channel);
+    impl_->CutSeatsLocked(); // no seat function is called again ...
     impl_->DetachClientLocked();
     if (closing) {
       impl_->NotifyClientObserversLocked(MediaRelayClientLoss::Detached);
     }
+    impl_->WaitSeatCalls(lock); // ... and none still runs when Detach returns
   }
   if (closing || closing_lane) {
     runtime_.WithIoLock([&]() {

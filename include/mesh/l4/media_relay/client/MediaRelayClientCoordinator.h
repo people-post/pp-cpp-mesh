@@ -9,6 +9,7 @@
 #include "mesh/types/ServiceLoad.h"
 
 #include "common/Error.h"
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -58,7 +59,31 @@ public:
                                   const std::string& call_id, const std::string& auth_stub, FrameHandler on_frame,
                                   AttachFinished on_finished, int timeout_ms = 8000);
 
+  /**
+   * Take a seat at the relay `quote` came from (docs/contracts/MEDIA_RELAY_SEATS.md): a keyed quote (seat_version 2)
+   * attaches by its name, with the key `seat` gives for that relay; a quote that fell back to v1 attaches as an older
+   * seat under `v1_session_id`. The result names the seat (MediaRelayAttachResult::seat) for Rekey. `seat` is never
+   * called after the attach failed or was cancelled, nor after its seat went or Detach returned.
+   */
+  MediaRelaySessionId StartSeatAttach(const std::string& hop_peer_key, const MediaRelayQuote& quote,
+                                      MediaRelaySeatFn seat, std::optional<std::string> v1_session_id,
+                                      FrameHandler on_frame, AttachFinished on_finished, int timeout_ms = 8000);
+  /**
+   * Move `seat` to the key its function gives now (MEDIA_RELAY_SEATS.md § Rekey). Any thread; never inline: the
+   * function is called on the io lane (under the io lock), and `done` once, on the io lane, within about
+   * kMediaRelayRekeyWait (at Stop, on the stopping thread). Rekeys are run and sent in call order; the mesh never sends a
+   * `key` again. A `key` the relay answers late keeps its place: the answers after it still meet their own keys.
+   */
+  void Rekey(MediaRelaySeatHandle seat, std::function<void(MediaRelayRekey)> done);
+  /** Test: how long a `key` waits for the relay's answer (default kMediaRelayRekeyWait). */
+  void SetRekeyWaitForTest(std::chrono::milliseconds wait);
+
   void Cancel(MediaRelaySessionId id);
+  /**
+   * Cancel(id) for later, on any thread: bound to this coordinator's life, so a no-op once it stopped or went away (a
+   * timer of the host's may outlive it).
+   */
+  std::function<void()> CancelLater(MediaRelaySessionId id);
   void AbortInflight();
 
   MediaRelayBundlePhase Phase(MediaRelaySessionId id) const;
@@ -69,6 +94,12 @@ public:
   void RemoveClientTransportLostObserver(uint64_t token);
   MediaRelayRoe<MediaRelayAttachResult> AttachAsLocalHop(const std::string& call_id,
                                                          std::function<void(MediaDataFrame)> on_frame);
+  /**
+   * The keyed form of AttachAsLocalHop: a seat at this node's own relay, by the name and key `seat` gives for it,
+   * answered at once. `seat` is called inline, on this thread, under no mesh lock; it must not call back into this
+   * client. A Detach or Stop while it is asked leaves no seat (Aborted). Never refused for room.
+   */
+  MediaRelayRoe<MediaRelayAttachResult> AttachAsLocalSeat(MediaRelaySeatFn seat, FrameHandler on_frame);
   MediaRelayRoe<void> Subscribe(uint32_t stream_id, uint16_t channel_id);
   MediaRelayRoe<void> Unsubscribe(uint32_t stream_id, uint16_t channel_id);
   MediaRelayRoe<void> SendFrame(const MediaDataFrame& frame);
@@ -81,6 +112,7 @@ public:
   void SetRepairHandler(std::function<void(uint16_t channel_id, std::vector<uint32_t> seqs)> on_repair);
   /** IMediaRelayClient::SetPublisherHandler. */
   void SetPublisherHandler(std::function<void(uint32_t stream_id, bool joined)> on_publisher);
+  /** Leave the seat. Once it returns, no seat function is called again, and none still runs (it waits for one). */
   void Detach();
   bool IsAttached() const;
   bool IsLocalHopAttached() const;

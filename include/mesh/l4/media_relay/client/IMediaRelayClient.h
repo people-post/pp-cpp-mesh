@@ -77,6 +77,30 @@ public:
       on_done(AcceptAndAttach(hop_peer_key, quote_id, session_id, auth_stub, std::move(on_frame), timeout_ms));
     }
   }
+  /**
+   * A seat at the relay `quote` came from (docs/contracts/MEDIA_RELAY_SEATS.md; MediaRelayClientCoordinator::
+   * StartSeatAttach). Default: not served (NotAttached).
+   */
+  virtual void AttachSeatAsync(const std::string& /*hop_peer_key*/, const MediaRelayQuote& /*quote*/,
+                               MediaRelaySeatFn /*seat*/, std::optional<std::string> /*v1_session_id*/,
+                               std::function<void(MediaDataFrame)> /*on_frame*/,
+                               std::function<void(MediaRelayRoe<MediaRelayAttachResult>)> on_done,
+                               int /*timeout_ms*/ = 8000) {
+    if (on_done) {
+      on_done(MediaRelayFailure::Of(MediaRelayErr::NotAttached, "seats not served"));
+    }
+  }
+  /** A seat at this node's own relay (MediaRelayClientCoordinator::AttachAsLocalSeat). Default: not served. */
+  virtual MediaRelayRoe<MediaRelayAttachResult> AttachAsLocalSeat(MediaRelaySeatFn /*seat*/,
+                                                                  std::function<void(MediaDataFrame)> /*on_frame*/) {
+    return MediaRelayFailure::Of(MediaRelayErr::NotAttached, "seats not served");
+  }
+  /** Move a seat to its next key (MediaRelayClientCoordinator::Rekey). Default: NotAttached. */
+  virtual void Rekey(MediaRelaySeatHandle /*seat*/, std::function<void(MediaRelayRekey)> done) {
+    if (done) {
+      done(MediaRelayRekey::NotAttached);
+    }
+  }
   /** After AcceptAndAttach and the call's media start — begin inbound frame delivery. */
   virtual void StartClientFrameReader() = 0;
   /**

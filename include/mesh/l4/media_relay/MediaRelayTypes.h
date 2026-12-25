@@ -5,6 +5,7 @@
 #include "mesh/types/MeshConfigTypes.h"
 #include "mesh/types/RelayScope.h"
 #include "common/Error.h"
+#include "mesh/l4/media_relay/MediaRelaySeat.h"
 #include "mesh/l4/shared/L4ProtocolIds.h"
 #include "mesh/l4/shared/MediaFrame.h"
 #include "mesh/l4/shared/RelayAdmission.h"
@@ -25,7 +26,12 @@ inline constexpr size_t kMediaRelayMaxParticipantsPerSession = 8;
  * dialer from growing the relay without bound.
  */
 inline constexpr size_t kMediaRelayServeMaxSessions = 512;
+/** The relay's participants bound (MEDIA_FRAMES `P`): a key current for seats of this many peers takes no further one. */
 inline constexpr size_t kMediaRelayServeMaxParticipants = 32;
+/** Seats a session's name holds at most (`4 × P`); past that an attach is refused `busy`. */
+inline constexpr size_t kMediaRelaySeatsPerName = 4 * kMediaRelayServeMaxParticipants;
+/** Seats one peer holds under a name at most: a further attach from it replaces its oldest. */
+inline constexpr size_t kMediaRelaySeatsPerPeer = 2;
 inline constexpr size_t kMediaRelayMaxSubscriptionsPerParticipant = 64;
 
 /** Per-inbound-stream control/attach phases. */
@@ -97,6 +103,16 @@ struct MediaRelayQuoteRequest {
   bool data = false;
   /** Offer: tell this participant who publishes in its session (MediaRelayPublishers.h); sent as `publishers`. */
   bool publishers = false;
+  /**
+   * Set: a keyed quote (control v2, docs/contracts/MEDIA_RELAY_SEATS.md): the relay is told the session's name there,
+   * which this function gives, and never `session_id`.
+   */
+  MediaRelaySeatFn seat;
+  /**
+   * With `seat`: set, a relay serving only control v1 is quoted as before under this id (the quote says
+   * `seat_version` 1); unset, such a relay fails the quote VersionMismatch. Never sent to a relay serving v2.
+   */
+  std::optional<std::string> v1_session_id;
 };
 
 struct MediaRelayQuote {
@@ -121,12 +137,18 @@ struct MediaRelayQuote {
    * so, and sends none: a client must not wait for one).
    */
   bool publishers = false;
+  /** The control version the quote was served at: 2 a keyed quote, 1 an older one (or a keyed one's v1 fallback). */
+  int seat_version = 1;
+  /** A keyed quote (seat_version 2): the session's name at that relay, which its attach must name again. */
+  std::optional<MediaRelayName> seat_name;
 };
 
 struct MediaRelayAttachResult {
   bool ok = false;
   std::string error;
   std::string session_token;
+  /** A seat attach (StartSeatAttach, AttachAsLocalSeat): the seat taken, for Rekey. */
+  MediaRelaySeatHandle seat{};
 };
 
 /**
@@ -151,6 +173,10 @@ struct MediaRelayTerms {
 struct MediaRelayQuoteContext {
   /** The asker's PeerId (its link's, authenticated). */
   std::string peer_id;
+  /**
+   * The session's name at this relay, as the wire writes it (MediaRelayNameText): a relay never learns a session's id.
+   * An older seat's quote (control v1) names its session by its id, which the relay names the same way.
+   */
   std::string session_id;
   int participants = 1;
   int64_t want_up_bps = 0;

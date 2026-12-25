@@ -38,6 +38,14 @@ public:
                                                         std::function<void(MediaDataFrame)> on_frame,
                                                         int timeout_ms = 8000) override;
 
+  void AttachSeatAsync(const std::string& hop_peer_key, const MediaRelayQuote& quote, MediaRelaySeatFn seat,
+                       std::optional<std::string> v1_session_id, std::function<void(MediaDataFrame)> on_frame,
+                       std::function<void(MediaRelayRoe<MediaRelayAttachResult>)> on_done,
+                       int timeout_ms = 8000) override;
+  MediaRelayRoe<MediaRelayAttachResult> AttachAsLocalSeat(MediaRelaySeatFn seat,
+                                                          std::function<void(MediaDataFrame)> on_frame) override;
+  void Rekey(MediaRelaySeatHandle seat, std::function<void(MediaRelayRekey)> done) override;
+
   void StartClientFrameReader() override;
   uint64_t AddClientTransportLostObserver(std::function<void(MediaRelayClientLoss)> observer) override;
   void RemoveClientTransportLostObserver(uint64_t token) override;
