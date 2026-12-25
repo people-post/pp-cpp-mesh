@@ -3,6 +3,7 @@
 #include "mesh/dht/AmpDhtProtocol.h"
 #include "mesh/dht/DhtRecordCodec.h"
 
+#include "common/Logger.h"
 #include "crypto/MlDsa.h"
 #include "mesh/testing/mesh_test_harness.h"
 
@@ -13,7 +14,9 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -138,7 +141,25 @@ TEST(MeshDeviceSignerTest, TheDhtSignsItsSelfRecordWithTheSigner) {
   EXPECT_TRUE(VerifyPeerRoutingRecordStandalone(*record)) << "carries the signer's public key: checkable by anyone";
 }
 
+/** The DHT's warnings, as its log writes them. */
+struct DhtWarnings : logging::Handler {
+  void emit(const logging::Level level, const std::string&, const std::string& message) override {
+    if (level == logging::Level::WARNING) {
+      std::lock_guard lock(mu);
+      lines.push_back(message);
+    }
+  }
+  std::vector<std::string> Lines() {
+    std::lock_guard lock(mu);
+    return lines;
+  }
+  std::mutex mu;
+  std::vector<std::string> lines;
+};
+
 TEST(MeshDeviceSignerTest, TheDhtPublishesNothingTheDevicePublicKeyDoesNotVerify) {
+  auto warnings = std::make_shared<DhtWarnings>();
+  logging::getLogger("MeshDht").addHandler(warnings);
   // Alice's key signs, Bob's public key goes with it: the host's check stops the record.
   auto mismatched = SignerPublish::Run([](pp::mesh::test::AmpMeshHarness& harness) {
     auto signer = MeshDeviceSignerFromSecretKey(crypto::SecretBytes::CopyOf(harness.alice.ml_dsa_secret_key));
@@ -159,6 +180,17 @@ TEST(MeshDeviceSignerTest, TheDhtPublishesNothingTheDevicePublicKeyDoesNotVerify
         [](std::span<const uint8_t>) -> Roe<crypto::ByteVector> { return Error("the key is locked"); });
   });
   EXPECT_FALSE(refusing.dht->LocalRecord(refusing.harness->peer_id_b).has_value());
+
+  // Each refusal is a warning in the mesh's own words (a mismatched key pair shows here first); the signer's text is not.
+  const std::vector<std::string> lines = warnings->Lines();
+  EXPECT_EQ(std::count_if(lines.begin(), lines.end(),
+                          [](const std::string& line) {
+                            return line.find("self record not published: the device signer") != std::string::npos;
+                          }),
+            3);
+  for (const std::string& line : lines) {
+    EXPECT_EQ(line.find("the key is locked"), std::string::npos) << line;
+  }
 }
 
 } // namespace

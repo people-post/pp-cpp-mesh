@@ -7,6 +7,7 @@
 #include "mesh/dht/DhtKey.h"
 #include "mesh/dht/DhtRecordCodec.h"
 #include "common/LogText.h"
+#include "common/Logger.h"
 #include "common/Utilities.h"
 #include "crypto/AlgId.h"
 #include "crypto/MlDsa.h"
@@ -18,6 +19,11 @@
 #include <optional>
 namespace pp::mesh {
 namespace {
+
+logging::Logger& DhtLog() {
+  static logging::Logger logger = logging::getLogger("MeshDht");
+  return logger;
+}
 
 std::vector<uint8_t> JsonToBody(const std::string& json_utf8) {
   return std::vector<uint8_t>(json_utf8.begin(), json_utf8.end());
@@ -407,6 +413,11 @@ void DhtClient::PublishSelfIfDue() {
   auto signed_record = device_signer_ ? SignWithDeviceSigner(std::move(record), device_signer_, device_public_)
                                       : SignPeerRoutingRecord(std::move(record), config_.device_signing_secret);
   if (!signed_record) {
+    // In the mesh's own words: a signer's text stays with the host. Seen here first: a mismatched key pair.
+    DhtLog().warning << (device_signer_ ? "self record not published: the device signer refused, or its signature is "
+                                          "the wrong size or does not verify with the device public key"
+                                        : "self record not published: device_signing_secret did not sign it")
+                     << "; tried again at the next publish";
     publishing_.store(false, std::memory_order_release);
     return;
   }
