@@ -1,3 +1,5 @@
 # Fuzz seeds and kept inputs are bytes, replayed as they are on every platform.
 tests/fuzz/*/** -text
 tests/fuzz/support/** text=auto
+# Files the reach tests compare byte for byte (written by an earlier release), checked out as written.
+src/reach/tests/data/** -text

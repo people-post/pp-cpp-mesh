@@ -62,6 +62,8 @@ default) means the mesh's own (v16.0.0; before it, an empty list meant the mesh'
 - `seed_dial_ok` from the reachability probe — a Client never probes, so it always reads "ok".
 - The sticky last-good relay (M `src/reach/AmpCircuitHopReach.cpp`, `NoteRelayChosen`), for one
   run. Across a restart only what the app keeps: `MeshHopPolicy::last_good_relays` (§ 5, the park).
+- The nodes this device caught contradicting their directory row (`MeshNodeReputation`, § 3.2): kept
+  across a restart at the caller's path, local only.
 - DHT soft reputation (M `DhtClient::NoteSoftReputationBad`) for malformed or wrongly signed
   answers, in memory, DHT only.
 - The directory cache's refresh backoff; a call's UI-only "seed unreachable" flag.
@@ -148,6 +150,14 @@ Candidates come from configured seeds, org seeds, friends' nodes listed by the d
 (volunteers — they **count**, as configured seeds do), DHT records and contacts. Which sources are
 allowed (`trusted_relays_only`, prefer contacts), how they are ordered and which roles each source
 may play is **candidate policy: the app's** (THREADING.md rule 1). The app pushes it.
+
+The parts that list is built from are the mesh's (`mesh/reach/relays/`, in `pp_mesh_reach`): the circuit
+hop list (`BuildCircuitHopList` over contact rows, directory nodes, DHT nodes and seeds; `KeepCircuitRelays`,
+`TrustedRelayPeerIds`, `KeepTrustedRelays`), the relay-set rules (`ApplyRelaySetRules`, `AnchorLed`, and
+`AuditNodeClaims`, which checks a directory row against what this device saw of the node), and the two files a
+device keeps across a restart: `LastGoodRelayStore` (what feeds `last_good_relays`) and `MeshNodeReputation` (the
+nodes and operators it caught claiming what they are not; local only, it only ever demotes). Each is a function of
+what the caller passes, and the caller still pushes the result; the files are the same bytes as before they moved.
 
 ### 3.3 The split
 
