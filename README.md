@@ -35,7 +35,7 @@ serving nodes are its consumers.
 | `l4/circuit/` | `pp_mesh_circuit` | Circuit relay (serve / client) |
 | `l4/media_relay/` | `pp_mesh_media_relay` | Media relay (serve / client) |
 | `host/` | `pp_mesh_host` | `MeshHost`: composes the services above on one Amp stack |
-| `reach/` | `pp_mesh_reach` | Peer reach, circuit hop reach, rendezvous, punch walk |
+| `reach/` | `pp_mesh_reach` | Peer reach, circuit hop reach, rendezvous, punch walk; `reach/relays/`: the circuit hop list, the relay-set rules and claims audit, and the last-good relays and node reputation files |
 | `connectivity/` | `pp_mesh_connectivity` | `MeshConnectivity`: dial registry, listen book; `MeshMediaRelay`: the relay client on it, and `MediaRelayReachPorts`, what a relay user gets to reach relays (v14.12) |
 | `testing/` | `pp_mesh_testing` | In-memory Amp harnesses and a probe's verbs (`host_testing.h`), for these tests and consumers' (not in `pp_mesh`) |
 

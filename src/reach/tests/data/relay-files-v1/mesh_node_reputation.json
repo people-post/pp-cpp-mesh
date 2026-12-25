@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "nodes": {
+    "12D3KooWLiar": {
+      "demoted_until_ms": 1769040000000,
+      "last_strike_ms": 1767830400000,
+      "strikes": 2
+    }
+  },
+  "operators": {
+    "account:liar": {
+      "demoted_until_ms": 1769040000000,
+      "last_strike_ms": 1767830400000,
+      "strikes": 2
+    }
+  }
+}

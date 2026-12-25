@@ -5,6 +5,10 @@ pp_mesh_add_folder_library(reach
     PeerReachRecord.cpp
     PunchIntroducerWalk.cpp
     CircuitRendezvousCoordinator.cpp
+    relays/CircuitHopList.cpp
+    relays/LastGoodRelayStore.cpp
+    relays/MeshNodeReputation.cpp
+    relays/RelaySetRules.cpp
   DEPS host reachability circuit shared)
 
 if(PP_MESH_BUILD_TESTS)
