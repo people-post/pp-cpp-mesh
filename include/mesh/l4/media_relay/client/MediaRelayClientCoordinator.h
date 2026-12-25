@@ -9,6 +9,7 @@
 #include "mesh/types/ServiceLoad.h"
 
 #include "common/Error.h"
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -69,10 +70,13 @@ public:
                                       FrameHandler on_frame, AttachFinished on_finished, int timeout_ms = 8000);
   /**
    * Move `seat` to the key its function gives now (MEDIA_RELAY_SEATS.md § Rekey). Any thread; never inline: the
-   * function is called on the io lane, and `done` once, on the io lane, within about kMediaRelayRekeyWait (at Stop, on
-   * the stopping thread). Rekeys are run and sent in call order; the mesh never sends a `key` again.
+   * function is called on the io lane (under the io lock), and `done` once, on the io lane, within about
+   * kMediaRelayRekeyWait (at Stop, on the stopping thread). Rekeys are run and sent in call order; the mesh never sends a
+   * `key` again. A `key` the relay answers late keeps its place: the answers after it still meet their own keys.
    */
   void Rekey(MediaRelaySeatHandle seat, std::function<void(MediaRelayRekey)> done);
+  /** Test: how long a `key` waits for the relay's answer (default kMediaRelayRekeyWait). */
+  void SetRekeyWaitForTest(std::chrono::milliseconds wait);
 
   void Cancel(MediaRelaySessionId id);
   void AbortInflight();
@@ -87,8 +91,8 @@ public:
                                                          std::function<void(MediaDataFrame)> on_frame);
   /**
    * The keyed form of AttachAsLocalHop: a seat at this node's own relay, by the name and key `seat` gives for it,
-   * answered at once. `seat` is called inline, on this thread, with no mesh lock held; it must not call back into this
-   * client. Never refused for room.
+   * answered at once. `seat` is called inline, on this thread, under no mesh lock; it must not call back into this
+   * client. A Detach or Stop while it is asked leaves no seat (Aborted). Never refused for room.
    */
   MediaRelayRoe<MediaRelayAttachResult> AttachAsLocalSeat(MediaRelaySeatFn seat, FrameHandler on_frame);
   MediaRelayRoe<void> Subscribe(uint32_t stream_id, uint16_t channel_id);

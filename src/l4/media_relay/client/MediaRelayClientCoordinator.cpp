@@ -29,6 +29,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 namespace pp::mesh {
 
@@ -145,6 +146,12 @@ struct MediaRelayClientCoordinator::Impl {
   std::atomic<uint64_t> next_seat{1};
   /** Seat function calls running now (each with `mu` released): Detach and Stop wait them out. Guarded by `mu`. */
   size_t seat_calls = 0;
+  /** Detach and Stop so far (guarded by `mu`): a seat whose function was asked before one of them is not taken. */
+  uint64_t seat_cuts = 0;
+  /** At most this many `key`s wait for the relay's answer; past it a Rekey sends nothing (NotRecorded). */
+  static constexpr size_t kMaxKeysAwaitingRelay = 16;
+  /** How long a `key` waits for the relay's answer (kMediaRelayRekeyWait; a test's own). */
+  std::chrono::milliseconds rekey_wait{kMediaRelayRekeyWait};
   std::condition_variable seat_idle;
   /** Rekeys asked and not yet run, in call order (guarded by `mu`); a Stop answers them NotAttached. */
   struct RekeyAsk {
@@ -206,7 +213,11 @@ struct MediaRelayClientCoordinator::Impl {
     std::string relay_peer_id;
     /** The seat is this node's own relay's (AttachAsLocalSeat). */
     bool local_seat = false;
-    /** Its `key`s sent and not yet answered, oldest first: the relay answers a seat's messages in order. */
+    /**
+     * Its `key`s sent and not yet answered by the relay, oldest first: the relay answers a seat's messages in order, so
+     * its next `key` answer is the front's. One past its wait was answered NotRecorded (`done` empty) and stays until
+     * the relay's late answer comes, so that the answers after it still meet their own keys.
+     */
     struct SentKey {
       std::function<void(MediaRelayRekey)> done;
       Clock::time_point deadline{};
@@ -317,6 +328,7 @@ struct MediaRelayClientCoordinator::Impl {
 
   /** Requires `mu`. Detach or Stop: no seat function is called again, a seat bundle in flight ends Aborted. */
   void CutSeatsLocked() {
+    ++seat_cuts;
     for (auto& [_, session] : sessions) {
       if (session && session->seat_bundle) {
         session->seat = nullptr;
@@ -465,9 +477,13 @@ struct MediaRelayClientCoordinator::Impl {
   /** Io tick: a `key` the relay did not answer in kMediaRelayRekeyWait is NotRecorded (the mesh sends it no more). */
   void ExpireKeysSent(const Clock::time_point now) {
     std::lock_guard lock(mu);
-    while (!client_.keys_sent.empty() && now >= client_.keys_sent.front().deadline) {
-      AnswerRekeyLocked(std::move(client_.keys_sent.front().done), MediaRelayRekey::NotRecorded);
-      client_.keys_sent.pop_front();
+    for (auto& sent : client_.keys_sent) { // in send order, so in deadline order
+      if (now < sent.deadline) {
+        break;
+      }
+      if (sent.done) { // answered now; kept until the relay's own answer to it comes
+        AnswerRekeyLocked(std::exchange(sent.done, nullptr), MediaRelayRekey::NotRecorded);
+      }
     }
   }
 
@@ -575,7 +591,7 @@ struct MediaRelayClientCoordinator::Impl {
     }
     if (op == "key") { // the relay's answer to the oldest `key` still waiting (it answers a seat's messages in order)
       std::lock_guard lock(mu);
-      if (!client_.keys_sent.empty()) {
+      if (!client_.keys_sent.empty()) { // a late answer to one already answered NotRecorded only leaves the queue
         AnswerRekeyLocked(std::move(client_.keys_sent.front().done), root->getIf<bool>("ok").value_or(false)
                                                                          ? MediaRelayRekey::Recorded
                                                                          : MediaRelayRekey::NotRecorded);
@@ -1279,6 +1295,10 @@ struct MediaRelayClientCoordinator::Impl {
       AnswerRekeyLocked(std::move(ask.done), moved ? MediaRelayRekey::Recorded : MediaRelayRekey::NoSeat);
       return;
     }
+    if (client_.keys_sent.size() >= kMaxKeysAwaitingRelay) { // the relay answers none: send no more
+      AnswerRekeyLocked(std::move(ask.done), MediaRelayRekey::NotRecorded);
+      return;
+    }
     common::Object key_req;
     key_req.set("v", int64_t{kMediaRelaySeatWireVersion});
     key_req.set("op", "key");
@@ -1289,7 +1309,7 @@ struct MediaRelayClientCoordinator::Impl {
       AnswerRekeyLocked(std::move(ask.done), MediaRelayRekey::NotRecorded);
       return;
     }
-    client_.keys_sent.push_back({std::move(ask.done), Clock::now() + kMediaRelayRekeyWait});
+    client_.keys_sent.push_back({std::move(ask.done), Clock::now() + rekey_wait});
   }
 
   /** Posts `on_finished` its failure to io and returns true when a bundle cannot start. */
@@ -1555,6 +1575,11 @@ void MediaRelayClientCoordinator::Rekey(const MediaRelaySeatHandle seat, std::fu
   impl_->PostIo([impl = impl_.get()] { impl->RunRekeys(); });
 }
 
+void MediaRelayClientCoordinator::SetRekeyWaitForTest(const std::chrono::milliseconds wait) {
+  std::lock_guard lock(impl_->mu);
+  impl_->rekey_wait = wait;
+}
+
 void MediaRelayClientCoordinator::Cancel(const MediaRelaySessionId id) {
   if (!id) {
     return;
@@ -1642,8 +1667,10 @@ MediaRelayRoe<MediaRelayAttachResult> MediaRelayClientCoordinator::AttachAsLocal
     return Failure::Of(Err::NotStarted, "amp media-relay: missing local peer id");
   }
   std::optional<MediaRelaySeatAnswer> answer;
+  uint64_t cuts_before = 0;
   {
     std::unique_lock lock(impl_->mu);
+    cuts_before = impl_->seat_cuts;
     answer = impl_->CallSeat(lock, seat, local_peer, MediaRelaySeatAsk::NameAndKey); // inline, `mu` released
   }
   if (!answer || !answer->seat_key) {
@@ -1652,6 +1679,9 @@ MediaRelayRoe<MediaRelayAttachResult> MediaRelayClientCoordinator::AttachAsLocal
   // io → mu, as the io tick: replacing a remote attach closes its channels, on the link, under the io lock.
   return runtime_.WithIoLock([&]() -> MediaRelayRoe<MediaRelayAttachResult> {
     std::lock_guard lock(impl_->mu);
+    if (impl_->seat_cuts != cuts_before) { // a Detach or Stop came while the function was asked: no seat
+      return Failure::Of(Err::Aborted, "media-relay: detached while the seat was asked for");
+    }
     if (!impl_->local_server->LocalSeatedAt(answer->name, local_peer)) {
       impl_->DetachClientLocked();
     }

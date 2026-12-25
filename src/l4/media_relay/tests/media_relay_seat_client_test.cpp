@@ -383,7 +383,8 @@ TEST_F(MediaRelaySeatClientTest, DetachWaitsOutARunningSeatCall) {
     }
     return seats.Fn()(relay, ask);
   };
-  std::thread attaching([&] { (void)hop_client_->AttachAsLocalSeat(slow, [](MediaDataFrame) {}); });
+  std::optional<MediaRelayRoe<MediaRelayAttachResult>> attached;
+  std::thread attaching([&] { attached = hop_client_->AttachAsLocalSeat(slow, [](MediaDataFrame) {}); });
   while (!entered.load()) {
     std::this_thread::sleep_for(1ms);
   }
@@ -398,6 +399,38 @@ TEST_F(MediaRelaySeatClientTest, DetachWaitsOutARunningSeatCall) {
   detaching.join();
   attaching.join();
   EXPECT_TRUE(detached.load());
+  // The seat asked for before the Detach is not taken after it: the caller has left.
+  ASSERT_TRUE(attached.has_value());
+  ASSERT_FALSE(static_cast<bool>(*attached));
+  EXPECT_EQ(attached->error().GetCode(), MediaRelayErr::Aborted);
+  EXPECT_FALSE(hop_client_->IsLocalHopAttached());
+  EXPECT_FALSE(hop_->LocalSeatedAt(seats.name, h_->peer_id_b));
+}
+
+// A `key` the relay answers after its wait was answered NotRecorded, and keeps its place: the late answer is its own,
+// not the next key's, which waits for its own.
+TEST_F(MediaRelaySeatClientTest, ALateKeyAnswerIsItsOwnNotTheNextKeys) {
+  Seats seats;
+  const MediaRelaySeatHandle seat = Seated(seats);
+  ASSERT_TRUE(seat);
+  hop_->SetHoldKeyAnswersForTest(true);
+  client_->SetRekeyWaitForTest(0ms);
+  EXPECT_EQ(Rekey(*client_, seat), MediaRelayRekey::NotRecorded) << "no answer in its wait";
+
+  client_->SetRekeyWaitForTest(10s);
+  std::optional<MediaRelayRekey> second;
+  client_->Rekey(seat, [&second](const MediaRelayRekey r) { second = r; });
+  for (int i = 0; i < 50; ++i) {
+    h_->PumpBoth();
+  }
+  ASSERT_TRUE(hop_->ReleaseKeyAnswerForTest()) << "the first key's answer, late";
+  for (int i = 0; i < 50; ++i) {
+    h_->PumpBoth();
+  }
+  EXPECT_FALSE(second.has_value()) << "the late answer was the first key's";
+  ASSERT_TRUE(hop_->ReleaseKeyAnswerForTest());
+  h_->PumpUntil([&] { return second.has_value(); }, 500);
+  EXPECT_EQ(second, MediaRelayRekey::Recorded);
 }
 
 } // namespace

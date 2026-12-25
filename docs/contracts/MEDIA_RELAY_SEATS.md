@@ -50,8 +50,9 @@ using MediaRelaySeatFn =
 | When `NameAndKey` | At the attach (the chosen relay only), and at each `Rekey`. |
 | Empty answer | The mesh sends nothing: the quote or attach fails `NoSeatAnswer`, a `Rekey` answers `NoAnswer`. |
 | A `NameAndKey` answer without a key, or a name other than the quote's | Treated as an empty answer. |
-| Thread | The mesh io lane ([THREADING.md](../THREADING.md)), **with no mesh lock held**. Never inline in the caller's own call (`Rekey`, the quote and attach starts): those post to the io lane and return. One exception: `AttachAsLocalSeat`, which answers at once, calls it inline on the caller's thread, also with no mesh lock held. |
+| Thread | The mesh io lane ([THREADING.md](../THREADING.md)). There **the io lock is held** (the lane runs its tasks and channel callbacks under it); the client's own lock is not. Never inline in the caller's own call (`Rekey`, the quote and attach starts): those post to the io lane and return. One exception: `AttachAsLocalSeat`, which answers at once, calls it inline on the caller's thread, holding no mesh lock at all. |
 | Blocking | Must not block or wait on the mesh (it runs on the lane the mesh needs to answer). |
+| Locks | Take no lock in the function that you ever hold while calling into the mesh: `Detach`, `AttachAsLocalSeat` and a stop take the io lock, and the function may be running under it. |
 | Re-entry | Must not call `Detach`, `AttachAsLocalSeat` or close the client from inside the function. |
 | After `Detach` | Once `Detach` returns, or the client is closed, the function is never called again and no call of it is still running (`Detach` from another thread waits for a running call to return). |
 | After its request ends | Once a quote or an attach has answered a failure, or was cancelled, the function it carried is not called again for it; nor that of a seat that was replaced or lost. |
@@ -82,7 +83,8 @@ fails after it (its data lane does not open in time) leaves no seat: the old one
 
 The local seat (this node's own relay: `AttachAsLocalSeat`, the keyed form of `AttachAsLocalHop`) takes the same seat
 function and answers a handle too, at once (it calls the function inline, above); it is never refused for room. A later
-local or remote attach replaces it.
+local or remote attach replaces it. A `Detach` or stop while its function is asked leaves no seat: it answers
+`Aborted`.
 
 ## Rekey
 
@@ -105,7 +107,9 @@ void Rekey(MediaRelaySeatHandle seat, std::function<void(MediaRelayRekey)> done)
   already sent).
 - The mesh does not send a `key` again: a caller wanting one retries with another `Rekey`.
 - Rekeys of one seat are asked and sent in call order. A `Rekey` while an earlier one waits is sent at once; each
-  `done` answers its own `key` (the relay answers a seat's messages in order).
+  `done` answers its own `key` (the relay answers a seat's messages in order). A `key` answered `NotRecorded` for its
+  wait keeps its place until the relay's late answer comes, so the answers after it still meet their own keys. At most
+  16 `key`s wait for the relay at once; past that a `Rekey` sends nothing and answers `NotRecorded`.
 - `Rekey` asks the seat function for the relay of that seat (`NameAndKey`) and sends its key. A `name` other than the
   seat's answers `NoAnswer`.
 - The local seat is rekeyed the same way (the function on the io lane); its outcome is `Recorded`, `NoSeat`,

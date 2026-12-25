@@ -69,9 +69,10 @@ struct MediaRelaySeatAnswer {
 
 /**
  * The seat function: the caller's name (and key) at the relay whose PeerId (base58, as the link authenticated it) is
- * the argument; empty: send nothing. Called on the mesh io lane with no mesh lock held (AttachAsLocalSeat: inline, on
- * its caller's thread); it must not block, nor call Detach or AttachAsLocalSeat. Never called after its request ended,
- * its seat went, or Detach returned. MEDIA_RELAY_SEATS.md § The seat function.
+ * the argument; empty: send nothing. Called on the mesh io lane, under the io lock (AttachAsLocalSeat: inline, on its
+ * caller's thread, under no mesh lock). It must not block, nor call Detach or AttachAsLocalSeat, nor take a lock its
+ * caller ever holds while calling into the mesh. Never called after its request ended, its seat went, or Detach
+ * returned. MEDIA_RELAY_SEATS.md § The seat function.
  */
 using MediaRelaySeatFn =
     std::function<std::optional<MediaRelaySeatAnswer>(const std::string& relay_peer_id, MediaRelaySeatAsk ask)>;

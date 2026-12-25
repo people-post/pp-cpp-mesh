@@ -87,6 +87,10 @@ public:
   void SetKeyGraceForTest(std::chrono::milliseconds grace);
   /** Test: how many peers' seats a key takes before `key_full` (default kMediaRelayServeMaxParticipants, the P). */
   void SetPeersPerKeyForTest(size_t peers);
+  /** Test: hold each seat's `key` acks (a relay slow to answer) until ReleaseKeyAnswerForTest sends the oldest. */
+  void SetHoldKeyAnswersForTest(bool hold);
+  /** Test: send the oldest held `key` ack (posted to the io lane); false when none is held. */
+  bool ReleaseKeyAnswerForTest();
   /** Test: how long a session outlives its last participant (default kEmptySessionGrace). */
   void SetEmptySessionGraceForTest(std::chrono::milliseconds grace);
   /** Test: reset the next `count` data lanes participants open (a hop that lost them: busy, or restarted). */

@@ -21,6 +21,8 @@
 #include "mesh/shared/LaneFramePoster.h"
 
 #include <algorithm>
+#include <deque>
+#include <tuple>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -226,6 +228,9 @@ struct MediaRelayServer::Impl {
   std::chrono::milliseconds key_grace{kMediaRelayKeyGrace};
   /** How many peers' seats a key takes (the contract's P; a test's own). */
   size_t peers_per_key = kMediaRelayServeMaxParticipants;
+  /** SetHoldKeyAnswersForTest: `key` acks held, oldest first, until released (a relay slow to answer). */
+  bool hold_key_answers = false;
+  std::deque<std::pair<std::shared_ptr<pp::amp::ChannelSession>, int>> held_key_answers;
 
   void PostIo(std::function<void()> task) {
     if (!runtime || !task) {
@@ -624,6 +629,10 @@ struct MediaRelayServer::Impl {
     if (part.keys->Key(MediaRelayKeyIdOf(*seat_key), Clock::now(), key_grace) == MediaRelaySeatKeys::KeyResult::Moved) {
       RecomputeKeyExpiryLocked(session);
       SyncPublishersLocked(session);
+    }
+    if (hold_key_answers) {
+      held_key_answers.emplace_back(part.channel, part.wire_version);
+      return;
     }
     SendAck(*part.channel, "key", part.wire_version);
   }
@@ -1714,6 +1723,28 @@ void MediaRelayServer::SetLegacyAttach(const bool admit) {
 void MediaRelayServer::SetKeyGraceForTest(const std::chrono::milliseconds grace) {
   std::lock_guard lock(impl_->mu);
   impl_->key_grace = grace;
+}
+
+void MediaRelayServer::SetHoldKeyAnswersForTest(const bool hold) {
+  std::lock_guard lock(impl_->mu);
+  impl_->hold_key_answers = hold;
+}
+
+bool MediaRelayServer::ReleaseKeyAnswerForTest() {
+  std::shared_ptr<pp::amp::ChannelSession> channel;
+  int version = 0;
+  {
+    std::lock_guard lock(impl_->mu);
+    if (impl_->held_key_answers.empty()) {
+      return false;
+    }
+    std::tie(channel, version) = impl_->held_key_answers.front();
+    impl_->held_key_answers.pop_front();
+  }
+  if (channel) { // sent on the io lane, as every reply
+    impl_->PostIo([channel, version] { Impl::SendAck(*channel, "key", version); });
+  }
+  return true;
 }
 
 void MediaRelayServer::SetPeersPerKeyForTest(const size_t peers) {
