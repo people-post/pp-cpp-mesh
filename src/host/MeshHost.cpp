@@ -1151,10 +1151,10 @@ void MeshHost::ConfigureAmpDht(AmpDhtProtocolConfig config) {
   {
     // No query peers of its own: the mesh's (MB001), kept current as the seeds and the directory change.
     std::lock_guard lock(bootstrap_mu_);
-    dht_derives_keys_ = config.query_peer_keys.empty() && config.derive_query_peers_when_empty;
+    dht_derives_keys_ = !config.query_peer_keys.has_value();
     dht_config_ = config;
   }
-  if (config.query_peer_keys.empty() && config.derive_query_peers_when_empty) {
+  if (!config.query_peer_keys) {
     config.query_peer_keys = QueryPeerKeys();
   }
   RunOnLane([&]() { amp_dht_->Configure(std::move(config)); }); // its tick reads the config there
@@ -1197,10 +1197,10 @@ void MeshHost::ConfigureAmpDirectory(AmpDirectoryProtocolConfig config) {
   {
     // No query peers of its own: the mesh's (MB001), kept current as the seeds and the directory change.
     std::lock_guard lock(bootstrap_mu_);
-    directory_derives_keys_ = config.query_peer_keys.empty() && config.derive_query_peers_when_empty;
+    directory_derives_keys_ = !config.query_peer_keys.has_value();
     directory_config_ = config;
   }
-  if (config.query_peer_keys.empty() && config.derive_query_peers_when_empty) {
+  if (!config.query_peer_keys) {
     config.query_peer_keys = DirectoryQueryPeerKeys();
   }
   amp_directory_->Configure(std::move(config));

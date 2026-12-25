@@ -1,7 +1,6 @@
 pp_mesh_add_folder_library(discovery
   SOURCES
     MeshDirectoryCache.cpp
-    NameDirectory.cpp
     MeshNodeHitCodec.cpp
     AmpDirectoryProtocol.cpp
     serve/DirectoryServer.cpp

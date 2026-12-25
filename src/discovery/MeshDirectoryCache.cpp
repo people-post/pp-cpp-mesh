@@ -4,7 +4,6 @@
 
 #include "amp/L1/Types.h"
 
-#include "mesh/discovery/NameDirectory.h"
 #include "common/AtomicFileWrite.h"
 #include "mesh/types/MeshExecutors.h"
 #include "common/ValueJson.h"
@@ -294,7 +293,32 @@ void MeshDirectoryCache::RequestRefresh() {
 }
 
 std::vector<MeshDirectoryNode> MeshDirectoryNodesFromHits(const std::vector<MeshNodeHit>& hits) {
-  return MeshDirectoryNodesFromNameRecords(NameRecordsFromMeshNodeHits(hits));
+  std::vector<MeshDirectoryNode> out;
+  for (const MeshNodeHit& hit : hits) {
+    for (const DirectoryEndpoint& ep : hit.endpoints) {
+      if (ep.peer_id.empty()) {
+        continue;
+      }
+      MeshDirectoryNode node;
+      node.peer_id = ep.peer_id;
+      node.multiaddrs = ep.multiaddrs;
+      node.relays = ep.relays;
+      node.circuit_relay = hit.capabilities.circuit_relay;
+      node.media_relay = hit.capabilities.media_relay;
+      node.dht = hit.capabilities.dht;
+      node.ledger_gateway = hit.capabilities.ledger_gateway;
+      node.account_id = hit.account_id;
+      node.entity_kind = hit.entity_kind.empty() ? "mesh_node" : hit.entity_kind;
+      node.seq = hit.seq;
+      node.expires_at = hit.expires_at;
+      node.nickname = hit.nickname.value_or("");
+      node.amp_wire = hit.amp_wire;
+      node.node_version = hit.node_version;
+      node.features = hit.features;
+      out.push_back(std::move(node));
+    }
+  }
+  return out;
 }
 
 } // namespace pp::mesh

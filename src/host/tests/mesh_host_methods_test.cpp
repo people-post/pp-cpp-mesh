@@ -333,9 +333,9 @@ TEST(MeshHostMethodsTest, TheMeshFindsItsQueryPeersAndServesAHostsOwnRow) {
   h.b.Stop();
 }
 
-// A host that asks nobody it did not name (v14.6.0): an empty list with derive_query_peers_when_empty false is none,
-// whatever the mesh would derive; a non-empty list is exactly that list either way.
-TEST(MeshHostMethodsTest, AnEmptyListThatDoesNotDeriveAsksNobody) {
+// A host that asks nobody it did not name (v14.6.0; since v16.0.0 a set list): a set, empty list is none, whatever the
+// mesh would derive; a set list is exactly that list.
+TEST(MeshHostMethodsTest, ASetEmptyListAsksNobody) {
   TwoHosts h;
   ASSERT_TRUE(h.Attach());
   AmpDirectoryProtocolConfig served;
@@ -358,7 +358,7 @@ TEST(MeshHostMethodsTest, AnEmptyListThatDoesNotDeriveAsksNobody) {
 
   AmpDirectoryProtocolConfig none;
   none.local_peer_id = h.peer_a;
-  none.derive_query_peers_when_empty = false;
+  none.query_peer_keys = std::vector<std::string>{};
   h.a.ConfigureAmpDirectory(none);
   EXPECT_FALSE(list()) << "nobody to ask";
   MeshDirectoryNode b_row;
@@ -372,7 +372,6 @@ TEST(MeshHostMethodsTest, AnEmptyListThatDoesNotDeriveAsksNobody) {
   AmpDirectoryProtocolConfig named;
   named.local_peer_id = h.peer_a;
   named.query_peer_keys = {h.peer_b};
-  named.derive_query_peers_when_empty = false; // says nothing about a non-empty list
   h.a.ConfigureAmpDirectory(named);
   EXPECT_TRUE(list()) << "exactly the list it named";
 
@@ -609,12 +608,12 @@ TEST(MeshHostMethodsTest, TheConfigurationOverridesThePresetAndTheSnapshotSaysTh
   MeshHost tuned{MeshExecutors{}, MetricsRegistry::Global()};
   ASSERT_TRUE(start(tuned, MeshLimits{.opens = 7,
                                       .min_rekey_interval = std::chrono::seconds(30),
-                                      .reconnect_window = std::chrono::seconds(5)})
+                                      .unanswered_send_window = std::chrono::seconds(20)})
                   .isOk());
   const MeshLimits limits = tuned.OperatorSnapshot().limits;
   EXPECT_EQ(limits.opens, 7u);
   EXPECT_EQ(limits.min_rekey_interval, std::chrono::seconds(30));
-  EXPECT_EQ(limits.reconnect_window, std::chrono::seconds(5)) << "the live paths' timers too";
+  EXPECT_EQ(limits.unanswered_send_window, std::chrono::seconds(20));
   EXPECT_EQ(limits.per_source, PresetFor(MeshRole::Desktop).per_source) << "an unset field keeps the role's";
   EXPECT_EQ(limits.turn_budget, PresetFor(MeshRole::Desktop).turn_budget);
   EXPECT_EQ(tuned.Limits().opens, 7u);

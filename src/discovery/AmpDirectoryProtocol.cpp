@@ -109,14 +109,6 @@ void AmpDirectoryProtocol::ListMeshNodesAsync(std::function<void(ListRoe)> on_do
 
 AmpDirectoryClient::AmpDirectoryClient(AmpDirectoryProtocol& service) : service_(service) {}
 
-Roe<std::vector<DirectoryHit>> AmpDirectoryClient::SearchPeople(const std::string& /*query*/) {
-  return Error("Amp directory does not support person search (use HTTP failover)");
-}
-
-Roe<DirectoryHit> AmpDirectoryClient::LookupByAccount(const std::string& /*account_id*/) {
-  return Error("Amp directory does not support account lookup (use HTTP failover)");
-}
-
 Roe<std::vector<MeshNodeHit>> AmpDirectoryClient::ListMeshNodes() {
   auto result = service_.ListMeshNodes();
   if (!result) {

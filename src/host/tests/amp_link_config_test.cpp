@@ -45,9 +45,7 @@ TEST(AmpLinkConfigTest, EachRolesPresetSetsEveryLimitAndTurnsTheBudgetsOn) {
     const MeshLimits preset = PresetFor(role);
     EXPECT_TRUE(preset.max_links && preset.max_pending_inbound && preset.per_source && preset.max_sources &&
                 preset.per_association && preset.opens && preset.min_rekey_interval && preset.unanswered_send_window &&
-                preset.turn_budget && preset.active_heartbeat && preset.standby_heartbeat &&
-                preset.active_silence_failover && preset.active_silence_lost && preset.reconnect_window &&
-                preset.migrate_timeout)
+                preset.turn_budget)
         << pp::mesh::MeshRoleName(role);
     const pp::amp::PeerLinkConfig config = MakeMeshLinkConfig(role);
     EXPECT_GT(config.budgets.pre_session.per_source, 0u) << pp::mesh::MeshRoleName(role);
@@ -76,7 +74,7 @@ TEST(AmpLinkConfigTest, TheConfigurationOverridesTheRolesPresetFieldByField) {
   EXPECT_EQ(limits.per_source, 1000u);
   EXPECT_EQ(limits.opens, 0u);
   EXPECT_EQ(limits.max_sources, PresetFor(MeshRole::ServingNode).max_sources);
-  EXPECT_EQ(limits.reconnect_window, PresetFor(MeshRole::ServingNode).reconnect_window);
+  EXPECT_EQ(limits.turn_budget, PresetFor(MeshRole::ServingNode).turn_budget);
   const pp::amp::PeerLinkConfig config = MakeMeshLinkConfig(limits);
   EXPECT_EQ(config.budgets.pre_session.per_source, 1000u);
   EXPECT_EQ(config.budgets.opens.per_window, 0u) << "0 turns the open budget off";
