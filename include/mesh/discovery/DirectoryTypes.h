@@ -19,7 +19,8 @@ struct AmpDirectoryProtocolConfig {
    * Amp dial keys (AmpRuntime::RegisterEndpoint) to query for list_mesh_nodes. Unset (the default):
    * MeshHost::ConfigureAmpDirectory fills in the mesh's own (MeshHost::DirectoryQueryPeerKeys) and keeps them current.
    * Set, even empty: exactly that list, never derived — empty asks nobody (v16.0.0; before it, an empty list plus
-   * `derive_query_peers_when_empty`).
+   * `derive_query_peers_when_empty`). Assigning an empty vector compiles and asks nobody: it no longer means "the
+   * mesh's own" (README, "Moving a pin to v16.0.0").
    */
   std::optional<std::vector<std::string>> query_peer_keys;
   /**

@@ -241,6 +241,18 @@ commit is tagged `vX.Y.Z`; consumers pin that tag.
 
 Breaking changes kept for the next major, each with why it waits: [docs/NEXT_MAJOR.md](docs/NEXT_MAJOR.md).
 
+**Moving a pin to v16.0.0** (pp-specs DG008 step 6):
+
+- The person calls are gone (`INameDirectory::Resolve`, `DirectoryClientNameDirectory::Resolve`,
+  `NameRecordFromDirectoryHit`, `AmpDirectoryClient::SearchPeople` / `LookupByAccount`); `ListService` stays.
+- The pin to pp-cpp-mesh-types 3.0.0 comes with it: `MeshLimits` has no live-path timers and `IDirectoryClient` no
+  people calls.
+- **`query_peer_keys` (`AmpDhtProtocolConfig`, `AmpDirectoryProtocolConfig`) is an optional list, and one old line
+  still compiles but now does the opposite.** `config.query_peer_keys = keys;` with `keys` empty used to mean "the
+  mesh's own" (the default `derive_query_peers_when_empty = true`); it now sets an empty list, which **asks nobody**.
+  To have the mesh's own, leave `query_peer_keys` unset (assign nothing, or `std::nullopt`). A set list, empty or
+  not, is exactly that list. `derive_query_peers_when_empty` is gone, so a line that set it fails to build.
+
 ## Formatting
 
 Every first-party C/C++ source is formatted with [`.clang-format`](.clang-format) by exactly clang-format 23.1.5 (`pip install clang-format==23.1.5`; other versions format differently). Run `./scripts/check_format.sh --fix` before committing; CI fails on an unformatted file. Vendored code is left as it came.
