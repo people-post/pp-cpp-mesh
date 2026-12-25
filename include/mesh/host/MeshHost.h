@@ -90,10 +90,9 @@ struct MeshHostConfig {
    */
   MeshRole role = MeshRole::Desktop;
   /**
-   * Overrides of the role's preset limits (v12, MeshLimits: the link table, Amp's budgets, the lane's turn budget, the
-   * live paths' timers): each field set replaces the role's value. The operator's and the product's config. The six
-   * live-path timers leave MeshLimits at v16.0.0 (pp-cpp-mesh-types 3.0.0): a live session's owner holds them in its
-   * own options (pp-specs DG008).
+   * Overrides of the role's preset limits (v12, MeshLimits: the link table, Amp's budgets, the lane's turn budget):
+   * each field set replaces the role's value. The operator's and the product's config. The live paths' six timers left
+   * MeshLimits at v16.0.0 (pp-cpp-mesh-types 3.0.0): a live session's owner holds them in its own options.
    */
   MeshLimits limits{};
   /**
@@ -587,6 +586,9 @@ private:
   /** Apply the gate to Amp's ch0 capability (listen multiaddrs per peer); after every Amp (re)build. */
   void ApplyAddressDisclosureToAmp();
   std::unique_ptr<AmpDhtProtocol> amp_dht_;
+  /** The device's signer and public key (MeshIdentityConfig) from Start, for amp and the DHT; empty after Stop. */
+  MeshDeviceSigner device_signer_;
+  std::vector<uint8_t> device_public_key_;
   /** The DHT's self-publish io tick (0: none). */
   pp::amp::AmpRuntime::IoTickId dht_tick_ = 0;
   ServiceLoadMonitor own_load_;

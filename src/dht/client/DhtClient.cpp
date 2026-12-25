@@ -7,7 +7,10 @@
 #include "mesh/dht/DhtKey.h"
 #include "mesh/dht/DhtRecordCodec.h"
 #include "common/LogText.h"
+#include "common/Logger.h"
 #include "common/Utilities.h"
+#include "crypto/AlgId.h"
+#include "crypto/MlDsa.h"
 #include "crypto/SodiumUtil.h"
 #include "mesh/l4/shared/WireVersion.h"
 #include "mesh/shared/AmpChannelOpen.h"
@@ -17,6 +20,11 @@
 namespace pp::mesh {
 namespace {
 
+logging::Logger& DhtLog() {
+  static logging::Logger logger = logging::getLogger("MeshDht");
+  return logger;
+}
+
 std::vector<uint8_t> JsonToBody(const std::string& json_utf8) {
   return std::vector<uint8_t>(json_utf8.begin(), json_utf8.end());
 }
@@ -24,6 +32,31 @@ std::vector<uint8_t> JsonToBody(const std::string& json_utf8) {
 std::chrono::milliseconds ControlTimeout(const MeshDhtConfig& tunables) {
   const int ms = tunables.find_peer_timeout_ms > 0 ? tunables.find_peer_timeout_ms : 5000;
   return std::chrono::milliseconds(ms);
+}
+
+/**
+ * `record` signed by the host's device signer. Not published unless the signature is ML-DSA-65 size and `public_key`
+ * verifies it: a signer of the host's own is checked before its signature goes out.
+ */
+Roe<PeerRoutingRecord> SignWithDeviceSigner(PeerRoutingRecord record, const MeshDeviceSigner& sign,
+                                            const std::vector<uint8_t>& public_key) {
+  const std::vector<uint8_t> sign_bytes = BuildPeerRoutingSignBytes(record);
+  auto signature = sign(std::span<const uint8_t>(sign_bytes));
+  if (!signature) {
+    return signature.error();
+  }
+  if (signature->size() != crypto::kMlDsa65SignatureBytes) {
+    return Error("dht: the device signer gave a signature of the wrong size");
+  }
+  if (auto verified = crypto::MlDsa::Verify(public_key, sign_bytes, *signature); !verified || !*verified) {
+    return Error("dht: the device signer's signature does not verify with the device public key");
+  }
+  auto typed = crypto::EncodeTypedBlob(crypto::BlobKind::kSignature, crypto::kSignatureAlgMlDsa65, *signature);
+  if (!typed) {
+    return typed.error();
+  }
+  record.signature_b64 = crypto::Base64Encode(*typed);
+  return record;
 }
 
 } // namespace
@@ -88,6 +121,11 @@ void DhtClient::Configure(const AmpDhtProtocolConfig& config) {
   config_ = config;
 }
 
+void DhtClient::SetDeviceSigner(MeshDeviceSigner sign, std::vector<uint8_t> public_key) {
+  device_signer_ = std::move(sign);
+  device_public_ = std::move(public_key);
+}
+
 void DhtClient::Start() {
   started_.store(true, std::memory_order_release);
 }
@@ -127,8 +165,9 @@ bool DhtClient::SoftReputationAllows(const std::string& peer_key) const {
 
 std::vector<std::string> DhtClient::FilteredQueryPeerKeys() {
   std::vector<std::string> keys;
-  keys.reserve(config_.query_peer_keys.size());
-  for (const std::string& peer_key : config_.query_peer_keys) {
+  const std::vector<std::string> configured = config_.query_peer_keys.value_or(std::vector<std::string>{});
+  keys.reserve(configured.size());
+  for (const std::string& peer_key : configured) {
     if (SoftReputationAllows(peer_key)) {
       keys.push_back(peer_key);
     } else {
@@ -372,13 +411,20 @@ void DhtClient::PublishSelfIfDue() {
     record.capabilities = caps;
   }
   SetPeerRoutingRecordRelays(record, relays);
-  auto signed_record = SignPeerRoutingRecord(record, config_.device_signing_secret);
+  auto signed_record = device_signer_ ? SignWithDeviceSigner(std::move(record), device_signer_, device_public_)
+                                      : SignPeerRoutingRecord(std::move(record), config_.device_signing_secret);
   if (!signed_record) {
+    // In the mesh's own words: a signer's text stays with the host. Seen here first: a mismatched key pair.
+    DhtLog().warning << (device_signer_ ? "self record not published: the device signer refused, or its signature is "
+                                          "the wrong size or does not verify with the device public key"
+                                        : "self record not published: device_signing_secret did not sign it")
+                     << "; tried again at the next publish";
     publishing_.store(false, std::memory_order_release);
     return;
   }
-  if (!config_.device_signing_public.empty()) {
-    if (auto key = PeerRoutingPublicKeyB64(config_.device_signing_public)) {
+  const std::vector<uint8_t>& public_key = device_signer_ ? device_public_ : config_.device_signing_public;
+  if (!public_key.empty()) {
+    if (auto key = PeerRoutingPublicKeyB64(public_key)) {
       signed_record->public_key_b64 = std::move(*key); // checkable by anyone
     }
   }
@@ -420,7 +466,7 @@ void DhtClient::PublishSelfIfDue() {
            }
          }
          std::vector<std::string> targets = std::move(outcome.closest);
-         for (const std::string& peer_key : config_.query_peer_keys) {
+         for (const std::string& peer_key : config_.query_peer_keys.value_or(std::vector<std::string>{})) {
            if (std::find(targets.begin(), targets.end(), peer_key) == targets.end()) {
              targets.push_back(peer_key);
            }

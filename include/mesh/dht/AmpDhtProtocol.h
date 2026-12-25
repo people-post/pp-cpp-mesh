@@ -18,6 +18,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pp::mesh {
@@ -47,6 +48,13 @@ public:
   AmpDhtProtocol& operator=(const AmpDhtProtocol&) = delete;
 
   void Configure(AmpDhtProtocolConfig config);
+  /**
+   * Sign the self record with `sign` (the host's device signer) and publish `public_key` with it, in place of the
+   * config's device_signing_secret and device_signing_public (DhtClient::SetDeviceSigner). Before Start.
+   */
+  void SetDeviceSigner(MeshDeviceSigner sign, std::vector<uint8_t> public_key) {
+    client_.SetDeviceSigner(std::move(sign), std::move(public_key));
+  }
   void Start();
   void Stop();
   bool IsStarted() const { return client_.IsStarted(); }

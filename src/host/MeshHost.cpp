@@ -29,6 +29,7 @@
 #include "amp/L1/Types.h"
 #include "amp/link/Types.h"
 #include "amp/link/AdpMultiaddr.h"
+#include "crypto/MlDsa.h"
 #include "crypto/PeerId.h"
 #include "crypto/Secret.h"
 #include "common/Logger.h"
@@ -384,18 +385,28 @@ void MeshHost::InstallOperatorMetrics() {
 
 Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   const auto& host_cfg = config.host;
-  if (!host_cfg.device_ml_dsa_private_key || !host_cfg.device_ml_dsa_public_key) {
-    return Error("mesh host: mesh_enabled requires device ML-DSA keys");
+  if (!host_cfg.device_ml_dsa_public_key || (!host_cfg.device_signer && !host_cfg.device_ml_dsa_private_key)) {
+    return Error("mesh host: mesh_enabled requires the device ML-DSA public key and a signer (or the private key)");
   }
-
-  // Amp signs through the identity's signer, which holds one wiped copy of the key; no link holds the bytes.
-  auto made = pp::amp::MshIdentity::FromSecretKey(
-      crypto::SecretBytes::CopyOf(*host_cfg.device_ml_dsa_private_key),
-      pp::amp::ByteVector(host_cfg.device_ml_dsa_public_key->begin(), host_cfg.device_ml_dsa_public_key->end()));
-  if (!made) {
-    return Error("mesh host: the device ML-DSA keys are not usable: " + made.error().message);
+  if (host_cfg.device_ml_dsa_public_key->size() != crypto::kMlDsa65PublicKeyBytes) {
+    return Error("mesh host: the device ML-DSA public key is not ML-DSA-65 size");
   }
-  pp::amp::MshIdentity identity = std::move(*made);
+  // One signer for amp's handshakes and the DHT self record: the host's own, else one holding a single wiped copy of
+  // the private key. No link and no DHT config holds the bytes.
+  MeshDeviceSigner signer = host_cfg.device_signer;
+  if (!signer) {
+    auto made = MeshDeviceSignerFromSecretKey(crypto::SecretBytes::CopyOf(*host_cfg.device_ml_dsa_private_key));
+    if (!made) {
+      return Error("mesh host: the device ML-DSA keys are not usable: " + made.error().message);
+    }
+    signer = std::move(*made);
+  }
+  pp::amp::MshIdentity identity;
+  identity.ml_dsa_public_key =
+      pp::amp::ByteVector(host_cfg.device_ml_dsa_public_key->begin(), host_cfg.device_ml_dsa_public_key->end());
+  identity.sign = signer;
+  device_signer_ = std::move(signer);
+  device_public_key_ = *host_cfg.device_ml_dsa_public_key;
 
   auto peer_id = crypto::PeerIdFromMlDsaPublicKey(identity.ml_dsa_public_key);
   if (!peer_id) {
@@ -751,6 +762,9 @@ void MeshHost::EnsureAmpL4Coordinators() {
   }
   if (!amp_dht_) {
     amp_dht_ = std::make_unique<AmpDhtProtocol>(amp_->Runtime(), post_worker);
+    if (device_signer_) {
+      amp_dht_->SetDeviceSigner(device_signer_, device_public_key_); // the self record is signed as the handshakes are
+    }
     // Self-publish when due, on the lane with the rest of the DHT's state.
     dht_tick_ = amp_->Runtime().AddIoDueTick([dht = amp_dht_.get()]() {
       dht->Tick();
@@ -994,6 +1008,8 @@ void MeshHost::Stop() {
     amp_media_relay_server_->AbortInflight();
   }
   StopAmp();
+  device_signer_ = nullptr;
+  device_public_key_.clear();
   {
     std::lock_guard lock(bootstrap_mu_);
     bootstrap_peers_.clear();
@@ -1129,13 +1145,16 @@ void MeshHost::ConfigureAmpDht(AmpDhtProtocolConfig config) {
   if (config.listen_multiaddrs.empty()) {
     config.listen_multiaddrs = AdvertisedAddresses();
   }
+  if (device_signer_) {
+    crypto::WipeWhole(config.device_signing_secret); // the host's signer signs: no copy of the config keeps the key
+  }
   {
     // No query peers of its own: the mesh's (MB001), kept current as the seeds and the directory change.
     std::lock_guard lock(bootstrap_mu_);
-    dht_derives_keys_ = config.query_peer_keys.empty() && config.derive_query_peers_when_empty;
+    dht_derives_keys_ = !config.query_peer_keys.has_value();
     dht_config_ = config;
   }
-  if (config.query_peer_keys.empty() && config.derive_query_peers_when_empty) {
+  if (!config.query_peer_keys) {
     config.query_peer_keys = QueryPeerKeys();
   }
   RunOnLane([&]() { amp_dht_->Configure(std::move(config)); }); // its tick reads the config there
@@ -1178,10 +1197,10 @@ void MeshHost::ConfigureAmpDirectory(AmpDirectoryProtocolConfig config) {
   {
     // No query peers of its own: the mesh's (MB001), kept current as the seeds and the directory change.
     std::lock_guard lock(bootstrap_mu_);
-    directory_derives_keys_ = config.query_peer_keys.empty() && config.derive_query_peers_when_empty;
+    directory_derives_keys_ = !config.query_peer_keys.has_value();
     directory_config_ = config;
   }
-  if (config.query_peer_keys.empty() && config.derive_query_peers_when_empty) {
+  if (!config.query_peer_keys) {
     config.query_peer_keys = DirectoryQueryPeerKeys();
   }
   amp_directory_->Configure(std::move(config));

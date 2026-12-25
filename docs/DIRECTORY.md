@@ -4,8 +4,7 @@ A directory row (`MeshNodeHit`) is one node's listing: its Account ID (the row's
 capabilities, what it says it runs, and the account's keys. Nodes serve their own rows over
 `/pp-mesh/directory/1.0.0` (`DirectoryServer`, the `nodes` of a list answer), `DirectoryClient`
 reads them, and the app's HTTP directory serves the same shape. The codec is
-`mesh/discovery/MeshNodeHitCodec.h`; `DirectoryHit` (people search, parsed by the app) carries the
-same three key fields.
+`mesh/discovery/MeshNodeHitCodec.h`. A person's row is not the mesh's (since v16.0.0, pp-specs DG008).
 
 ## The keys (since 10.0.0)
 

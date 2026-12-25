@@ -9,7 +9,7 @@
 
 ## Purpose
 
-Amp control-channel **phone book** twin of the relay's HTTP `ListMeshNodes` / person lookup. Same records as HTTP (`MeshNodeHit` / `NameRecord`). This is **not** DHT PeerId routing and **not** final name authority (chain later).
+Amp control-channel **phone book** twin of the relay's HTTP `ListMeshNodes`: the node list, never a person's row. Same records as HTTP (`MeshNodeHit`). This is **not** DHT PeerId routing and **not** final name authority (chain later).
 
 | Plane | Role |
 |-------|------|
@@ -79,15 +79,16 @@ Response (error):
 { "op": "error", "req_id": "…", "version": 1, "code": "…", "message": "…" }
 ```
 
-### Person ops (v1)
+### No person ops
 
-`search` / `lookup_account` are **not** required on Amp v1. Amp `IDirectoryClient` adapters return failure for person lookups so failover reaches HTTP. Future wire ops may mirror the relay's HTTP paths.
+There is no `search` or `lookup_account`: a person's lookup is the people directory's, not the mesh's (since v16.0.0,
+pp-specs DG008). `IDirectoryClient` keeps the node list only.
 
 ## Consumer integration
 
 1. Register ADP endpoints for bootstrap / seed peers (L0).
 2. Open Amp directory channel to `query_peer_keys`.
-3. `list_mesh_nodes` → feed `MeshDirectoryCache` / `INameDirectory::ListService("mesh_node")`.
+3. `list_mesh_nodes` → feed `MeshDirectoryCache` (`MeshDirectoryNodesFromHits`).
 4. On Amp failure → next `directory.providers[]` entry (typically HTTP).
 
 Config:

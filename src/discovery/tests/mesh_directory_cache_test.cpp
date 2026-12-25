@@ -1,6 +1,5 @@
 #include "mesh/discovery/MeshDirectoryCache.h"
 #include "amp/L1/Types.h"
-#include "mesh/discovery/NameDirectory.h"
 
 #include "mesh/types/DirectoryTypes.h"
 #include "common/ValueJson.h"
@@ -16,23 +15,6 @@
 #include <vector>
 namespace pp::mesh {
 namespace {
-
-class FakeDirectoryClient : public IDirectoryClient {
-public:
-  Roe<std::vector<DirectoryHit>> SearchPeople(const std::string& /*query*/) override {
-    return std::vector<DirectoryHit>{};
-  }
-  Roe<DirectoryHit> LookupByAccount(const std::string& account_id) override {
-    if (!person.account_id || *person.account_id != account_id) {
-      return Error("not found");
-    }
-    return person;
-  }
-  Roe<std::vector<MeshNodeHit>> ListMeshNodes() override { return mesh_nodes; }
-
-  DirectoryHit person;
-  std::vector<MeshNodeHit> mesh_nodes;
-};
 
 TEST(MeshDirectoryCacheTest, NodesFromHitsPreservesNameFields) {
   MeshNodeHit hit;
@@ -362,45 +344,42 @@ TEST(MeshDirectoryCacheTest, NodesOfAnotherWireVersionAreDroppedAndClaimsPersist
   EXPECT_TRUE(kept.empty());
 }
 
-TEST(NameDirectoryTest, ListServiceMapsMeshNodes) {
-  FakeDirectoryClient fake;
-  MeshNodeHit hit;
-  hit.account_id = "account:node";
-  hit.seq = 3;
-  DirectoryEndpoint ep;
-  ep.peer_id = "12D3KooWList";
-  ep.multiaddrs = {"/ip4/1.2.3.4/udp/443/adp/2/p2p/12D3KooWList"};
-  hit.endpoints.push_back(ep);
-  fake.mesh_nodes.push_back(hit);
+// One row per endpoint with a PeerId (v16.0.0: straight from the hits, no name record between): an empty entity_kind
+// reads as mesh_node, an endpoint with no PeerId and a hit with no endpoint give no row, and each row carries its own
+// device's addresses and relays with the node's fields.
+TEST(MeshDirectoryCacheTest, NodesFromHitsGiveOneRowPerDevice) {
+  MeshNodeHit two;
+  two.account_id = "account:two";
+  two.seq = 3;
+  two.capabilities.dht = true;
+  two.amp_wire = 2;
+  DirectoryEndpoint a;
+  a.peer_id = "12D3KooWA";
+  a.multiaddrs = {"/ip4/192.0.2.1/udp/443/adp/2/p2p/12D3KooWA"};
+  DirectoryEndpoint no_id;
+  no_id.multiaddrs = {"/ip4/192.0.2.9/udp/443"};
+  DirectoryEndpoint b;
+  b.peer_id = "12D3KooWB";
+  b.relays = {"12D3KooWRelay"};
+  two.endpoints = {a, no_id, b};
+  MeshNodeHit none;
+  none.account_id = "account:none";
 
-  DirectoryClientNameDirectory names(fake);
-  auto records = names.ListService("mesh_node");
-  ASSERT_TRUE(static_cast<bool>(records));
-  ASSERT_EQ(records->size(), 1u);
-  EXPECT_EQ(records->front().account_id, "account:node");
-  EXPECT_EQ(records->front().peer_id, "12D3KooWList");
-  EXPECT_EQ(records->front().seq, 3);
-  EXPECT_EQ(records->front().entity_kind, "mesh_node");
-}
-
-TEST(NameDirectoryTest, ResolveByAccount) {
-  FakeDirectoryClient fake;
-  fake.person.hit_id = "account:alice";
-  fake.person.account_id = "account:alice";
-  fake.person.nickname = "Alice";
-  fake.person.entity_kind = "person";
-  fake.person.seq = 2;
-  DirectoryEndpoint ep;
-  ep.peer_id = "12D3KooWAlice";
-  fake.person.endpoints.push_back(ep);
-
-  DirectoryClientNameDirectory names(fake);
-  auto record = names.Resolve("account:alice");
-  ASSERT_TRUE(static_cast<bool>(record));
-  EXPECT_EQ(record->name, "account:alice");
-  EXPECT_EQ(record->peer_id, "12D3KooWAlice");
-  EXPECT_EQ(record->entity_kind, "person");
-  EXPECT_EQ(record->seq, 2);
+  const std::vector<MeshDirectoryNode> nodes = MeshDirectoryNodesFromHits({two, none});
+  ASSERT_EQ(nodes.size(), 2u);
+  EXPECT_EQ(nodes[0].peer_id, "12D3KooWA");
+  EXPECT_EQ(nodes[0].multiaddrs, a.multiaddrs);
+  EXPECT_TRUE(nodes[0].relays.empty());
+  EXPECT_EQ(nodes[1].peer_id, "12D3KooWB");
+  EXPECT_TRUE(nodes[1].multiaddrs.empty());
+  EXPECT_EQ(nodes[1].relays, b.relays);
+  for (const MeshDirectoryNode& node : nodes) {
+    EXPECT_EQ(node.account_id, "account:two");
+    EXPECT_EQ(node.entity_kind, "mesh_node");
+    EXPECT_EQ(node.seq, 3);
+    EXPECT_TRUE(node.dht);
+    EXPECT_EQ(node.amp_wire, 2);
+  }
 }
 
 } // namespace
