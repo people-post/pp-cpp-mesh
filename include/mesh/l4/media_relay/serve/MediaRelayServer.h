@@ -6,6 +6,8 @@
 #include "common/metrics/MetricsRegistry.h"
 #include "mesh/l4/media_relay/MediaRelayDataRepair.h"
 #include "mesh/l4/media_relay/MediaRelayPublishers.h"
+#include "mesh/l4/media_relay/MediaRelaySeat.h"
+#include "mesh/l4/media_relay/MediaRelaySeatKeys.h"
 #include "mesh/l4/media_relay/MediaRelayTypes.h"
 #include "mesh/l4/media_relay/MediaRelayVideoLevels.h"
 #include "mesh/l4/shared/RelayRuntimeStats.h"
@@ -15,13 +17,19 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace pp::mesh {
 
 /**
  * Serving side of `/pp-mesh/datagram-relay/1.0.0` on AmpRuntime: answers inbound quote / accept / attach under the
- * admission policy, keeps the quote book, and fans frames out between the participants of each hosted session. MeshHost
+ * admission policy, keeps the quote book, and fans frames out between the participants of each hosted session.
+ *
+ * Seats and keys (control v2; pp-specs MEDIA_FRAMES § Seats and keys): a session is named here by a name bound to this
+ * relay, and a seat proves a key bound to it; the relay keeps the keys' ids. Two seats of a session are linked while
+ * some key is live for both, and frames, `publishers` and repairs go between linked seats only. A session that admits
+ * older seats (control v1, SetLegacyAttach) links every seat to every other, as v1 did. MeshHost
  * owns one when Amp is up; the protocol handler is always registered and `SetServeInbound(false)` refuses new work.
  *
  * This node's own client can join a hosted session without dialing itself (the local hop):
@@ -70,6 +78,23 @@ public:
    * members. Null: no level said, the hard limits only.
    */
   void SetLoadMonitor(ServiceLoadMonitor* monitor);
+  /**
+   * Whether a new session admits older seats (control v1): read when a name's first seat attaches, and kept by that
+   * session until it is empty. Where not, a v1 quote or attach is refused `refused`. On by default. Any thread.
+   */
+  void SetLegacyAttach(bool admit);
+  /** Test: how long a key a seat moved past stays live (default kMediaRelayKeyGrace, the contract's G). */
+  void SetKeyGraceForTest(std::chrono::milliseconds grace);
+  /** Test: how many peers' seats a key takes before `key_full` (default kMediaRelayServeMaxParticipants, the P). */
+  void SetPeersPerKeyForTest(size_t peers);
+  /** Test: how many seats a name holds before `busy` (default kMediaRelaySeatsPerName, the contract's 4 × P). */
+  void SetSeatsPerNameForTest(size_t seats);
+  /** Test: at most one publishers sync per session for its keys' link changes, per this (default 50 ms). */
+  void SetPublishersSyncSpacingForTest(std::chrono::milliseconds spacing);
+  /** Test: hold each seat's `key` acks (a relay slow to answer) until ReleaseKeyAnswerForTest sends the oldest. */
+  void SetHoldKeyAnswersForTest(bool hold);
+  /** Test: send the oldest held `key` ack (posted to the io lane); false when none is held. */
+  bool ReleaseKeyAnswerForTest();
   /** Test: how long a session outlives its last participant (default kEmptySessionGrace). */
   void SetEmptySessionGraceForTest(std::chrono::milliseconds grace);
   /** Test: reset the next `count` data lanes participants open (a hop that lost them: busy, or restarted). */
@@ -79,11 +104,29 @@ public:
   void AbortInflight();
 
   // --- local participant (this node's client on its own hop) --------------------------------
-  /** Join (or create) the hosted session for `call_id`; re-attaching the same call swaps the handler. */
+  /**
+   * Join (or create) the hosted session for `call_id` as an older seat (control v1); re-attaching the same call swaps
+   * the handler. Refused (HopRefused) where its session, or a new one, admits no older seats.
+   */
   MediaRelayRoe<MediaRelayAttachResult> AttachLocal(const std::string& call_id, const std::string& local_peer_id,
                                                     FrameHandler on_frame);
+  /**
+   * Join (or create) the session `name` (at this relay: under `local_peer_id`, this node's PeerId) as a seat holding
+   * `seat_key` (control v2). The relay's own host is never refused for room. Re-attaching under the same name swaps the
+   * handler and moves to `seat_key` as a `key` does (forward only).
+   */
+  MediaRelayRoe<MediaRelayAttachResult> AttachLocalSeat(const MediaRelayName& name, const MediaRelaySeatKey& seat_key,
+                                                        const std::string& local_peer_id, FrameHandler on_frame);
+  /**
+   * The local seat's next key, as a `key` (only forward). None when the local participant holds no keyed seat under
+   * `name`.
+   */
+  std::optional<MediaRelaySeatKeys::KeyResult> RekeyLocal(const MediaRelayName& name,
+                                                          const MediaRelaySeatKey& seat_key);
   /** True when the local participant is in `call_id` as `local_peer_id`. */
   bool LocalAttachedTo(const std::string& call_id, const std::string& local_peer_id) const;
+  /** True when the local participant holds a seat under `name` as `local_peer_id`. */
+  bool LocalSeatedAt(const MediaRelayName& name, const std::string& local_peer_id) const;
   void DetachLocal();
   bool IsLocalAttached() const;
   /** False when there is no local participant. */

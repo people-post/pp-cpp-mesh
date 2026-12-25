@@ -33,8 +33,11 @@ inline constexpr size_t kMediaRelayMaxAnnouncedStreamsPerParticipant = 64;
 /** A `publishers` list holds at most this many ids (a session's participants times their announced streams). */
 inline constexpr size_t kMediaRelayMaxPublishersListed = 2048;
 
-/** The `publishers` op (`v`, `op`, `joined` / `left` when not empty, `all` when set). */
-common::Object MediaRelayPublishersToJson(const MediaRelayPublishers& publishers);
+/**
+ * The `publishers` op (`v`, `op`, `joined` / `left` when not empty, `all` when set). `version`: the control version
+ * of the seat it is for (its attach's).
+ */
+common::Object MediaRelayPublishersToJson(const MediaRelayPublishers& publishers, int version = 1);
 /** A `publishers` op's lists: u32 stream ids, at most kMediaRelayMaxPublishersListed each (the rest ignored). */
 MediaRelayPublishers MediaRelayPublishersFromJson(const common::Object& json);
 

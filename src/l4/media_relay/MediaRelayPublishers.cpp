@@ -32,9 +32,9 @@ std::vector<uint32_t> IdsFromJson(const common::Object& json, const char* key) {
 
 } // namespace
 
-common::Object MediaRelayPublishersToJson(const MediaRelayPublishers& publishers) {
+common::Object MediaRelayPublishersToJson(const MediaRelayPublishers& publishers, const int version) {
   common::Object json;
-  json.set("v", int64_t{kMediaRelayWireVersion});
+  json.set("v", int64_t{version});
   json.set("op", "publishers");
   if (!publishers.joined.empty() || publishers.all) {
     json.set("joined", IdsToJson(publishers.joined));

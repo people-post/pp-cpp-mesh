@@ -85,7 +85,7 @@ Circuit and media_relay replies, refusals and acks alike, may also carry the nod
 |----------|-------|-------|
 | `/pp-mesh/circuit/1.0.0` | `{"ok":false,"code":…,"error":…}` | `target_not_reserved` (the target is not parked here), `target_unreachable` (the relay could not reach it), `busy` (standby refused), `refused` (scope, unknown dialer), `not_ready`, `bad_request`, `bad_version` (before admission) — `CircuitRefusal` |
 | `/pp-mesh/reach/punch/1.0.0` | result `{"ok":false,"code":…,"error":…}` | `target_unknown` (the introducer does not know, or cannot reach, the target), `declined` (the target declines this initiator — the introducer passes it on), `no_candidates`, `send_failed`, `bad_request` (also: not JSON, an unknown op, one the phase does not take), `no_path` (no burst path won), `bad_version` — `PunchRefusal` |
-| `/pp-mesh/datagram-relay/1.0.0` | `{"ok":false,"code":…,"error":…}` | `busy`, `refused` (scope), `not_ready`, `auth_failed`, `unknown_quote`, `bad_request`, `bad_version` — `MediaRelayRefusal` |
+| `/pp-mesh/datagram-relay/1.0.0` | `{"ok":false,"code":…,"error":…}` | `busy`, `refused` (scope; an older seat where none is admitted), `not_ready`, `auth_failed`, `unknown_quote`, `bad_request`, `bad_version`, `key_full` (control v2) — `MediaRelayRefusal` |
 | `/pp-mesh/reach/1.0.0` (dial-back) | `{"v":1,"ok":false,"code":…,"error":…,"dialed":…,"observed":…}` (and `"from":"other_socket"` from a v14.4 seed once it dialed) | `bad_request` (not JSON, an op it does not serve), `busy` (a probe from this peer is running, or the seed's probe nodes are all in use), `not_reached` (it ran: no target was allowed or answered), `bad_version` — `DialBackRefusal`. A v9.0.0 seed sends no `code`: `Generic` |
 | `/pp-mesh/dht/1.0.0` | `{"op":"error","code":…,"message":…}` | `invalid_json`, `bad_version`, `unsupported_op`, `rate_limited`; a `store`: `missing_record`, `invalid_record`, `not_self`, `expired`, `bad_signature`, `bad_key`, `seq_regression`, `store_failed`, and `bad_version` for a record this node cannot read — a v1 record (older), a newer `version`, a key or signature of an unknown algorithm, or one that verifies with an unknown critical extension (it names `record_versions` `[2]` and `signature_algs`; DHT.md § 4.5a) |
 | `/pp-mesh/directory/1.0.0` | `{"op":"error","code":…,"message":…}` | `invalid_json`, `bad_version`, `unsupported_op`, `rate_limited` |
@@ -102,7 +102,9 @@ the op, admission or any crypto, and answers a version it does not read with the
 
 - **Circuit, media relay, dial-back, punch**: only a `v` *above* ours is refused; an absent or
   odd `v` is served as before (v9.0.0 sends 1 and is served exactly as it always was). Media relay
-  attached: the message is refused and not applied, the participant stays.
+  attached: the message is refused and not applied, the participant stays. Media relay control
+  reads 1 and 2 (seats and keys, [MEDIA_RELAY_SEATS.md](contracts/MEDIA_RELAY_SEATS.md)) and
+  answers each message at the version it was asked in.
 - **DHT, directory**: the check stays strict, as in v9.0.0 (any `version` but 1, or none, is
   refused); the refusal now names the versions.
 - **The client side** reads `bad_version` as its layer's `VersionMismatch`: `DhtClient`,
@@ -190,7 +192,8 @@ The walk asks the next introducer when the punch failed with `TargetUnknown`,
 
 `NotStarted`, `BadRequest`, `HopNoEndpoint`, `LinkFailed`, `ChannelFailed`, `Timeout`, `Closed`,
 `Aborted`, `BadReply`, `NotAttached`; the hop's refusals `HopBusy`, `HopRefused`, `AuthFailed`,
-`UnknownQuote`, `VersionMismatch` (`bad_version`, or a hop link of another wire / MSH version); and `QuoteDeclined` (the caller's own gate, e.g. a
+`UnknownQuote`, `VersionMismatch` (`bad_version`, or a hop link of another wire / MSH version), `KeyFull` (`key_full`: the
+seat's key seats as many peers as it takes there; a retry is the caller's); and `QuoteDeclined` (the caller's own gate, e.g. a
 price).
 
 ### DhtClient::Err, DirectoryClient::Err, DialBackErr
