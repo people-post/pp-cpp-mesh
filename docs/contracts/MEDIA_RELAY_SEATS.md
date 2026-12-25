@@ -128,5 +128,9 @@ void Rekey(MediaRelaySeatHandle seat, std::function<void(MediaRelayRekey)> done)
 
 ## Vectors
 
-`name` and `seat_key` vectors are the caller's (pp-specs, MEDIA_FRAMES § Vector cases); the relay's own `name`
-derivation is tested against them. `key_id` vectors are the mesh's.
+In pp-specs (MEDIA_FRAMES § Vector cases), read by `media_relay_seat_vectors_test.cpp`:
+
+- `media_relay_seat_vectors.json`, the caller's: the relay's own `name` derivation and the wire text of `name` and
+  `seat_key` are tested against its `names` and `seat_keys`.
+- `media_relay_key_id_vectors.json`, the mesh's: the `key_id` of each of those seat keys.
+  `PP_WRITE_MEDIA_RELAY_KEY_ID_VECTORS=<path>` writes it, only for a new case.

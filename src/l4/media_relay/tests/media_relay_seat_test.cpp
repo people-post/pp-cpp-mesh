@@ -36,7 +36,8 @@ MediaRelaySeatKey Key(const uint8_t n) {
 }
 
 // The name is the contract's derivation, written out here from its text (not from the code under test): HKDF-SHA256,
-// salt "pp-mesh media-relay name v2", ikm the session id, info lp(peer). Frozen vectors come from pp-specs once written.
+// salt "pp-mesh media-relay name v2", ikm the session id, info lp(peer). pp-specs' frozen vectors are read in
+// media_relay_seat_vectors_test.cpp.
 TEST(MediaRelaySeatTest, TheNameIsTheContractsDerivationAndBoundToTheRelay) {
   const std::string session = "call:7d0b5d8e-2f0c-4a43-9a51-0c6a7c1d2e3f";
   auto name = MediaRelayNameAt(session, kRelay);
