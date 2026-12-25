@@ -1,5 +1,5 @@
 // Release compatibility (docs/ERRORS.md § Versions) for /pp-mesh/datagram-relay/1.0.0 control: a
-// v9.0.0 message (`v`:1) is served exactly as before; a newer `v` is refused `bad_version`, naming the versions served
+// v9.0.0 message (`v`:1) is served exactly as before, v2 (seats and keys) is served beside it; a newer `v` is refused `bad_version`, naming the versions served
 // (before attach: refused and closed; attached: answered, the participant kept); the client reads that as
 // VersionMismatch.
 
@@ -64,12 +64,25 @@ TEST_F(MediaRelayVersionCompatTest, AV9QuoteIsStillServedAndANewerOneIsRefused) 
     EXPECT_FALSE(quote.getString("quote_id").value_or("").empty());
   }
 
-  const test::RawJsonReplies newer = Exchange({R"({"v":2,"op":"quote","call_id":"call-v2","participants":2})"});
+  // v2 names the session by `name` (MEDIA_FRAMES.md § Seats and keys) and is answered at v2.
+  const test::RawJsonReplies seat =
+      Exchange({R"({"v":2,"op":"quote","name":"AAAAAAAAAAAAAAAAAAAAAA","participants":2})"});
+  ASSERT_EQ(seat.frames.size(), 1u);
+  const common::Object seat_quote = Parse(seat.frames.front());
+  EXPECT_TRUE(seat_quote.getIf<bool>("ok").value_or(false)) << seat.frames.front();
+  EXPECT_EQ(seat_quote.getIf<int64_t>("v").value_or(0), 2) << seat.frames.front();
+
+  const test::RawJsonReplies unnamed = Exchange({R"({"v":2,"op":"quote","call_id":"call-v2","participants":2})"});
+  ASSERT_EQ(unnamed.frames.size(), 1u);
+  EXPECT_EQ(Parse(unnamed.frames.front()).getString("code").value_or(""), "bad_request") << unnamed.frames.front();
+
+  const test::RawJsonReplies newer =
+      Exchange({R"({"v":3,"op":"quote","name":"AAAAAAAAAAAAAAAAAAAAAA","participants":2})"});
   ASSERT_EQ(newer.frames.size(), 1u);
   const common::Object refusal = Parse(newer.frames.front());
   EXPECT_FALSE(refusal.getIf<bool>("ok").value_or(true));
   EXPECT_EQ(refusal.getString("code").value_or(""), "bad_version") << newer.frames.front();
-  EXPECT_EQ(SupportedVersionsText(refusal), "1");
+  EXPECT_EQ(SupportedVersionsText(refusal), "1, 2");
   hop.Stop();
 }
 

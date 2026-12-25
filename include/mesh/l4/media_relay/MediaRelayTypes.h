@@ -25,7 +25,12 @@ inline constexpr size_t kMediaRelayMaxParticipantsPerSession = 8;
  * dialer from growing the relay without bound.
  */
 inline constexpr size_t kMediaRelayServeMaxSessions = 512;
+/** The relay's participants bound (MEDIA_FRAMES `P`): a key current for seats of this many peers takes no further one. */
 inline constexpr size_t kMediaRelayServeMaxParticipants = 32;
+/** Seats a session's name holds at most (`4 × P`); past that an attach is refused `busy`. */
+inline constexpr size_t kMediaRelaySeatsPerName = 4 * kMediaRelayServeMaxParticipants;
+/** Seats one peer holds under a name at most: a further attach from it replaces its oldest. */
+inline constexpr size_t kMediaRelaySeatsPerPeer = 2;
 inline constexpr size_t kMediaRelayMaxSubscriptionsPerParticipant = 64;
 
 /** Per-inbound-stream control/attach phases. */
@@ -151,6 +156,10 @@ struct MediaRelayTerms {
 struct MediaRelayQuoteContext {
   /** The asker's PeerId (its link's, authenticated). */
   std::string peer_id;
+  /**
+   * The session's name at this relay, as the wire writes it (MediaRelayNameText): a relay never learns a session's id.
+   * An older seat's quote (control v1) names its session by its id, which the relay names the same way.
+   */
   std::string session_id;
   int participants = 1;
   int64_t want_up_bps = 0;

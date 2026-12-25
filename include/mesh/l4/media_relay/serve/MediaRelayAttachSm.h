@@ -13,7 +13,10 @@ namespace pp::mesh {
 struct MediaRelayAttachSm {
   MediaRelayAttachPhase phase = MediaRelayAttachPhase::Control;
   std::string remote;
+  /** The session's name here (its wire text): from a v2 message's `name`, or a v1 message's `call_id` named here. */
   std::string call_id;
+  /** The control version its last message spoke (1 or 2): its replies speak it. */
+  int version = 1;
   std::string accepted_quote_id;
   std::string session_token;
   /** The video levels agreed in the accepted quote; the participant carries them. */

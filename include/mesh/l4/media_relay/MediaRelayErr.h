@@ -7,8 +7,13 @@
 
 namespace pp::mesh {
 
-/** The `v` media-relay control carries; a control message with a higher one is refused `bad_version`. */
+/** The `v` an older seat's control carries (control v1: a session named by its id). */
 inline constexpr int kMediaRelayWireVersion = 1;
+/**
+ * Control v2 (pp-specs MEDIA_FRAMES § Seats and keys): a seat proves a key bound to the relay. A relay reads v2 and v1;
+ * a message with a higher `v` is refused `bad_version`.
+ */
+inline constexpr int kMediaRelaySeatWireVersion = 2;
 
 /** Why a media-relay quote, attach or send failed (docs/ERRORS.md). */
 enum class MediaRelayErr : int32_t {
@@ -40,6 +45,11 @@ enum class MediaRelayErr : int32_t {
   /** The hop does not read our media-relay version (`bad_version`): it needs an update. */
   VersionMismatch,
   Generic,
+  /**
+   * The seat's key already seats as many peers as the hop takes (`key_full`): attach again at the same hop with a
+   * newer key once there is one.
+   */
+  KeyFull,
 };
 using MediaRelayFailure = CodedFailure<MediaRelayErr>;
 template <typename T>
@@ -58,6 +68,8 @@ enum class MediaRelayRefusal : int32_t {
   /** The message's `v` is newer than the hop reads (the reply names `supported_versions`). */
   BadVersion,
   Generic,
+  /** An attach whose key already seats as many peers as the relay takes. */
+  KeyFull,
 };
 
 inline const char* MediaRelayRefusalWire(const MediaRelayRefusal refusal) {
@@ -76,6 +88,8 @@ inline const char* MediaRelayRefusalWire(const MediaRelayRefusal refusal) {
       return "bad_request";
     case MediaRelayRefusal::BadVersion:
       return "bad_version";
+    case MediaRelayRefusal::KeyFull:
+      return "key_full";
     case MediaRelayRefusal::Ok:
     case MediaRelayRefusal::Generic:
       break;
@@ -97,6 +111,9 @@ inline MediaRelayErr MediaRelayErrFromCode(const std::string_view code) {
   }
   if (code == MediaRelayRefusalWire(MediaRelayRefusal::BadVersion)) {
     return MediaRelayErr::VersionMismatch;
+  }
+  if (code == MediaRelayRefusalWire(MediaRelayRefusal::KeyFull)) {
+    return MediaRelayErr::KeyFull;
   }
   if (code == MediaRelayRefusalWire(MediaRelayRefusal::Refused) ||
       code == MediaRelayRefusalWire(MediaRelayRefusal::NotReady) ||
