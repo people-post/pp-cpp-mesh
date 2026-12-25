@@ -587,6 +587,9 @@ private:
   /** Apply the gate to Amp's ch0 capability (listen multiaddrs per peer); after every Amp (re)build. */
   void ApplyAddressDisclosureToAmp();
   std::unique_ptr<AmpDhtProtocol> amp_dht_;
+  /** The device's signer and public key (MeshIdentityConfig) from Start, for amp and the DHT; empty after Stop. */
+  MeshDeviceSigner device_signer_;
+  std::vector<uint8_t> device_public_key_;
   /** The DHT's self-publish io tick (0: none). */
   pp::amp::AmpRuntime::IoTickId dht_tick_ = 0;
   ServiceLoadMonitor own_load_;

@@ -5,6 +5,7 @@
 #include "amp/link/AmpRuntime.h"
 #include "mesh/dht/DhtRecordStore.h"
 #include "mesh/dht/DhtRoutingTable.h"
+#include "mesh/dht/MeshDeviceSigner.h"
 #include "mesh/dht/client/DhtLookup.h"
 #include "mesh/dht/DhtTypes.h"
 #include "common/CodedFailure.h"
@@ -140,6 +141,13 @@ public:
   DhtClient& operator=(const DhtClient&) = delete;
 
   void Configure(const AmpDhtProtocolConfig& config);
+  /**
+   * The self record is signed with `sign` and carries `public_key` (ML-DSA-65), in place of the config's
+   * device_signing_secret and device_signing_public, which are then not read. Each signature is checked against the key
+   * before the record goes out: a signature of the wrong size or one the key does not verify publishes nothing. Set it
+   * before Start.
+   */
+  void SetDeviceSigner(MeshDeviceSigner sign, std::vector<uint8_t> public_key);
   void Start();
   void Stop();
   bool IsStarted() const { return started_.load(std::memory_order_acquire); }
@@ -201,6 +209,8 @@ private:
   DhtRecordStore& store_;
   DhtRoutingTable& table_;
   AmpDhtProtocolConfig config_;
+  MeshDeviceSigner device_signer_;
+  std::vector<uint8_t> device_public_;
   std::atomic<bool> started_{false};
   int64_t self_seq_ = 0;
   DhtClocks clocks_;

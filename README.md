@@ -67,6 +67,11 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
 
 - **Identity and peers:** `LocalPeerId`, `RegisterEndpoint`, `SetAdvertisedNodeInfo`, `RemoteCapability`,
   `AddLinkEventListener` / `RemoveLinkEventListener`, `WireVersions`.
+- **The device identity** (v16.1): `MeshHostConfig::host` gives the ML-DSA-65 public key and a signer
+  (`MeshIdentityConfig::device_signer`; `MeshIdentityConfig::FromSecretKey` makes one that holds the key once, wiped).
+  The one signer proves the identity in each amp handshake and signs the DHT self record, and signs nothing else
+  (`IsMeshDeviceSignMessage`), so a host's own signer can keep the key outside the process. The private-key field is
+  deprecated ([docs/NEXT_MAJOR.md](docs/NEXT_MAJOR.md)).
 - **Services:** `Serving` (circuit relay, media relay, DHT, directory), `SetCircuitRelayServeInbound` /
   `SetMediaRelayServeInbound`, `SetCircuitRelayAdmission` / `SetMediaRelayAdmission`, `SetDirectoryNodes` (the list
   it serves; false until the directory runs; a host's own row is `SetOwnDirectoryRow`'s, below).

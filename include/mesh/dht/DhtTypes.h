@@ -131,6 +131,11 @@ struct AmpDhtProtocolConfig {
    * and out of the routing table. A peer whose link is up counts as alive whatever it says.
    */
   std::function<bool(const std::string& peer_id)> reach_held_down;
+  /**
+   * The self record's signing key pair (ML-DSA-65). Not read when the protocol has a device signer
+   * (AmpDhtProtocol::SetDeviceSigner), which MeshHost::Start gives it from the host's identity (MeshIdentityConfig).
+   * device_signing_secret is deprecated since v16.1.0 (docs/NEXT_MAJOR.md): give a signer instead.
+   */
   std::vector<uint8_t> device_signing_secret;
   std::vector<uint8_t> device_signing_public;
   MeshDhtConfig tunables{};
