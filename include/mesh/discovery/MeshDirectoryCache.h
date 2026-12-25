@@ -81,13 +81,17 @@ private:
   pp::Lifetime lifetime_;
 };
 
-/** Flatten the directory's mesh_node hits into per-endpoint rows for hop policy. */
 /**
  * Claims only exclude: drop the nodes that say they speak another amp wire version. A node that says
  * nothing (amp_wire 0: before nodes said it) stays and is dialed as before; a claim never ranks a node higher.
  */
 std::vector<MeshDirectoryNode> WithoutOtherWireVersions(std::vector<MeshDirectoryNode> nodes);
 
+/**
+ * The directory's mesh_node hits as per-device rows for hop policy: one row per endpoint with a PeerId, carrying the
+ * node's capabilities, claims and name fields (an empty entity_kind reads as mesh_node). A hit with no endpoint gives
+ * no row. Since v16.0.0 the conversion is direct; the name directory (NameRecord) it went through is gone.
+ */
 std::vector<MeshDirectoryNode> MeshDirectoryNodesFromHits(const std::vector<MeshNodeHit>& hits);
 
 } // namespace pp::mesh

@@ -84,20 +84,11 @@ private:
   PendingDones<std::function<void(ListRoe)>> pending_;
 };
 
-/**
- * IDirectoryClient adapter over AmpDirectoryProtocol (the directory's Amp twin). Person lookups fail, so a client that
- * fails over falls through to its next backend.
- */
+/** IDirectoryClient adapter over AmpDirectoryProtocol (the directory's Amp twin): the node list. */
 class AmpDirectoryClient : public IDirectoryClient {
 public:
   explicit AmpDirectoryClient(AmpDirectoryProtocol& service);
 
-  /**
-   * Both refuse: the Amp directory lists mesh nodes only. Deprecated since v15.2.0, removed at v16.0.0, when
-   * pp-cpp-mesh-types 3.0.0's IDirectoryClient keeps the node list alone (pp-specs DG008).
-   */
-  Roe<std::vector<DirectoryHit>> SearchPeople(const std::string& query) override;
-  Roe<DirectoryHit> LookupByAccount(const std::string& account_id) override;
   Roe<std::vector<MeshNodeHit>> ListMeshNodes() override;
 
 private:
