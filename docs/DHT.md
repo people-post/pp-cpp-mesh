@@ -356,7 +356,8 @@ most 3 refreshes an hour in total. No other background traffic but the publish (
 The mesh does the DHT's work; a host configures it and reads what it finds.
 
 - **Configure** (`MeshHost::ConfigureAmpDht`, `AmpDhtProtocolConfig`): `participate`; the device's signing keys
-  (`device_signing_secret`, `device_signing_public`); the capabilities to publish; `reach_held_down` (the reach
+  (`device_signing_secret`, `device_signing_public`), which a host leaves unset (v16.1: its device signer signs the
+  self record, checked against the device's public key before it goes out); the capabilities to publish; `reach_held_down` (the reach
   record, D5); the tunables (`MeshDhtConfig`, below). The host fills in what is left unset: the query peers (kept
   current as the seeds and the directory change), the published addresses and relays, and the gate.
 - **Serve** (`MeshHostConfig::services.dht`, a ServingNode; `MeshHost::RefreshAmpDhtHosting` changes it live).

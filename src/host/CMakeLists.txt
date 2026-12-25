@@ -5,6 +5,7 @@ pp_mesh_add_folder_library(host
     LocalNetworkGate.cpp
     DeviceTrafficPolicy.cpp
     MeshHost.cpp
+    MeshIdentityConfig.cpp
     MeshLinkEventLog.cpp
     MeshOperatorMetrics.cpp
     MeshParties.cpp

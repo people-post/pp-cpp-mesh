@@ -7,11 +7,13 @@
 #include "amp/link/AmpRuntime.h"
 #include "common/metrics/MetricsRegistry.h"
 #include "crypto/MlDsa.h"
+#include "mesh/dht/DhtRecordCodec.h"
 #include "mesh/host/MeshHost.h"
 
 #include <gtest/gtest.h>
 #include <sodium.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -21,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -37,6 +40,9 @@ constexpr const char* kEcho = "/pp-mesh-test/port-echo/1";
 
 /** A mesh node as a product wires one: a MeshHost on a real loopback UDP socket, its connectivity wired. */
 struct Node {
+  /** With a device signer (StartWithSigner): what it was asked to sign, by shape. Outlive the host. */
+  std::atomic<int> identity_signs{0};
+  std::atomic<int> record_signs{0};
   MetricsRegistry metrics;
   MeshHost host{MeshExecutors{}, metrics};
   MeshConnectivity connectivity;
@@ -44,7 +50,11 @@ struct Node {
   std::vector<uint8_t> secret_key;
   std::vector<uint8_t> public_key;
 
-  bool Start() {
+  bool Start() { return StartAs(/*signer_only=*/false); }
+  /** The identity as a signer alone (MeshIdentityConfig::FromSecretKey, counting): the host is given no key bytes. */
+  bool StartWithSigner() { return StartAs(/*signer_only=*/true); }
+
+  bool StartAs(const bool signer_only) {
     auto keys = crypto::MlDsa::GenerateKeyPair();
     if (!keys) {
       return false;
@@ -53,8 +63,21 @@ struct Node {
     public_key.assign(keys->public_key.begin(), keys->public_key.end());
     MeshHostConfig config;
     config.mesh_enabled = true;
-    config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
-    config.host.device_ml_dsa_public_key = std::move(keys->public_key);
+    if (signer_only) {
+      auto identity =
+          MeshIdentityConfig::FromSecretKey(crypto::SecretBytes::Take(std::move(keys->secret_key)), keys->public_key);
+      if (!identity) {
+        return false;
+      }
+      config.host = std::move(*identity);
+      config.host.device_signer = [this, sign = config.host.device_signer](std::span<const uint8_t> message) {
+        ++(pp::amp::IsMshIdentitySignMessage(message) ? identity_signs : record_signs);
+        return sign(message);
+      };
+    } else {
+      config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
+      config.host.device_ml_dsa_public_key = std::move(keys->public_key);
+    }
     if (!host.Start(config)) {
       return false;
     }
@@ -668,6 +691,65 @@ TEST_F(MeshPortTest, AnOpenLooksAPeerWithNoAddressUpInTheDht) {
   ASSERT_TRUE(*opened) << opened->error().message;
   EXPECT_EQ(opened->value().kind, PeerLinkKind::Direct);
   EXPECT_TRUE(a.connectivity.Dial()->IsDialable(b.host.LocalPeerId())) << "B's address, registered from its record";
+  EXPECT_EQ(served->WaitFor(1, 5s), 1u);
+
+  auto session = opened->value().channel.session;
+  a.host.RunOnLane([&session]() { session.reset(); });
+}
+
+// A host given its identity as a signer alone (no key bytes): the signer proves it in each handshake and signs its DHT
+// record, which carries the public key, so a peer that knows no address for it looks it up and reaches it.
+TEST_F(MeshPortTest, AHostWithASignerAloneHandshakesAndPublishesItsRecord) {
+  auto served = std::make_shared<Served>();
+  Node s;
+  Node a;
+  Node b;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.StartWithSigner());
+  const auto dht_config = [](Node& node, std::vector<std::string> query, bool participate) {
+    AmpDhtProtocolConfig config;
+    config.local_peer_id = node.host.LocalPeerId();
+    config.listen_multiaddrs = {node.LoopbackMultiaddr()};
+    config.current_listen_multiaddrs = [ma = node.LoopbackMultiaddr()]() { return std::vector<std::string>{ma}; };
+    config.query_peer_keys = std::move(query); // no device_signing_secret or _public: the host's signer signs
+    config.participate = participate;
+    node.host.ConfigureAmpDht(std::move(config));
+  };
+  dht_config(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  dht_config(b, {s.host.LocalPeerId()}, true);
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  dht_config(a, {s.host.LocalPeerId()}, false);
+
+  const auto b_at_s = [&]() -> std::optional<PeerRoutingRecord> {
+    for (const PeerRoutingRecord& record : s.host.DhtNodes()) {
+      if (record.peer_id == b.host.LocalPeerId()) {
+        return record;
+      }
+    }
+    return std::nullopt;
+  };
+  for (int i = 0; i < 100 && !b_at_s(); ++i) {
+    std::this_thread::sleep_for(100ms);
+  }
+  const auto record = b_at_s();
+  ASSERT_TRUE(record.has_value()) << "S holds B's record";
+  EXPECT_TRUE(VerifyPeerRoutingRecordStandalone(*record)) << "signed by B's signer, with B's public key";
+  EXPECT_GE(b.record_signs.load(), 1);
+  EXPECT_GE(b.identity_signs.load(), 1) << "B's link to S was proved by the signer";
+
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  ASSERT_FALSE(a.connectivity.Dial()->IsDialable(b.host.LocalPeerId())) << "A knows no address for B";
+  const auto opened =
+      OpenByClassAndWait(*port, b.host.LocalPeerId(), PeerReachRequest{}, pp::amp::ChannelClass::Control, 20s);
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(*opened) << opened->error().message;
+  EXPECT_EQ(opened->value().channel.peer_id, b.host.LocalPeerId());
   EXPECT_EQ(served->WaitFor(1, 5s), 1u);
 
   auto session = opened->value().channel.session;

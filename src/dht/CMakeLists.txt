@@ -2,6 +2,7 @@ pp_mesh_add_folder_library(dht
   SOURCES
     DhtClocks.cpp
     DhtRecordCodec.cpp
+    MeshDeviceSigner.cpp
     DhtRecordStore.cpp
     DhtKey.cpp
     DhtRateLimiter.cpp
