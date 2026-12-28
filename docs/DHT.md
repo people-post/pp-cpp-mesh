@@ -523,25 +523,30 @@ against its soft reputation as any server's does.
 
 ### 8.3 Help limits
 
+The limits are the operator's settings (`AmpDhtProtocolConfig::help_limits`); these are the starting values. Each
+is held within the one above it: the strangers' pool is a share of the helper's limits, and the network limit a
+share of the strangers' pool, so no one network can take the whole pool and strangers can never take all of the
+helper.
+
 | Limit | Starting value | Over it |
 |-------|----------------|---------|
-| per asker (PeerId) | 1 walk in flight, 6 a minute | `rate_limited`, `retry_after_ms` until the asker's next slot |
-| per asker's network, strangers only | 3 walks in flight | `rate_limited` |
 | per helper | 8 walks in flight, 120 a minute | `rate_limited` |
-| strangers (askers `help_priority` calls `Stranger`) | 2 of the 8 in flight, 24 of the 120 a minute | `rate_limited` |
+| strangers (askers `help_priority` calls `Stranger`), together | 6 of the 8 in flight, 90 of the 120 a minute: known askers always have at least 2 in flight and 30 a minute | `rate_limited` |
+| per asker's network, strangers only | half the strangers' pool in flight (3 of 6) | `rate_limited` |
+| per asker (PeerId) | 1 walk in flight, 6 a minute | `rate_limited`, `retry_after_ms` until the asker's next slot |
 
 The limits are keyed by the asker's PeerId and network, whatever kind of host it is: an asker that also takes part
 counts the same.
 
 **An asker's network** is its link's remote address's IPv4 /24 or IPv6 /48 when the link is direct or punched. An
 asker whose link runs over a relay carrier (Amp `LinkPathKind::Carrier`) has no address of its own there; its
-network is the relay (the carrier link's peer). So strangers behind one relay share 3 walks in flight, and so do
+network is the relay (the carrier link's peer). So strangers behind one relay share half the strangers' pool, and so do
 strangers behind one carrier's NAT on one /24. That is meant: many strangers from one place is what the limit is
-for. Known askers are not held to it, so the devices of one household behind one relay or one NAT are not held to 3
-together; each is still held to its own 1 in flight.
+for. Known askers are not held to it, so the devices of one household behind one relay or one NAT do not share it;
+each is still held to its own 1 in flight.
 
 **`help_priority(asker)`** (`AmpDhtProtocolConfig::help_priority`) → `Known` or `Stranger`: the consumer says which
-askers it knows. Known askers use the whole of the helper's limits; strangers share the stranger pool. With no hook,
+askers it knows. Known askers use the whole of the helper's limits; strangers share the strangers' pool. With no hook,
 every asker is a stranger. The hook is given the asker only, never the target.
 
 **Logs and status** count, never name: helped walks, refused by limit (by which), known and stranger, the found
@@ -673,6 +678,11 @@ All in mesh (`AmpDhtProtocolConfig`, `MeshHopPolicy`), no mesh-types change. Add
 The costs, estimated and to be measured: a walk sends at most 30 asks, about 7 KB a record and 2.5 KB of hints an
 answer, so up to about 300 KB and up to about 30 Amp handshakes a helped walk, and 1–3 ML-DSA-65 verifies typical.
 The limits of § 8.3 follow from what a helper can carry.
+
+The strangers' pool is the first number to measure. In step 1 most askers are strangers to the helper they ask (a
+helper knows few of the hosts that list it), so that pool, not the known askers' share, decides whether looking up
+only through helpers works: how many helped lookups a helper answers in a minute at a busy hour, and how often an
+asker meets `rate_limited` at every helper it may ask.
 
 ### 8.9 Left for later
 
