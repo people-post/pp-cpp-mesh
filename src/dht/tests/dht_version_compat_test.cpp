@@ -319,6 +319,7 @@ TEST_F(DhtVersionCompatTest, AStoreOfARecordWithRelaysAndNoAddressIsKept) {
   ASSERT_TRUE(held.has_value());
   EXPECT_TRUE(held->multiaddrs.empty());
   EXPECT_EQ(PeerRoutingRecordRelays(*held), std::vector<std::string>{h_->peer_id_b});
+  EXPECT_FALSE(seed.RoutingTable().Contains(h_->peer_id_a)) << "no table entry: there is no address to dial";
 
   const common::Object found =
       Parse(Ask(R"({"op":"find_peer","req_id":"f","version":1,"peer_id":")" + h_->peer_id_a + R"("})"));
