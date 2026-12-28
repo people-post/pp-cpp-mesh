@@ -1,7 +1,8 @@
 # The mesh DHT
 
 Status: built — design agreed 2026-10-21 (decisions D1–D5, § 3), build order § 7, steps 1–6 done (step 6 of
-docs/PEER_REACH.md § 7).
+docs/PEER_REACH.md § 7). Proposed, not built: helping (D6, § 8), the first step toward hosts that take part by
+default; § 8 is a design for review, and the code does none of it yet.
 
 This is the DHT's one document: the contract a consumer builds against — the transport and messages (§ 4.3), the
 record (§ 4.5a, § 4.5b), keys, lookups, publishing and limits (§ 4.1–4.8) — and the design and decisions behind it. A
@@ -59,12 +60,17 @@ unanswering. A host that serves without taking part answers `participant: false`
 (§ 4.2), but it holds the records publishers store at their query peers (§ 4.5). Every host's client runs: a lookup
 by one that does not take part asks only its query peers (D2).
 
+These rows are today's settings, not protocol: nothing on the wire or in the record says what kind of host asks,
+answers or is the subject of a record. Helping (§ 8) adds a column, a host that walks for others, and a way to look up
+through such hosts without walking.
+
 ## 3. Decisions (agreed)
 
 | # | Question | Decision |
 |---|----------|----------------|
 | D1 | Complete it now, or after the open reach / error-code items? | After. It is a project of its own (§ 7, ~6 steps + a lab); nothing in calls or chat waits on it — the directory and seeds carry discovery today. |
-| D2 | Who looks up? | Hosts that take part walk the DHT. Others do **not** walk it: an iterative lookup tells strangers whom you are looking for (your contacts). They ask their own query peers (seeds, directory nodes) only and follow no hints. Revisit only with a privacy design (e.g. lookups through a trusted Node). |
+| D2 | Who looks up? | Hosts that take part walk the DHT. Others do **not** walk it: an iterative lookup tells strangers whom you are looking for (your contacts). They ask their own query peers (seeds, directory nodes) only and follow no hints. Revisit only with a privacy design (e.g. lookups through a trusted Node). *Proposed amendment (§ 8):* a host that does not take part still walks nothing; it may look up through the helpers its consumer lists (D6), which walk for it. Who takes part, who helps and who looks up through whom are a host's settings and its consumer's choice, not protocol. |
+| D6 | *Proposed.* How does a host that does not walk find a peer its query peers do not know? | Through **helpers**: hosts that take part and walk on an asker's behalf (`find_peer` with `walk`, § 8.1). A helper learns asker and target; the consumer chooses whom it trusts with that (its own listed helpers), and spreads its asks over several. A helper's own asks never carry `walk`, so helping does not cascade. Helpers bound the work per asker, per subnet and in total, and may favour askers they know (§ 8.3). |
 | D3 | What does a node store? | A node STOREs only **its own** record, at the k nodes **closest to its key** (found by a lookup) and at its query peers. Third-party storage stays out. |
 | D4 | How hard against Sybil / eclipse? | Records are signed and carry the signer's public key (`public_key_b64`; the key derives the PeerId), so any node checks a record on its own and a hostile node cannot forge one — it can only withhold or misroute. A record that does not check is dropped, whoever serves it. v1 mitigations: node IDs derived from PeerIds; a routing-table entry only after an authenticated exchange; ≤ 2 entries per /24 per bucket; keep long-lived entries over newcomers; ask α in parallel and accept the best valid record. Disjoint-path lookups (S/Kademlia) are later, if the labs show eclipse is cheap. |
 | D5 | Where does liveness come from? | The reach record (PEER_REACH.md § 4): DHT RPCs are dials, so their outcomes land there already. The table evicts entries the record holds down; `ping` only when a full bucket's oldest entry has not been heard from for a while. The soft reputation stays for *misbehaviour* (malformed or wrongly signed records) — reachability is the record's. |
@@ -418,6 +424,9 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
 - **Load:** nodes answer strangers' `find_peer`; the inbound rate limits stay, plus the per-lookup
   RPC bound.
 - **Eclipse:** v1 mitigations above; the lab measures how many hostile nodes it takes.
+- **Helping (§ 8):** a helper sees whom each asker looks for. The cover that many askers give one another grows with
+  a helper's volume and is promised nowhere; spreading asks over several helpers limits what one learns, it does not
+  hide it. A helper answers strangers' walks with its own links and CPU, bounded by § 8.3.
 
 ## 7. Build order
 
@@ -444,3 +453,188 @@ expired record is skipped, not held against its server).
    node's DHT smoke test passes again (a publish nobody answered retries in 10 s; missing
    query-peer records are looked up every 15 s; the reachability probe no longer opens a second
    link to its seed).
+
+## 8. Helping (proposed, not built)
+
+The first step toward hosts that take part by default: hosts that take part walk for others (helpers), and a host
+that does not walk looks peers up through helpers its consumer lists. Proposed for review; when built, these sections
+fold into § 2–§ 4 and the status line changes. Every value below is a starting value, to be measured before release
+(§ 8.8).
+
+Nothing here assumes what kind of host asks, helps, or is a record's subject. Who takes part, who helps, who publishes
+and who looks up through whom stay settings (§ 2). A later step that has more hosts take part or be findable changes
+a setting or adds an op, not the meaning of a field (§ 8.9).
+
+### 8.1 Wire
+
+The `version` stays 1. Every new field is optional, and a reader takes an absent one as `false` or "not given".
+
+| Message | New field | Meaning |
+|---------|-----------|---------|
+| `find_peer` | `walk` (bool) | the asker asks the server to walk for it if it has no record. Only an asker sets it: a helper's own asks for that walk never carry it, so helping never cascades |
+| `find_peer_result` | `walked` (bool) | this answer reflects a walk for the target: one the server ran for this ask, one it joined, or one whose "nobody had it" is still in its negative cache (§ 4.4). Absent or `false` with no record: the server did not walk (it does not help, it is older, or it held the record already) |
+| `find_peer_result`, `pong` | `helps` (bool) | the server walks for askers that set `walk` |
+| `error` `rate_limited` | `retry_after_ms` (int) | how long before the server takes the same asker's ask again. Any `rate_limited` may carry it |
+
+An older server ignores `walk` and answers as § 4.3 does, with no `walked` and no `helps`, so an asker reads it as a
+server that did not walk and asks another helper (§ 8.4). An older asker never sets `walk` and ignores the new
+fields. A walk answer's `closer_peers` may be empty: the asker that set `walk` follows no hints (§ 8.4).
+
+### 8.2 The server
+
+A server that helps (`AmpDhtProtocolConfig::help`, off by default; only a host that takes part may set it) answers a
+`find_peer` with `walk`, in order:
+
+1. The § 4.3 checks, and the per-peer window (§ 4.8), which counts the ask once as it counts any `find_peer`.
+2. A record held (the store or the found-record cache, § 8.6) answers at once, `walked: false`. A target in the
+   negative cache answers at once with no record, `walked: true`.
+3. The help limits (§ 8.3): over one, `rate_limited` with `retry_after_ms`.
+4. A walk for the same target already running: the ask joins it and is answered when it ends (it still counts in the
+   asker's own limits).
+5. Otherwise one ordinary walk, as a host that takes part runs one for itself (§ 4.4: the table's closest and the
+   query peers as seeds, `closer_peers` followed), its asks without `walk`, with a hard 8 s deadline from the ask's
+   arrival (`kHelpWalkDeadlineMs`). The answer goes back through the inbound reply the server already uses for its
+   answers, so the channel stays open for the walk. A found record goes to the found-record cache, never the store.
+
+A server that does not help answers a `walk` ask as § 4.3 does, `helps: false`. Helped walks are counted apart from
+the host's own lookups (`max_concurrent_lookups`, § 4.8), so askers cannot starve the host's own lookups, nor its
+own lookups the askers.
+
+The asker checks the record on its own, as § 4.4 says for any answered record; a helper that served a bad one counts
+against its soft reputation as any server's does.
+
+### 8.3 Help limits
+
+| Limit | Starting value | Over it |
+|-------|----------------|---------|
+| per asker (PeerId) | 1 walk in flight, 6 a minute | `rate_limited`, `retry_after_ms` until the asker's next slot |
+| per subnet of askers (IPv4 /24, IPv6 /48) | 3 walks in flight | `rate_limited` |
+| per helper | 8 walks in flight, 120 a minute | `rate_limited` |
+| strangers (askers `help_priority` calls `Stranger`) | 2 of the 8 in flight, 24 of the 120 a minute | `rate_limited` |
+
+The limits are keyed by the asker's PeerId and address, whatever kind of host it is: an asker that also takes part
+counts the same. A joined walk (§ 8.2, step 4) counts in the asker's limits but not again in the helper's.
+
+**`help_priority(asker)`** (`AmpDhtProtocolConfig::help_priority`) → `Known` or `Stranger`: the consumer says which
+askers it knows. Known askers use the whole of the helper's limits; strangers share the stranger pool. With no hook,
+every asker is a stranger. The hook is given the asker only, never the target.
+
+**Logs and status** count, never name: helped walks, joined, refused by limit (by which), known and stranger, the
+found-record cache's size. No log line names an asker and a target together.
+
+### 8.4 Looking up through helpers
+
+`AmpDhtProtocolConfig::lookup` chooses how `FindPeer` looks up when the record is not held:
+
+| Mode | Who it asks | Hints | Default for |
+|------|-------------|-------|-------------|
+| `QueryPeers` | its query peers, as § 4.4 says for a host that does not take part | none | a host that does not take part (today's behaviour, unchanged) |
+| `Helped` | only `helpers`, with `walk` | none | none: a consumer sets it |
+| `Walk` | the query peers and the table's closest, as § 4.4 | followed | a host that takes part |
+
+- **`helpers`** (`AmpDhtProtocolConfig::helpers`, kept current like the query peers) is a list of its own, apart
+  from the query peers: the query peers remain what the host publishes to and bootstraps from (§ 4.2, § 4.5).
+- **Helped**: one helper asked at a time, a walk ask's timeout 10 s plus 2 s for the open (`kHelpedAskTimeoutMs`,
+  the helper's 8 s deadline with slack). Each lookup starts at the next helper in turn, so a host's asks spread over
+  its helpers. A helper that answers a record ends the lookup. One that answers no record with `walked: true` ends
+  it as `NotFound` (negative cache, § 4.4). One that did not walk, failed, is held (`NotServed`) or answered
+  `rate_limited` (held for its `retry_after_ms`) passes the lookup to the next, at most 3 helpers a lookup. With
+  `helpers` empty a lookup fails `NoHelpers` at once (a new `DhtClient::Err`): it never falls back to the query
+  peers, since the consumer chose whom its lookups go to.
+- **Walk** needs `participate` (configure refuses it otherwise): today's policy (D2), a setting a later step may lift.
+- The walks a host that takes part runs for itself (publish § 4.5, refresh § 4.6, the query peers' records § 4.2)
+  are walks in any mode.
+- The result names the helper whose answer carried the record (`DhtFindPeerResult::helper`; empty when held or not
+  helped).
+
+**When a port looks up** (`MeshHopPolicy::dht_lookup`, replacing the `dht_peer_lookup` switch; that field stays and
+`false` still means `Off` until the next major):
+
+| Value | A mesh port looks a peer with no known address up |
+|-------|-----------------------------------------------------|
+| `Off` | never |
+| `AfterMiss` | only after a reach to it missed (`MeshPort::LookUpAfterMiss`), not before the open nor in `Warm` |
+| `Early` (default, today's) | before the open, in `Warm`, and after a miss |
+
+`AfterMiss` asks a helper only when the peer's known addresses and relays did not answer, so a helper learns fewer
+targets.
+
+**The helper as carrier.** A consumer may rank the helper that found a peer lower as a relay for the connection that
+follows, so the same node does not see both the lookup and the connection. What mesh gives for it: the result names
+the helper (above), for the lookups the consumer starts (`MeshHost::FindPeerRecord`, and `MeshConnectivity::LookUpPeer`
+answering the helper beside `known`). One more thing is needed for a port's own lookups, which look up and reach in
+one step, too soon for the consumer to push a new hop order: `MeshHopPolicy::helper_as_carrier` (`Same`, the default,
+or `Lower`), which the port applies to the reach after its own lookup, moving the helper after the other relays of
+its band. The consumer chooses; mesh only applies it.
+
+### 8.5 The record without addresses
+
+To settle before deployed hosts take part by default. A host on relays alone (a relayed host with no address worth
+publishing, or a host that is findable but does not take part, § 8.9) would publish a record naming its relays and no
+address. § 4.5b requires at least one address, and a reader before this change reads a record with none as malformed
+(step 2), skips it, and counts it against the soft reputation of the server that served it: three such and that
+server is skipped for 300 s. Every host that looks up runs such a reader today.
+
+Proposed: a record with no address is **version 3**, and only such a record is.
+
+- v3 is v2's form, field for field and with the same signed bytes but for the version byte (3), and one rule
+  changed: `multiaddrs` may be empty when the relays entry (`0x0009`) names at least one relay. A record that names
+  neither is malformed, as in v2.
+- A writer writes v2 whenever it has an address, so every reader reads it; v3 only when it has none.
+- A reader before this change refuses v3 at step 1, `NewerVersion`: skipped as `records_update_needed`, not held
+  against the server. A `store` server before it answers `bad_version` (the publisher backs off, § 4.5).
+- A reader from this change reads 2 and 3, and a v3 record gives relays only: no table entry (§ 4.2 needs a dial
+  address), no hop candidate (`MeshDirectoryNodeFromDhtRecord` gives none for a record with no address), its
+  relays registered as today's relayed records' are (§ 4.5).
+- A record's `bad_version` names `record_versions` `[2, 3]` from this change.
+
+The alternative, v2 with the rule relaxed, would have every older reader count such records against the servers that
+hold them. Step 1 ships the v3 reader and frozen vectors for it; it publishes no v3 record (who is findable that way
+is § 8.9's).
+
+### 8.6 The store and the found-record cache
+
+Today the store (§ 4.8) holds the records subjects STOREd and the records lookups found. With helping, askers choose
+what a helper looks up, so found records could fill the store and refuse publishers (`store_failed`). Step 1 splits
+it:
+
+| Part | Holds | Bound | When full |
+|------|-------|-------|-----------|
+| Store (`DhtRecordStore`) | records their subjects STOREd (§ 4.3) | 4096 | refuses, as today |
+| Found-record cache | records lookups found, the host's own and those it walked for others | 2048 | evicts the least recently used |
+
+Both keep the highest `seq` per PeerId and a record at most its TTL (at most 24 h); both answer `find_peer` and
+`FindPeer`; a STOREd record wins over a found one for the same PeerId. The status counts each.
+
+### 8.7 Step 1, in order
+
+1. The store split (§ 8.6).
+2. The v3 record reader and its vectors (§ 8.5).
+3. The wire fields (§ 8.1) and the server's help with its limits and `help_priority` (§ 8.2, § 8.3).
+4. `lookup` with `helpers` and `NoHelpers`; the result's helper; `dht_lookup`; `helper_as_carrier` (§ 8.4).
+5. Tests: the help limits and joins under load; an older server's answer to `walk`; a helped lookup over the
+   simulated network; the lab with helpers and hosts that look up only through them.
+
+All in mesh (`AmpDhtProtocolConfig`, `MeshHopPolicy`), no mesh-types change. Additive: a minor.
+
+### 8.8 Measured before release
+
+The costs, estimated and to be measured: a walk sends at most 30 asks, about 7 KB a record and 2.5 KB of hints an
+answer, so up to about 300 KB and up to about 30 Amp handshakes a helped walk, and 1–3 ML-DSA-65 verifies typical.
+The limits of § 8.3 follow from what a helper can carry.
+
+### 8.9 Left for later
+
+- **Table persistence:** the table is in memory (§ 4.2) and rebuilt at each start; a host saving its contacts and
+  seeding from them.
+- **The eclipse lab:** n honest and m hostile hosts, to measure how many it takes to hide a record from a helped
+  lookup (§ 6).
+- **Where pricing hooks go:** `help_priority` is where a consumer's admission sits today; a later hook may admit or
+  refuse an asker with a code and a retry, and be told each walk's cost (asks, bytes, time). Nothing on the wire
+  carries a price.
+- **Every host findable, or taking part.** Step 1 does neither and closes neither. A host's own record with relays
+  only is v3 (§ 8.5). Still to design: who publishes for a host that is often away (itself while up, or a host it
+  trusts, which needs a rule for a record its sender did not sign, since `store` takes the sender's own record
+  only), churn (relays that change as it moves, a TTL fitting how often it can publish), battery and the
+  background (nothing pauses publishing today, § 4.5), and dialling a host on relays alone for DHT asks (no table
+  entry without an address, § 4.2), with limits sized for many more hosts taking part.
