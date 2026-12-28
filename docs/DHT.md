@@ -1,8 +1,8 @@
 # The mesh DHT
 
 Status: built — design agreed 2026-10-21 (decisions D1–D5, § 3), build order § 7, steps 1–6 done (step 6 of
-docs/PEER_REACH.md § 7). Proposed, not built: helping (D6, § 8), the first step toward hosts that take part by
-default; § 8 is a design for review, and the code does none of it yet.
+docs/PEER_REACH.md § 7). Agreed 2026-12-28, not built yet: helping (D6, § 8), the first step toward hosts that
+take part by default; the code does none of § 8 yet.
 
 This is the DHT's one document: the contract a consumer builds against — the transport and messages (§ 4.3), the
 record (§ 4.5a, § 4.5b), keys, lookups, publishing and limits (§ 4.1–4.8) — and the design and decisions behind it. A
@@ -69,8 +69,8 @@ through such hosts without walking.
 | # | Question | Decision |
 |---|----------|----------------|
 | D1 | Complete it now, or after the open reach / error-code items? | After. It is a project of its own (§ 7, ~6 steps + a lab); nothing in calls or chat waits on it — the directory and seeds carry discovery today. |
-| D2 | Who looks up? | Hosts that take part walk the DHT. Others do **not** walk it: an iterative lookup tells strangers whom you are looking for (your contacts). They ask their own query peers (seeds, directory nodes) only and follow no hints. Revisit only with a privacy design (e.g. lookups through a trusted Node). *Proposed amendment (§ 8):* a host that does not take part still walks nothing; it may look up through the helpers its consumer lists (D6), which walk for it. Who takes part, who helps and who looks up through whom are a host's settings and its consumer's choice, not protocol. |
-| D6 | *Proposed.* How does a host that does not walk find a peer its query peers do not know? | Through **helpers**: hosts that take part and walk on an asker's behalf (`find_peer` with `walk`, § 8.1). A helper learns asker and target; the consumer chooses whom it trusts with that (its own listed helpers), and spreads its asks over several. A helper's own asks never carry `walk`, so helping does not cascade. Helpers bound the work per asker, per subnet and in total, and may favour askers they know (§ 8.3). |
+| D2 | Who looks up? | Hosts that take part walk the DHT. Others do **not** walk it: an iterative lookup tells strangers whom you are looking for (your contacts). They ask their own query peers (seeds, directory nodes) only and follow no hints. Revisit only with a privacy design (e.g. lookups through a trusted Node). *Amended 2026-12-28 (§ 8):* a host that does not take part still walks nothing; it may look up through the helpers its consumer lists (D6), which walk for it. Who takes part, who helps and who looks up through whom are a host's settings and its consumer's choice, not protocol. |
+| D6 | How does a host that does not walk find a peer its query peers do not know? | Through **helpers**: hosts that take part and walk on an asker's behalf (`find_peer` with `walk`, § 8.1). A helper learns asker and target; the consumer chooses whom it trusts with that (its own listed helpers), and spreads its asks over several. A helper's own asks never carry `walk`, so helping does not cascade. Helpers bound the work per asker, per subnet and in total, and may favour askers they know (§ 8.3). |
 | D3 | What does a node store? | A node STOREs only **its own** record, at the k nodes **closest to its key** (found by a lookup) and at its query peers. Third-party storage stays out. |
 | D4 | How hard against Sybil / eclipse? | Records are signed and carry the signer's public key (`public_key_b64`; the key derives the PeerId), so any node checks a record on its own and a hostile node cannot forge one — it can only withhold or misroute. A record that does not check is dropped, whoever serves it. v1 mitigations: node IDs derived from PeerIds; a routing-table entry only after an authenticated exchange; ≤ 2 entries per /24 per bucket; keep long-lived entries over newcomers; ask α in parallel and accept the best valid record. Disjoint-path lookups (S/Kademlia) are later, if the labs show eclipse is cheap. |
 | D5 | Where does liveness come from? | The reach record (PEER_REACH.md § 4): DHT RPCs are dials, so their outcomes land there already. The table evicts entries the record holds down; `ping` only when a full bucket's oldest entry has not been heard from for a while. The soft reputation stays for *misbehaviour* (malformed or wrongly signed records) — reachability is the record's. |
@@ -458,12 +458,12 @@ expired record is skipped, not held against its server).
    query-peer records are looked up every 15 s; the reachability probe no longer opens a second
    link to its seed).
 
-## 8. Helping (proposed, not built)
+## 8. Helping (agreed, not built)
 
 The first step toward hosts that take part by default: hosts that take part walk for others (helpers), and a host
-that does not walk looks peers up through helpers its consumer lists. Proposed for review; when built, these sections
-fold into § 2–§ 4 and the status line changes. Every value below is a starting value, to be measured before release
-(§ 8.8).
+that does not walk looks peers up through helpers its consumer lists. Agreed 2026-12-28 as step 1; when built, these
+sections fold into § 2–§ 4 and the status line changes. Every value below is a starting value, to be measured before
+release (§ 8.8).
 
 Nothing here assumes what kind of host asks, helps, or is a record's subject. Who takes part, who helps, who publishes
 and who looks up through whom stay settings (§ 2). A later step that has more hosts take part or be findable changes
@@ -618,7 +618,7 @@ address. § 4.5b requires at least one address, and a reader before this change 
 (step 2), skips it, and counts it against the soft reputation of the server that served it: three such and that
 server is skipped for 300 s. Every host that looks up runs such a reader today.
 
-Proposed: a record with no address is **version 3**, and only such a record is.
+A record with no address is **version 3**, and only such a record is.
 
 - v3 is v2's form, field for field, and one rule changed: `multiaddrs` may be empty when the relays entry (`0x0009`)
   names at least one relay. A record that names neither is malformed, as in v2.
