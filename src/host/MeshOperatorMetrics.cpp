@@ -122,6 +122,8 @@ void WriteServices(MetricsRegistry& r, const MeshOperatorSnapshot& snap) {
     const DhtOpsStats& ops = *snap.dht;
     const char* inbound = "DHT requests served, by op.";
     r.Gauge("pp_dht_records", "DHT records cached.").Set(static_cast<double>(ops.cached_records));
+    r.Gauge("pp_dht_found_records", "DHT records cached that lookups found, served to nobody else.")
+        .Set(static_cast<double>(ops.found_records));
     r.Counter("pp_dht_inbound_requests_total", inbound, {{"op", "find_peer"}}).Mirror(ops.inbound_find_peer);
     r.Counter("pp_dht_inbound_requests_total", inbound, {{"op", "store"}}).Mirror(ops.inbound_store);
     r.Counter("pp_dht_inbound_rate_limited_total", "DHT requests refused by the per-peer rate limit.")

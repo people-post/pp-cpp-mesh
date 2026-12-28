@@ -1,12 +1,16 @@
 #include "mesh/dht/AmpDhtProtocol.h"
 
 #include "common/ValueJson.h"
+
+#include <unordered_set>
+
 namespace pp::mesh {
 
 AmpDhtProtocol::AmpDhtProtocol(pp::amp::AmpRuntime& runtime, WorkerPost post_worker, DhtClocks clocks)
     : clocks_(std::move(clocks)),
       store_(clocks_),
-      client_(runtime, store_, table_, clocks_),
+      found_(clocks_),
+      client_(runtime, store_, found_, table_, clocks_),
       post_worker_(std::move(post_worker)),
       runtime_(runtime) {}
 
@@ -96,11 +100,26 @@ void AmpDhtProtocol::FindPeer(const std::string& target_peer_id, std::function<v
   runtime_.PostToIo(pp::amp::Named("find a peer in the DHT", lane_calls_.Bind(std::move(run))));
 }
 
+std::vector<PeerRoutingRecord> AmpDhtProtocol::SnapshotRecords() const {
+  std::vector<PeerRoutingRecord> out = store_.Snapshot();
+  std::unordered_set<std::string> held;
+  for (const PeerRoutingRecord& record : out) {
+    held.insert(record.peer_id);
+  }
+  for (PeerRoutingRecord& record : found_.Snapshot(DhtFoundRecords::kSelf)) {
+    if (held.insert(record.peer_id).second) {
+      out.push_back(std::move(record));
+    }
+  }
+  return out;
+}
+
 DhtOpsStats AmpDhtProtocol::Stats() const {
   DhtOpsStats stats;
   stats.started = IsStarted();
   stats.participate = config_.participate;
-  stats.cached_records = store_.Size();
+  stats.found_records = found_.Size();
+  stats.cached_records = store_.Size() + stats.found_records;
   stats.routing_contacts = table_.Size();
   DhtServer::Stats inbound;
   {
@@ -132,6 +151,7 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
   object.set("started", stats.started);
   object.set("participate", stats.participate);
   object.set("cached_records", static_cast<int64_t>(stats.cached_records));
+  object.set("found_records", static_cast<int64_t>(stats.found_records));
   object.set("routing_contacts", static_cast<int64_t>(stats.routing_contacts));
   object.set("inbound_find_peer", static_cast<int64_t>(stats.inbound_find_peer));
   object.set("inbound_store", static_cast<int64_t>(stats.inbound_store));

@@ -118,4 +118,103 @@ void DhtRecordStore::Remove(const std::string& peer_id) {
   by_peer_id_.erase(peer_id);
 }
 
+std::string DhtFoundRecords::KeyOf(const std::string& found_for, const std::string& peer_id) {
+  std::string key = found_for;
+  key.push_back('\0'); // neither a PeerId nor kSelf holds one
+  key += peer_id;
+  return key;
+}
+
+bool DhtFoundRecords::Put(const std::string& found_for, PeerRoutingRecord record) {
+  if (record.peer_id.empty()) {
+    return false;
+  }
+  const int64_t now = clocks_.WallSeconds();
+  if (PeerRoutingRecordExpired(record, now)) {
+    return false;
+  }
+  const int64_t effective_expiry = EffectiveExpirySeconds(record);
+  if (StoredExpired(effective_expiry, now)) {
+    return false;
+  }
+  std::string key = KeyOf(found_for, record.peer_id);
+  std::lock_guard lock(mutex_);
+  if (const auto it = by_key_.find(key); it != by_key_.end()) {
+    Entry& entry = *it->second;
+    if (entry.record.seq > record.seq && !StoredExpired(entry.effective_expiry_seconds, now)) {
+      return false;
+    }
+    entry.record = std::move(record);
+    entry.effective_expiry_seconds = effective_expiry;
+    uses_.splice(uses_.begin(), uses_, it->second);
+    return true;
+  }
+  if (by_key_.size() >= capacity_) {
+    PruneExpiredLocked(now);
+  }
+  while (by_key_.size() >= capacity_) {
+    const Entry& oldest = uses_.back();
+    by_key_.erase(KeyOf(oldest.found_for, oldest.record.peer_id));
+    uses_.pop_back();
+  }
+  uses_.push_front(Entry{found_for, std::move(record), effective_expiry});
+  by_key_.emplace(std::move(key), uses_.begin());
+  return true;
+}
+
+std::optional<PeerRoutingRecord> DhtFoundRecords::Get(const std::string& found_for, const std::string& peer_id) {
+  if (peer_id.empty()) {
+    return std::nullopt;
+  }
+  const int64_t now = clocks_.WallSeconds();
+  std::lock_guard lock(mutex_);
+  const auto it = by_key_.find(KeyOf(found_for, peer_id));
+  if (it == by_key_.end()) {
+    return std::nullopt;
+  }
+  if (StoredExpired(it->second->effective_expiry_seconds, now)) {
+    uses_.erase(it->second);
+    by_key_.erase(it);
+    return std::nullopt;
+  }
+  uses_.splice(uses_.begin(), uses_, it->second);
+  return it->second->record;
+}
+
+std::vector<PeerRoutingRecord> DhtFoundRecords::Snapshot(const std::string& found_for) const {
+  const int64_t now = clocks_.WallSeconds();
+  std::lock_guard lock(mutex_);
+  std::vector<PeerRoutingRecord> out;
+  for (const Entry& entry : uses_) {
+    if (entry.found_for == found_for && !StoredExpired(entry.effective_expiry_seconds, now)) {
+      out.push_back(entry.record);
+    }
+  }
+  return out;
+}
+
+size_t DhtFoundRecords::Size() const {
+  const int64_t now = clocks_.WallSeconds();
+  std::lock_guard lock(mutex_);
+  size_t count = 0;
+  for (const Entry& entry : uses_) {
+    if (!StoredExpired(entry.effective_expiry_seconds, now)) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+/** Caller holds mutex_. */
+void DhtFoundRecords::PruneExpiredLocked(const int64_t now) {
+  for (auto it = uses_.begin(); it != uses_.end();) {
+    if (StoredExpired(it->effective_expiry_seconds, now)) {
+      by_key_.erase(KeyOf(it->found_for, it->record.peer_id));
+      it = uses_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
 } // namespace pp::mesh

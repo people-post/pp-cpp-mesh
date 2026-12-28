@@ -114,8 +114,9 @@ int64_t DhtClient::NextPublishSettleSeconds(const int64_t previous_seconds, cons
   return std::min<int64_t>(previous_seconds <= 0 ? kPublishSettleFirstSeconds : previous_seconds * 2, cap);
 }
 
-DhtClient::DhtClient(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, DhtRoutingTable& table, DhtClocks clocks)
-    : runtime_(runtime), store_(store), table_(table), clocks_(std::move(clocks)) {}
+DhtClient::DhtClient(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, DhtFoundRecords& found,
+                     DhtRoutingTable& table, DhtClocks clocks)
+    : runtime_(runtime), store_(store), found_(found), table_(table), clocks_(std::move(clocks)) {}
 
 void DhtClient::Configure(const AmpDhtProtocolConfig& config) {
   config_ = config;
@@ -202,11 +203,18 @@ void DhtClient::NoteAnswered(const std::string& peer_key, const common::Object& 
   const std::string peer_id = link.peer_id;
   if (its_record && its_record->peer_id == peer_id) {
     NoteHeard(peer_id, PeerRoutingRecordDialAddr(*its_record));
-  } else if (auto stored = store_.Get(peer_id)) {
+  } else if (auto stored = Held(peer_id)) {
     NoteHeard(peer_id, PeerRoutingRecordDialAddr(*stored));
   } else if (!reached_at.empty() && pp::amp::PeerIdFromMultiaddr(reached_at) == peer_id) {
     NoteHeard(peer_id, reached_at);
   } // else admitted once its record is cached (the publish tick warms the query peers')
+}
+
+std::optional<PeerRoutingRecord> DhtClient::Held(const std::string& peer_id) const {
+  if (auto stored = store_.Get(peer_id)) {
+    return stored;
+  }
+  return found_.Get(DhtFoundRecords::kSelf, peer_id);
 }
 
 void DhtClient::PingContact(const DhtContact& contact) {
@@ -498,7 +506,7 @@ void DhtClient::WarmQueryPeersIfDue(const int64_t now) {
     if (peer_key.empty() || peer_key == config_.local_peer_id || HeldDown(peer_key)) {
       continue;
     }
-    if (auto hit = store_.Get(peer_key); hit && !PeerRoutingRecordExpired(*hit, now_sec)) {
+    if (auto hit = Held(peer_key); hit && !PeerRoutingRecordExpired(*hit, now_sec)) {
       continue;
     }
     // Each ask dials the query peers. One whose own record nobody has (a seed that serves without publishing itself)
@@ -618,7 +626,7 @@ void DhtClient::FindPeer(const std::string& target_peer_id, std::function<void(F
     on_done(FindPeerRoe::error(Failure::Of(Err::InvalidRequest, "missing target peer_id")));
     return;
   }
-  if (auto local = store_.Get(target_peer_id)) {
+  if (auto local = Held(target_peer_id)) {
     DhtFindPeerResult result;
     result.peer_id = target_peer_id;
     result.record = *local;
@@ -657,7 +665,7 @@ void DhtClient::FindPeer(const std::string& target_peer_id, std::function<void(F
   Walk(target_peer_id, DhtLookup::Limits::ForK(table_.K()), [this, target_peer_id, on_done](WalkOutcome outcome) {
     inflight_lookups_.fetch_sub(1, std::memory_order_acq_rel);
     if (outcome.record) {
-      store_.Put(*outcome.record);
+      found_.Put(DhtFoundRecords::kSelf, *outcome.record);
       DhtFindPeerResult result;
       result.peer_id = target_peer_id;
       result.record = std::move(*outcome.record);

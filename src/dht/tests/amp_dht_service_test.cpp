@@ -271,6 +271,70 @@ TEST(AmpDhtProtocolTest, ALookupFollowsCloserPeersAndCachesTheMiss) {
   node_r.Stop();
 }
 
+// What a host's own lookup found is its own (docs/DHT.md § 8.6): it answers the host's next lookup, and another's
+// find_peer gets none of it. A (serving, not taking part) finds R's record at R; B, whose one query peer is A, asks A
+// for R and is answered no record.
+TEST(AmpDhtProtocolTest, ARecordAHostFoundForItselfIsNotServedToOthers) {
+  auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto h = std::move(*created);
+  ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_b->RegisterEndpoint(h->peer_id_a, h->ma_a)));
+  h->runtime_a->SetAcceptInbound(true); // A serves B
+
+  AmpDhtProtocol node_r(*h->runtime_r);
+  AmpDhtProtocol node_a(*h->runtime_a);
+  AmpDhtProtocol node_b(*h->runtime_b);
+  const auto config_for = [](const std::string& peer_id, const std::string& ma, const pp::amp::MshIdentity& id,
+                             std::vector<std::string> query_peers, bool participate) {
+    AmpDhtProtocolConfig cfg;
+    cfg.local_peer_id = peer_id;
+    cfg.listen_multiaddrs = {ma};
+    cfg.device_signing_secret = id.ml_dsa_secret_key;
+    cfg.device_signing_public = id.ml_dsa_public_key;
+    cfg.query_peer_keys = std::move(query_peers);
+    cfg.participate = participate;
+    return cfg;
+  };
+  node_r.Configure(config_for(h->peer_id_r, h->ma_r, h->relay, {}, true));
+  node_a.Configure(config_for(h->peer_id_a, h->ma_a, h->alice, {h->peer_id_r}, false));
+  node_a.SetServing(true);
+  node_b.Configure(config_for(h->peer_id_b, h->ma_b, h->bob, {h->peer_id_a}, false));
+  node_r.Start();
+  node_a.Start();
+  node_b.Start();
+  node_r.Tick(); // its self record
+
+  const auto find = [&](AmpDhtProtocol& node, const std::string& target) {
+    SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+    node.FindPeer(target, [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
+    h->PumpUntil([&]() { return wait.IsSettled(); }, 4000);
+    return wait.Wait(std::chrono::seconds(5),
+                     AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::Timeout, "find_peer timed out"));
+  };
+  auto found = find(node_a, h->peer_id_r);
+  ASSERT_TRUE(static_cast<bool>(found)) << found.error().message;
+  EXPECT_FALSE(found->from_cache);
+  EXPECT_EQ(node_a.Stats().found_records, 1u);
+  EXPECT_EQ(node_a.Stats().cached_records, 1u) << "found, not stored";
+  ASSERT_TRUE(node_a.LocalRecord(h->peer_id_r).has_value());
+  ASSERT_EQ(node_a.SnapshotRecords().size(), 1u);
+
+  auto again = find(node_a, h->peer_id_r);
+  ASSERT_TRUE(static_cast<bool>(again)) << again.error().message;
+  EXPECT_TRUE(again->from_cache) << "the host's own next lookup is answered from what it found";
+
+  const uint64_t served_before = node_a.Stats().inbound_find_peer;
+  auto asked = find(node_b, h->peer_id_r);
+  ASSERT_FALSE(static_cast<bool>(asked)) << "A answered B with what it found for itself";
+  EXPECT_EQ(asked.error().GetCode(), AmpDhtProtocol::Err::NotFound) << asked.error().message;
+  EXPECT_GT(node_a.Stats().inbound_find_peer, served_before) << "A was asked and answered";
+
+  node_b.Stop();
+  node_a.Stop();
+  node_r.Stop();
+}
+
 // Publishing (docs/DHT.md § 4.5): B stores its record at the closest nodes a walk to its key
 // finds — A too, though A is not B's query peer and never looked B up. A closed gate publishes
 // nothing; new addresses publish again at once.

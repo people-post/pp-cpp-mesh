@@ -392,6 +392,74 @@ TEST(DhtRecordStoreTest, RejectsNewPeerWhenFullOfLiveRecords) {
   EXPECT_EQ(store.Size(), 50u);
 }
 
+PeerRoutingRecord FoundRecordFor(const std::string& peer_id, int64_t seq, int64_t issued_at) {
+  PeerRoutingRecord record;
+  record.peer_id = peer_id;
+  record.seq = seq;
+  record.ttl_seconds = 60;
+  record.issued_at = issued_at;
+  record.multiaddrs = {"/ip4/203.0.113.8/udp/443/adp/2/p2p/" + peer_id};
+  return record;
+}
+
+// docs/DHT.md § 8.6: a found record is kept for whom it was found, and answers only that one.
+TEST(DhtFoundRecordsTest, ARecordAnswersOnlyWhomItWasFoundFor) {
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  DhtFoundRecords found;
+  ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, FoundRecordFor("12D3KooWTarget", 1, now)));
+  ASSERT_TRUE(found.Put("12D3KooWAsker", FoundRecordFor("12D3KooWOther", 1, now)));
+  EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWTarget").has_value());
+  EXPECT_FALSE(found.Get("12D3KooWAsker", "12D3KooWTarget").has_value());
+  EXPECT_FALSE(found.Get(DhtFoundRecords::kSelf, "12D3KooWOther").has_value());
+  EXPECT_TRUE(found.Get("12D3KooWAsker", "12D3KooWOther").has_value());
+  EXPECT_EQ(found.Snapshot(DhtFoundRecords::kSelf).size(), 1u);
+  EXPECT_EQ(found.Size(), 2u);
+}
+
+TEST(DhtFoundRecordsTest, TheHighestSeqIsKept) {
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  DhtFoundRecords found;
+  ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, FoundRecordFor("12D3KooWTarget", 5, now)));
+  EXPECT_FALSE(found.Put(DhtFoundRecords::kSelf, FoundRecordFor("12D3KooWTarget", 4, now)));
+  EXPECT_TRUE(found.Put(DhtFoundRecords::kSelf, FoundRecordFor("12D3KooWTarget", 5, now))) << "equal replaces";
+  EXPECT_TRUE(found.Put(DhtFoundRecords::kSelf, FoundRecordFor("12D3KooWTarget", 6, now)));
+  EXPECT_EQ(found.Get(DhtFoundRecords::kSelf, "12D3KooWTarget")->seq, 6);
+  EXPECT_EQ(found.Size(), 1u);
+}
+
+// Full, it evicts the least recently used: unlike the store, a found record never refuses another.
+TEST(DhtFoundRecordsTest, FullItEvictsTheLeastRecentlyUsed) {
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  DhtFoundRecords found({}, 3);
+  ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, FoundRecordFor("12D3KooWOne", 1, now)));
+  ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, FoundRecordFor("12D3KooWTwo", 1, now)));
+  ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, FoundRecordFor("12D3KooWThree", 1, now)));
+  ASSERT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWOne").has_value()); // used: Two is now the oldest
+  ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, FoundRecordFor("12D3KooWFour", 1, now)));
+  EXPECT_EQ(found.Size(), 3u);
+  EXPECT_FALSE(found.Get(DhtFoundRecords::kSelf, "12D3KooWTwo").has_value());
+  EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWOne").has_value());
+  EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWThree").has_value());
+  EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWFour").has_value());
+}
+
+TEST(DhtFoundRecordsTest, ARecordExpiresOnTheHandedWallClock) {
+  int64_t wall_ms = int64_t{1'800'000'000} * 1000;
+  DhtFoundRecords found(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }}, 2);
+  ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, FoundRecordFor("12D3KooWAging", 9, wall_ms / 1000)));
+  wall_ms += 61'000;
+  EXPECT_FALSE(found.Get(DhtFoundRecords::kSelf, "12D3KooWAging").has_value()) << "past its lifetime";
+  EXPECT_EQ(found.Size(), 0u);
+  EXPECT_TRUE(found.Put(DhtFoundRecords::kSelf, FoundRecordFor("12D3KooWAging", 1, wall_ms / 1000)))
+      << "an expired higher seq does not hold a fresh lower one out";
+  // An expired entry goes before a live one when full.
+  ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, FoundRecordFor("12D3KooWLive", 1, wall_ms / 1000 - 50)));
+  wall_ms += 15'000; // Live is past its lifetime now, Aging is not
+  ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, FoundRecordFor("12D3KooWNew", 1, wall_ms / 1000)));
+  EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWAging").has_value());
+  EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWNew").has_value());
+}
+
 TEST(DhtRecordCodecTest, RejectsMultiaddrPeerMismatch) {
   common::Object object;
   object.set("type", "peer_routing");
