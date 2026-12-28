@@ -113,6 +113,21 @@ TEST(DhtRecordVersionTest, AV2RecordIsSupportedAV1IsOlderAndOthersAreUpdateNeede
   EXPECT_EQ(PeerRoutingRecordSupportOf(newer), PeerRoutingRecordSupport::UnsupportedVersion);
   EXPECT_EQ(refusal(newer), PeerRoutingRecordErr::NewerVersion);
 
+  common::Object four = v2;
+  four.set("version", int64_t{4});
+  EXPECT_EQ(PeerRoutingRecordSupportOf(four), PeerRoutingRecordSupport::UnsupportedVersion);
+  EXPECT_EQ(refusal(four), PeerRoutingRecordErr::NewerVersion);
+
+  // 3 is the record with no address (docs/DHT.md § 8.5): read, and its form decides it.
+  common::Object relays_only = v2;
+  relays_only.set("version", int64_t{3});
+  relays_only.set("multiaddrs", common::makeArray({}));
+  EXPECT_EQ(PeerRoutingRecordSupportOf(relays_only), PeerRoutingRecordSupport::Supported);
+  EXPECT_EQ(refusal(relays_only), PeerRoutingRecordErr::Malformed) << "no address and no relay named";
+  common::Object relays_only_absent = relays_only;
+  relays_only_absent.erase("multiaddrs");
+  EXPECT_EQ(PeerRoutingRecordSupportOf(relays_only_absent), PeerRoutingRecordSupport::Supported);
+
   common::Object odd = v2;
   odd.set("version", "2.0");
   EXPECT_EQ(PeerRoutingRecordSupportOf(odd), PeerRoutingRecordSupport::UnsupportedVersion);
@@ -236,7 +251,7 @@ TEST_F(DhtVersionCompatTest, AStoreOfARecordWeCannotReadIsATypedBadVersion) {
   newer.set("version", int64_t{3});
   const common::Object refused = Parse(Ask(store(newer)));
   EXPECT_EQ(refused.getString("code").value_or(""), "bad_version") << common::DumpJson(refused);
-  EXPECT_EQ(SupportedVersionsText(refused, "record_versions"), "2");
+  EXPECT_EQ(SupportedVersionsText(refused, "record_versions"), "2, 3");
   ASSERT_NE(refused.getArray("signature_algs"), nullptr);
 
   common::Object v1 = PeerRoutingRecordToObject(record); // a v9 node's STORE: below the floor
@@ -262,6 +277,59 @@ TEST_F(DhtVersionCompatTest, AStoreOfARecordWeCannotReadIsATypedBadVersion) {
   EXPECT_TRUE(stored.getIf<bool>("ok").value_or(false));
   ASSERT_TRUE(seed.LocalRecord(h_->peer_id_a).has_value());
   EXPECT_EQ(seed.LocalRecord(h_->peer_id_a)->public_key_b64, record.public_key_b64);
+  seed.Stop();
+}
+
+// Version 3 (docs/DHT.md § 8.5): a record with relays and no address is read, stored and served; one labelled 3 that
+// carries addresses is a form this build does not read, refused `bad_version` as any newer record is.
+TEST_F(DhtVersionCompatTest, AStoreOfARecordWithRelaysAndNoAddressIsKept) {
+  AmpDhtProtocol seed(*h_->runtime_b);
+  AmpDhtProtocolConfig seed_cfg;
+  seed_cfg.local_peer_id = h_->peer_id_b;
+  seed_cfg.participate = true;
+  seed.Configure(seed_cfg);
+  seed.Start();
+  const auto store = [](const common::Object& record_obj) {
+    common::Object request;
+    request.set("op", "store");
+    request.set("req_id", "s");
+    request.set("version", int64_t{1});
+    request.set("record", record_obj);
+    return common::DumpJson(request);
+  };
+
+  PeerRoutingRecord relays_only;
+  relays_only.peer_id = h_->peer_id_a;
+  relays_only.seq = 2;
+  relays_only.ttl_seconds = 3600;
+  relays_only.issued_at = static_cast<int64_t>(std::time(nullptr));
+  SetPeerRoutingRecordRelays(relays_only, {h_->peer_id_b});
+  auto signed_record = SignPeerRoutingRecord(relays_only, h_->alice.ml_dsa_secret_key);
+  ASSERT_TRUE(static_cast<bool>(signed_record)) << signed_record.error().message;
+  const common::Object v3 = PeerRoutingRecordToObject(*signed_record);
+  EXPECT_EQ(v3.getIf<int64_t>("version").value_or(0), kPeerRoutingRecordRelaysOnlyVersion);
+
+  common::Object with_addresses = PeerRoutingRecordToObject(SignedRecord(h_->peer_id_a, h_->ma_a, h_->alice));
+  with_addresses.set("version", int64_t{kPeerRoutingRecordRelaysOnlyVersion});
+  EXPECT_EQ(Parse(Ask(store(with_addresses))).getString("code").value_or(""), "bad_version");
+
+  const common::Object stored = Parse(Ask(store(v3)));
+  EXPECT_TRUE(stored.getIf<bool>("ok").value_or(false)) << common::DumpJson(stored);
+  const auto held = seed.LocalRecord(h_->peer_id_a);
+  ASSERT_TRUE(held.has_value());
+  EXPECT_TRUE(held->multiaddrs.empty());
+  EXPECT_EQ(PeerRoutingRecordRelays(*held), std::vector<std::string>{h_->peer_id_b});
+
+  const common::Object found =
+      Parse(Ask(R"({"op":"find_peer","req_id":"f","version":1,"peer_id":")" + h_->peer_id_a + R"("})"));
+  const common::Array* records = found.getArray("records");
+  ASSERT_NE(records, nullptr) << common::DumpJson(found);
+  ASSERT_EQ(records->elements.size(), 1u);
+  const common::Object* served = common::asObject(records->elements[0]);
+  ASSERT_NE(served, nullptr);
+  auto read = ReadPeerRoutingRecord(*served);
+  ASSERT_TRUE(static_cast<bool>(read)) << read.error().message;
+  EXPECT_TRUE(read->multiaddrs.empty());
   seed.Stop();
 }
 
