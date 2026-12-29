@@ -1011,6 +1011,365 @@ TEST_F(MeshPortTest, ALookupPendingWhenTheWiringIsInvalidatedAnswersFalseOnce) {
   EXPECT_EQ(after->Get(), std::vector<bool>{false});
 }
 
+/** The lookup answers of LookUpPeerFound, kept for the test's thread. */
+struct FoundAnswers {
+  std::mutex mu;
+  std::condition_variable cv;
+  std::vector<MeshConnectivity::PeerLookUp> found;
+
+  std::function<void(MeshConnectivity::PeerLookUp)> Fn() {
+    return [this](MeshConnectivity::PeerLookUp answer) {
+      std::lock_guard lock(mu);
+      found.push_back(std::move(answer));
+      cv.notify_all();
+    };
+  }
+  std::optional<MeshConnectivity::PeerLookUp> Wait(std::chrono::milliseconds within) {
+    std::unique_lock lock(mu);
+    if (!cv.wait_for(lock, within, [&] { return !found.empty(); })) {
+      return std::nullopt;
+    }
+    return found.front();
+  }
+  size_t Count() {
+    std::lock_guard lock(mu);
+    return found.size();
+  }
+};
+
+/** `node`'s DHT as the tests here make it (its loopback address, its keys), tuned by `tune`. */
+void ConfigureDht(Node& node, std::vector<std::string> query, const bool participate,
+                  const std::function<void(AmpDhtProtocolConfig&)>& tune = {}) {
+  AmpDhtProtocolConfig config;
+  config.local_peer_id = node.host.LocalPeerId();
+  config.listen_multiaddrs = {node.LoopbackMultiaddr()};
+  config.current_listen_multiaddrs = [ma = node.LoopbackMultiaddr()]() { return std::vector<std::string>{ma}; };
+  config.device_signing_secret = node.secret_key;
+  config.device_signing_public = node.public_key;
+  config.query_peer_keys = std::move(query);
+  config.participate = participate;
+  if (tune) {
+    tune(config);
+  }
+  node.host.ConfigureAmpDht(std::move(config));
+}
+
+/** Wait until `server`'s store holds `peer`'s record (published by the peer's DHT tick). */
+bool WaitHeld(Node& server, const std::string& peer) {
+  for (int i = 0; i < 100; ++i) {
+    for (const PeerRoutingRecord& record : server.host.DhtNodes()) {
+      if (record.peer_id == peer) {
+        return true;
+      }
+    }
+    std::this_thread::sleep_for(100ms);
+  }
+  return false;
+}
+
+// docs/DHT.md § 8.4: a lookup the DHT refuses here (its lookups in flight at their cap) is not looked at, never a miss
+// of the peer. LookUpPeerFound says so; an open whose lookup before the reach was refused still asks after its miss
+// (refused again here: the failure says the DHT did not look); nothing is kept against the peer, so once the cap has
+// room the next open looks it up and reaches it.
+TEST_F(MeshPortTest, ALookupRefusedAtTheCapIsNotLookedAtAndTheNextOpenAsksAgain) {
+  auto served = std::make_shared<Served>();
+  Node s;
+  Node quiet; // a query peer that takes no inbound association: a lookup that asks it waits for it
+  Node a;
+  Node b;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(quiet.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  MeshHostInternal::Amp(quiet.host)->Runtime().SetAcceptInbound(false);
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(b, {s.host.LocalPeerId()}, true);
+  ASSERT_TRUE(WaitHeld(s, b.host.LocalPeerId()));
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ASSERT_TRUE(a.host.RegisterEndpoint(quiet.host.LocalPeerId(), quiet.LoopbackMultiaddr()));
+  ConfigureDht(a, {s.host.LocalPeerId(), quiet.host.LocalPeerId()}, false,
+               [](AmpDhtProtocolConfig& config) { config.tunables.max_concurrent_lookups = 1; });
+  // The cap's one lookup, held by the quiet query peer.
+  FoundAnswers holder;
+  a.connectivity.LookUpPeerFound("12D3KooWNobodyInTheDhtHoldsTheCapForTheTest", holder.Fn());
+  std::this_thread::sleep_for(300ms);
+  ASSERT_EQ(holder.Count(), 0u) << "in flight: the quiet query peer does not answer";
+  const auto holder_asked = std::chrono::steady_clock::now();
+
+  FoundAnswers refused;
+  a.connectivity.LookUpPeerFound(b.host.LocalPeerId(), refused.Fn());
+  const auto refusal = refused.Wait(5s);
+  ASSERT_TRUE(refusal.has_value());
+  EXPECT_FALSE(refusal->known);
+  EXPECT_TRUE(refusal->not_looked);
+  EXPECT_TRUE(refusal->helper.empty());
+
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  for (const MeshDhtLookup mode : {MeshDhtLookup::Early, MeshDhtLookup::AfterMiss}) {
+    MeshHopPolicy policy;
+    policy.dht_lookup = mode;
+    a.connectivity.SetHopPolicy(policy);
+    const auto unlooked = OpenAndWait(*port, b.host.LocalPeerId(), 10s);
+    ASSERT_TRUE(unlooked.has_value());
+    ASSERT_FALSE(*unlooked);
+    EXPECT_EQ(unlooked->error().GetCode(), PortOpenErr::NoAddress) << unlooked->error().message;
+    EXPECT_NE(unlooked->error().message.find("the DHT did not look"), std::string::npos)
+        << "asked after the miss, and refused again: " << unlooked->error().message;
+  }
+  ASSERT_EQ(holder.Count(), 0u) << "the cap was full throughout";
+
+  // The quiet query peer's lookup ends (its link is never made); the cap has room again.
+  const auto held = holder.Wait(60s);
+  ASSERT_TRUE(held.has_value());
+  EXPECT_FALSE(held->known);
+  EXPECT_FALSE(held->not_looked);
+  std::printf("the holder's lookup took %lld ms\n",
+              static_cast<long long>(
+                  std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - holder_asked)
+                      .count()));
+  a.connectivity.SetHopPolicy(MeshHopPolicy{});
+  const auto opened = OpenAndWait(*port, b.host.LocalPeerId(), 30s);
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(*opened) << opened->error().message;
+  EXPECT_TRUE(a.connectivity.Dial()->IsDialable(b.host.LocalPeerId())) << "looked up: nothing was kept against B";
+  EXPECT_EQ(served->WaitFor(1, 5s), 1u);
+  auto session = opened->value().channel.session;
+  a.host.RunOnLane([&session]() { session.reset(); });
+}
+
+// `AfterMiss` (docs/DHT.md § 8.4): no lookup before the open nor in Warm; a peer with nothing to try is a miss at once,
+// so the open looks it up then and reaches it. `Off` never looks, and neither does a `dht_peer_lookup` of false.
+TEST_F(MeshPortTest, AfterMissLooksAPeerUpOnlyOnceAReachToItMissed) {
+  auto served = std::make_shared<Served>();
+  Node s;
+  Node a;
+  Node b;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(b, {s.host.LocalPeerId()}, true);
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(a, {s.host.LocalPeerId()}, false);
+  ASSERT_TRUE(WaitHeld(s, b.host.LocalPeerId()));
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+
+  MeshHopPolicy off;
+  off.dht_lookup = MeshDhtLookup::Off;
+  MeshHopPolicy switched_off; // the older switch: false is Off whatever dht_lookup says
+  switched_off.dht_peer_lookup = false;
+  switched_off.dht_lookup = MeshDhtLookup::AfterMiss;
+  for (const MeshHopPolicy& never : {off, switched_off}) {
+    a.connectivity.SetHopPolicy(never);
+    const auto unlooked = OpenAndWait(*port, b.host.LocalPeerId(), 10s);
+    ASSERT_TRUE(unlooked.has_value());
+    ASSERT_FALSE(*unlooked);
+    EXPECT_EQ(unlooked->error().GetCode(), PortOpenErr::NoAddress) << unlooked->error().message;
+    EXPECT_EQ(unlooked->error().message.find("the DHT did not look"), std::string::npos);
+  }
+
+  MeshHopPolicy after_miss;
+  after_miss.dht_lookup = MeshDhtLookup::AfterMiss;
+  a.connectivity.SetHopPolicy(after_miss);
+  port->Warm(b.host.LocalPeerId());
+  std::this_thread::sleep_for(1500ms); // a lookup of B at S answers within a few ms here
+  EXPECT_FALSE(a.connectivity.Dial()->IsDialable(b.host.LocalPeerId())) << "Warm does not look up under AfterMiss";
+  port->ClearWarm(b.host.LocalPeerId());
+
+  const auto opened = OpenAndWait(*port, b.host.LocalPeerId(), 20s);
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(*opened) << opened->error().message;
+  EXPECT_EQ(opened->value().kind, PeerLinkKind::Direct);
+  EXPECT_TRUE(a.connectivity.Dial()->IsDialable(b.host.LocalPeerId())) << "B's address, from the lookup after the miss";
+  EXPECT_EQ(served->WaitFor(1, 5s), 1u);
+  auto session = opened->value().channel.session;
+  a.host.RunOnLane([&session]() { session.reset(); });
+}
+
+// A lookup through a helper (docs/DHT.md § 8.4) answers the helper's PeerId beside `known`, though `helpers` names it
+// by a dial key of its own; a relay's key is its PeerId, so that is what Lower ranks. Under Lower the open still
+// reaches the peer: the helper is only moved in the circuit's walk, never dropped.
+TEST_F(MeshPortTest, ALookupThroughAHelperAnswersTheHelpersPeerId) {
+  auto served = std::make_shared<Served>();
+  Node s; // takes part and helps
+  Node a; // looks up through S alone
+  Node b;
+  Node c;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  ASSERT_TRUE(c.Start());
+  ConfigureDht(s, {}, true, [](AmpDhtProtocolConfig& config) { config.help = true; });
+  for (Node* node : {&b, &c}) {
+    ASSERT_TRUE(node->host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+    ConfigureDht(*node, {s.host.LocalPeerId()}, true);
+  }
+  ASSERT_TRUE(WaitHeld(s, b.host.LocalPeerId()));
+  ASSERT_TRUE(WaitHeld(s, c.host.LocalPeerId()));
+  ASSERT_TRUE(a.host.RegisterEndpoint("the-helper", s.LoopbackMultiaddr()));
+  ConfigureDht(a, {}, false, [&](AmpDhtProtocolConfig& config) {
+    config.lookup = DhtLookupMode::Helped;
+    config.helpers = {"the-helper"};
+  });
+
+  FoundAnswers found;
+  a.connectivity.LookUpPeerFound(c.host.LocalPeerId(), found.Fn());
+  const auto answer = found.Wait(30s);
+  ASSERT_TRUE(answer.has_value());
+  EXPECT_TRUE(answer->known);
+  EXPECT_FALSE(answer->not_looked);
+  EXPECT_EQ(answer->helper, s.host.LocalPeerId());
+  EXPECT_TRUE(a.connectivity.Dial()->IsDialable(c.host.LocalPeerId()));
+
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  MeshHopPolicy lower;
+  lower.helper_as_carrier = MeshHelperAsCarrier::Lower;
+  a.connectivity.SetHopPolicy(lower);
+  const auto opened = OpenAndWait(*port, b.host.LocalPeerId(), 30s);
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(*opened) << opened->error().message;
+  EXPECT_EQ(served->WaitFor(1, 5s), 1u);
+  auto session = opened->value().channel.session;
+  a.host.RunOnLane([&session]() { session.reset(); });
+}
+
+/** The mesh's own circuit reach, with what each reach's circuit step is handed kept (and that step answered missed). */
+class HintsSeen final : public ICircuitHopReach {
+public:
+  explicit HintsSeen(ICircuitHopReach& inner) : inner_(inner) {}
+
+  CircuitReachRoe TryEnsureHopReachable(const std::string& hop_peer_id) override {
+    return inner_.TryEnsureHopReachable(hop_peer_id);
+  }
+  CircuitReachRoe TryEnsurePeerReachable(const std::string& peer_key) override {
+    return inner_.TryEnsurePeerReachable(peer_key);
+  }
+  void TryEnsurePeerReachableWithAsync(const std::string& /*peer_key*/, CircuitReachDone on_done,
+                                       bool /*allow_circuit*/, CircuitReachHints hints) override {
+    Keep(std::move(hints), std::move(on_done));
+  }
+  void TryEnsureCircuitOnlyWithAsync(const std::string& /*peer_key*/, CircuitReachDone on_done,
+                                     CircuitReachHints hints) override {
+    Keep(std::move(hints), std::move(on_done));
+  }
+
+  std::vector<CircuitReachHints> Seen() {
+    std::lock_guard lock(mu_);
+    return seen_;
+  }
+
+private:
+  void Keep(CircuitReachHints hints, CircuitReachDone on_done) {
+    {
+      std::lock_guard lock(mu_);
+      seen_.push_back(std::move(hints));
+    }
+    on_done(CircuitReachFailure::Of(CircuitReachErr::NoRelays, "the test's circuit misses"));
+  }
+
+  ICircuitHopReach& inner_;
+  std::mutex mu_;
+  std::vector<CircuitReachHints> seen_;
+};
+
+// Lower (docs/DHT.md § 8.4): the reach after an open's own lookup carries the helper that found the peer as the relay
+// to walk last in its band; Same carries none. C is known by its relays alone (a record naming S, stored at S by hand),
+// so its reach goes to the circuit step at once, which sees what the port handed it.
+TEST_F(MeshPortTest, UnderLowerTheReachAfterTheLookupWalksTheHelperLastInItsBand) {
+  Node s; // holds C's record, and helps
+  Node a; // looks up through S alone
+  Node c;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(c.Start());
+  ConfigureDht(s, {}, true, [](AmpDhtProtocolConfig& config) { config.help = true; });
+  ASSERT_TRUE(c.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ASSERT_TRUE(a.host.RegisterEndpoint("the-helper", s.LoopbackMultiaddr()));
+  ConfigureDht(a, {}, false, [&](AmpDhtProtocolConfig& config) {
+    config.lookup = DhtLookupMode::Helped;
+    config.helpers = {"the-helper"};
+  });
+
+  PeerRoutingRecord record;
+  record.peer_id = c.host.LocalPeerId();
+  record.seq = 1;
+  record.ttl_seconds = 3600;
+  record.issued_at = static_cast<int64_t>(std::time(nullptr));
+  SetPeerRoutingRecordRelays(record, {s.host.LocalPeerId()});
+  auto signed_record = SignPeerRoutingRecord(record, c.secret_key);
+  ASSERT_TRUE(static_cast<bool>(signed_record)) << signed_record.error().message;
+  common::Object store;
+  store.set("op", "store");
+  store.set("req_id", "v3");
+  store.set("version", int64_t{1});
+  store.set("record", PeerRoutingRecordToObject(*signed_record));
+  const test::RawJsonReplies replies =
+      test::RawJsonExchange(MeshHostInternal::Amp(c.host)->Runtime(), [] { std::this_thread::sleep_for(5ms); },
+                            s.host.LocalPeerId(), kDhtProtocolId, {common::DumpJson(store)});
+  ASSERT_EQ(replies.frames.size(), 1u) << "opened=" << replies.opened;
+  ASSERT_NE(replies.frames[0].find("store_result"), std::string::npos) << replies.frames[0];
+
+  ICircuitHopReach* own = a.connectivity.CircuitReach();
+  ASSERT_NE(own, nullptr);
+  HintsSeen seen(*own);
+  a.connectivity.BindTestPath(a.connectivity.Dial(), &seen);
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+
+  MeshHopPolicy lower;
+  lower.helper_as_carrier = MeshHelperAsCarrier::Lower;
+  a.connectivity.SetHopPolicy(lower);
+  const auto missed = OpenAndWait(*port, c.host.LocalPeerId(), 3s);
+  ASSERT_TRUE(missed.has_value());
+  EXPECT_FALSE(*missed) << "the test's circuit misses";
+  std::vector<CircuitReachHints> hints = seen.Seen();
+  ASSERT_FALSE(hints.empty()) << "the reach went to its circuit step";
+  for (const CircuitReachHints& hint : hints) {
+    EXPECT_EQ(hint.advertised_relays, std::vector<std::string>{s.host.LocalPeerId()}) << "C's record names S";
+    EXPECT_EQ(hint.last_in_band, s.host.LocalPeerId()) << "the helper, by its PeerId";
+  }
+
+  // Still Lower, the next open has C's record: no lookup before its reach, so that reach ranks nothing and walks the
+  // helper in its usual place (only a lookup after its miss would rank it again).
+  size_t before = hints.size();
+  const auto next = OpenAndWait(*port, c.host.LocalPeerId(), 3s);
+  ASSERT_TRUE(next.has_value());
+  EXPECT_FALSE(*next);
+  hints = seen.Seen();
+  ASSERT_GT(hints.size(), before);
+  EXPECT_TRUE(hints[before].last_in_band.empty()) << "the next open's first reach carries no helper";
+  EXPECT_EQ(hints[before].advertised_relays, std::vector<std::string>{s.host.LocalPeerId()});
+
+  // Same: the next open's reaches carry no helper, its lookup after the miss included.
+  a.connectivity.SetHopPolicy(MeshHopPolicy{});
+  before = hints.size();
+  const auto again = OpenAndWait(*port, c.host.LocalPeerId(), 3s);
+  ASSERT_TRUE(again.has_value());
+  EXPECT_FALSE(*again);
+  hints = seen.Seen();
+  ASSERT_GT(hints.size(), before);
+  for (size_t i = before; i < hints.size(); ++i) {
+    EXPECT_TRUE(hints[i].last_in_band.empty());
+  }
+  port.reset();
+  a.connectivity.BindTestPath(nullptr, nullptr);
+}
+
 // So are a punch, a registration and a reach (v12.0.1): posted to the lane of a mesh that has stopped (the product's
 // order: invalidate, stop, then reset), they would never run; ResetAfterMeshStop answers each once, and Clear does not
 // answer them again.
