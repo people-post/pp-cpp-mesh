@@ -45,7 +45,8 @@ the lab should be green (its nightly, or a run by hand).
   address): on an older one the router's log (`<router>-miniupnpd.log`) says so and the climb finds no mapping.
 
   `tools/lab/run.sh <pp-mesh-lab-node> [--repeat N] [scenario …]` (needs Docker; logs and `summary.json` in `LAB_OUT`,
-  default `./lab-out`; `LAB_RELEASED_NODE`: a released lab node, for M9). **Nightly** on `main`
+  default `./lab-out`; `LAB_RELEASED_NODE`: a released lab node, for M9; one lab a machine at a time: it waits for
+  `/tmp/pp-lab.lock`, as Amp's runner does, and says whom for). **Nightly** on `main`
   (`.github/workflows/lab-nightly.yml`): every scenario three times in a Debian 13 image on an Ubuntu runner, M9
   against v14.1.1's lab node (built beside this one); a failing scenario opens or updates an issue labelled
   `lab-nightly`, and one that passes again closes it. Not on pull requests: run it by hand (`workflow_dispatch`, or
