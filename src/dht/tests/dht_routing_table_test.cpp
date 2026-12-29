@@ -1,4 +1,5 @@
 // Keys, distance and the routing table of the DHT (docs/DHT.md § 4.1–4.2).
+#include "amp/link/AdpMultiaddr.h"
 #include "mesh/dht/DhtKey.h"
 #include "mesh/dht/DhtRoutingTable.h"
 
@@ -33,9 +34,18 @@ std::string Pid(int i) {
   return "QmTest" + tail;
 }
 
+/** An ADP address on `a.b.c.d` (its /p2p/ part is not the table's to check). */
 std::string Ma(int a, int b, int c, int d) {
-  return "/ip4/" + std::to_string(a) + "." + std::to_string(b) + "." + std::to_string(c) + "." + std::to_string(d) +
-         "/udp/1/adp/2";
+  std::string out = "/ip4/";
+  for (const int octet : {a, b, c, d}) {
+    out += std::to_string(octet);
+    out += '.';
+  }
+  out.pop_back();
+  out += "/udp/1/adp/";
+  out += pp::amp::AdpMultiaddrVersionToken();
+  out += "/p2p/QmAddrOfTest";
+  return out;
 }
 
 // The contract's key: BLAKE2b-256 over the domain and the PeerId's multihash bytes.
@@ -219,7 +229,7 @@ TEST(DhtRoutingTableTest, OneCandidateABucketFromEachServerAcrossWalks) {
   EXPECT_EQ(table.NoteCandidate(top[1], Ma(10, 1, 0, 1), Hinter(0), 5), Noted::Refused) << "a later walk, same server";
   EXPECT_EQ(table.NoteCandidate(next[0], Ma(10, 2, 0, 1), Hinter(0), 5), Noted::Added) << "another bucket";
   EXPECT_EQ(table.NoteCandidate(top[1], Ma(10, 1, 0, 1), Hinter(1), 5), Noted::Added) << "another server";
-  table.CandidatePinged(top[0]);
+  table.CandidatePinged(top[0], /*keep=*/false);
   EXPECT_EQ(table.NoteCandidate(top[2], Ma(10, 3, 0, 1), Hinter(0), 6), Noted::Added) << "its place is free again";
 }
 
@@ -289,7 +299,7 @@ TEST(DhtRoutingTableTest, CandidatePingsGoOneABucketToBucketsWithRoomAtMostFourA
   EXPECT_EQ(std::count(buckets.begin(), buckets.end(), 255), 0) << "a full bucket has no room";
 
   for (const DhtCandidate& c : taken) {
-    table.CandidatePinged(c.peer_id);
+    table.CandidatePinged(c.peer_id, /*keep=*/false);
   }
   EXPECT_EQ(table.CandidateCount(), 7 * DhtRoutingTable::kCandidates - 4) << "each pinged one goes";
   EXPECT_FALSE(table.TakeCandidateToPing(59'999, 1).has_value()) << "still the same minute";
@@ -300,23 +310,42 @@ TEST(DhtRoutingTableTest, CandidatePingsGoOneABucketToBucketsWithRoomAtMostFourA
   EXPECT_EQ(next_minute, DhtRoutingTable::kCandidatePingsPerMinute) << "the next minute's";
 }
 
-TEST(DhtRoutingTableTest, OnePingInFlightABucketUntilItEnds) {
+TEST(DhtRoutingTableTest, OnePingInFlightABucketUntilItEndsOrAgesOut) {
   DhtRoutingTable table("QmSeAfNode");
-  const auto peers = InTopBucket(table, 2);
+  const auto peers = InTopBucket(table, 3);
   ASSERT_EQ(table.NoteCandidate(peers[0], Ma(10, 0, 0, 1), Hinter(0), 0), Noted::Added);
-  ASSERT_EQ(table.NoteCandidate(peers[1], Ma(10, 1, 0, 1), Hinter(1), 0), Noted::Added);
-  const auto first = table.TakeCandidateToPing(0, 0);
+  ASSERT_EQ(table.NoteCandidate(peers[1], Ma(10, 1, 0, 1), Hinter(1), 1000), Noted::Added);
+  const auto first = table.TakeCandidateToPing(1000, 0);
   ASSERT_TRUE(first.has_value());
-  EXPECT_FALSE(table.TakeCandidateToPing(0, 1).has_value()) << "its bucket's ping is in flight";
-  EXPECT_EQ(table.CandidatesInBucket(255, DhtRoutingTable::kCandidateAgeMs).size(), 1u)
-      << "the one in flight does not age out";
-  table.CandidatePinged(first->peer_id);
-  constexpr int64_t kLater = DhtRoutingTable::kCandidateAgeMs;
-  EXPECT_FALSE(table.TakeCandidateToPing(kLater, 0).has_value()) << "the other aged out meanwhile";
-  ASSERT_EQ(table.NoteCandidate(peers[1], Ma(10, 1, 0, 1), Hinter(1), kLater + 10), Noted::Added) << "named anew";
-  const auto second = table.TakeCandidateToPing(kLater + 11, 0);
-  ASSERT_TRUE(second.has_value());
-  EXPECT_EQ(second->peer_id, peers[1]);
+  EXPECT_EQ(first->peer_id, peers[0]);
+  EXPECT_FALSE(table.TakeCandidateToPing(1000, 1).has_value()) << "its bucket's ping is in flight";
+  // Its ping's end never comes: at its age it goes, pinged or not, and the bucket has its turn again.
+  const auto later = table.TakeCandidateToPing(DhtRoutingTable::kCandidateAgeMs, 0);
+  ASSERT_TRUE(later.has_value()) << "the one in flight aged out";
+  EXPECT_EQ(later->peer_id, peers[1]);
+  table.CandidatePinged(peers[0], /*keep=*/false); // the lost ping's end, late: no harm
+  EXPECT_EQ(table.CandidateCount(), 1u);
+  table.CandidatePinged(peers[1], /*keep=*/false);
+  EXPECT_EQ(table.CandidateCount(), 0u);
+  ASSERT_EQ(table.NoteCandidate(peers[2], Ma(10, 2, 0, 1), Hinter(2), DhtRoutingTable::kCandidateAgeMs + 10),
+            Noted::Added);
+}
+
+// A ping this host did not send (its own caps refused it) says nothing of the peer: the candidate waits for its next
+// turn, under the minute's cap and its age.
+TEST(DhtRoutingTableTest, ACandidateWhosePingWasNotSentWaitsForAnotherTurn) {
+  DhtRoutingTable table("QmSeAfNode");
+  const auto peers = InTopBucket(table, 1);
+  ASSERT_EQ(table.NoteCandidate(peers[0], Ma(10, 0, 0, 1), Hinter(0), 0), Noted::Added);
+  ASSERT_TRUE(table.TakeCandidateToPing(0, 0).has_value());
+  table.CandidatePinged(peers[0], /*keep=*/true);
+  EXPECT_EQ(table.CandidateCount(), 1u);
+  const auto again = table.TakeCandidateToPing(1, 0);
+  ASSERT_TRUE(again.has_value()) << "taken again";
+  EXPECT_EQ(again->peer_id, peers[0]);
+  table.CandidatePinged(peers[0], /*keep=*/true);
+  EXPECT_FALSE(table.TakeCandidateToPing(DhtRoutingTable::kCandidateAgeMs, 0).has_value()) << "until its age";
+  EXPECT_EQ(table.CandidateCount(), 0u);
 }
 
 // Condition: the one to ping is picked at random, among the buckets and then among a bucket's candidates.
@@ -340,20 +369,6 @@ TEST(DhtRoutingTableTest, TheCandidateToPingIsPickedAtRandom) {
   EXPECT_EQ(picked.size(), 2 * DhtRoutingTable::kCandidates) << "every candidate can be the one, not the newest";
 }
 
-TEST(DhtRoutingTableTest, EmptyBucketsWithCandidatesNameOneOfThem) {
-  DhtRoutingTable table("QmSeAfNode");
-  const auto top = InTopBucket(table, 2);
-  const auto next = PeersInBucket(table, 254, 2);
-  ASSERT_EQ(table.NoteCandidate(top[0], Ma(10, 0, 0, 1), Hinter(0), 0), Noted::Added);
-  ASSERT_EQ(table.NoteCandidate(next[0], Ma(10, 1, 0, 1), Hinter(0), 0), Noted::Added);
-  ASSERT_EQ(table.NoteHeard(next[1], Ma(10, 2, 0, 1), 0).heard, DhtRoutingTable::Heard::Added);
-  const auto empty = table.EmptyBucketsWithCandidates(0, 3);
-  ASSERT_EQ(empty.size(), 1u) << "bucket 254 holds an entry";
-  EXPECT_EQ(empty[0].first, 255);
-  EXPECT_EQ(empty[0].second, top[0]);
-  EXPECT_TRUE(table.EmptyBucketsWithCandidates(DhtRoutingTable::kCandidateAgeMs, 3).empty()) << "aged out";
-}
-
 TEST(DhtRoutingTableTest, HeardFromItselfACandidateIsNoLongerOne) {
   DhtRoutingTable table("QmSeAfNode");
   const auto peers = InTopBucket(table, 1);
@@ -361,7 +376,7 @@ TEST(DhtRoutingTableTest, HeardFromItselfACandidateIsNoLongerOne) {
   ASSERT_TRUE(table.TakeCandidateToPing(0, 0).has_value());
   EXPECT_EQ(table.NoteHeard(peers[0], Ma(10, 0, 0, 1), 1).heard, DhtRoutingTable::Heard::Added);
   EXPECT_EQ(table.CandidateCount(), 0u);
-  table.CandidatePinged(peers[0]); // its ping's end comes after: no harm
+  table.CandidatePinged(peers[0], /*keep=*/false); // its ping's end comes after: no harm
   EXPECT_TRUE(table.Contains(peers[0]));
 }
 
@@ -373,7 +388,7 @@ TEST(DhtRoutingTableTest, ResetDropsTheCandidatesAndThePace) {
   }
   for (int i = 0; i < 4; ++i) {
     if (auto c = table.TakeCandidateToPing(0, 0)) {
-      table.CandidatePinged(c->peer_id);
+      table.CandidatePinged(c->peer_id, /*keep=*/false);
     }
   }
   ASSERT_FALSE(table.TakeCandidateToPing(1, 0).has_value()) << "the minute's cap";
@@ -382,6 +397,87 @@ TEST(DhtRoutingTableTest, ResetDropsTheCandidatesAndThePace) {
   peers = InTopBucket(table, 1);
   ASSERT_EQ(table.NoteCandidate(peers[0], Ma(10, 0, 0, 1), Hinter(0), 2), Noted::Added);
   EXPECT_TRUE(table.TakeCandidateToPing(2, 0).has_value()) << "a new minute";
+}
+
+// A candidate's address is a direct ADP one, of a bounded length, whose subnet is read: no hostname, no relay the
+// server chose, at most kCandidateAddrMaxBytes (at the bound and one past it).
+TEST(DhtRoutingTableTest, ACandidatesAddressIsADirectOneWithinTheBound) {
+  DhtRoutingTable table("QmSeAfNode");
+  const auto peers = InTopBucket(table, 8);
+  const std::string wire = pp::amp::AdpMultiaddrVersionToken();
+  const auto padded = [&](const size_t size) {
+    std::string out = "/ip4/10.0.0.1/udp/1/adp/" + wire + "/p2p/Qm";
+    out.append(size - out.size(), 'z');
+    return out;
+  };
+  EXPECT_EQ(table.NoteCandidate(peers[0], padded(DhtRoutingTable::kCandidateAddrMaxBytes + 1), Hinter(0), 0),
+            Noted::Refused)
+      << "one past the bound";
+  EXPECT_EQ(table.NoteCandidate(peers[0], padded(DhtRoutingTable::kCandidateAddrMaxBytes), Hinter(0), 0), Noted::Added)
+      << "at the bound";
+  EXPECT_EQ(table.NoteCandidate(peers[1], "/dns4/example.org/udp/1/adp/" + wire + "/p2p/QmX", Hinter(1), 0),
+            Noted::Refused)
+      << "a hostname: no subnet to share";
+  EXPECT_EQ(
+      table.NoteCandidate(peers[2], "/ip4/10.0.0.2/udp/1/adp/" + wire + "/p2p/QmR/p2p-circuit/p2p/QmX", Hinter(2), 0),
+      Noted::Refused)
+      << "relayed: a relay the server chose";
+  EXPECT_EQ(table.NoteCandidate(peers[3], "/ip4/10.0.0.3/tcp/1/p2p/QmX", Hinter(3), 0), Noted::Refused) << "not ADP";
+  EXPECT_EQ(table.NoteCandidate(peers[4], "", Hinter(4), 0), Noted::Refused);
+  EXPECT_EQ(table.NoteCandidate(peers[5], "/ip6/2001:db8:7::1/udp/1/adp/" + wire + "/p2p/QmX", Hinter(5), 0),
+            Noted::Added);
+}
+
+// The subnet share reads the parsed address: another spelling of one network is that network, for candidates and
+// entries alike.
+TEST(DhtRoutingTableTest, AnotherSpellingOfOneNetworkIsThatNetwork) {
+  DhtRoutingTable table("QmSeAfNode");
+  const auto peers = InTopBucket(table, 6);
+  const std::string tail = "/udp/1/adp/" + pp::amp::AdpMultiaddrVersionToken() + "/p2p/QmX";
+  EXPECT_EQ(table.NoteCandidate(peers[0], "/ip4/203.0.113.1" + tail, Hinter(0), 0), Noted::Added);
+  EXPECT_EQ(table.NoteCandidate(peers[1], "/ip4/203.0.0113.2" + tail, Hinter(1), 0), Noted::Added);
+  EXPECT_EQ(table.NoteCandidate(peers[2], "/ip4/203.00.113.03" + tail, Hinter(2), 0), Noted::Refused)
+      << "203.0.113.0/24 a third time";
+  EXPECT_EQ(table.NoteCandidate(peers[3], "/ip6/2001:db8:1::1" + tail, Hinter(3), 0), Noted::Added);
+  EXPECT_EQ(table.NoteCandidate(peers[4], "/ip6/2001:0db8:0001:0:0::2" + tail, Hinter(4), 0), Noted::Added);
+  EXPECT_EQ(table.NoteCandidate(peers[5], "/ip6/2001:DB8:1:0::3" + tail, Hinter(5), 0), Noted::Refused)
+      << "2001:db8:1::/48 a third time";
+
+  DhtRoutingTable entries("QmSeAfNode");
+  EXPECT_EQ(entries.NoteHeard(peers[0], "/ip4/198.51.100.1" + tail, 0).heard, DhtRoutingTable::Heard::Added);
+  EXPECT_EQ(entries.NoteHeard(peers[1], "/ip4/198.051.100.2" + tail, 0).heard, DhtRoutingTable::Heard::Added);
+  EXPECT_EQ(entries.NoteHeard(peers[2], "/ip4/198.51.0100.3" + tail, 0).heard, DhtRoutingTable::Heard::Rejected);
+}
+
+// Over time one server brings in many peers (a place frees as its candidate is admitted), as its answers could already
+// make a walk ask them. What holds: candidates fill only room, a full bucket takes none, and no entry leaves for one.
+TEST(DhtRoutingTableTest, OverTimeOneServersCandidatesFillOnlyRoomAndPushNoEntryOut) {
+  constexpr size_t kK = 4;
+  DhtRoutingTable table("QmSeAfNode", kK);
+  const auto peers = InTopBucket(table, 40);
+  int64_t now = 0;
+  size_t admitted = 0;
+  std::vector<std::string> first_in;
+  for (size_t round = 0; round < peers.size(); ++round, now += 61'000) {
+    const int n = static_cast<int>(round);
+    (void)table.NoteCandidate(peers[round], Ma(100, 64 + n, 0, 1), Hinter(0), now); // spread over subnets
+    if (auto c = table.TakeCandidateToPing(now, round)) {
+      table.CandidatePinged(c->peer_id, /*keep=*/false);
+      // Its pong says it takes part: admitted as any participant heard from.
+      const auto heard = table.NoteHeard(c->peer_id, c->multiaddr, now);
+      if (heard.heard == DhtRoutingTable::Heard::Added) {
+        ++admitted;
+        first_in.push_back(c->peer_id);
+      }
+    }
+  }
+  EXPECT_EQ(admitted, kK) << "one server, many walks: in until the bucket is full, none after";
+  const auto in_bucket = table.InBucket(255);
+  ASSERT_EQ(in_bucket.size(), kK);
+  for (const std::string& peer : first_in) {
+    EXPECT_TRUE(table.Contains(peer)) << "no entry pushed out";
+  }
+  EXPECT_FALSE(table.TakeCandidateToPing(now, 0).has_value()) << "a full bucket takes no ping";
 }
 
 // Condition (proof): every hinting server is one party's, answering every walk with its own peers. Its share of a

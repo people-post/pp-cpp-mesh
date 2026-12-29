@@ -1,5 +1,8 @@
 #include "mesh/dht/DhtRoutingTable.h"
 
+#include "amp/link/AdpMultiaddr.h"
+#include "mesh/dht/DhtNetwork.h"
+
 #include <algorithm>
 
 namespace pp::mesh {
@@ -57,31 +60,13 @@ DhtRoutingTable::Bucket* DhtRoutingTable::BucketOfLocked(const std::string& peer
 }
 
 std::string DhtRoutingTable::SubnetOf(const std::string& multiaddr) {
-  // "/ip4/a.b.c.d/..." → "4:a.b.c"; "/ip6/x:x:x:..." → "6:x:x:x" (/48); else "" (no cap).
-  auto host_of = [&](const std::string& prefix) -> std::string {
-    if (multiaddr.rfind(prefix, 0) != 0) {
-      return {};
-    }
-    const size_t start = prefix.size();
-    const size_t end = multiaddr.find('/', start);
-    return multiaddr.substr(start, end == std::string::npos ? std::string::npos : end - start);
-  };
-  if (const std::string v4 = host_of("/ip4/"); !v4.empty()) {
-    const size_t last_dot = v4.rfind('.');
-    return last_dot == std::string::npos ? std::string() : "4:" + v4.substr(0, last_dot);
+  // The parsed address's /24 (/48): "1.2.03.4" and "1.2.3.4" are one network. A hostname, or an address that is not
+  // an ADP one, has none (no cap; never a candidate's).
+  auto parsed = pp::amp::ParseAdpMultiaddr(multiaddr);
+  if (!parsed || parsed->IsHostname()) {
+    return {};
   }
-  if (const std::string v6 = host_of("/ip6/"); !v6.empty()) {
-    std::string out = "6:";
-    int colons = 0;
-    for (const char c : v6) {
-      if (c == ':' && ++colons == 3) {
-        break;
-      }
-      out += c;
-    }
-    return out;
-  }
-  return {};
+  return NetworkOfEndpoint(parsed->endpoint);
 }
 
 DhtRoutingTable::HeardResult DhtRoutingTable::NoteHeard(const std::string& peer_id, const std::string& multiaddr,
@@ -151,15 +136,16 @@ void DhtRoutingTable::Remove(const std::string& peer_id) {
 }
 
 void DhtRoutingTable::AgeCandidatesLocked(Bucket& bucket, const int64_t now_ms) {
-  std::erase_if(bucket.candidates,
-                [&](const DhtCandidate& c) { return !c.pinging && now_ms - c.noted_ms >= kCandidateAgeMs; });
+  // Pinged or not: a ping whose end never came frees its bucket's turn at the age.
+  std::erase_if(bucket.candidates, [&](const DhtCandidate& c) { return now_ms - c.noted_ms >= kCandidateAgeMs; });
 }
 
 DhtRoutingTable::Noted DhtRoutingTable::NoteCandidate(const std::string& peer_id, const std::string& multiaddr,
                                                       const std::string& hinted_by, const int64_t now_ms) {
   std::lock_guard lock(mutex_);
   Bucket* found = BucketOfLocked(peer_id);
-  if (!found || multiaddr.empty() || hinted_by.empty()) {
+  // A direct ADP address of a bounded length, whose subnet is read: no hostname, no relay the server chose.
+  if (!found || hinted_by.empty() || multiaddr.size() > kCandidateAddrMaxBytes || SubnetOf(multiaddr).empty()) {
     return Noted::Refused;
   }
   Bucket& bucket = *found;
@@ -175,12 +161,11 @@ DhtRoutingTable::Noted DhtRoutingTable::NoteCandidate(const std::string& peer_id
                   [&](const DhtCandidate& c) { return c.hinted_by == hinted_by; })) {
     return Noted::Refused; // full until one goes; one a bucket from each server, across walks
   }
-  if (const std::string subnet = SubnetOf(multiaddr); !subnet.empty()) {
-    const auto same_subnet = std::count_if(bucket.candidates.begin(), bucket.candidates.end(),
-                                           [&](const DhtCandidate& c) { return SubnetOf(c.multiaddr) == subnet; });
-    if (static_cast<size_t>(same_subnet) >= kMaxPerSubnet) {
-      return Noted::Refused;
-    }
+  const std::string subnet = SubnetOf(multiaddr);
+  const auto same_subnet = std::count_if(bucket.candidates.begin(), bucket.candidates.end(),
+                                         [&](const DhtCandidate& c) { return SubnetOf(c.multiaddr) == subnet; });
+  if (static_cast<size_t>(same_subnet) >= kMaxPerSubnet) {
+    return Noted::Refused;
   }
   bucket.candidates.push_back(DhtCandidate{peer_id, multiaddr, hinted_by, now_ms, false});
   return Noted::Added;
@@ -216,25 +201,22 @@ std::optional<DhtCandidate> DhtRoutingTable::TakeCandidateToPing(const int64_t n
   return picked;
 }
 
-void DhtRoutingTable::CandidatePinged(const std::string& peer_id) {
+void DhtRoutingTable::CandidatePinged(const std::string& peer_id, const bool keep) {
   std::lock_guard lock(mutex_);
-  if (Bucket* found = BucketOfLocked(peer_id)) {
-    std::erase_if(found->candidates, [&](const DhtCandidate& c) { return c.peer_id == peer_id; });
+  Bucket* found = BucketOfLocked(peer_id);
+  if (!found) {
+    return;
   }
-}
-
-std::vector<std::pair<int, std::string>> DhtRoutingTable::EmptyBucketsWithCandidates(const int64_t now_ms,
-                                                                                     const uint64_t random) {
-  std::lock_guard lock(mutex_);
-  std::vector<std::pair<int, std::string>> out;
-  for (size_t i = 0; i < buckets_.size(); ++i) {
-    Bucket& bucket = buckets_[i];
-    AgeCandidatesLocked(bucket, now_ms);
-    if (bucket.contacts.empty() && !bucket.candidates.empty()) {
-      out.emplace_back(static_cast<int>(i), bucket.candidates[random % bucket.candidates.size()].peer_id);
-    }
+  const auto it = std::find_if(found->candidates.begin(), found->candidates.end(),
+                               [&](const DhtCandidate& c) { return c.peer_id == peer_id; });
+  if (it == found->candidates.end()) {
+    return;
   }
-  return out;
+  if (keep) {
+    it->pinging = false; // its age and the minute's cap still bound it
+  } else {
+    found->candidates.erase(it);
+  }
 }
 
 std::vector<DhtCandidate> DhtRoutingTable::CandidatesInBucket(const int index, const int64_t now_ms) const {

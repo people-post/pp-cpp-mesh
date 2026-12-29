@@ -321,7 +321,7 @@ void DhtClient::PingCandidatesIfDue() {
 void DhtClient::PingCandidate(const DhtCandidate& candidate) {
   const std::string& peer_id = candidate.peer_id;
   if (HeldDown(peer_id) || !SoftReputationAllows(peer_id)) {
-    table_.CandidatePinged(peer_id); // never a candidate (§ 4.2a)
+    table_.CandidatePinged(peer_id, /*keep=*/false); // never a candidate (§ 4.2a)
     return;
   }
   {
@@ -329,7 +329,8 @@ void DhtClient::PingCandidate(const DhtCandidate& candidate) {
     ++candidate_pings_;
   }
   // A hint's address, by the walk's rule for one: dialled when none is known for the peer, never in place of one.
-  if (!runtime_.GetLinkSnapshot(peer_id).has_endpoint) {
+  const bool registered = !runtime_.GetLinkSnapshot(peer_id).has_endpoint;
+  if (registered) {
     (void)runtime_.RegisterEndpoint(peer_id, candidate.multiaddr);
   }
   common::Object request;
@@ -338,19 +339,36 @@ void DhtClient::PingCandidate(const DhtCandidate& candidate) {
   request.set("version", int64_t{kDhtWireVersion});
   Rpc(
       peer_id, request,
-      [this, candidate](RpcRoe resp) {
+      [this, candidate, registered](RpcRoe resp) {
         const std::string& peer_id = candidate.peer_id;
-        table_.CandidatePinged(peer_id); // one ping each: a failed or refused one is not tried again
-        if (PingHeardOf(resp, peer_id) != PingHeard::Participant) {
-          return;
+        const PingHeard heard = PingHeardOf(resp, peer_id);
+        // One ping each: a failed or refused one is not tried again. One this host did not send says nothing of the
+        // peer: it waits for another turn (its age and the minute's cap bound it).
+        table_.CandidatePinged(peer_id, /*keep=*/heard == PingHeard::NotSent);
+        DhtRoutingTable::Heard admitted = DhtRoutingTable::Heard::Rejected;
+        if (heard == PingHeard::Participant) {
+          // At an address something proved: its own record's, held; else the one its link dialled, which the session
+          // proved, if that names it. Else none yet: it is admitted once its record is cached, as any participant.
+          // As any participant heard from, a bucket that filled since the take holds it as a replacement and pings
+          // its oldest.
+          std::string at;
+          if (auto held = Held(peer_id)) {
+            at = PeerRoutingRecordDialAddr(*held);
+          } else if (const std::string dialled = runtime_.GetLinkSnapshot(peer_id).multiaddr;
+                     pp::amp::PeerIdFromMultiaddr(dialled) == peer_id) {
+            at = dialled;
+          }
+          admitted = NoteHeard(peer_id, at);
+          if (admitted == DhtRoutingTable::Heard::Added) {
+            std::lock_guard lock(stats_mutex_);
+            ++candidates_admitted_;
+          }
         }
-        // Admitted where the session proved it: the address its link dialled, if that names it, else the hint's. As any
-        // participant heard from: a bucket that filled since the take holds it as a replacement and pings its oldest.
-        const std::string dialled = runtime_.GetLinkSnapshot(peer_id).multiaddr;
-        const std::string at = pp::amp::PeerIdFromMultiaddr(dialled) == peer_id ? dialled : candidate.multiaddr;
-        if (NoteHeard(peer_id, at) == DhtRoutingTable::Heard::Added) {
-          std::lock_guard lock(stats_mutex_);
-          ++candidates_admitted_;
+        // Not taken in: the dial book is put back as the ping found it, as a helped ask's is (a link it made stays),
+        // unless another address was registered for the peer meanwhile. An unsigned hint is no peer's address.
+        if (registered && admitted == DhtRoutingTable::Heard::Rejected &&
+            runtime_.PreferredMultiaddr(peer_id) == candidate.multiaddr) {
+          runtime_.UnregisterEndpoint(peer_id);
         }
       },
       // Upkeep, as a helped walk's ask is: its dial and link give way to the host's own, and a dial that fails at a
@@ -762,14 +780,6 @@ void DhtClient::RefreshIfDue() {
     }
     ++refreshes_in_window_;
     Walk(in_bucket[static_cast<size_t>(now_ms) % in_bucket.size()].peer_id,
-         DhtLookup::Limits::WalkToClosest(table_.K()), [](DhtLookup::Outcome) {});
-  }
-  // An empty bucket with candidates (a side of the space nobody here knows a live peer on, § 4.2a): one walk a check
-  // toward one of its candidates, after the stale buckets and within the same budget (the pings admit them anyway).
-  const auto empty = table_.EmptyBucketsWithCandidates(now_ms, candidate_random_());
-  if (!empty.empty() && refreshes_in_window_ < kMaxRefreshesPerHour) {
-    ++refreshes_in_window_;
-    Walk(empty[static_cast<size_t>(candidate_random_() % empty.size())].second,
          DhtLookup::Limits::WalkToClosest(table_.K()), [](DhtLookup::Outcome) {});
   }
 }

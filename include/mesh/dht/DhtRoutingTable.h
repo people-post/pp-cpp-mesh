@@ -8,7 +8,6 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace pp::mesh {
@@ -46,11 +45,13 @@ struct DhtCandidate {
  * - **Full bucket:** the oldest entry stays when it is alive; the newcomer waits in a small
  *   replacement list and the caller pings the oldest (`HeardResult::ping`). `Remove` (the record
  *   holds it down, or the ping went unanswered) lets the most recent replacement in.
- * - **Diversity:** at most `kMaxPerSubnet` entries per IPv4 /24 (IPv6 /48) per bucket.
- * - **Candidates** (§ 4.2a): peers the host's own walks were told of, up to `kCandidates` a bucket, at most one from
- *   each hinting server and `kMaxPerSubnet` from one subnet; a full list refuses newcomers; each ages out after
- *   `kCandidateAgeMs`. `TakeCandidateToPing` hands one out, at random, for a bucket with room, one a bucket at a time
- *   and at most `kCandidatePingsPerMinute` in all; only the caller's authenticated pong admits it (`NoteHeard`).
+ * - **Diversity:** at most `kMaxPerSubnet` entries per IPv4 /24 (IPv6 /48) per bucket, read from the parsed address
+ *   (`NetworkOfEndpoint`), so another spelling of one network is that network.
+ * - **Candidates** (§ 4.2a): peers the host's own walks were told of, at a direct address of at most
+ *   `kCandidateAddrMaxBytes`; up to `kCandidates` a bucket, at most one from each hinting server and `kMaxPerSubnet`
+ *   from one subnet; a full list refuses newcomers; each ages out after `kCandidateAgeMs`, pinged or not.
+ *   `TakeCandidateToPing` hands one out, at random, for a bucket with room, one a bucket at a time and at most
+ *   `kCandidatePingsPerMinute` in all; only the caller's authenticated pong admits it (`NoteHeard`).
  *
  * Thread-safe: the server's workers and the client's callbacks share one table.
  */
@@ -65,13 +66,16 @@ public:
   static constexpr int64_t kCandidateAgeMs = 60LL * 60 * 1000;
   /** Candidate pings handed out a minute, all buckets together. */
   static constexpr size_t kCandidatePingsPerMinute = 4;
+  /** A candidate's address is at most this long (an ADP address is about 120). */
+  static constexpr size_t kCandidateAddrMaxBytes = 256;
 
   enum class Noted {
     /** Waiting in its bucket's candidates. */
     Added,
     /**
-     * Not taken: ourselves, not a PeerId, no address, an entry (or replacement) already, a candidate already, one
-     * from this server already in that bucket, its subnet's share of the candidates taken, or the list full.
+     * Not taken: ourselves, not a PeerId, an address that is not a direct ADP one of at most `kCandidateAddrMaxBytes`
+     * (a hostname, a relayed one), an entry (or replacement) already, a candidate already, one from this server
+     * already in that bucket, its subnet's share of the candidates taken, or the list full.
      */
     Refused,
   };
@@ -122,10 +126,11 @@ public:
    * `kCandidatePingsPerMinute` were handed out in the minute from the first. Aged ones go first.
    */
   std::optional<DhtCandidate> TakeCandidateToPing(int64_t now_ms, uint64_t random);
-  /** Its ping ended, however: the candidate goes (admitted by `NoteHeard`, or never pinged again). */
-  void CandidatePinged(const std::string& peer_id);
-  /** Empty buckets that hold candidates, with one of each picked by `random` (a refresh walks toward it, § 4.6). */
-  std::vector<std::pair<int, std::string>> EmptyBucketsWithCandidates(int64_t now_ms, uint64_t random);
+  /**
+   * Its ping ended: the candidate goes (admitted by `NoteHeard`, or never pinged again), or, `keep` (this host did not
+   * send the ping), waits for another turn.
+   */
+  void CandidatePinged(const std::string& peer_id, bool keep);
   /** The candidates of bucket `index` (0–255), aged ones left out. */
   std::vector<DhtCandidate> CandidatesInBucket(int index, int64_t now_ms) const;
   /** All candidates, in every bucket. */

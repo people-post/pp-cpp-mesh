@@ -216,10 +216,7 @@ public:
    * a walk to it, and at the query peers (docs/DHT.md § 4.5).
    */
   void PublishSelfIfDue();
-  /**
-   * Taking part: walk into buckets nobody was heard from for an hour, and toward a candidate of an empty bucket, a
-   * few an hour in all (§ 4.6).
-   */
+  /** Taking part: walk into buckets nobody was heard from for an hour, a few an hour (§ 4.6). */
   void RefreshIfDue();
   /**
    * Taking part: ping the candidates the table hands out (DhtRoutingTable::TakeCandidateToPing, its pace); a pong as
@@ -442,7 +439,7 @@ private:
 
   std::mutex ping_mutex_;
   std::unordered_set<std::string> pinging_;
-  /** Which candidate is pinged, and toward which a refresh walks: the io lane's (Tick). */
+  /** Which candidate is pinged: the io lane's (Tick). */
   std::mt19937_64 candidate_random_{std::random_device{}()};
   uint64_t candidate_pings_ = 0;     // stats_mutex_
   uint64_t candidates_admitted_ = 0; // stats_mutex_

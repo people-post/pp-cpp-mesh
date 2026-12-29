@@ -21,6 +21,8 @@
 #include "mesh/testing/raw_json_exchange.h"
 
 #include <gtest/gtest.h>
+
+#include <algorithm>
 #include <sodium.h>
 
 #include <ctime>
@@ -252,6 +254,38 @@ TEST(MeshHostDhtHelpTest, AHelpedWalksLinksStayYieldingAndTheHostsOwnLookupIsNev
   EXPECT_EQ(caps.dials_refused_at_cap, 0u) << "the host's own dials were never refused at the cap";
   EXPECT_EQ(caps.dials_refused_table_full, 0u);
   EXPECT_FALSE(net.HToR().yielding) << "the host's own lookup asked R: the link is its own now";
+}
+
+// A candidate's ping refused by this host's own caps says nothing of the peer (docs/DHT.md § 4.2a): the candidate stays
+// for another turn. H's own lookup through R is told of the twenty silent peers; their candidates' pings are yielding
+// work, and H's dials leave a yielding one room for one in flight, so the round's other pings are refused here.
+// Those candidates stay; only a ping that went out and found nobody drops its own.
+TEST(MeshHostDhtHelpTest, ACandidatesPingRefusedHereKeepsTheCandidate) {
+  ASSERT_GE(sodium_init(), 0);
+  HelpingHost net;
+  ASSERT_TRUE(net.Make());
+  AmpDhtProtocol* dht = MeshHostInternal::AmpDht(*net.h.host);
+  ASSERT_NE(dht, nullptr);
+  net.PumpUntil([&] { return net.r_asked > 0; });
+  const uint64_t refused_before = net.h.Runtime().CapStats().yielding_dials_refused;
+  net.r_names = true;
+  std::optional<MeshHost::PeerRecordRoe> own;
+  net.h.host->FindPeerRecord(kNobodyElse, [&own](MeshHost::PeerRecordRoe result) { own = std::move(result); });
+  size_t most = 0;
+  net.PumpUntil([&] {
+    most = std::max(most, dht->RoutingTable().CandidateCount());
+    if (most > 0) {
+      net.r_names = false; // no walk names them again: what is left is what the pings left
+    }
+    return own.has_value() && dht->Stats().candidate_pings > 1;
+  });
+  ASSERT_GT(most, 1u) << "the lookup's hints, one a bucket from R";
+  net.PumpUntil([&] { return false; }, 500); // every ping sent has met its dial's end
+  const uint64_t pings = dht->Stats().candidate_pings;
+  ASSERT_GT(pings, 1u);
+  EXPECT_GT(net.h.Runtime().CapStats().yielding_dials_refused, refused_before) << "pings refused here";
+  EXPECT_GT(dht->RoutingTable().CandidateCount() + pings, most) << "a ping refused here left its candidate";
+  EXPECT_EQ(dht->Stats().candidates_admitted, 0u);
 }
 
 // A helped walk's failed dial takes nobody out of the table and holds nobody down (§ 8.2): R, in H's table, has gone
