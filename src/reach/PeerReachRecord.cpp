@@ -28,12 +28,31 @@ std::string FailedPeer(const pp::amp::LinkEvent& event) {
   return event.dial_key.find(':') == std::string::npos ? event.dial_key : std::string();
 }
 
-PeerReachFailure FailureOfDial(const pp::amp::LinkDropReason reason) {
-  switch (reason) {
+/** The peer's Close refused the association: its link table was full, or its admission policy said no. */
+bool RefusedByItsClose(const pp::amp::LinkEvent& event) {
+  return event.peer_close_reason == pp::adp::CloseReason::TableFull ||
+         event.peer_close_reason == pp::adp::CloseReason::Admission;
+}
+
+/**
+ * The dial's last attempt ended on an answer from the address it went to, not on silence or an error of this host's:
+ * another version (its version reply, hello or Close), a handshake that failed (its Close, its hello, another
+ * identity), or a Close giving a reason. An empty Close (a v6.0.0 peer's) reads as a transport failure, as an
+ * unreachable network does: taken for silence.
+ */
+bool AnAnswer(const pp::amp::LinkEvent& event) {
+  return event.reason == pp::amp::LinkDropReason::VersionMismatch ||
+         event.reason == pp::amp::LinkDropReason::HandshakeFailed ||
+         event.peer_close_reason != pp::adp::CloseReason::Unspecified;
+}
+
+PeerReachFailure FailureOfDial(const pp::amp::LinkEvent& event) {
+  switch (event.reason) {
     case pp::amp::LinkDropReason::HandshakeFailed:
       return PeerReachFailure::Refused;
     case pp::amp::LinkDropReason::TransportFailed:
-      return PeerReachFailure::Unreachable;
+      // A full table or an admission refusal comes as a transport failure; its Close says which.
+      return RefusedByItsClose(event) ? PeerReachFailure::Refused : PeerReachFailure::Unreachable;
     case pp::amp::LinkDropReason::DualDialLost:
       return PeerReachFailure::None; // the peer answered on the other dial
     case pp::amp::LinkDropReason::VersionMismatch:
@@ -171,7 +190,7 @@ void PeerReachRecord::OnLinkEvent(const pp::amp::LinkEvent& event, const int64_t
         return; // work done for others (a helped walk): its short dial and its target say nothing the host acts on
       }
       const std::string peer = FailedPeer(event);
-      const PeerReachFailure failure = FailureOfDial(event.reason);
+      const PeerReachFailure failure = FailureOfDial(event);
       if (peer.empty() || failure == PeerReachFailure::None || !Says(event)) {
         return;
       }
@@ -201,9 +220,19 @@ bool PeerReachRecord::Says(const pp::amp::LinkEvent& event) {
     ++stats_.failures_not_taken_unproven;
     return false;
   }
-  // Nobody outside this host's own networks heard while it failed (a carried link's loss included: Amp never says so
-  // for one): this host's own way out may be what failed.
-  if (!event.heard_outside || event.path_kind == pp::amp::LinkPathKind::Carrier) {
+  // A carried link's loss says nothing of the peer: the carrier, or its link, may be what went.
+  if (event.path_kind == pp::amp::LinkPathKind::Carrier) {
+    std::lock_guard lock(mu_);
+    ++stats_.failures_not_taken_carried;
+    return false;
+  }
+  // A dial the address answered (a refusal, another version) proves the network worked: the answer is taken.
+  if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && AnAnswer(event)) {
+    return true;
+  }
+  // Silence, or an error of this host's, while it heard nobody outside its own networks: its own way out may be what
+  // failed.
+  if (!event.heard_outside) {
     std::lock_guard lock(mu_);
     ++stats_.failures_not_taken_nobody_heard;
     return false;

@@ -20,6 +20,7 @@
 #include "common/metrics/MetricsRegistry.h"
 #include "mesh/connectivity/MeshMediaRelay.h"
 #include "crypto/PeerId.h"
+#include "amp/testing/WireTesting.h"
 
 #include <gtest/gtest.h>
 #include <optional>
@@ -35,7 +36,8 @@ namespace {
 
 std::unique_ptr<pp::amp::AmpStack> MakeTestAmpStack(const std::shared_ptr<pp::adp::Clock>& clock,
                                                     const std::shared_ptr<pp::adp::DatagramIo>& io,
-                                                    std::string* peer_id_out) {
+                                                    std::string* peer_id_out,
+                                                    const std::function<void(pp::amp::PeerLinkConfig&)>& tune = {}) {
   auto keys = crypto::MlDsa::GenerateKeyPair();
   if (!keys) {
     return nullptr;
@@ -53,6 +55,9 @@ std::unique_ptr<pp::amp::AmpStack> MakeTestAmpStack(const std::shared_ptr<pp::ad
   cfg.identity = std::move(identity);
   cfg.local_peer_id = *peer_id;
   cfg.link_config = pp::mesh::test::AmpMeshTestLinkConfig();
+  if (tune) {
+    tune(cfg.link_config);
+  }
 
   auto stack = pp::amp::AmpStack::Create(io, clock, cfg);
   if (!stack) {
@@ -363,6 +368,120 @@ TEST(MeshHostAmpTest, TheReachRecordFollowsAPeerUpAndGone) {
   f.host.OnLocalNetworkChanged(LocalNetworkChange{true, true, true});
   EXPECT_EQ(record.Facts(f.peer_b, connectivity.NetworkGeneration()).state, PeerReachState::Unknown)
       << "judged on the old network";
+  connectivity.Clear();
+  f.host.Stop();
+}
+
+// An answer from a proved address (an admission refusal, a full table, another identity, another version) ends the dial
+// in one round trip, so on a quiet host nobody outside is heard in that time. The address answered: the network
+// worked, and the record takes it (docs/PEER_REACH.md § 4.2a). Silence from a proved address on the same quiet host is
+// not taken.
+TEST(MeshHostAmpTest, AnAnswerFromAProvedAddressIsTakenOnAQuietHost) {
+  ASSERT_GE(sodium_init(), 0);
+  SilentPeerFixture f;
+  f.outside = true;
+  MeshConnectivity connectivity;
+  f.after_attach = [&]() {
+    MeshConnectivityDeps deps;
+    deps.mesh = [&f]() { return &f.host; };
+    connectivity.SetDeps(std::move(deps));
+    connectivity.Wire();
+  };
+  f.SetUp();
+  if (::testing::Test::HasFatalFailure()) {
+    return;
+  }
+  f.Run(5, 10);
+  // Quiet: nothing heard from outside for a while (C's link is up and still).
+  f.Run(30, 100);
+
+  std::string peer_admission;
+  std::string peer_full;
+  auto stack_admission = MakeTestAmpStack(
+      f.clock, std::make_shared<pp::adp::MemoryDatagramIo>(f.hub, pp::adp::IpEndpoint::V4(198, 51, 100, 4, 4000)),
+      &peer_admission);
+  auto stack_full = MakeTestAmpStack(
+      f.clock, std::make_shared<pp::adp::MemoryDatagramIo>(f.hub, pp::adp::IpEndpoint::V4(198, 51, 100, 5, 5000)),
+      &peer_full, [](pp::amp::PeerLinkConfig& config) { config.max_links = 0; });
+  ASSERT_TRUE(stack_admission && stack_full);
+  stack_admission->Runtime().SetAcceptInbound(true);
+  stack_admission->Runtime().SetInboundAdmission([] { return false; });
+  stack_admission->Start();
+  stack_full->Runtime().SetAcceptInbound(true);
+  stack_full->Start();
+  const auto addr_old = pp::adp::IpEndpoint::V4(198, 51, 100, 6, 6000);
+  pp::adp::MemoryDatagramIo old_node(f.hub, addr_old);
+  const std::vector<uint8_t> kOtherVersion = {3};
+  auto other_keys = crypto::MlDsa::GenerateKeyPair();
+  ASSERT_TRUE(other_keys);
+  const std::string peer_other = *crypto::PeerIdFromMlDsaPublicKey(other_keys->public_key);
+  auto old_keys = crypto::MlDsa::GenerateKeyPair();
+  ASSERT_TRUE(old_keys);
+  const std::string peer_old = *crypto::PeerIdFromMlDsaPublicKey(old_keys->public_key);
+
+  auto silent_keys = crypto::MlDsa::GenerateKeyPair();
+  ASSERT_TRUE(silent_keys);
+  const std::string peer_silent = *crypto::PeerIdFromMlDsaPublicKey(silent_keys->public_key);
+
+  struct Case {
+    std::string name;
+    std::string peer;
+    pp::adp::IpEndpoint at;
+    PeerReachState state;
+    PeerReachFailure failure;
+  };
+  const std::vector<Case> cases = {
+      {"admission", peer_admission, pp::adp::IpEndpoint::V4(198, 51, 100, 4, 4000), PeerReachState::Down,
+       PeerReachFailure::Refused},
+      {"table-full", peer_full, pp::adp::IpEndpoint::V4(198, 51, 100, 5, 5000), PeerReachState::Down,
+       PeerReachFailure::Refused},
+      {"another-identity", peer_other, pp::adp::IpEndpoint::V4(198, 51, 100, 3, 3000), PeerReachState::Down,
+       PeerReachFailure::Refused}, // C answers there
+      {"another-version", peer_old, addr_old, PeerReachState::Down, PeerReachFailure::VersionMismatch},
+      {"silence", peer_silent, pp::adp::IpEndpoint::V4(198, 51, 100, 7, 7000), PeerReachState::Unknown,
+       PeerReachFailure::None}, // nobody there
+  };
+  auto& links = MeshHostInternal::Amp(f.host)->Runtime();
+  const PeerReachRecord& record = connectivity.ReachRecord();
+  for (const Case& c : cases) {
+    const auto ma = pp::amp::FormatAdpMultiaddr(c.at, c.peer);
+    ASSERT_TRUE(ma);
+    ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint(c.peer, *ma))) << "proved: the host's own word";
+    std::optional<bool> ok;
+    const size_t seen = f.events.size();
+    links.EnsureAssociation(c.peer, [&](pp::amp::LinkRoe r) { ok = static_cast<bool>(r); });
+    for (int i = 0; i < 1500 && !ok; ++i) {
+      while (auto got = old_node.RecvFrom()) {
+        if (!got->has_value()) {
+          break;
+        }
+        (void)old_node.SendTo((*got)->first, pp::amp::testing::EncodeVersionNegotiation((*got)->second, kOtherVersion));
+      }
+      f.Run(1, 10);
+      stack_admission->Runtime().Drive();
+      stack_full->Runtime().Drive();
+    }
+    f.Run(3, 10);
+    ASSERT_TRUE(ok.has_value()) << c.name;
+    EXPECT_FALSE(*ok) << c.name;
+    bool failed_event = false;
+    for (size_t i = seen; i < f.events.size(); ++i) {
+      const pp::amp::LinkEvent& e = f.events[i];
+      if (e.kind == pp::amp::LinkEvent::Kind::DialFailed) {
+        failed_event = true;
+        EXPECT_FALSE(e.heard_outside) << c.name << ": quiet, nobody outside heard during the dial";
+        EXPECT_EQ(e.proved_addresses_tried, std::vector<std::string>{*ma}) << c.name;
+      }
+    }
+    EXPECT_TRUE(failed_event) << c.name;
+    const PeerReachFacts facts = record.Facts(c.peer, connectivity.NetworkGeneration());
+    EXPECT_EQ(facts.state, c.state) << c.name;
+    EXPECT_EQ(facts.last_failure, c.failure) << c.name;
+  }
+  const PeerReachRecordStats stats = record.Stats();
+  EXPECT_EQ(stats.failures_taken, 4u);
+  EXPECT_EQ(stats.failures_not_taken_nobody_heard, 1u) << "the silence";
+  EXPECT_EQ(stats.failures_not_taken_unproven, 0u);
   connectivity.Clear();
   f.host.Stop();
 }

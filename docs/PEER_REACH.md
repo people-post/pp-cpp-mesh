@@ -224,14 +224,19 @@ A failure counts toward Down only when it says something about the peer (Amp v9.
   of this host's to it completed, or when the host registered it as its own word: its configuration and its user
   (configured seeds, directory rows, `RegisterPeerListenMultiaddrs`). Every address the DHT registers is another peer's
   word and is registered unproven (DHT.md § 6). A dial that tried only unproven addresses counts for nothing.
-- **A failure counts only if an outside peer was heard** during the dial, or since the lost link last heard its peer
-  (`heard_outside`): an authenticated packet from a peer at an address outside the host's own networks. Otherwise the
-  failure may be the host's own network's, and it counts for nothing, for a `DialFailed` and for a connected link's
-  `Dropped` alike. So when every peer the host hears is on its local networks, no failure counts and nobody is marked
-  Down.
+- **An answer counts.** A dial whose last attempt the address answered proves the network worked, and counts on the
+  proved-address check alone: a version reply, hello or Close naming another version (`VersionMismatch`), a failed
+  handshake (`HandshakeFailed`: the peer's Close, its hello, or another identity answering), or a Close giving a
+  reason (`peer_close_reason`: a full table or an admission refusal, which count as refusals, or a shutdown). An empty
+  Close (an old peer's) reads as a transport failure, as an unreachable network does, and counts as silence.
+- **Silence counts only if an outside peer was heard** during the dial, or since the lost link last heard its peer
+  (`heard_outside`): an authenticated packet from a peer at an address outside the host's own networks. A failed
+  dial's window is the dial itself, so a dial that fails quickly by silence (an error this host's network gives at
+  once) counts only if someone outside was heard in that short time. Otherwise the failure may be the host's own
+  network's, and it counts for nothing, for a `DialFailed` and for every connected link's `Dropped`. So when every peer
+  the host hears is on its local networks, only answers count, and no peer is marked Down for silence.
 - **A carried link's loss proves nothing.** A link through a carrier (`path_kind` Carrier) never has `heard_outside`
   set, and its loss is not counted.
-- The rules hold for every failure kind, a refusal and a version mismatch included.
 
 The host's own networks are Amp's fixed local ranges (private, loopback, link-local, shared and unique-local ranges)
 and the networks its interfaces are attached to. The host lists its interfaces' prefixes (each interface that is up,
@@ -246,8 +251,8 @@ counts the lists taken (`sets_applied`) and refused (`sets_refused`). The log li
 
 A counted failure keeps `failed_at`: the proved addresses the failed dial tried, or the lost link's address when this
 host dialled it (none for a link the peer dialled). `PeerReachRecord::Stats()` counts the failures taken
-(`failures_taken`) and those not taken: no proved address tried (`failures_not_taken_unproven`), and no outside peer
-heard or a carried link (`failures_not_taken_nobody_heard`).
+(`failures_taken`) and those not taken: no proved address tried (`failures_not_taken_unproven`), silence while no
+outside peer was heard (`failures_not_taken_nobody_heard`), and a carried link's loss (`failures_not_taken_carried`).
 
 ### 4.3 Retry
 

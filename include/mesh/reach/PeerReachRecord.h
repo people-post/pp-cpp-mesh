@@ -62,8 +62,13 @@ struct PeerReachRecordStats {
   uint64_t failures_taken = 0;
   /** A failed dial that tried no address proved for the peer (only another peer's word named them). */
   uint64_t failures_not_taken_unproven = 0;
-  /** A failure while this host heard nobody outside its own networks (its own network may be what failed). */
+  /**
+   * A failure by silence or an error of this host's (not an answer) while it heard nobody outside its own networks
+   * (its own network may be what failed).
+   */
   uint64_t failures_not_taken_nobody_heard = 0;
+  /** A carried link's loss (the carrier, or its link, may be what went). */
+  uint64_t failures_not_taken_carried = 0;
 };
 
 /**
@@ -71,9 +76,10 @@ struct PeerReachRecordStats {
  * DialFailed, a kept-alive link going silent), nothing a peer reports. One record per mesh
  * (MeshConnectivity), bounded (oldest dropped past kMaxPeers), in memory. A Down mark belongs to
  * the network it was made on: after a local network change it reads Unknown. A failure is taken
- * only when it says something about the peer: a dial that tried an address proved for it, while
- * this host heard someone outside its own networks; a lost link, when someone outside was heard
- * after the link last heard its peer (docs/PEER_REACH.md § 4). Thread-safe.
+ * only when it says something about the peer: a dial that tried an address proved for it, and
+ * either got an answer (a refusal, another version) or failed while this host heard someone outside
+ * its own networks; a lost link that was not carried, when someone outside was heard after the link
+ * last heard its peer (docs/PEER_REACH.md § 4.2a). Thread-safe.
  */
 class PeerReachRecord {
 public:
