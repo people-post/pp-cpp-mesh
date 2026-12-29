@@ -145,12 +145,6 @@ hints those walks are given still name live peers there. So, taking part only, a
   made stays), as a helped ask's is, so an unsigned hint is left as nobody's address. A ping is upkeep, so yielding
   work as a helped walk's ask is (§ 8.2): its dial and link give way to the host's own, and a dial that fails holds
   nobody down in the reach record.
-- **A full bucket:** takes no candidate, but makes room as a newcomer heard from would. On the tick, a full bucket
-  that holds a candidate has its oldest entry, once quiet for 15 minutes, pinged as § 4.2's full bucket pings it
-  (unanswered, it leaves and a replacement or the candidate moves in; answered, it stays and is not quiet again for
-  15 minutes). These pings count in the same `kCandidatePingsPerMinute`, one at a time for an entry. Without this an
-  entry that is gone, on a host whose reach record does not hold it down, would hold its place until a newcomer
-  answered from that side, which is what the candidates wait for.
 - **Admission:** a `pong` as itself (the session proves the PeerId) with `participant: true` admits it as § 4.2 does
   (its bucket's subnet share still holds), at an address something proved: the one its link dialled if that names
   it, unless its own record held lists that one, whose dial address then stays first; its held record's when the
