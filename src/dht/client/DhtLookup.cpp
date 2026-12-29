@@ -28,8 +28,34 @@ DhtLookup::DhtLookup(const std::string& target_peer_id, const Limits limits, Ask
   limits_.k = std::max<size_t>(limits_.k, 1);
 }
 
-void DhtLookup::AddLocked(DhtLookupCandidate candidate) {
-  if (candidate.peer_key.empty() || seen_.contains(candidate.peer_key)) {
+void DhtLookup::AddLocked(DhtLookupCandidate candidate, const std::string& from) {
+  if (candidate.peer_key.empty()) {
+    return;
+  }
+  if (seen_.contains(candidate.peer_key)) {
+    // A peer hinted at an address it was not asked at: it may have moved there (its table entry, or an older hint,
+    // still names where it was). Kept; if its ask fails (or failed), it is asked there. A hint often arrives while
+    // the ask at the old address is still waiting on its dial.
+    const auto it = std::find_if(shortlist_.begin(), shortlist_.end(),
+                                 [&](const Entry& e) { return e.candidate.peer_key == candidate.peer_key; });
+    if (it == shortlist_.end() || it->state == State::Answered || candidate.hint_addr.empty() ||
+        std::find(it->addresses.begin(), it->addresses.end(), candidate.hint_addr) != it->addresses.end() ||
+        (!from.empty() && std::find(it->hinted_by.begin(), it->hinted_by.end(), from) != it->hinted_by.end())) {
+      return;
+    }
+    const auto kept = std::find_if(it->hinted.begin(), it->hinted.end(),
+                                   [&](const Entry::Hinted& h) { return h.address == candidate.hint_addr; });
+    if (kept != it->hinted.end()) {
+      ++kept->named_by;
+    } else if (it->hinted.size() < kHintedPerPeer) {
+      it->hinted.push_back(Entry::Hinted{std::move(candidate.hint_addr), 1});
+    } else {
+      return; // full: dropped
+    }
+    if (!from.empty()) {
+      it->hinted_by.push_back(from);
+    }
+    RetryIfDueLocked(*it);
     return;
   }
   seen_.insert(candidate.peer_key);
@@ -44,11 +70,32 @@ void DhtLookup::AddLocked(DhtLookupCandidate candidate) {
     return e.candidate.key && !DhtCloser(*target_key_, *candidate.key, *e.candidate.key);
   };
   auto at = std::find_if_not(shortlist_.begin(), shortlist_.end(), before);
-  shortlist_.insert(at, Entry{std::move(candidate)});
+  Entry entry{std::move(candidate)};
+  if (!entry.candidate.hint_addr.empty()) {
+    entry.addresses.push_back(entry.candidate.hint_addr);
+  }
+  shortlist_.insert(at, std::move(entry));
+}
+
+void DhtLookup::RetryIfDueLocked(Entry& entry) {
+  if (entry.state != State::Failed || entry.hinted.empty() || retries_ >= kRetriesPerLookup) {
+    return;
+  }
+  ++retries_;
+  // The address the most servers named; the earliest on a tie (max_element keeps the first of equals).
+  const auto best =
+      std::max_element(entry.hinted.begin(), entry.hinted.end(),
+                       [](const Entry::Hinted& a, const Entry::Hinted& b) { return a.named_by < b.named_by; });
+  entry.candidate.hint_addr = best->address;
+  entry.hinted.erase(best);
+  entry.addresses.push_back(entry.candidate.hint_addr);
+  entry.candidate.after_failure = true;
+  entry.state = State::Fresh;
 }
 
 bool DhtLookup::StopIssuingLocked() const {
-  return finished_ || (limits_.stop_at_record && (best_self_ || best_other_)) || asked_ >= limits_.max_asks ||
+  // max_asks holds first asks only (Pump): a retry already due still goes.
+  return finished_ || (limits_.stop_at_record && (best_self_ || best_other_)) ||
          limits_.clocks.SteadyMs() >= deadline_ms_;
 }
 
@@ -62,11 +109,13 @@ void DhtLookup::Pump() {
       return;
     }
     if (!StopIssuingLocked()) {
-      // The k closest that have not failed; ask the fresh ones among them, closest first.
+      // The k closest that have not failed, a peer due to be asked again not among them (it takes no one's place);
+      // ask the fresh ones, closest first. Then, with the slots left, the peers due to be asked again.
+      const auto due_again = [](const Entry& e) { return e.state == State::Fresh && e.candidate.after_failure; };
       size_t considered = 0;
       for (size_t i = 0; i < shortlist_.size() && considered < limits_.k; ++i) {
         Entry& entry = shortlist_[i];
-        if (entry.state == State::Failed) {
+        if (entry.state == State::Failed || due_again(entry)) {
           continue;
         }
         ++considered;
@@ -78,11 +127,22 @@ void DhtLookup::Pump() {
         ++asked_;
         to_ask.push_back(entry.candidate);
       }
+      for (Entry& entry : shortlist_) {
+        if (inflight_ >= limits_.alpha) {
+          break;
+        }
+        if (due_again(entry)) {
+          entry.state = State::Asking;
+          ++inflight_;
+          ++asked_again_;
+          to_ask.push_back(entry.candidate);
+        }
+      }
     }
     if (to_ask.empty() && inflight_ == 0) {
       finished_ = finish = true;
       outcome.record = best_self_ ? best_self_ : best_other_;
-      outcome.asked = asked_;
+      outcome.asked = asked_ + asked_again_;
       outcome.answered = answered_;
       for (const Entry& entry : shortlist_) {
         if (entry.state == State::Answered && outcome.closest.size() < limits_.k) {
@@ -113,6 +173,11 @@ void DhtLookup::OnAnswer(const std::string& peer_key, std::optional<DhtLookupAns
                                  [&](const Entry& e) { return e.candidate.peer_key == peer_key; });
     if (it != shortlist_.end() && it->state == State::Asking) {
       it->state = answer ? State::Answered : State::Failed;
+      if (answer) {
+        it->hinted.clear();
+      } else {
+        RetryIfDueLocked(*it);
+      }
     }
     if (inflight_ > 0) {
       --inflight_;
@@ -130,7 +195,7 @@ void DhtLookup::OnAnswer(const std::string& peer_key, std::optional<DhtLookupAns
           if (skip_ && skip_(hint.peer_id)) {
             continue;
           }
-          AddLocked(DhtLookupCandidate{hint.peer_id, std::nullopt, std::move(hint.multiaddr)});
+          AddLocked(DhtLookupCandidate{hint.peer_id, std::nullopt, std::move(hint.multiaddr)}, peer_key);
         }
       }
     }

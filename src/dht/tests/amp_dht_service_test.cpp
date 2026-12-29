@@ -274,6 +274,60 @@ TEST(AmpDhtProtocolTest, ALookupFollowsCloserPeersAndCachesTheMiss) {
   node_r.Stop();
 }
 
+// A contact that moved (docs/DHT.md § 4.4): A knows B only at an address where nobody answers. B's ask there fails,
+// R's hint gives B's address, and B is asked again there: it answers, enters A's table at that address, and is
+// dialled there first from then on.
+TEST(AmpDhtProtocolTest, AContactThatFailedIsAskedAgainWhereAHintSaysItIs) {
+  auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto h = std::move(*created);
+  ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_b->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  pp::adp::IpEndpoint gone = h->addr_b;
+  gone.port = static_cast<uint16_t>(gone.port + 1);
+  const auto ma_gone = pp::amp::FormatAdpMultiaddr(gone, h->peer_id_b);
+  ASSERT_TRUE(static_cast<bool>(ma_gone));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_b, *ma_gone)));
+
+  AmpDhtProtocol node_a(*h->runtime_a);
+  AmpDhtProtocol node_r(*h->runtime_r);
+  AmpDhtProtocol node_b(*h->runtime_b);
+  const auto configure = [](AmpDhtProtocol& node, const std::string& peer_id, const std::string& ma,
+                            const pp::amp::MshIdentity& id, std::vector<std::string> query_peers) {
+    AmpDhtProtocolConfig cfg;
+    cfg.local_peer_id = peer_id;
+    cfg.listen_multiaddrs = {ma};
+    cfg.device_signing_secret = id.ml_dsa_secret_key;
+    cfg.device_signing_public = id.ml_dsa_public_key;
+    cfg.query_peer_keys = std::move(query_peers);
+    cfg.participate = true;
+    node.Configure(cfg);
+    node.Start();
+  };
+  configure(node_r, h->peer_id_r, h->ma_r, h->relay, {});
+  configure(node_b, h->peer_id_b, h->ma_b, h->bob, {h->peer_id_r});
+  h->PumpUntil([&]() { return node_r.RoutingTable().Contains(h->peer_id_b); }, 4000);
+  ASSERT_TRUE(node_r.RoutingTable().Contains(h->peer_id_b));
+  configure(node_a, h->peer_id_a, h->ma_a, h->alice, {h->peer_id_r, h->peer_id_b});
+
+  const std::string nobody = "QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP";
+  SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+  node_a.FindPeer(nobody, [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
+  h->PumpUntil([&]() { return wait.IsSettled(); }, 30000);
+  ASSERT_TRUE(wait.IsSettled());
+  auto missed = wait.Wait(std::chrono::seconds(1), AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::Timeout, "unset"));
+  ASSERT_FALSE(static_cast<bool>(missed));
+  EXPECT_EQ(missed.error().GetCode(), AmpDhtProtocol::Err::NotFound) << missed.error().message;
+
+  ASSERT_TRUE(node_a.RoutingTable().Contains(h->peer_id_b)) << "asked again at R's hint, and B answered";
+  EXPECT_EQ(node_a.RoutingTable().Find(h->peer_id_b)->multiaddr, h->ma_b);
+  EXPECT_EQ(h->runtime_a->GetLinkSnapshot(h->peer_id_b).multiaddr, h->ma_b) << "dialled first where it answered";
+
+  node_a.Stop();
+  node_b.Stop();
+  node_r.Stop();
+}
+
 // What a host's own lookup found is its own (docs/DHT.md § 8.6): it answers the host's next lookup, and another's
 // find_peer gets none of it. A (serving, not taking part) finds R's record at R; B, whose one query peer is A, asks A
 // for R and is answered no record.

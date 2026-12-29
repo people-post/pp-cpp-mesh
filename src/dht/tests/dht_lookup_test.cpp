@@ -8,6 +8,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -275,6 +276,194 @@ TEST(DhtLookupTest, TheClosestListHasOnlyThoseThatAnswered) {
   ASSERT_TRUE(outcome.has_value());
   EXPECT_EQ(outcome->closest.size(), 2u);
   EXPECT_EQ(std::count(outcome->closest.begin(), outcome->closest.end(), silent), 0);
+}
+
+// A contact that moved: the table still dials its old address and fails. A hint naming it at its new address is
+// asked once more there, so its own answer is not lost to the stale one.
+TEST(DhtLookupTest, AContactThatFailedIsAskedAgainAtTheAddressAHintGives) {
+  const std::string target = Pid(7);
+  const std::string old_addr = Ma(7);
+  const std::string new_addr = "/ip4/10.9.9.9/udp/1/adp/2/p2p/" + target;
+  const std::string helper = Pid(8);
+  std::vector<std::string> dialled;
+  DhtLookup::Limits limits = DhtLookup::Limits::ForK(3);
+  std::optional<DhtLookup::Outcome> outcome;
+  DhtLookup::Run(
+      target, {{target, DhtKeyOfPeerId(target), old_addr}, {helper, DhtKeyOfPeerId(helper), Ma(8)}}, limits,
+      [&](const DhtLookupCandidate& asked, const DhtLookup::AnswerCb& answer) {
+        dialled.push_back(asked.peer_key + " " + asked.hint_addr);
+        if (asked.peer_key == target) {
+          if (asked.hint_addr != new_addr) {
+            answer(std::nullopt); // nobody at the old address
+            return;
+          }
+          DhtLookupAnswer own;
+          own.record = PeerRoutingRecord{};
+          own.record->peer_id = target;
+          own.record->seq = 2;
+          own.self_answer = true;
+          answer(std::move(own));
+          return;
+        }
+        DhtLookupAnswer hints;
+        hints.closer.push_back(DhtCloserPeer{target, new_addr});
+        answer(std::move(hints));
+      },
+      {}, [&](DhtLookup::Outcome done) { outcome = std::move(done); });
+  ASSERT_TRUE(outcome.has_value());
+  ASSERT_TRUE(outcome->record.has_value()) << "asked: " << dialled.size();
+  EXPECT_EQ(outcome->record->seq, 2);
+  EXPECT_EQ(std::count(dialled.begin(), dialled.end(), target + " " + new_addr), 1);
+}
+
+// Hints are not signed: a lying server chooses where a retry dials. So never twice at one address, and at most
+// kRetriesPerLookup retries a lookup, however many addresses hints name.
+TEST(DhtLookupTest, AFailedContactIsAskedAgainAFewTimesAtMost) {
+  const std::string target = Pid(7);
+  const auto addr = [&](int i) { return "/ip4/10.9.9." + std::to_string(i) + "/udp/1/adp/2/p2p/" + target; };
+  std::vector<DhtLookupCandidate> seeds{{target, DhtKeyOfPeerId(target), addr(0)}};
+  for (int i = 1; i <= 5; ++i) {
+    seeds.push_back({Pid(10 + i), DhtKeyOfPeerId(Pid(10 + i)), Ma(10 + i)});
+  }
+  std::vector<std::string> target_asks;
+  int helper_answers = 0;
+  DhtLookup::Limits limits = DhtLookup::Limits::ForK(8);
+  limits.alpha = 1; // one at a time: each helper's hint arrives after the target's last failure
+  std::optional<DhtLookup::Outcome> outcome;
+  DhtLookup::Run(
+      target, std::move(seeds), limits,
+      [&](const DhtLookupCandidate& asked, const DhtLookup::AnswerCb& answer) {
+        if (asked.peer_key == target) {
+          target_asks.push_back(asked.hint_addr);
+          answer(std::nullopt); // never there
+          return;
+        }
+        ++helper_answers;
+        DhtLookupAnswer hints; // the old address again, and one new one each
+        hints.closer.push_back(DhtCloserPeer{target, addr(0)});
+        hints.closer.push_back(DhtCloserPeer{target, addr(helper_answers)});
+        answer(std::move(hints));
+      },
+      {}, [&](DhtLookup::Outcome done) { outcome = std::move(done); });
+  ASSERT_TRUE(outcome.has_value());
+  EXPECT_FALSE(outcome->record.has_value());
+  EXPECT_EQ(helper_answers, 5);
+  ASSERT_EQ(target_asks.size(), 1 + DhtLookup::kRetriesPerLookup);
+  EXPECT_EQ(std::count(target_asks.begin(), target_asks.end(), addr(0)), 1) << "never twice at one address";
+  EXPECT_EQ(outcome->asked, 5 + 1 + DhtLookup::kRetriesPerLookup);
+}
+
+// Retries never take the turn of a peer not yet asked: they are counted apart from max_asks and go with the slots
+// left. Here max_asks is spent on first asks, and the retries still go. The helpers' hints arrive while the moved
+// peers' asks are still open (answers come inline): kept, and used when those asks fail.
+TEST(DhtLookupTest, RetriesLeaveThePeersNeverAskedTheirTurn) {
+  const std::string target = Pid(7);
+  // The three closest to the target fail where the seeds name them; the rest are farther.
+  std::vector<std::string> ids;
+  for (int i = 0; i < 40; ++i) {
+    if (Pid(i) != target) {
+      ids.push_back(Pid(i));
+    }
+  }
+  const DhtKey key = *DhtKeyOfPeerId(target);
+  std::sort(ids.begin(), ids.end(), [&](const std::string& a, const std::string& b) {
+    return DhtCloser(key, *DhtKeyOfPeerId(a), *DhtKeyOfPeerId(b));
+  });
+  const std::set<std::string> moved(ids.begin(), ids.begin() + 3);
+  const auto moved_to = [](const std::string& id) { return "/ip4/10.9.9.9/udp/1/adp/2/p2p/" + id; };
+  std::vector<DhtLookupCandidate> seeds;
+  for (size_t i = 0; i < 9; ++i) {
+    seeds.push_back({ids[i], DhtKeyOfPeerId(ids[i]), "/ip4/10.1.1.1/udp/1/adp/2/p2p/" + ids[i]});
+  }
+  DhtLookup::Limits limits = DhtLookup::Limits::ForK(8);
+  limits.max_asks = 6;
+  std::vector<std::string> first_asked;
+  std::vector<std::string> asked_again;
+  std::optional<DhtLookup::Outcome> outcome;
+  DhtLookup::Run(
+      target, std::move(seeds), limits,
+      [&](const DhtLookupCandidate& asked, const DhtLookup::AnswerCb& answer) {
+        (asked.after_failure ? asked_again : first_asked).push_back(asked.peer_key);
+        if (moved.contains(asked.peer_key)) {
+          answer(std::nullopt); // gone from there, and not answering where it went either
+          return;
+        }
+        DhtLookupAnswer hints;
+        for (const std::string& id : moved) {
+          hints.closer.push_back(DhtCloserPeer{id, moved_to(id)});
+        }
+        answer(std::move(hints));
+      },
+      {}, [&](DhtLookup::Outcome done) { outcome = std::move(done); });
+  ASSERT_TRUE(outcome.has_value());
+  EXPECT_EQ(first_asked.size(), limits.max_asks) << "every first ask went, none taken by a retry";
+  for (size_t i = 0; i < limits.max_asks; ++i) {
+    EXPECT_NE(std::find(first_asked.begin(), first_asked.end(), ids[i]), first_asked.end()) << i;
+  }
+  EXPECT_EQ(asked_again.size(), DhtLookup::kRetriesPerLookup);
+  EXPECT_EQ(std::set<std::string>(asked_again.begin(), asked_again.end()), moved);
+  EXPECT_EQ(outcome->asked, limits.max_asks + DhtLookup::kRetriesPerLookup);
+}
+
+// The addresses kept for one peer from hints, before its ask settles: one from each server, kHintedPerPeer at most,
+// in order of arrival. A server that answers first and names many cannot fill them and crowd out the true one, and
+// the retry asks first where the most servers said it is.
+TEST(DhtLookupTest, EachServerKeepsAtMostOneAddressForAPeer) {
+  const std::string target = Pid(7);
+  const auto addr = [&](int i) { return "/ip4/10.9.9." + std::to_string(i) + "/udp/1/adp/2/p2p/" + target; };
+  const std::string liar = Pid(20);
+  const std::vector<std::string> honest{Pid(21), Pid(22)};
+  const std::vector<std::string> late{Pid(23), Pid(24)};
+  std::vector<DhtLookupCandidate> seeds{{target, DhtKeyOfPeerId(target), addr(0)}};
+  for (const std::string& id : {liar, honest[0], honest[1], late[0], late[1]}) {
+    seeds.push_back({id, DhtKeyOfPeerId(id), "/ip4/10.1.1.1/udp/1/adp/2/p2p/" + id});
+  }
+  // Every first ask waits; the test answers them in the order it chooses.
+  std::map<std::string, DhtLookup::AnswerCb> waiting;
+  std::vector<std::string> target_asks;
+  DhtLookup::Limits limits = DhtLookup::Limits::ForK(8);
+  limits.alpha = 8;
+  std::optional<DhtLookup::Outcome> outcome;
+  DhtLookup::Run(
+      target, std::move(seeds), limits,
+      [&](const DhtLookupCandidate& asked, const DhtLookup::AnswerCb& answer) {
+        if (asked.peer_key != target || asked.hint_addr == addr(0)) {
+          if (asked.peer_key == target) {
+            target_asks.push_back(asked.hint_addr);
+          }
+          waiting[asked.peer_key] = answer;
+          return;
+        }
+        target_asks.push_back(asked.hint_addr);
+        if (asked.hint_addr != addr(9)) {
+          answer(std::nullopt); // nobody there
+          return;
+        }
+        DhtLookupAnswer own;
+        own.record = PeerRoutingRecord{};
+        own.record->peer_id = target;
+        own.self_answer = true;
+        answer(std::move(own));
+      },
+      {}, [&](DhtLookup::Outcome done) { outcome = std::move(done); });
+  ASSERT_EQ(waiting.size(), 6u);
+  const auto hint = [&](const std::string& from, std::vector<int> at) {
+    DhtLookupAnswer hints;
+    for (const int i : at) {
+      hints.closer.push_back(DhtCloserPeer{target, addr(i)});
+    }
+    waiting.at(from)(std::move(hints));
+  };
+  hint(liar, {1, 2, 3, 4, 5}); // first, and many: one is kept
+  hint(honest[0], {9});        // where it is
+  hint(honest[1], {9});        // the same again: named by two
+  hint(late[0], {8});          // the third kept
+  hint(late[1], {6});          // full: dropped
+  ASSERT_FALSE(outcome.has_value());
+  waiting.at(target)(std::nullopt); // nobody at the old address
+  ASSERT_TRUE(outcome.has_value());
+  ASSERT_TRUE(outcome->record.has_value()) << "the true address was kept beside the liar's one";
+  EXPECT_EQ(target_asks, (std::vector<std::string>{addr(0), addr(9)})) << "the most named first, before the liar's";
 }
 
 } // namespace
