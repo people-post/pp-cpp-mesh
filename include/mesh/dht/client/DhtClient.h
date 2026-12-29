@@ -295,17 +295,13 @@ private:
   void Walk(const std::string& target_peer_id, DhtLookup::Limits limits, std::function<void(WalkOutcome)> done,
             const std::string& walked_for = DhtFoundRecords::kSelf,
             std::chrono::milliseconds budget = std::chrono::milliseconds(kLookupBudgetMs), bool wide = true);
-  /**
-   * FindPeer in `mode`: a query peer's warm-up walks in any mode (§ 8.4), the rest as `Lookup()` says. `answered`, when
-   * given, is set once a server answered the lookup (a walk's ask, a helper's find_peer_result).
-   */
+  /** FindPeer in `mode`: a query peer's warm-up walks in any mode (§ 8.4), the rest as `Lookup()` says. */
   void FindPeerIn(DhtLookupMode mode, const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done,
-                  std::optional<int64_t> seq_floor = std::nullopt,
-                  std::shared_ptr<std::atomic<bool>> answered = nullptr);
+                  std::optional<int64_t> seq_floor = std::nullopt);
   /** A `Helped` lookup (docs/DHT.md § 8.4); its state is on the io lane. */
   struct HelpedLookup;
   void FindPeerHelped(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done,
-                      std::optional<int64_t> seq_floor, std::shared_ptr<std::atomic<bool>> answered);
+                      std::optional<int64_t> seq_floor);
   void AskNextHelper(const std::shared_ptr<HelpedLookup>& lookup);
   void AskHelper(const std::shared_ptr<HelpedLookup>& lookup, const std::string& helper);
   void OnHelperAnswer(const std::shared_ptr<HelpedLookup>& lookup, const std::string& helper, RpcRoe answer);

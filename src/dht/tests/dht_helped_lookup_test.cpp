@@ -312,6 +312,30 @@ TEST(DhtHelpedLookupTest, AfterAMissAHelpersRecordAtTheFloorIsPassedOver) {
   EXPECT_EQ(asker.a->Stats().helped_asks, 2u);
 }
 
+// A helper that answered without a word on the target (it did not walk, or its walk had not ended) settles nothing:
+// a lookup after a miss that ends so does not spend the minute, and the next one inside it asks again (DHT.md § 4.4).
+TEST(DhtHelpedLookupTest, AfterAMissAHelperWithNoWordLeavesTheMinutesTurn) {
+  Asker asker = Asker::Real();
+  test::AmpMeshTripleHarness& h = *asker.h;
+  const FoundRoe found = asker.Find(h.peer_id_r);
+  ASSERT_TRUE(found) << found.error().message;
+  asker.Wait(DhtClient::kNotFoundCacheMs + 1000); // B no longer answers A from memory
+
+  h.io_r->SetDropRate(1.0); // R gone: B has no word on it, and A's ask to R goes unanswered
+  const uint64_t asks_before = asker.a->Stats().helped_asks;
+  const FoundRoe first = asker.Find(h.peer_id_r, 30'000, {}, /*after_miss=*/true);
+  ASSERT_FALSE(first);
+  EXPECT_NE(CodeOf(first), Err::NotFound) << first.error().message;
+  EXPECT_GT(asker.a->Stats().helped_asks, asks_before) << "a helper answered";
+  EXPECT_EQ(asker.a->Stats().after_miss_lookups, 1u);
+  const uint64_t asks = asker.a->Stats().helped_asks;
+
+  (void)asker.Find(h.peer_id_r, 30'000, {}, /*after_miss=*/true);
+  EXPECT_EQ(asker.a->Stats().after_miss_lookups, 2u) << "inside the minute, and it asked again";
+  EXPECT_GT(asker.a->Stats().helped_asks, asks);
+  EXPECT_EQ(asker.a->Stats().after_miss_nothing_newer, 0u);
+}
+
 TEST(DhtHelpedLookupTest, AHelpedMissIsKeptAsAnyMissIs) {
   Asker asker = Asker::Real();
   EXPECT_EQ(CodeOf(asker.Find(kNobody)), Err::NotFound);
