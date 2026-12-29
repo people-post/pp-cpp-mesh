@@ -265,7 +265,8 @@ Breaking changes kept for the next major, each with why it waits: [docs/NEXT_MAJ
 **Moving the Amp pin to v9.19.0 or later:** move the mesh pin to v16.6.0 or later with it. Amp v9.19.0 added
 `LinkErr::Yielded`, and mesh before v16.6.0 has no case for it, so the pair does not build under `-Werror`.
 
-**Building with GCC 12:** v16.6.0 does not build with GCC 12; pin v16.6.1 or later.
+**Building with GCC 12:** v16.6.0 does not build with GCC 12; pin v16.6.1 or later. With warnings as errors, GCC 12
+builds the mesh from v16.11.1.
 
 ## Formatting
 

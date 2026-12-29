@@ -68,7 +68,16 @@ int PeerRoutingRecordVersionOf(const PeerRoutingRecord& record) {
 
 std::vector<uint8_t> BuildPeerRoutingSignBytes(const PeerRoutingRecord& record) {
   std::vector<uint8_t> out;
+// GCC 12 at -O2 and up warns falsely that this insert into an empty vector overflows (inside the standard library's
+// memmove; GCC 13 does not): the code is right as written.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
   out.insert(out.end(), kPeerRoutingRecordDomain.begin(), kPeerRoutingRecordDomain.end());
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 12
+#pragma GCC diagnostic pop
+#endif
   out.push_back(0x00);
   out.push_back(static_cast<uint8_t>(PeerRoutingRecordVersionOf(record))); // the record's own: 2 cannot pass as 3
   AppendLenPrefixedUtf8(out, "type=peer_routing");
