@@ -1227,6 +1227,11 @@ TEST_F(MeshPortTest, AnOpenToAPeerThatWentWalksOnceAfterItsMissAndNotAgainInTheM
   auto session = opened->value().channel.session;
   a.host.RunOnLane([&session]() { session.reset(); });
   b.Stop();
+  // An open while A still holds a link to B rides the dying link and fails before it reaches the miss.
+  for (int i = 0; i < 100 && port->IsReachable(peer); ++i) {
+    std::this_thread::sleep_for(50ms);
+  }
+  ASSERT_FALSE(port->IsReachable(peer)) << "A's links to B close when B stops";
 
   const DhtOpsStats before = MeshHostInternal::AmpDht(a.host)->Stats();
   const auto missed = OpenAndWait(*port, peer, 30s); // its reach gives up after its dials time out (~16 s)
