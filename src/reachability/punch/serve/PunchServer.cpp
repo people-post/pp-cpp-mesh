@@ -46,7 +46,8 @@ std::string ResolvePeerKey(pp::amp::AmpRuntime& runtime, const std::string& peer
     return peer_id;
   }
   if (auto ma = runtime.PreferredMultiaddr(peer_id)) {
-    (void)runtime.RegisterEndpoint(peer_id, *ma);
+    // Puts back what the book held: a proof it has stays (Amp's rule); none is added.
+    (void)runtime.RegisterEndpoint(peer_id, *ma, pp::amp::AddressProof::Unproven);
     return peer_id;
   }
   return {};
@@ -313,7 +314,8 @@ struct PunchServer::Impl {
     for (const std::string& ma : SanitizePunchAddrs(sync.peer_addrs)) {
       if (auto parsed = pp::amp::ParseAdpMultiaddr(ma)) {
         if (!parsed->peer_id.empty()) {
-          (void)runtime->RegisterEndpoint(parsed->peer_id, ma);
+          (void)runtime->RegisterEndpoint(parsed->peer_id, ma,
+                                          pp::amp::AddressProof::Unproven); // the introducer's word
         }
       }
     }

@@ -40,6 +40,14 @@ public:
     }
     return last;
   }
+  /**
+   * As RegisterEndpoints, for addresses nobody proved for the peer: another peer's word, or what the dial book held put
+   * back (Amp's AddressProof::Unproven, which keeps a proof the key's address has and adds none). Default: as
+   * RegisterEndpoints (a registry that keeps no proofs).
+   */
+  virtual Roe<void> RegisterUnprovenEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) {
+    return RegisterEndpoints(peer_key, multiaddrs);
+  }
   virtual bool IsDialable(const std::string& peer_key) const = 0;
   /** PeerLink Connected — stricter than IsDialable (has_endpoint alone is not enough). */
   virtual bool IsConnected(const std::string& peer_key) const {

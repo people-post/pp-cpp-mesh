@@ -48,7 +48,8 @@ public:
     return Register(peer_key, multiaddrs, pp::amp::AddressProof::Proved);
   }
   /** As RegisterEndpoints, for addresses nobody proved for the peer (another peer's word; Amp's AddressProof). */
-  Roe<void> RegisterUnprovenEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) {
+  Roe<void> RegisterUnprovenEndpoints(const std::string& peer_key,
+                                      const std::vector<std::string>& multiaddrs) override {
     return Register(peer_key, multiaddrs, pp::amp::AddressProof::Unproven);
   }
 

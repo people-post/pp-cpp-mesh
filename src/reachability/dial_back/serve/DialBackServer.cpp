@@ -175,7 +175,8 @@ void DialAllTargets(const std::shared_ptr<DialTargetsWalk>& walk) {
       continue;
     }
     const std::string key = DialBackProbeKey(walk->remote_peer_id, i);
-    if (auto registered = probe.RegisterEndpoint(key, ma); !registered) {
+    if (auto registered = probe.RegisterEndpoint(key, ma, pp::amp::AddressProof::Unproven);
+        !registered) { // the requester's word
       out.error = registered.error().message;
       out.dialed = ma;
       continue;

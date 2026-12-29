@@ -32,6 +32,11 @@ Roe<void> DisclosureGatedPeerLinks::RegisterUnprovenEndpoints(const std::string&
   return inner_.RegisterUnprovenEndpoints(peer_key, multiaddrs);
 }
 
+Roe<void> DisclosureGatedPeerLinks::RegisterUnprovenEndpoint(const std::string& peer_key,
+                                                             const std::string& multiaddr) {
+  return inner_.RegisterUnprovenEndpoint(peer_key, multiaddr);
+}
+
 void DisclosureGatedPeerLinks::EnsureAssociation(const std::string& peer_key, LinkCb on_complete) {
   if (gate_.AllowsDirect(peer_key)) {
     inner_.EnsureAssociation(peer_key, std::move(on_complete));

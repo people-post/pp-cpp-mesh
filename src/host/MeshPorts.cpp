@@ -210,14 +210,11 @@ public:
   }
 
   Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
-    if (auto checked = CheckEndpoint(multiaddr); !checked) {
-      return checked;
-    }
-    NotePending(peer_key, multiaddr);
-    OnLane("register an endpoint", [&runtime = runtime_, peer_key, multiaddr] {
-      LogIfRefused(runtime.RegisterEndpoint(peer_key, multiaddr), peer_key);
-    });
-    return {};
+    return RegisterOne(peer_key, multiaddr, pp::amp::AddressProof::Proved);
+  }
+
+  Roe<void> RegisterUnprovenEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
+    return RegisterOne(peer_key, multiaddr, pp::amp::AddressProof::Unproven);
   }
 
   Roe<void> RegisterEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) override {
@@ -442,6 +439,17 @@ public:
   }
 
 private:
+  Roe<void> RegisterOne(const std::string& peer_key, const std::string& multiaddr, const pp::amp::AddressProof proof) {
+    if (auto checked = CheckEndpoint(multiaddr); !checked) {
+      return checked;
+    }
+    NotePending(peer_key, multiaddr);
+    OnLane("register an endpoint", [&runtime = runtime_, peer_key, multiaddr, proof] {
+      LogIfRefused(runtime.RegisterEndpoint(peer_key, multiaddr, proof), peer_key);
+    });
+    return {};
+  }
+
   Roe<void> Register(const std::string& peer_key, const std::vector<std::string>& multiaddrs,
                      const pp::amp::AddressProof proof) {
     if (auto checked = CheckEndpoints(multiaddrs); !checked) {

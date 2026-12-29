@@ -7,6 +7,8 @@
 #include <atomic>
 #include <chrono>
 #include <gtest/gtest.h>
+
+#include <set>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -32,6 +34,15 @@ public:
     endpoints[peer_key] = multiaddr;
     return {};
   }
+  Roe<void> RegisterUnprovenEndpoints(const std::string& peer_key,
+                                      const std::vector<std::string>& multiaddrs) override {
+    std::lock_guard lock(mu);
+    endpoints[peer_key] = multiaddrs.front();
+    unproven.insert(peer_key);
+    return {};
+  }
+  /** Keys registered unproved (another's word, or a copy of what the book held). */
+  std::set<std::string> unproven;
   bool IsDialable(const std::string& peer_key) const override {
     std::lock_guard lock(mu);
     return endpoints.count(peer_key) > 0;
@@ -743,6 +754,7 @@ TEST_F(PeerReachCoordinatorTest, PreferDialKeyCopiesAliasEndpointOntoPeerId) {
   EXPECT_EQ(reach_->PreferDialKey("account:peer", kPeer), kPeer);
   std::lock_guard lock(dial_->mu);
   EXPECT_EQ(dial_->endpoints[kPeer], kPublicMa);
+  EXPECT_EQ(dial_->unproven.count(kPeer), 1u) << "a copy proves nothing for the PeerId's key (PEER_REACH.md § 4.2a)";
 }
 
 TEST_F(PeerReachCoordinatorTest, PreferDialKeyPrefersDialablePeerId) {

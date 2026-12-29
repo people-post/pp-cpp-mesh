@@ -359,7 +359,8 @@ std::string PeerReachCoordinator::PreferDialKey(const std::string& alias, const 
   const bool alias_dialable = dial->IsDialable(alias);
   if (alias_dialable && !dial->IsDialable(peer_id)) {
     if (auto ma = dial->PreferredMultiaddr(alias)) {
-      (void)dial->RegisterEndpoint(peer_id, *ma);
+      // A copy of what the book held for the alias: it proves nothing for the PeerId's key (Amp keeps proofs per key).
+      (void)dial->RegisterUnprovenEndpoints(peer_id, {*ma});
     }
   }
   const bool peer_dialable = dial->IsDialable(peer_id);
