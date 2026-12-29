@@ -98,7 +98,7 @@ public:
   /** The peer's row changed what it offers: a "serves no DHT" hold on it ends (DhtClient::ForgetNotServed). */
   void ForgetNotServed(const std::string& peer_id) { client_.ForgetNotServed(peer_id); }
 
-  /** A record held for this host's use: STOREd here (or its own), else found by its own lookups (DHT.md § 8.6). */
+  /** A record held for this host's use, STOREd here (or its own) or found by its own lookups: DhtClient::Held. */
   std::optional<PeerRoutingRecord> LocalRecord(const std::string& peer_id) const { return client_.Held(peer_id); }
   const DhtRoutingTable& RoutingTable() const { return table_; }
   /** The records LocalRecord answers, one per peer_id. */

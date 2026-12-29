@@ -167,8 +167,8 @@ public:
   void SweepHeldDown();
   void FindPeer(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
   /**
-   * The live record this host holds for `peer_id`: one STOREd here (or its own) first, else one its own lookups found
-   * (docs/DHT.md § 8.6).
+   * The live record this host holds for `peer_id`, STOREd here (or its own) or found by its own lookups (docs/DHT.md
+   * § 8.6): the higher seq when both hold one, the stored one on a tie.
    */
   std::optional<PeerRoutingRecord> Held(const std::string& peer_id) const;
   /** A DHT participant was heard from over an authenticated exchange: admit or refresh it. */

@@ -376,7 +376,7 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   on the io lane, or at once on the caller while the DHT (or the wiring) is down.
 - **Hop candidates**: `MeshHost::DhtNodes` (the records held) through `MeshDirectoryNodesFromDhtRecords`, with the
   `DhtDiscovered` affinity, scoped Public (§ 2).
-- **Status**: `MeshHost::DhtOpsStatusJson` / `DhtOpsStats` — started, participate, cached records (`found_records`
+- **Status**: `MeshHost::DhtOpsStatusJson` / `DhtOpsStats` — started, participate, cached records (a PeerId once; `found_records`
   of them found by its lookups), routing contacts, inbound and outbound counts, soft-reputation skips,
   `records_update_needed`, `records_older`, `publish_backoff_seconds`, `publish_settle_seconds`.
 
@@ -646,8 +646,8 @@ Before v16.4.0 the store (§ 4.8) held the records subjects STOREd and the recor
 served both to anyone. That has two faults once hosts help. Askers choose what a helper looks up, so found records
 could fill the store and refuse publishers (`store_failed`). And a record (or a miss) answered at once tells the
 asker that the server held it: for a target not near the server's key, that someone looked it up there lately; a
-negative-cache answer says so outright. A host's own lookups showed this; helping would add every asker's. Step 1 splits it
-(v16.4.0 for the host's own lookups; the parts for askers come with helping, § 8.2):
+negative-cache answer says so outright. A host's own lookups showed this; helping would add every asker's. Step 1
+splits it (v16.4.0 for the host's own lookups; the parts for askers come with helping, § 8.2):
 
 | Part | Holds | Answers | Bound | When full |
 |------|-------|---------|-------|-----------|

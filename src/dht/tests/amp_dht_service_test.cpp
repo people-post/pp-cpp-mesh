@@ -2,12 +2,15 @@
 #include "mesh/dht/DhtRecordCodec.h"
 
 #include "common/SettledWait.h"
+#include "common/ValueJson.h"
 #include "mesh/testing/mesh_test_harness.h"
 #include "mesh/testing/mesh_triple_harness.h"
+#include "mesh/testing/raw_json_exchange.h"
 
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <ctime>
 #include <mutex>
 #include <thread>
 namespace pp::mesh {
@@ -329,6 +332,34 @@ TEST(AmpDhtProtocolTest, ARecordAHostFoundForItselfIsNotServedToOthers) {
   ASSERT_FALSE(static_cast<bool>(asked)) << "A answered B with what it found for itself";
   EXPECT_EQ(asked.error().GetCode(), AmpDhtProtocol::Err::NotFound) << asked.error().message;
   EXPECT_GT(node_a.Stats().inbound_find_peer, served_before) << "A was asked and answered";
+
+  // R's record STOREd at A too, at an older seq: A holds it in both parts and uses the newer, counted once.
+  const int64_t found_seq = node_a.LocalRecord(h->peer_id_r)->seq;
+  PeerRoutingRecord older;
+  older.peer_id = h->peer_id_r;
+  older.seq = found_seq - 1;
+  older.ttl_seconds = 3600;
+  older.issued_at = static_cast<int64_t>(std::time(nullptr));
+  older.multiaddrs = {h->ma_r};
+  auto signed_older = SignPeerRoutingRecord(older, h->relay.ml_dsa_secret_key);
+  ASSERT_TRUE(static_cast<bool>(signed_older)) << signed_older.error().message;
+  signed_older->public_key_b64 = PeerRoutingPublicKeyB64(h->relay.ml_dsa_public_key).valueOr("");
+  common::Object store;
+  store.set("op", "store");
+  store.set("req_id", "s");
+  store.set("version", int64_t{1});
+  store.set("record", PeerRoutingRecordToObject(*signed_older));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_r->RegisterEndpoint(h->peer_id_a, h->ma_a)));
+  const test::RawJsonReplies stored = test::RawJsonExchange(*h->runtime_r, [&h] { h->PumpAll(); }, h->peer_id_a,
+                                                            kDhtProtocolId, {common::DumpJson(store)});
+  ASSERT_EQ(stored.frames.size(), 1u);
+  const auto stored_answer = common::TryParseObject(stored.frames.front());
+  ASSERT_TRUE(stored_answer && stored_answer->getIf<bool>("ok").value_or(false)) << stored.frames.front();
+  EXPECT_EQ(node_a.LocalRecord(h->peer_id_r)->seq, found_seq) << "the found record is newer";
+  ASSERT_EQ(node_a.SnapshotRecords().size(), 1u);
+  EXPECT_EQ(node_a.SnapshotRecords().front().seq, found_seq);
+  EXPECT_EQ(node_a.Stats().found_records, 1u);
+  EXPECT_EQ(node_a.Stats().cached_records, 1u) << "one PeerId, held in both parts";
 
   node_b.Stop();
   node_a.Stop();

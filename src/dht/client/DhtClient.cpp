@@ -211,10 +211,12 @@ void DhtClient::NoteAnswered(const std::string& peer_key, const common::Object& 
 }
 
 std::optional<PeerRoutingRecord> DhtClient::Held(const std::string& peer_id) const {
-  if (auto stored = store_.Get(peer_id)) {
-    return stored;
+  std::optional<PeerRoutingRecord> stored = store_.Get(peer_id);
+  std::optional<PeerRoutingRecord> found = found_.Get(DhtFoundRecords::kSelf, peer_id);
+  if (found && (!stored || found->seq > stored->seq)) {
+    return found;
   }
-  return found_.Get(DhtFoundRecords::kSelf, peer_id);
+  return stored;
 }
 
 void DhtClient::PingContact(const DhtContact& contact) {

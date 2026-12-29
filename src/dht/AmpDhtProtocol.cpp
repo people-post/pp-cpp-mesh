@@ -2,7 +2,7 @@
 
 #include "common/ValueJson.h"
 
-#include <unordered_set>
+#include <unordered_map>
 
 namespace pp::mesh {
 
@@ -101,14 +101,18 @@ void AmpDhtProtocol::FindPeer(const std::string& target_peer_id, std::function<v
 }
 
 std::vector<PeerRoutingRecord> AmpDhtProtocol::SnapshotRecords() const {
+  // One record per PeerId, chosen as DhtClient::Held chooses: the higher seq, the stored one on a tie.
   std::vector<PeerRoutingRecord> out = store_.Snapshot();
-  std::unordered_set<std::string> held;
-  for (const PeerRoutingRecord& record : out) {
-    held.insert(record.peer_id);
+  std::unordered_map<std::string, size_t> index_of;
+  for (size_t i = 0; i < out.size(); ++i) {
+    index_of.emplace(out[i].peer_id, i);
   }
   for (PeerRoutingRecord& record : found_.Snapshot(DhtFoundRecords::kSelf)) {
-    if (held.insert(record.peer_id).second) {
+    const auto [it, added] = index_of.emplace(record.peer_id, out.size());
+    if (added) {
       out.push_back(std::move(record));
+    } else if (record.seq > out[it->second].seq) {
+      out[it->second] = std::move(record);
     }
   }
   return out;
@@ -119,7 +123,11 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.started = IsStarted();
   stats.participate = config_.participate;
   stats.found_records = found_.Size();
-  stats.cached_records = store_.Size() + stats.found_records;
+  size_t held_twice = 0; // found for the host and also in the store: one record to the host, as `records` lists it
+  for (const std::string& peer_id : found_.PeerIds(DhtFoundRecords::kSelf)) {
+    held_twice += store_.Contains(peer_id) ? 1 : 0;
+  }
+  stats.cached_records = store_.Size() + stats.found_records - held_twice;
   stats.routing_contacts = table_.Size();
   DhtServer::Stats inbound;
   {

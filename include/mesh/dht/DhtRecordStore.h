@@ -24,6 +24,8 @@ public:
 
   bool Put(PeerRoutingRecord record);
   std::optional<PeerRoutingRecord> Get(const std::string& peer_id) const;
+  /** A live record is held for `peer_id`. */
+  bool Contains(const std::string& peer_id) const;
   std::vector<PeerRoutingRecord> Snapshot() const;
   size_t Size() const;
   void Remove(const std::string& peer_id);
@@ -60,10 +62,15 @@ public:
       : clocks_(std::move(clocks)), capacity_(capacity > 0 ? capacity : 1) {}
 
   bool Put(const std::string& found_for, PeerRoutingRecord record);
-  /** A live record found for `found_for`; counts as a use (the last evicted). */
+  /**
+   * A live record found for `found_for`; counts as a use (the last evicted). Every read is one: the host's own reads
+   * of what it holds (DhtClient::Held) as well as answers.
+   */
   std::optional<PeerRoutingRecord> Get(const std::string& found_for, const std::string& peer_id);
   /** The live records found for `found_for`. */
   std::vector<PeerRoutingRecord> Snapshot(const std::string& found_for) const;
+  /** The PeerIds of the live records found for `found_for`. */
+  std::vector<std::string> PeerIds(const std::string& found_for) const;
   /** Live records, for whomever found. */
   size_t Size() const;
 
