@@ -290,6 +290,28 @@ jobs:
       - name: Run them
         run: ctest --test-dir build-fuzz -L fuzz --output-on-failure --no-tests=error -j 4
 
+  # GCC 12, as Debian 12 has it, with warnings as errors: the oldest compiler the mesh is built with. Its standard
+  # library differs (an erase_if predicate gets the element as const), and its warnings at -O2 and up have false ones the
+  # newer compilers do not (silenced at their sites, named there).
+  gcc12:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    container: debian:12
+    steps:
+      - name: Install the toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends g++ cmake ninja-build git ca-certificates python3
+          g++ --version
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DPP_MESH_WARNINGS_AS_ERRORS=ON
+      - name: Build
+        run: cmake --build build -j 4
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error -j 4
+
   # Another project adds this repository the documented way (docs/BUILD.md; pp-specs cpp-source-layout CS019).
   consumer:
     needs: changes
