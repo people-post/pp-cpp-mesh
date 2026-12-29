@@ -264,6 +264,8 @@ Breaking changes kept for the next major, each with why it waits: [docs/NEXT_MAJ
 **Moving the Amp pin to v9.19.0 or later:** move the mesh pin to v16.6.0 or later with it. Amp v9.19.0 added
 `LinkErr::Yielded`, and mesh before v16.6.0 has no case for it, so the pair does not build under `-Werror`.
 
+**Building with GCC 12:** v16.6.0 does not build with GCC 12; pin v16.6.1 or later.
+
 ## Formatting
 
 Every first-party C/C++ source is formatted with [`.clang-format`](.clang-format) by exactly clang-format 23.1.5 (`pip install clang-format==23.1.5`; other versions format differently). Run `./scripts/check_format.sh --fix` before committing; CI fails on an unformatted file. Vendored code is left as it came.
