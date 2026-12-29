@@ -737,12 +737,17 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
 void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::string& target_peer_id,
                            std::function<void(CodedRoe<DhtLookupAnswer, Err>)> done) {
   const std::string& peer_key = candidate.peer_key;
+  // Where a hint's address is dialled, the session proves the PeerId: at a wrong address nobody answers as it.
+  std::string preferred_before; // a retry's: put back first if nobody answered at the hint's address
   if (!candidate.hint_addr.empty()) {
-    // Dialling it proves the PeerId. A known endpoint is kept, unless the ask there failed and the peer is not
-    // connected: then the hint's address is dialled first (the others stay its candidates).
     const pp::amp::PeerLinkSnapshot link = runtime_.GetLinkSnapshot(peer_key);
-    if (!link.has_endpoint || (candidate.after_failure && link.phase != pp::amp::PeerLinkPhase::Connected &&
-                               link.multiaddr != candidate.hint_addr)) {
+    if (!link.has_endpoint) {
+      (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr);
+    } else if (candidate.after_failure && link.phase != pp::amp::PeerLinkPhase::Connected &&
+               link.multiaddr != candidate.hint_addr) {
+      // Asked again after a failure (it may have moved): the hint's address is dialled first. A hint is not signed,
+      // so if nobody answers there, the address dialled first before is again (the hint's stays a later candidate).
+      preferred_before = link.multiaddr;
       (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr);
     }
   }
@@ -752,8 +757,12 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
   request.set("version", int64_t{kDhtWireVersion});
   request.set("peer_id", target_peer_id);
   Rpc(peer_key, request,
-      [this, peer_key, target_peer_id, reached_at = candidate.hint_addr, done = std::move(done)](RpcRoe resp) {
+      [this, peer_key, target_peer_id, reached_at = candidate.hint_addr, preferred_before,
+       done = std::move(done)](RpcRoe resp) {
         if (!resp) {
+          if (!preferred_before.empty() && !runtime_.IsConnected(peer_key)) {
+            (void)runtime_.RegisterEndpoint(peer_key, preferred_before);
+          }
           done(CodedRoe<DhtLookupAnswer, Err>::error(resp.error()));
           return;
         }

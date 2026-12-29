@@ -33,19 +33,20 @@ void DhtLookup::AddLocked(DhtLookupCandidate candidate) {
     return;
   }
   if (seen_.contains(candidate.peer_key)) {
-    // A peer that failed, hinted at an address it was not asked at: it may have moved there (its table entry, or an
-    // older hint, still named where it was). Asked once more there; a dial to it proves the PeerId.
+    // A peer hinted at an address it was not asked at: it may have moved there (its table entry, or an older hint,
+    // still names where it was). Kept; if its ask fails (or failed), it is asked there. A hint often arrives while
+    // the ask at the old address is still waiting on its dial.
     const auto it = std::find_if(shortlist_.begin(), shortlist_.end(),
                                  [&](const Entry& e) { return e.candidate.peer_key == candidate.peer_key; });
-    if (it == shortlist_.end() || it->state != State::Failed || candidate.hint_addr.empty() ||
-        it->addresses.size() >= kAddressesPerCandidate ||
-        std::find(it->addresses.begin(), it->addresses.end(), candidate.hint_addr) != it->addresses.end()) {
+    const auto named = [&](const std::vector<std::string>& addrs) {
+      return std::find(addrs.begin(), addrs.end(), candidate.hint_addr) != addrs.end();
+    };
+    if (it == shortlist_.end() || it->state == State::Answered || candidate.hint_addr.empty() ||
+        it->hinted.size() >= kRetriesPerLookup || named(it->addresses) || named(it->hinted)) {
       return;
     }
-    it->addresses.push_back(candidate.hint_addr);
-    it->candidate.hint_addr = std::move(candidate.hint_addr);
-    it->candidate.after_failure = true;
-    it->state = State::Fresh;
+    it->hinted.push_back(std::move(candidate.hint_addr));
+    RetryIfDueLocked(*it);
     return;
   }
   seen_.insert(candidate.peer_key);
@@ -67,8 +68,21 @@ void DhtLookup::AddLocked(DhtLookupCandidate candidate) {
   shortlist_.insert(at, std::move(entry));
 }
 
+void DhtLookup::RetryIfDueLocked(Entry& entry) {
+  if (entry.state != State::Failed || entry.hinted.empty() || retries_ >= kRetriesPerLookup) {
+    return;
+  }
+  ++retries_;
+  entry.candidate.hint_addr = entry.hinted.front();
+  entry.hinted.erase(entry.hinted.begin());
+  entry.addresses.push_back(entry.candidate.hint_addr);
+  entry.candidate.after_failure = true;
+  entry.state = State::Fresh;
+}
+
 bool DhtLookup::StopIssuingLocked() const {
-  return finished_ || (limits_.stop_at_record && (best_self_ || best_other_)) || asked_ >= limits_.max_asks ||
+  // max_asks holds first asks only (Pump): a retry already due still goes.
+  return finished_ || (limits_.stop_at_record && (best_self_ || best_other_)) ||
          limits_.clocks.SteadyMs() >= deadline_ms_;
 }
 
@@ -82,11 +96,13 @@ void DhtLookup::Pump() {
       return;
     }
     if (!StopIssuingLocked()) {
-      // The k closest that have not failed; ask the fresh ones among them, closest first.
+      // The k closest that have not failed, a peer due to be asked again not among them (it takes no one's place);
+      // ask the fresh ones, closest first. Then, with the slots left, the peers due to be asked again.
+      const auto due_again = [](const Entry& e) { return e.state == State::Fresh && e.candidate.after_failure; };
       size_t considered = 0;
       for (size_t i = 0; i < shortlist_.size() && considered < limits_.k; ++i) {
         Entry& entry = shortlist_[i];
-        if (entry.state == State::Failed) {
+        if (entry.state == State::Failed || due_again(entry)) {
           continue;
         }
         ++considered;
@@ -98,11 +114,22 @@ void DhtLookup::Pump() {
         ++asked_;
         to_ask.push_back(entry.candidate);
       }
+      for (Entry& entry : shortlist_) {
+        if (inflight_ >= limits_.alpha) {
+          break;
+        }
+        if (due_again(entry)) {
+          entry.state = State::Asking;
+          ++inflight_;
+          ++asked_again_;
+          to_ask.push_back(entry.candidate);
+        }
+      }
     }
     if (to_ask.empty() && inflight_ == 0) {
       finished_ = finish = true;
       outcome.record = best_self_ ? best_self_ : best_other_;
-      outcome.asked = asked_;
+      outcome.asked = asked_ + asked_again_;
       outcome.answered = answered_;
       for (const Entry& entry : shortlist_) {
         if (entry.state == State::Answered && outcome.closest.size() < limits_.k) {
@@ -133,6 +160,11 @@ void DhtLookup::OnAnswer(const std::string& peer_key, std::optional<DhtLookupAns
                                  [&](const Entry& e) { return e.candidate.peer_key == peer_key; });
     if (it != shortlist_.end() && it->state == State::Asking) {
       it->state = answer ? State::Answered : State::Failed;
+      if (answer) {
+        it->hinted.clear();
+      } else {
+        RetryIfDueLocked(*it);
+      }
     }
     if (inflight_ > 0) {
       --inflight_;
