@@ -221,9 +221,19 @@ A failure counts toward Down only when it says something about the peer (Amp v9.
 
 - **Only the host's own completed dial or configuration proves an address.** A `DialFailed` counts only when the dial
   tried at least one address proved for the peer (`proved_addresses_tried` not empty). An address is proved when a dial
-  of this host's to it completed, or when the host registered it as its own word: its configuration and its user
-  (configured seeds, directory rows, `RegisterPeerListenMultiaddrs`). Every address the DHT registers is another peer's
-  word and is registered unproven (DHT.md § 6). A dial that tried only unproven addresses counts for nothing.
+  of this host's to it completed, or when the host registered it as its own word. A dial that tried only unproven
+  addresses counts for nothing. Amp keeps proofs per dial key; an unproven registration keeps a proof the key's address
+  has and adds none.
+  - Registered proved, as the host's own word: configured seeds and the reachability engine's seed (its
+    configuration), the directory rows the app pushes (`SetDirectoryRows`, from its own directory), and what the app
+    registers itself (`MeshHost::RegisterEndpoint(s)`, the chat port's, `RegisterPeerListenMultiaddrs`). A rendezvous
+    hop's address is proved when the app's policy named the hop (a contact, a directory node, a seed); the app chose it.
+  - Registered unproven, as another peer's word: every address the DHT registers (DHT.md § 6), and a rendezvous hop the
+    DHT found; a circuit bridge's target address, named by the requester; a punch's addresses, from signaling or from
+    the introducer, and the winner it names; a dial-back's targets, named by the requester.
+  - Registered unproven, as a copy of what the dial book held: every put-back of a preferred address (the punch's,
+    the rendezvous surface's), and the copy of an alias's address onto its PeerId. A put-back of a proved address stays
+    proved under its key; the copy onto another key proves nothing there.
 - **An answer counts.** A dial whose last attempt the address answered proves the network worked, and counts on the
   proved-address check alone: a version reply, hello or Close naming another version (`VersionMismatch`), a failed
   handshake (`HandshakeFailed`: the peer's Close, its hello, or another identity answering), or a Close giving a
@@ -241,13 +251,15 @@ A failure counts toward Down only when it says something about the peer (Amp v9.
 The host's own networks are Amp's fixed local ranges (private, loopback, link-local, shared and unique-local ranges)
 and the networks its interfaces are attached to. The host lists its interfaces' prefixes (each interface that is up,
 from its netmask on POSIX and its `OnLinkPrefixLength` on Windows; loopback interfaces, IPv6 link-local addresses and a
-prefix of 0 left out) and gives them to Amp (`SetAttachedNetworks`) at Start and after each listing that changed them,
-at most 64 (the rest are left out, and the log line says how many were listed). After a prefix change the networks are
-those of the last listing. When the interfaces cannot be read the list is empty, and the fixed ranges judge alone. A
-list Amp refuses is logged, and Amp keeps the one it held. `MeshHost::AttachedNetworks()` gives the list Amp holds and
-counts the lists taken (`sets_applied`) and refused (`sets_refused`). The log lines are
+prefix of 0 left out) and gives them to Amp (`SetAttachedNetworks`) each time its Amp starts, and after each listing
+that changed them (the listing is process-wide: every host hears it, on the thread that listed, and gives only the
+Amp it runs), at most 64 (the rest are left out, and the log line says how many were listed). After a prefix change
+the networks are those of the last listing. When the interfaces cannot be read the list is empty, and the fixed ranges
+judge alone. A list Amp refuses is logged, and Amp keeps the one it held. `MeshHost::AttachedNetworks()` gives the
+list Amp holds and counts the lists taken (`sets_applied`) and refused (`sets_refused`). The log lines are
 `attached networks set count=<n> networks=<list>` (with ` listed=<n>` when more were listed) and
-`attached networks refused count=<n> error=<message>`.
+`attached networks refused count=<n> error=<message>`. The list writes each network as the log rule writes an address
+(`LogAddress`: a public one by its network part, `203.0.113.x/24` or `2001:db8:85a3:x:x:x:x:x/64`; a local one whole).
 
 A counted failure keeps `failed_at`: the proved addresses the failed dial tried, or the lost link's address when this
 host dialled it (none for a link the peer dialled). `PeerReachRecord::Stats()` counts the failures taken

@@ -140,9 +140,9 @@ struct MeshHostConfig {
  * from outside (docs/PEER_REACH.md § 4).
  */
 struct MeshAttachedNetworks {
-  /** The list Amp holds now; empty when none was set (Amp's fixed local ranges judge alone). */
+  /** The list the running Amp holds; empty when none was set or none runs (Amp's fixed local ranges judge alone). */
   std::vector<std::string> networks;
-  /** Lists Amp took, since this host started. */
+  /** Lists Amp took, over this host's life (each Amp it ran). */
   uint64_t sets_applied = 0;
   /** Lists Amp refused (the one held stays). */
   uint64_t sets_refused = 0;
@@ -602,13 +602,19 @@ private:
   /** Apply the gate to Amp's ch0 capability (listen multiaddrs per peer); after every Amp (re)build. */
   void ApplyAddressDisclosureToAmp();
   /**
-   * Give Amp the networks the interfaces are attached to (at most Amp's 64; the rest left out, logged): after every Amp
-   * (re)build from the snapshot's reading, and on the io lane after each listing that changed them. Unchanged: nothing.
+   * The networks the interfaces are attached to, given Amp (AmpRuntime::SetAttachedNetworks, any thread). After every
+   * Amp (re)build, BindAttachedNetworks binds the new runtime and gives it the snapshot's reading; each listing that
+   * changed them calls OnListedNetworks, on whichever thread listed (the snapshot is process-wide). StopAmp unbinds the
+   * runtime before it stops. Neither reads amp_: the runtime they use is the bound one, under attached_mu_.
    */
-  void ApplyAttachedNetworks(std::vector<std::string> networks);
+  void BindAttachedNetworks();
+  void OnListedNetworks(const std::vector<std::string>& networks);
+  /** attached_mu_ held: give the bound runtime `networks` (at most Amp's 64; the rest left out, logged). */
+  void ApplyAttachedNetworksLocked(std::vector<std::string> networks);
   mutable std::mutex attached_mu_;
   MeshAttachedNetworks attached_;
-  const void* attached_amp_ = nullptr; // the Amp stack that holds attached_.networks
+  pp::amp::AmpRuntime* attached_runtime_ = nullptr; // the running Amp's, from Bind to StopAmp
+  bool listed_since_bind_ = false;                  // a listing was applied since the bind
   std::unique_ptr<AmpDhtProtocol> amp_dht_;
   /** The device's signer and public key (MeshIdentityConfig) from Start, for amp and the DHT; empty after Stop. */
   MeshDeviceSigner device_signer_;

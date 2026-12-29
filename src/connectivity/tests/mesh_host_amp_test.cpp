@@ -15,6 +15,7 @@
 #include "mesh/host/LocalNetworkChange.h"
 #include "mesh/connectivity/MeshConnectivity.h"
 #include "mesh/reach/PeerReachRecord.h"
+#include "mesh/reach/CircuitRendezvousCoordinator.h"
 #include "mesh/host/MeshHost.h"
 #include "mesh/reachability/NetIfSnapshot.h"
 #include "common/metrics/MetricsRegistry.h"
@@ -26,6 +27,8 @@
 #include <optional>
 
 #include <algorithm>
+#include <atomic>
+#include <map>
 #include <chrono>
 #include <functional>
 #include <thread>
@@ -486,6 +489,74 @@ TEST(MeshHostAmpTest, AnAnswerFromAProvedAddressIsTakenOnAQuietHost) {
   f.host.Stop();
 }
 
+// The rendezvous surface's hops, walked for a bridge (DialableRelayIds): a hop the DHT found is registered unproved,
+// and so is a hop's address the dial book held, put back. A hop the app named (a contact) is its word: proved
+// (docs/PEER_REACH.md § 4.2a). Each is dialled where nobody answers; the failed dial says what it tried as proved.
+TEST(MeshHostAmpTest, TheRendezvousSurfaceProvesOnlyTheAppsHops) {
+  ASSERT_GE(sodium_init(), 0);
+  SilentPeerFixture f;
+  f.SetUp();
+  if (::testing::Test::HasFatalFailure()) {
+    return;
+  }
+  const auto peer_at = [](const uint8_t last, const uint16_t port, std::string* multiaddr) {
+    auto keys = crypto::MlDsa::GenerateKeyPair();
+    const std::string peer = *crypto::PeerIdFromMlDsaPublicKey(keys->public_key);
+    // Public (the surface registers no private hop address), and nobody there.
+    *multiaddr = *pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(203, 0, 113, last, port), peer);
+    return peer;
+  };
+  std::string found_ma;
+  std::string dht_ma;
+  std::string contact_ma;
+  const std::string found = peer_at(20, 2020, &found_ma);
+  const std::string dht = peer_at(21, 2121, &dht_ma);
+  const std::string contact = peer_at(22, 2222, &contact_ma);
+  auto& links = MeshHostInternal::Amp(f.host)->Runtime();
+  // As a found record's address is registered (MeshConnectivity, unproved): the hop's Preferred.
+  ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint(found, found_ma, pp::amp::AddressProof::Unproven)));
+
+  CircuitRendezvousCoordinator rendezvous;
+  CircuitRendezvousDeps deps;
+  deps.mesh = [&f]() { return &f.host; };
+  deps.rendezvous_candidates = [&]() {
+    MeshHopCandidate by_book; // no address of its own: the book's Preferred is put back
+    by_book.peer_id = found;
+    by_book.affinity = MeshHopAffinity::DhtDiscovered;
+    MeshHopCandidate by_dht;
+    by_dht.peer_id = dht;
+    by_dht.multiaddr = dht_ma;
+    by_dht.affinity = MeshHopAffinity::DhtDiscovered;
+    MeshHopCandidate by_app;
+    by_app.peer_id = contact;
+    by_app.multiaddr = contact_ma;
+    by_app.affinity = MeshHopAffinity::Contact;
+    return std::vector<MeshHopCandidate>{by_book, by_dht, by_app};
+  };
+  rendezvous.SetDeps(std::move(deps));
+  (void)rendezvous.DialableRelayIds("");
+  f.Run(2, 10);
+
+  std::map<std::string, std::vector<std::string>> tried;
+  links.AddLinkEventListener([&](const pp::amp::LinkEvent& event) {
+    if (event.kind == pp::amp::LinkEvent::Kind::DialFailed) {
+      tried[event.peer_id] = event.proved_addresses_tried;
+    }
+  });
+  for (const std::string& peer : {found, dht, contact}) {
+    links.EnsureAssociation(peer, [](pp::amp::LinkRoe) {});
+  }
+  for (int i = 0; i < 300 && tried.size() < 3; ++i) {
+    f.Run(1, 100);
+  }
+  ASSERT_EQ(tried.size(), 3u) << "each dial failed";
+  EXPECT_TRUE(tried[found].empty()) << "put back: still unproved";
+  EXPECT_TRUE(tried[dht].empty()) << "the DHT's word";
+  EXPECT_EQ(tried[contact], std::vector<std::string>{contact_ma}) << "the app's word";
+  rendezvous.Clear();
+  f.host.Stop();
+}
+
 // A link lost while the host heard nobody outside its own network (every peer on it) says nothing of the peer: this
 // host's own way out may be what failed. The record keeps what it had, and counts why (docs/PEER_REACH.md § 4.2a).
 TEST(MeshHostAmpTest, ALinkLostWhileNobodyOutsideWasHeardMarksNothing) {
@@ -615,7 +686,87 @@ TEST(MeshHostAmpTest, TheHostGivesAmpItsNetworksAtStartAndOnEachChange) {
   ASSERT_EQ(attached.networks.size(), 64u) << "Amp's most";
   EXPECT_EQ(attached.networks.back(), "10.63.0.0/16");
 
+  // Stopped, then started again on the same listing: the new Amp is given them too.
   host.Stop();
+  EXPECT_TRUE(host.AttachedNetworks().networks.empty()) << "no Amp holds them";
+  ASSERT_TRUE(host.Start(config).isOk());
+  attached = host.AttachedNetworks();
+  EXPECT_EQ(attached.networks.size(), 64u);
+  EXPECT_EQ(attached.sets_applied, 4u) << "a new Amp, the same list: given again";
+
+  host.Stop();
+  reachability_netif::NetIfSnapshot::ResetForTest();
+}
+
+// The interface snapshot is process-wide: a listing that ends tells every registered host, on whichever thread listed.
+// Listings end here, on a thread of their own, while hosts start, rebuild their Amp stack and stop. Each host gives
+// only the Amp it runs (thread sanitizer: no race), and after the churn a host holds the last listing.
+TEST(MeshHostAmpTest, ListingsEndingWhileHostsStartRebuildAndStopAreSafe) {
+  ASSERT_GE(sodium_init(), 0);
+  std::mutex mu;
+  std::vector<std::string> listed = {"10.0.1.0/24"};
+  reachability_netif::NetIfSnapshot::ResetForTest([&] {
+    reachability_netif::NetIfLists lists;
+    std::lock_guard lock(mu);
+    lists.attached_networks = listed;
+    return lists;
+  });
+  const auto config_with_keys = [] {
+    auto keys = crypto::MlDsa::GenerateKeyPair();
+    MeshHostConfig config;
+    config.mesh_enabled = true;
+    config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
+    config.host.device_ml_dsa_public_key = std::move(keys->public_key);
+    return config;
+  };
+  MetricsRegistry metrics_a;
+  MetricsRegistry metrics_b;
+  MeshHost host_a{MeshExecutors{}, metrics_a};
+  MeshHost host_b{MeshExecutors{}, metrics_b};
+  const MeshHostConfig config_a = config_with_keys();
+  const MeshHostConfig config_b = config_with_keys();
+  auto clock = std::make_shared<pp::adp::VirtualClock>(1'000'000);
+  auto hub = pp::adp::MemoryDatagramIo::MakeHub();
+
+  std::atomic<bool> churning{true};
+  std::thread lister([&] {
+    for (int i = 0; churning.load(); ++i) {
+      {
+        std::lock_guard lock(mu);
+        listed = {"10.0." + std::to_string(i % 7) + ".0/24", "2001:db8::/64"};
+      }
+      reachability_netif::NetIfSnapshot::RefreshSoon(); // listed on the newest host's worker, else not at all
+      reachability_netif::NetIfSnapshot::AgeForTest();
+      (void)reachability_netif::NetIfSnapshot::Current(); // stale: listed again, here when no host is registered
+    }
+  });
+  for (int round = 0; round < 20; ++round) {
+    ASSERT_TRUE(host_a.Start(config_a).isOk());
+    ASSERT_TRUE(host_b.Start(config_b).isOk());
+    std::string peer;
+    auto stack = MakeTestAmpStack(
+        clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, pp::adp::IpEndpoint::V4(10, 0, 9, 1, 1000)), &peer);
+    ASSERT_TRUE(stack);
+    const std::string listen = *pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(10, 0, 9, 1, 1000), peer);
+    ASSERT_TRUE(static_cast<bool>(MeshHostInternal::AttachAmpStack(host_b, std::move(stack), listen)));
+    host_a.Stop();
+    host_b.Stop();
+  }
+  churning.store(false);
+  lister.join();
+
+  ASSERT_TRUE(host_a.Start(config_a).isOk());
+  const std::vector<std::string> last = {"192.168.7.0/24"};
+  {
+    std::lock_guard lock(mu);
+    listed = last;
+  }
+  reachability_netif::NetIfSnapshot::RefreshSoon();
+  for (int i = 0; i < 300 && host_a.AttachedNetworks().networks != last; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(host_a.AttachedNetworks().networks, last);
+  host_a.Stop();
   reachability_netif::NetIfSnapshot::ResetForTest();
 }
 
