@@ -84,6 +84,19 @@ public:
     std::lock_guard lock(mu_);
     return requests_;
   }
+  /**
+   * The requests with resends left out. The mapper sends a request again, byte for byte, when no answer came within
+   * 250 ms, so a loaded host makes resends of answered requests; a request the same as the one before it is one.
+   */
+  std::vector<std::vector<uint8_t>> Asked() {
+    std::vector<std::vector<uint8_t>> asked;
+    for (std::vector<uint8_t>& request : Requests()) {
+      if (asked.empty() || asked.back() != request) {
+        asked.push_back(std::move(request));
+      }
+    }
+    return asked;
+  }
 
 private:
   void Serve() {
@@ -212,7 +225,7 @@ TEST(RouterPortMapperTest, PcpMapsRenewsWithTheSameNonceAndReleases) {
   mapper.Release();
   EXPECT_FALSE(mapper.Holds());
 
-  const auto requests = router.Requests();
+  const auto requests = router.Asked();
   ASSERT_EQ(requests.size(), 3u);
   EXPECT_TRUE(std::equal(requests[0].begin() + 24, requests[0].begin() + 36, requests[1].begin() + 24));
   EXPECT_EQ(requests[1][42], 0xc3); // asks for the port it holds
@@ -249,7 +262,7 @@ TEST(RouterPortMapperTest, NatPmpRouterAnswersPcpAndMapsInNatPmp) {
   signals = mapper.Map(Request()); // renewal goes straight to NAT-PMP
   EXPECT_EQ(signals.protocol, RouterMappingProtocol::NatPmp);
   mapper.Release();
-  const auto requests = router.Requests();
+  const auto requests = router.Asked();
   ASSERT_EQ(requests.size(), 6u); // PCP, address, map; address, map; delete
   EXPECT_EQ(requests[0][0], pcp::kVersion);
   EXPECT_EQ(requests[3][0], 0);
@@ -310,7 +323,7 @@ TEST(RouterPortMapperTest, PcpOpensAnIpv6Pinhole) {
   EXPECT_EQ(signals.pinhole_port, 4001);
   EXPECT_EQ(signals.protocol, RouterMappingProtocol::Pcp);
   mapper.Release();
-  const auto requests = router.Requests();
+  const auto requests = router.Asked();
   ASSERT_EQ(requests.size(), 2u);
   EXPECT_EQ(Lifetime(requests[1]), 0u);
 }
