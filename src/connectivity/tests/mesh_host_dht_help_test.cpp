@@ -269,16 +269,19 @@ TEST(MeshHostDhtHelpTest, ACandidatesPingRefusedHereKeepsTheCandidate) {
   net.PumpUntil([&] { return net.r_asked > 0; });
   const uint64_t refused_before = net.h.Runtime().CapStats().yielding_dials_refused;
   net.r_names = true;
-  std::optional<MeshHost::PeerRecordRoe> own;
-  net.h.host->FindPeerRecord(kNobodyElse, [&own](MeshHost::PeerRecordRoe result) { own = std::move(result); });
+  // Shared with the lookup's answer: it outlives this frame if the lookup is still out at the host's Stop.
+  auto own = std::make_shared<std::optional<MeshHost::PeerRecordRoe>>();
+  net.h.host->FindPeerRecord(kNobodyElse, [own](MeshHost::PeerRecordRoe result) { *own = std::move(result); });
   size_t most = 0;
-  net.PumpUntil([&] {
+  const auto settled = [&] {
     most = std::max(most, dht->RoutingTable().CandidateCount());
     if (most > 0) {
       net.r_names = false; // no walk names them again: what is left is what the pings left
     }
-    return own.has_value() && net.h.Runtime().CapStats().yielding_dials_refused > refused_before;
-  });
+    return own->has_value() && net.h.Runtime().CapStats().yielding_dials_refused > refused_before;
+  };
+  net.PumpUntil(settled, 10000); // its asks wait out their dials to the silent peers
+  ASSERT_TRUE(own->has_value()) << "H's own lookup settled";
   ASSERT_GT(most, 1u) << "the lookup's hints, one a bucket from R";
   ASSERT_GT(net.h.Runtime().CapStats().yielding_dials_refused, refused_before) << "pings refused here";
   net.PumpUntil([&] { return false; }, 500); // a ping sent meets its dial's end
