@@ -201,7 +201,10 @@ struct DhtOpsStats {
   /** How `FindPeer` looks up now, and which helper it asks first (docs/DHT.md § 8.4): what is in force. */
   DhtLookupMode lookup = DhtLookupMode::QueryPeers;
   DhtHelperOrder helper_order = DhtHelperOrder::InTurn;
-  /** Helped lookups (`Helped`): asks sent to helpers, lookups that ended at their budget, and helpers held. */
+  /**
+   * Helped lookups (`Helped`): asks that left this host for a helper (one refused here, or to a helper with no address
+   * known, is not one; one let go at the budget is), lookups that ended at their budget, and helpers held.
+   */
   uint64_t helped_asks = 0;
   uint64_t helped_lookups_out_of_time = 0;
   size_t helpers_held = 0;

@@ -13,6 +13,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace pp::mesh {
@@ -45,7 +46,11 @@ public:
    */
   static std::optional<size_t> NextToAsk(const std::vector<std::string>& order, size_t from, size_t asked,
                                          const std::function<bool(const std::string&)>& skipped);
-  /** A helped `NotFound` for `target`: under `ByTarget`, its next lookup starts one further on. */
+  /**
+   * A helped `NotFound` for `target`: under `ByTarget`, its next lookup starts one further on, at most
+   * kHelpersAskedPerLookup − 1 places, then at its first again: a target missed again and again goes to its first
+   * three helpers by misses alone.
+   */
   void NoteNotFound(const std::string& target);
   /** How far `target`'s order is moved on now (0 when none is kept). */
   size_t ShiftOf(const std::string& target);
@@ -73,6 +78,36 @@ private:
   size_t turn_ = 0;
   std::unordered_map<std::string, Shift> shifts_;
   std::unordered_map<std::string, int64_t> held_until_ms_;
+};
+
+/**
+ * One helped lookup's way down its order of the helpers (docs/DHT.md § 8.4): which helper is asked now, whether it is
+ * asked once more after `unfinished`, and which count as asked. A helper counts once, from the first ask of it that
+ * reached it; an ask refused here reached nobody. Transport-free; one lookup's, on one thread.
+ */
+class DhtHelpedRound {
+public:
+  explicit DhtHelpedRound(std::vector<std::string> order) : order_(std::move(order)) {}
+
+  /** The next helper to ask, from the place after the last one asked, skipping `skipped`: none within the bounds. */
+  std::optional<std::string> Next(const std::function<bool(const std::string&)>& skipped);
+  /** The ask of the helper asked now got an answer or a failure from it (not one refused here). */
+  void Reached();
+  /** That helper answered `unfinished`: true when it is to be asked once more (the first time only). */
+  bool AskAgain();
+  /** The lookup passes on from the helper asked now. */
+  void PassOn();
+  /** Helpers that counted as asked. */
+  size_t Asked() const { return reached_.size(); }
+  bool Empty() const { return order_.empty(); }
+
+private:
+  std::vector<std::string> order_;
+  /** The place asked now (or the next to look at when none is). */
+  size_t at_ = 0;
+  bool asking_ = false;
+  bool asked_again_ = false;
+  std::unordered_set<std::string> reached_;
 };
 
 } // namespace pp::mesh

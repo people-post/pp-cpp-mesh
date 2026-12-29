@@ -140,10 +140,8 @@ TEST(DhtHelpersTest, ANotFoundMovesThatTargetsNextLookupOneFurtherForThirtyMinut
 
   helpers.NoteNotFound(Target(1));
   EXPECT_EQ(helpers.OrderFor(Target(1), kHelpers).front(), first[2]);
-  // Moved on past every helper: around again.
-  for (size_t i = 2; i < kHelpers.size(); ++i) {
-    helpers.NoteNotFound(Target(1));
-  }
+  // Moved on past its first three: back to its first, not on to the rest of the list.
+  helpers.NoteNotFound(Target(1));
   EXPECT_EQ(helpers.OrderFor(Target(1), kHelpers), first);
 
   helpers.NoteNotFound(Target(1));
@@ -152,6 +150,29 @@ TEST(DhtHelpersTest, ANotFoundMovesThatTargetsNextLookupOneFurtherForThirtyMinut
   clock.Advance(1);
   EXPECT_EQ(helpers.ShiftOf(Target(1)), 0u);
   EXPECT_EQ(helpers.OrderFor(Target(1), kHelpers), first) << "the shift ends after 30 min";
+}
+
+// Most helped lookups are of a peer that is simply not there: each ends in an honest NotFound, so the shift must not
+// carry the target round the whole list (docs/DHT.md § 8.4).
+TEST(DhtHelpersTest, TenMissesInARowShowATargetToItsFirstThreeHelpersOnly) {
+  Clock clock;
+  DhtHelpers helpers(clock.Clocks());
+  ASSERT_EQ(helpers.Configure(DhtHelperOrder::ByTarget, Secret(32)), DhtHelperOrder::ByTarget);
+  const std::vector<std::string> first = helpers.OrderFor(Target(1), kHelpers);
+  std::set<std::string> asked_first;
+  for (int miss = 0; miss < 10; ++miss) {
+    asked_first.insert(helpers.OrderFor(Target(1), kHelpers).front());
+    helpers.NoteNotFound(Target(1));
+    clock.Advance(60 * 1000); // the negative cache's 60 s: each miss is a new lookup
+  }
+  EXPECT_EQ(asked_first, (std::set<std::string>(first.begin(), first.begin() + kHelpersAskedPerLookup)));
+  // With fewer helpers than that, the shift goes round those listed.
+  const std::vector<std::string> two = {"h1", "h2"};
+  const std::vector<std::string> two_first = helpers.OrderFor(Target(2), two);
+  helpers.NoteNotFound(Target(2));
+  EXPECT_EQ(helpers.OrderFor(Target(2), two).front(), two_first[1]);
+  helpers.NoteNotFound(Target(2));
+  EXPECT_EQ(helpers.OrderFor(Target(2), two), two_first);
 }
 
 TEST(DhtHelpersTest, InTurnKeepsNoShift) {
@@ -243,6 +264,48 @@ TEST(DhtHelpersTest, SkippedHelpersAreNotCountedAsAskedButTheirPlacesAre) {
   EXPECT_EQ(DhtHelpers::NextToAsk(order, 0, 0, held_before(kHelpersLookedAtPerLookup)), std::nullopt);
   EXPECT_EQ(DhtHelpers::NextToAsk(order, 0, 0, held_before(order.size())), std::nullopt);
   EXPECT_EQ(DhtHelpers::NextToAsk(order, 0, 0, held_before(0)), 0u);
+}
+
+// The exact case at the unit level, not in the helped-lookup harness: an ask again refused here needs this host's link
+// caps full at that one moment, and a fourth helper reached needs more hosts than the harness's three.
+TEST(DhtHelpersTest, ARoundCountsAHelperOnceFromTheFirstAskThatReachedIt) {
+  DhtHelpedRound round(Listed(6));
+  const auto none = [](const std::string&) { return false; };
+  // h0 answers `unfinished`, and its ask again is refused here: h0 still counts once, and only once.
+  ASSERT_EQ(round.Next(none), "h0");
+  round.Reached();
+  EXPECT_TRUE(round.AskAgain());
+  EXPECT_FALSE(round.AskAgain()) << "asked again once only";
+  // (the ask again refused here: no Reached)
+  round.PassOn();
+  EXPECT_EQ(round.Asked(), 1u);
+  // h1 is the same, twice over in effect: answered, asked again, reached again.
+  ASSERT_EQ(round.Next(none), "h1");
+  round.Reached();
+  EXPECT_TRUE(round.AskAgain());
+  round.Reached();
+  round.PassOn();
+  EXPECT_EQ(round.Asked(), 2u);
+  // h2's first ask is refused here: it does not count, and the lookup goes on to h3.
+  ASSERT_EQ(round.Next(none), "h2");
+  round.PassOn();
+  EXPECT_EQ(round.Asked(), 2u);
+  ASSERT_EQ(round.Next(none), "h3");
+  round.Reached();
+  round.PassOn();
+  EXPECT_EQ(round.Asked(), kHelpersAskedPerLookup);
+  EXPECT_EQ(round.Next(none), std::nullopt) << "three asked: no more";
+}
+
+TEST(DhtHelpersTest, ARoundSkipsHeldHelpersWithinItsBound) {
+  DhtHelpedRound round(Listed(kHelpersLookedAtPerLookup + 1));
+  const auto held_but_last = [](const std::string& helper) {
+    return helper != "h" + std::to_string(kHelpersLookedAtPerLookup);
+  };
+  EXPECT_EQ(round.Next(held_but_last), std::nullopt) << "the one free helper is past the places looked at";
+  DhtHelpedRound empty({});
+  EXPECT_TRUE(empty.Empty());
+  EXPECT_EQ(empty.Next({}), std::nullopt);
 }
 
 } // namespace

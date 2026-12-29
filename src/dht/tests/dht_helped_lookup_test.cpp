@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -401,8 +402,9 @@ TEST(DhtHelpedLookupTest, AHelperThatAnsweredRateLimitedIsHeldForItsRetryAfterWi
   }
 }
 
-TEST(DhtHelpedLookupTest, ALookupAsksAtMostThreeHelpers) {
-  // Three listed helpers fail at once (no address known for them): each was asked, so B, fourth, never is.
+// Nothing reaches a helper listed with no address known, so it is skipped and not counted; the cap of three is counted
+// in helpers reached (DhtHelpersTest covers it: three helpers reachable are more than this harness has).
+TEST(DhtHelpedLookupTest, AHelperWithNoAddressKnownIsSkippedAndNotCounted) {
   Asker asker = Asker::Scripted(
       [](const common::Object& request, size_t) {
         return std::optional<common::Object>(Result(request.getString("peer_id").value_or(""), true));
@@ -411,10 +413,9 @@ TEST(DhtHelpedLookupTest, ALookupAsksAtMostThreeHelpers) {
       [](AmpDhtProtocolConfig& cfg) {
         cfg.helpers = {"QmUnknownHelperOne", "QmUnknownHelperTwo", "QmUnknownHelperThree", cfg.helpers.front()};
       });
-  const FoundRoe found = asker.Find(kNobody);
-  EXPECT_EQ(CodeOf(found), Err::EndpointNotRegistered);
-  EXPECT_EQ(asker.AsksB(), 0u);
-  EXPECT_EQ(asker.a->Stats().helped_asks, kHelpersAskedPerLookup);
+  EXPECT_EQ(CodeOf(asker.Find(kNobody)), Err::NotFound);
+  EXPECT_EQ(asker.AsksB(), 1u) << "B, fourth, is the first reached";
+  EXPECT_EQ(asker.a->Stats().helped_asks, 1u);
 }
 
 /**
@@ -521,6 +522,127 @@ TEST(DhtHelpedLookupTest, TheAskersEndHoldsTheLinkWhileTheHelperWalks) {
   asker.h->PumpAll();
   EXPECT_EQ(asker.h->runtime_a->SnapshotByPeerId(asker.h->peer_id_b).keepalive_tier, pp::amp::KeepaliveTier::None)
       << "the ask ended: its hold went";
+}
+
+/**
+ * R, first in the order, answers `unfinished` just before its ask's 10 s, is asked again, and answers just before that
+ * one's end that it did not walk: the lookup moves on to B, which A has no link to yet, about 4 s before its budget
+ * ends. From then B is not pumped, so A's dial waits. `open_pending`: 200 ms before the budget B is let through until
+ * A's link to it is up (B first in each round, so the open A then sends waits for the next), then silent again: only
+ * the open waits at the budget (an open unanswered for some seconds would take the link down). Once the lookup has
+ * ended, all are pumped for 2 s (within the open's own deadline).
+ */
+FoundRoe FindWhileBIsSilentAtTheBudget(Asker& asker, const bool open_pending) {
+  test::AmpMeshTripleHarness& h = *asker.h;
+  SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+  const int64_t start = h.clock->NowMs();
+  asker.a->FindPeer(kNobody, [&wait](FoundRoe found) { wait.Finish(std::move(found)); });
+  bool unfinished = false;
+  bool passed_on = false;
+  bool linked_before = false;
+  for (size_t i = 0; i < 40'000 && !wait.IsSettled(); ++i) {
+    const int64_t elapsed = h.clock->NowMs() - start;
+    if (!unfinished && elapsed >= kHelpedAskTimeoutMs - 100 && !asker.scripted_r.held->empty()) {
+      unfinished = true;
+      asker.scripted_r.AnswerHeld(Result(kNobody, false, true));
+    } else if (unfinished && !passed_on && elapsed >= 2 * kHelpedAskTimeoutMs - 300 &&
+               !asker.scripted_r.held->empty()) {
+      passed_on = true;
+      asker.scripted_r.AnswerHeld(Result(kNobody, false));
+    }
+    if (!passed_on) {
+      h.PumpAll();
+      continue;
+    }
+    const bool let_b_through = open_pending && !linked_before && elapsed >= kHelpedLookupBudgetMs - 200;
+    h.clock->Advance(1);
+    if (let_b_through) {
+      h.runtime_b->Pump();
+      h.runtime_b->Tick();
+    }
+    h.runtime_r->Pump();
+    h.runtime_a->Pump();
+    h.runtime_r->Tick();
+    h.runtime_a->Tick();
+    if (let_b_through && h.runtime_a->IsConnected(h.peer_id_b)) {
+      linked_before = true;
+    }
+  }
+  EXPECT_TRUE(passed_on);
+  EXPECT_EQ(linked_before, open_pending);
+  EXPECT_TRUE(wait.IsSettled());
+  for (int i = 0; i < 2000; ++i) {
+    h.PumpAll();
+  }
+  return wait.Wait(std::chrono::milliseconds(0), AmpDhtProtocol::Failure::Of(Err::Generic, "test: never answered"));
+}
+
+void RAndThenB(AmpDhtProtocolConfig& cfg) {
+  cfg.helpers = {cfg.helpers.at(1), cfg.helpers.at(0)};
+}
+
+// The budget lets go of the ask to B while B has not yet answered the channel's open. B's answer comes after: the
+// channel it opened is closed at once, so B's end goes too, not at its 30 s read; the ask itself is never sent.
+TEST(DhtHelpedLookupTest, AnOpenThatSettlesAfterTheLetGoIsClosedAtOnce) {
+  Asker asker = Asker::Scripted(kHold, kHold, RAndThenB);
+  const FoundRoe found = FindWhileBIsSilentAtTheBudget(asker, true);
+  EXPECT_EQ(CodeOf(found), Err::Timeout) << (found ? "" : found.error().message);
+  EXPECT_EQ(asker.scripted_b.sessions->size(), 1u) << "B took the open";
+  EXPECT_EQ(asker.scripted_b.closed->load(), 1u) << "and its channel was closed at once";
+  EXPECT_EQ(asker.AsksB(), 0u) << "the ask was never sent";
+  EXPECT_EQ(asker.a->Stats().helped_asks, 3u) << "R's two, and B's let go";
+}
+
+// The budget lets go of the ask to B while A's link to B is still coming up: once it is up, no channel is opened.
+TEST(DhtHelpedLookupTest, ALinkThatComesUpAfterTheLetGoGetsNoChannel) {
+  Asker asker = Asker::Scripted(kHold, kHold, RAndThenB);
+  test::AmpMeshTripleHarness& h = *asker.h;
+  ASSERT_FALSE(h.runtime_a->IsConnected(h.peer_id_b));
+  const FoundRoe found = FindWhileBIsSilentAtTheBudget(asker, false);
+  EXPECT_EQ(CodeOf(found), Err::Timeout);
+  EXPECT_TRUE(h.runtime_a->IsConnected(h.peer_id_b)) << "the link came up after the let-go";
+  EXPECT_TRUE(asker.scripted_b.sessions->empty()) << "and no channel was opened on it";
+}
+
+// At the lookup cap, the look for a query peer's own record is refused here (helped lookups, up to 24 s each, can hold
+// every slot; here the look for the other query peer does, with a cap of one). That is no miss, so the look is not
+// backed off (60 s and more) but made at its next turn, 15 s on.
+TEST(DhtHelpedLookupTest, ALookForAQueryPeerRefusedAtTheCapIsNotBackedOff) {
+  auto looks = std::make_shared<std::map<std::string, size_t>>();
+  const auto count_looks = [looks](const common::Object& request, size_t) -> std::optional<common::Object> {
+    const std::string target = request.getString("peer_id").value_or("");
+    if (request.getString("op").value_or("") == "find_peer") {
+      ++(*looks)[target];
+    }
+    return Result(target, std::nullopt);
+  };
+  Asker asker = Asker::Scripted(count_looks, count_looks, [](AmpDhtProtocolConfig& cfg) {
+    cfg.participate = true;
+    cfg.query_peer_keys = cfg.helpers; // B and R
+    cfg.tunables.max_concurrent_lookups = 1;
+  });
+  test::AmpMeshTripleHarness& h = *asker.h;
+  const auto looked_for = [&](const std::string& peer) { return looks->contains(peer) ? looks->at(peer) : 0; };
+  // A's ticks, as a mesh host gives them (the first ran at Start: that turn looked for one query peer and refused the
+  // other here).
+  const auto round = [&] {
+    h.PumpAll();
+    asker.a->Tick();
+  };
+  for (int i = 0; i < 3000; ++i) {
+    round();
+  }
+  const bool b_refused = looked_for(h.peer_id_b) == 0;
+  const std::string refused = b_refused ? h.peer_id_b : h.peer_id_r;
+  ASSERT_EQ(looked_for(b_refused ? h.peer_id_r : h.peer_id_b) > 0, true);
+  ASSERT_EQ(looked_for(refused), 0u);
+  // The next turn, 15 s on, looks it up: well before a back-off's 60 s.
+  const int64_t first_turn_done = h.clock->NowMs();
+  for (int i = 0; i < 20'000 && looked_for(refused) == 0; ++i) {
+    round();
+  }
+  EXPECT_GT(looked_for(refused), 0u);
+  EXPECT_LE(h.clock->NowMs() - first_turn_done, int64_t{DhtClient::kWarmSeconds} * 1000);
 }
 
 TEST(DhtHelpedLookupTest, TheModeAndOrderInForceAreReadable) {

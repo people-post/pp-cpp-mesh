@@ -67,7 +67,9 @@ std::vector<std::string> DhtHelpers::OrderFor(const std::string& target, const s
     }
     SweepLocked(clocks_.SteadyMs());
     if (const auto it = shifts_.find(target); it != shifts_.end()) {
-      start = it->second.by % listed.size();
+      // Moved on within the target's first few helpers only: a target that is simply not there, missed again and
+      // again, is learned by that many helpers, not by every one listed (docs/DHT.md § 8.4).
+      start = it->second.by % std::min(listed.size(), kHelpersAskedPerLookup);
     }
   } else {
     start = turn_++ % listed.size();
@@ -142,6 +144,39 @@ size_t DhtHelpers::HeldCount() {
 void DhtHelpers::SweepLocked(const int64_t now_ms) {
   std::erase_if(shifts_, [now_ms](const auto& entry) { return entry.second.until_ms <= now_ms; });
   std::erase_if(held_until_ms_, [now_ms](const auto& entry) { return entry.second <= now_ms; });
+}
+
+std::optional<std::string> DhtHelpedRound::Next(const std::function<bool(const std::string&)>& skipped) {
+  const std::optional<size_t> at = DhtHelpers::NextToAsk(order_, at_, reached_.size(), skipped);
+  if (!at) {
+    asking_ = false;
+    return std::nullopt;
+  }
+  at_ = *at;
+  asking_ = true;
+  asked_again_ = false;
+  return order_[at_];
+}
+
+void DhtHelpedRound::Reached() {
+  if (asking_) {
+    reached_.insert(order_[at_]);
+  }
+}
+
+bool DhtHelpedRound::AskAgain() {
+  if (!asking_ || asked_again_) {
+    return false;
+  }
+  asked_again_ = true;
+  return true;
+}
+
+void DhtHelpedRound::PassOn() {
+  if (asking_) {
+    ++at_;
+    asking_ = false;
+  }
 }
 
 } // namespace pp::mesh

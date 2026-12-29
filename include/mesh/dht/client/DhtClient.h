@@ -208,7 +208,8 @@ public:
   void SweepHeldDown();
   /**
    * The record for `target_peer_id`: held, else looked up as `Lookup()` says (docs/DHT.md § 4.4, § 8.4). `on_done`
-   * once. A helped lookup asks the helpers one at a time on the io lane, and ends by kHelpedLookupBudgetMs.
+   * once. Called on the io lane (AmpDhtProtocol::FindPeer posts it there); a helped lookup started off it posts its
+   * first ask there. A helped lookup asks the helpers one at a time on the io lane, and ends by kHelpedLookupBudgetMs.
    */
   void FindPeer(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
   /**
@@ -266,7 +267,7 @@ private:
   struct HelpedLookup;
   void FindPeerHelped(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
   void AskNextHelper(const std::shared_ptr<HelpedLookup>& lookup);
-  void AskHelper(const std::shared_ptr<HelpedLookup>& lookup, const std::string& helper, bool again);
+  void AskHelper(const std::shared_ptr<HelpedLookup>& lookup, const std::string& helper);
   void OnHelperAnswer(const std::shared_ptr<HelpedLookup>& lookup, const std::string& helper, RpcRoe answer);
   void FinishHelped(const std::shared_ptr<HelpedLookup>& lookup, FindPeerRoe result);
   static std::string AskerMissKey(const std::string& asker, const std::string& target_peer_id);

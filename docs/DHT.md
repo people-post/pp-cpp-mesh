@@ -679,9 +679,14 @@ port's side below is the next minor):
   of another type), answered a bad record, failed, or answered `rate_limited` passes the lookup on to the next in the
   order. A bad record counts against the helper's soft reputation (§ 4.4) and is no word on the target.
 - **How many**: at most 3 helpers asked a lookup (`kHelpersAskedPerLookup`). A helper held (by `retry_after_ms`, or
-  after it said it serves no DHT) or refused here (the host's own link caps, § 8.2) is skipped and not counted; the
-  list is the consumer's, so a lookup looks at most 8 places down its order, asked or skipped
-  (`kHelpersLookedAtPerLookup`).
+  after it said it serves no DHT), refused here (the host's own link caps, § 8.2) or with no address known is skipped
+  and not counted, since nothing reached it; the list is the consumer's, so a lookup looks at most 8 places down its
+  order, asked or skipped (`kHelpersLookedAtPerLookup`). The status's `asks` counts the asks that left this host, one
+  let go at the budget included.
+- **The lookups in flight**: a helped lookup holds one of the `max_concurrent_lookups` (4, § 4.8) as any lookup does,
+  for up to its 24 s. While helped lookups hold all of them, another `FindPeer` fails `ConcurrencyLimit` at once, and
+  the look for a query peer's own record (§ 4.2) waits for its next turn, 15 s on; that refusal is no miss, so it
+  does not back the look off.
 - **`NoHelpers`** (a new `DhtClient::Err`, after `Generic`): `helpers` is empty, or no helper it looked at could be
   asked now. It fails at once and never falls back to the query peers, since the consumer chose whom its lookups go
   to. It is no miss: nothing is negative-cached for the target.
@@ -703,10 +708,13 @@ port's side below is the next minor):
       and each helper learns more. One shorter than 16 bytes (`kHelperOrderSecretLeastBytes`) is refused: the order in
       force is `InTurn`, and an error is logged.
     - A `NotFound` moves that target's next lookup one further in its order, so one wrong helper does not hide a
-      target from it for good. The move is kept 30 min from the miss (`kHelperShiftMs`), for at most 1024 targets
-      (`kHelperShiftTargets`, the oldest going first); then the target's order is as before. What it costs: each such
-      miss shows the target to one more helper. A helper that fails passes the lookup on as above, which also tells
-      the next one the target.
+      target from it for good, but at most 2 places (`kHelpersAskedPerLookup` − 1), then back to its first: most
+      helped lookups are of a peer that is simply not there, and each such miss is honest, so the move must not carry
+      the target round the whole list. A wrong helper then hides it for one lookup in three. The move is kept 30 min
+      from the last miss (`kHelperShiftMs`), for at most 1024 targets (`kHelperShiftTargets`, the oldest going first);
+      then the target's order is as before.
+    - What it costs: by misses alone a target is learned by its first three helpers, however often it is looked up. A
+      helper that fails passes the lookup on as above, which tells the next one the target too and can add to that.
 - **A helped `NotFound`** is one helper's word, and the asker cannot check it. It enters the asker's negative cache
   for 60 s as any `NotFound` does (§ 4.4): one wrong or hostile helper hides a peer from that asker for at most that
   long, and then the next lookup goes to another helper (`InTurn`) or the next in the target's order (`ByTarget`).
