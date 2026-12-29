@@ -137,6 +137,8 @@ struct DhtOpsStats {
   uint64_t help_waited = 0;
   /** Walk asks answered `unfinished` at once: one already waited for that walk. */
   uint64_t help_busy = 0;
+  /** Helped walks' asks that failed at once: a dial past kHelpDialsPerNetworkPerMinute to its network. */
+  uint64_t help_dials_paced = 0;
   /** Walk asks refused `rate_limited`, by the limit that refused them (§ 8.3). */
   uint64_t help_refused_helper = 0;
   uint64_t help_refused_strangers = 0;
@@ -179,6 +181,12 @@ inline constexpr int64_t kHelpWalkDeadlineMs = 8000;
 inline constexpr int64_t kDhtServeReadTimeoutMs = 12000;
 /** An asker's wait for a helper's answer to a `walk` ask, before the channel's open (docs/DHT.md § 8.2). */
 inline constexpr int64_t kHelpedAskTimeoutMs = 10000;
+/**
+ * The pace of a helper's helped walks' dials (docs/DHT.md § 6, § 8.2): at most this many a minute to addresses in one
+ * network (`NetworkOfAddress`: a /24 or /48; every hostname one). An ask past it fails at once, sending nothing; an ask
+ * over a link the helper already has is not a dial.
+ */
+inline constexpr size_t kHelpDialsPerNetworkPerMinute = 12;
 
 struct AmpDhtProtocolConfig {
   std::string local_peer_id;

@@ -7,6 +7,7 @@
 #include "mesh/testing/raw_json_exchange.h"
 
 #include "amp/link/InboundReply.h"
+#include "amp/link/PeerId.h"
 
 #include <gtest/gtest.h>
 
@@ -287,6 +288,67 @@ TEST(DhtHelpServerTest, AHelpedWalkIsAnsweredAtItsDeadline) {
   EXPECT_EQ(while_waiting, pp::amp::KeepaliveTier::Warm) << "the waiting ask held its link";
   helper.h->PumpUntil([&] { return helper.TierToAsker() == pp::amp::KeepaliveTier::None; }, 200);
   EXPECT_EQ(helper.TierToAsker(), pp::amp::KeepaliveTier::None) << "the answer let it go";
+}
+
+// An asker steers which networks a helped walk dials, so those dials are paced per network (§ 6): R names twenty
+// peers at its own address (each dial fails at once: the address answers as R). Past the pace a helped walk's ask
+// fails sending nothing; the host's own lookup is not paced.
+TEST(DhtHelpServerTest, AHelpedWalksDialsToOneNetworkArePaced) {
+  Helper helper = Helper::Make(true, [](AmpDhtProtocolConfig& cfg) { cfg.tunables.find_peer_timeout_ms = 20'000; });
+  test::AmpMeshTripleHarness& h = *helper.h;
+  std::vector<DhtCloserPeer> named;
+  for (uint8_t i = 1; i <= 20; ++i) {
+    const std::string peer_id = pp::amp::PeerIdFromIdentityKey(pp::amp::ByteVector(1952, i));
+    ASSERT_FALSE(peer_id.empty());
+    const auto at_r = pp::amp::FormatAdpMultiaddr(h.addr_r, peer_id);
+    ASSERT_TRUE(static_cast<bool>(at_r));
+    named.push_back({peer_id, *at_r});
+  }
+  std::vector<std::shared_ptr<pp::amp::ChannelSession>> sessions;
+  h.runtime_r->SetProtocolHandler(kDhtProtocolId, [&](pp::amp::LinkHandle, const std::string& remote_peer_id,
+                                                      const uint32_t channel_id) {
+    auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
+    *holder = h.runtime_r->BindChannel(
+        remote_peer_id, channel_id, pp::amp::ControlJsonChannelPolicy(), [&, holder](Roe<std::vector<uint8_t>> frame) {
+          if (!frame || !*holder) {
+            return false;
+          }
+          const auto request = common::TryParseObject(std::string(frame->begin(), frame->end()));
+          common::Object answer;
+          answer.set("op", "find_peer_result");
+          answer.set("req_id", request ? request->getString("req_id").value_or("") : "");
+          answer.set("version", int64_t{kDhtWireVersion});
+          answer.set("peer_id", request ? request->getString("peer_id").value_or("") : "");
+          answer.set("records", common::makeArray({}));
+          answer.set("closer_peers", DhtCloserPeersToArray(named));
+          answer.set("participant", true);
+          const std::string body = common::DumpJson(answer);
+          (void)(*holder)->Send(std::vector<uint8_t>(body.begin(), body.end()));
+          return true;
+        });
+    sessions.push_back(*holder);
+  });
+  helper.silent = sessions; // the handler is cleared at the end
+
+  const common::Object walked = helper.Ask(Helper::FindPeerRequest(kNobody, common::Value(true)), 20'000);
+  EXPECT_EQ(walked.getString("op").value_or(""), "find_peer_result") << common::DumpJson(walked);
+  const uint64_t paced = helper.b->Stats().help_dials_paced;
+  EXPECT_EQ(paced, named.size() - kHelpDialsPerNetworkPerMinute) << "every name asked; past twelve, none dialled";
+
+  SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+  helper.b->FindPeer(kNobodyElse, [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
+  h.PumpUntil([&] { return wait.IsSettled(); }, 20'000);
+  ASSERT_TRUE(wait.IsSettled());
+  EXPECT_EQ(helper.b->Stats().help_dials_paced, paced) << "the host's own lookup dials as it always has";
+
+  // A minute on, the network's pace has room again (all twenty would be paced otherwise; R itself, its link gone
+  // idle meanwhile, may be one of the twelve dials).
+  h.clock->Advance(60'000);
+  const common::Object later = helper.Ask(Helper::FindPeerRequest(kNobodyElse, common::Value(true)), 20'000);
+  EXPECT_EQ(later.getString("op").value_or(""), "find_peer_result") << common::DumpJson(later);
+  const uint64_t paced_later = helper.b->Stats().help_dials_paced - paced;
+  EXPECT_GE(paced_later, paced);
+  EXPECT_LT(paced_later, named.size());
 }
 
 // After its deadline a walk settles (§ 8.2): the asker's next ask for the target waits for it rather than starting

@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -77,6 +78,8 @@ public:
     int64_t publish_settle_seconds = 0;
     /** Walks run for askers (WalkForAsker), apart from find_peer_issued. */
     uint64_t help_walks = 0;
+    /** DhtOpsStats::help_dials_paced. */
+    uint64_t help_dials_paced = 0;
   };
 
   /** Map immediate link-manager failure → DHT Err (never inspect ADP/PeerLink codes). */
@@ -283,6 +286,13 @@ private:
   uint64_t records_update_needed_ = 0;
   uint64_t records_older_ = 0;
   uint64_t help_walks_ = 0;
+  uint64_t help_dials_paced_ = 0;
+
+  /** A helped walk's dial to `network` may start now: under kHelpDialsPerNetworkPerMinute, and counted if so. */
+  bool TakeHelpDial(const std::string& network);
+  std::mutex help_dials_mutex_;
+  /** Helped walks' dials in the last minute, by network: a network with none left is dropped. */
+  std::unordered_map<std::string, std::deque<int64_t>> help_dials_;
 
   mutable std::mutex reputation_mutex_;
   struct SoftRep {

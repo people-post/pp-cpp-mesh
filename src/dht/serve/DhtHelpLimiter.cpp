@@ -185,27 +185,4 @@ size_t DhtHelpLimiter::Tracked() const {
   return askers_.size() + networks_in_flight_.size();
 }
 
-std::string NetworkOfLink(const pp::amp::LinkSnapshotEx& link) {
-  const std::optional<pp::adp::IpEndpoint>& endpoint =
-      link.path_kind == pp::amp::LinkPathKind::Carrier ? link.carrier_remote : link.remote;
-  if (!endpoint) {
-    return {};
-  }
-  const auto& a = endpoint->addr;
-  char out[40];
-  if (endpoint->family == pp::adp::IpEndpoint::Family::V4) {
-    std::snprintf(out, sizeof(out), "ip4:%u.%u.%u", a[0], a[1], a[2]);
-    return out;
-  }
-  // An IPv4 address carried in IPv6 (::ffff:a.b.c.d) is that IPv4 address's /24.
-  const bool mapped =
-      std::all_of(a.begin(), a.begin() + 10, [](uint8_t b) { return b == 0; }) && a[10] == 0xff && a[11] == 0xff;
-  if (mapped) {
-    std::snprintf(out, sizeof(out), "ip4:%u.%u.%u", a[12], a[13], a[14]);
-    return out;
-  }
-  std::snprintf(out, sizeof(out), "ip6:%x:%x:%x", (a[0] << 8) | a[1], (a[2] << 8) | a[3], (a[4] << 8) | a[5]);
-  return out;
-}
-
 } // namespace pp::mesh

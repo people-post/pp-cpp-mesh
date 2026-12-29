@@ -1,7 +1,7 @@
 #pragma once
 
-#include "amp/link/LinkIdentity.h"
 #include "mesh/dht/DhtClocks.h"
+#include "mesh/dht/DhtNetwork.h"
 #include "mesh/dht/DhtTypes.h"
 
 #include <cstdint>
@@ -90,13 +90,5 @@ private:
   std::unordered_map<std::string, size_t> networks_in_flight_; // strangers'
   size_t admits_since_sweep_ = 0;
 };
-
-/**
- * An asker's network for the help limits (docs/DHT.md § 8.3): the IPv4 /24 or IPv6 /48 ("ip4:203.0.113",
- * "ip6:2001:db8:1") of its link's remote address when the link is direct or punched, and of the far side of the direct
- * link under it when the link runs over a carrier (`carrier_remote`): an address of a link this host holds, never a
- * PeerId the asker could choose. Empty when neither is known (the carrying link is gone).
- */
-std::string NetworkOfLink(const pp::amp::LinkSnapshotEx& link);
 
 } // namespace pp::mesh

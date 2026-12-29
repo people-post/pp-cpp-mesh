@@ -176,6 +176,7 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.self_publishes = outbound.self_publishes;
   stats.last_publish_targets = outbound.last_publish_targets;
   stats.soft_reputation_skips = outbound.soft_reputation_skips;
+  stats.help_dials_paced = outbound.help_dials_paced;
   stats.soft_reputation_penalized_peers = outbound.soft_reputation_penalized_peers;
   stats.records_update_needed = outbound.records_update_needed;
   stats.records_older = outbound.records_older;
@@ -214,6 +215,7 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
     help.set("deadline_answers", static_cast<int64_t>(stats.help_deadline_answers));
     help.set("waited", static_cast<int64_t>(stats.help_waited));
     help.set("busy", static_cast<int64_t>(stats.help_busy));
+    help.set("dials_paced", static_cast<int64_t>(stats.help_dials_paced));
     common::Object refused;
     refused.set("helper", static_cast<int64_t>(stats.help_refused_helper));
     refused.set("strangers", static_cast<int64_t>(stats.help_refused_strangers));

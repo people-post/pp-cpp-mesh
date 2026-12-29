@@ -5,6 +5,7 @@
 #include "amp/L3/ChannelSession.h"
 #include "amp/link/PeerId.h"
 #include "mesh/dht/DhtKey.h"
+#include "mesh/dht/DhtNetwork.h"
 #include "mesh/dht/DhtRecordCodec.h"
 #include "common/LogText.h"
 #include "common/Logger.h"
@@ -732,6 +733,27 @@ void DhtClient::WalkForAsker(const std::string& asker, const std::string& target
       asker, budget);
 }
 
+bool DhtClient::TakeHelpDial(const std::string& network) {
+  constexpr int64_t kMinuteMs = 60 * 1000;
+  const int64_t now_ms = clocks_.SteadyMs();
+  std::lock_guard lock(help_dials_mutex_);
+  std::erase_if(help_dials_, [now_ms](auto& entry) {
+    std::deque<int64_t>& begun = entry.second;
+    while (!begun.empty() && now_ms - begun.front() >= kMinuteMs) {
+      begun.pop_front();
+    }
+    return begun.empty();
+  });
+  std::deque<int64_t>& begun = help_dials_[network];
+  if (begun.size() >= kHelpDialsPerNetworkPerMinute) {
+    std::lock_guard stats_lock(stats_mutex_);
+    ++help_dials_paced_;
+    return false;
+  }
+  begun.push_back(now_ms);
+  return true;
+}
+
 std::string DhtClient::AskerMissKey(const std::string& asker, const std::string& target_peer_id) {
   return asker + '\n' + target_peer_id;
 }
@@ -832,6 +854,12 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
       }
       done(std::move(asked));
     };
+  }
+  if (!note_table && !runtime_.IsConnected(peer_key) &&
+      !TakeHelpDial(NetworkOfAddress(runtime_.PreferredMultiaddr(peer_key).value_or("")))) {
+    // An asker chose the target, so it steers which networks the walk dials: paced per network (docs/DHT.md § 6).
+    done(CodedRoe<DhtLookupAnswer, Err>::error(Failure::Of(Err::ConcurrencyLimit, "dht help dials to it paced")));
+    return;
   }
   common::Object request;
   request.set("op", "find_peer");
@@ -939,6 +967,7 @@ DhtClient::Stats DhtClient::OutboundStats() const {
     stats.records_update_needed = records_update_needed_;
     stats.records_older = records_older_;
     stats.help_walks = help_walks_;
+    stats.help_dials_paced = help_dials_paced_;
   }
   stats.publish_backoff_seconds = publish_backoff_seconds_.load(std::memory_order_acquire);
   stats.publish_settle_seconds = publish_settle_seconds_.load(std::memory_order_acquire);

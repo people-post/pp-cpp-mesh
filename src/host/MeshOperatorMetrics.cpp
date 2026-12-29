@@ -144,6 +144,8 @@ void WriteServices(MetricsRegistry& r, const MeshOperatorSnapshot& snap) {
           .Mirror(ops.help_waited);
       r.Counter("pp_dht_help_busy_total", "DHT walk asks answered unfinished at once: one already waited.")
           .Mirror(ops.help_busy);
+      r.Counter("pp_dht_help_dials_paced_total", "DHT walks for askers: asks not dialled, past the pace to a network.")
+          .Mirror(ops.help_dials_paced);
       const char* refused = "DHT walk asks refused, by the help limit that refused them.";
       r.Counter("pp_dht_help_refused_total", refused, {{"limit", "helper"}}).Mirror(ops.help_refused_helper);
       r.Counter("pp_dht_help_refused_total", refused, {{"limit", "strangers"}}).Mirror(ops.help_refused_strangers);

@@ -1,4 +1,5 @@
 #include "mesh/dht/serve/DhtHelpLimiter.h"
+#include "amp/link/AdpMultiaddr.h"
 
 #include <gtest/gtest.h>
 
@@ -235,6 +236,16 @@ TEST(DhtHelpLimiterTest, ALinksNetworkIsItsSlash24OrSlash48OrTheLinkUnderIt) {
   EXPECT_EQ(NetworkOfLink(carried), "ip4:198.51.100") << "the link under it, never a remote of its own";
   EXPECT_EQ(NetworkOfLink(Carried("Qm", std::nullopt)), "") << "the link under it is gone";
   EXPECT_EQ(NetworkOfLink(pp::amp::LinkSnapshotEx{}), "");
+}
+
+TEST(DhtHelpLimiterTest, ADialsNetworkIsItsAddressesAndEveryHostnameSharesOne) {
+  const std::string peer = "QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP";
+  const std::string wire = pp::amp::AdpMultiaddrVersionToken();
+  EXPECT_EQ(NetworkOfAddress("/ip4/203.0.113.7/udp/4001/adp/" + wire + "/p2p/" + peer), "ip4:203.0.113");
+  EXPECT_EQ(NetworkOfAddress("/ip6/2001:db8:1::5/udp/4001/adp/" + wire + "/p2p/" + peer), "ip6:2001:db8:1");
+  EXPECT_EQ(NetworkOfAddress("/dns4/a.example.org/udp/4001/adp/" + wire + "/p2p/" + peer), kHostnameNetwork);
+  EXPECT_EQ(NetworkOfAddress("/dns/b.example.net/udp/4001/adp/" + wire + "/p2p/" + peer), kHostnameNetwork);
+  EXPECT_EQ(NetworkOfAddress("not an address"), "");
 }
 
 } // namespace
