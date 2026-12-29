@@ -135,7 +135,10 @@ struct DhtOpsStats {
   size_t found_records = 0;
   /** Routing-table contacts (docs/DHT.md § 4.2). */
   size_t routing_contacts = 0;
-  /** Peers hints named, waiting to be pinged into the routing table (DHT.md § 4.2a); pings sent; admitted by one. */
+  /**
+   * Peers hints named, waiting to be pinged into the routing table (DHT.md § 4.2a); pings sent that ended (answered
+   * or not; one this host's caps refused is not counted); admitted by one.
+   */
   size_t routing_candidates = 0;
   uint64_t candidate_pings = 0;
   uint64_t candidates_admitted = 0;

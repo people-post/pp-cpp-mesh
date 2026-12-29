@@ -259,7 +259,7 @@ TEST(MeshHostDhtHelpTest, AHelpedWalksLinksStayYieldingAndTheHostsOwnLookupIsNev
 // A candidate's ping refused by this host's own caps says nothing of the peer (docs/DHT.md § 4.2a): the candidate stays
 // for another turn. H's own lookup through R is told of the twenty silent peers; their candidates' pings are yielding
 // work, and H's dials leave a yielding one room for one in flight, so the round's other pings are refused here.
-// Those candidates stay; only a ping that went out and found nobody drops its own.
+// Those candidates stay; only a ping that went out (counted when it ends) and found nobody drops its own.
 TEST(MeshHostDhtHelpTest, ACandidatesPingRefusedHereKeepsTheCandidate) {
   ASSERT_GE(sodium_init(), 0);
   HelpingHost net;
@@ -277,14 +277,13 @@ TEST(MeshHostDhtHelpTest, ACandidatesPingRefusedHereKeepsTheCandidate) {
     if (most > 0) {
       net.r_names = false; // no walk names them again: what is left is what the pings left
     }
-    return own.has_value() && dht->Stats().candidate_pings > 1;
+    return own.has_value() && net.h.Runtime().CapStats().yielding_dials_refused > refused_before;
   });
   ASSERT_GT(most, 1u) << "the lookup's hints, one a bucket from R";
-  net.PumpUntil([&] { return false; }, 500); // every ping sent has met its dial's end
-  const uint64_t pings = dht->Stats().candidate_pings;
-  ASSERT_GT(pings, 1u);
-  EXPECT_GT(net.h.Runtime().CapStats().yielding_dials_refused, refused_before) << "pings refused here";
-  EXPECT_GT(dht->RoutingTable().CandidateCount() + pings, most) << "a ping refused here left its candidate";
+  ASSERT_GT(net.h.Runtime().CapStats().yielding_dials_refused, refused_before) << "pings refused here";
+  net.PumpUntil([&] { return false; }, 500); // a ping sent meets its dial's end
+  EXPECT_EQ(dht->RoutingTable().CandidateCount() + dht->Stats().candidate_pings, most)
+      << "only a ping sent took its candidate; those refused here stay";
   EXPECT_EQ(dht->Stats().candidates_admitted, 0u);
 }
 

@@ -324,10 +324,6 @@ void DhtClient::PingCandidate(const DhtCandidate& candidate) {
     table_.CandidatePinged(peer_id, /*keep=*/false); // never a candidate (§ 4.2a)
     return;
   }
-  {
-    std::lock_guard lock(stats_mutex_);
-    ++candidate_pings_;
-  }
   // A hint's address, by the walk's rule for one: dialled when none is known for the peer, never in place of one.
   const bool registered = !runtime_.GetLinkSnapshot(peer_id).has_endpoint;
   if (registered) {
@@ -345,6 +341,10 @@ void DhtClient::PingCandidate(const DhtCandidate& candidate) {
         // One ping each: a failed or refused one is not tried again. One this host did not send says nothing of the
         // peer: it waits for another turn (its age and the minute's cap bound it).
         table_.CandidatePinged(peer_id, /*keep=*/heard == PingHeard::NotSent);
+        if (heard != PingHeard::NotSent) {
+          std::lock_guard lock(stats_mutex_);
+          ++candidate_pings_;
+        }
         DhtRoutingTable::Heard admitted = DhtRoutingTable::Heard::Rejected;
         if (heard == PingHeard::Participant) {
           // At an address something proved: its own record's, held; else the one its link dialled, which the session
