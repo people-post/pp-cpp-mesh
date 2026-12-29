@@ -444,6 +444,15 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
 - **A helped not-found is one helper's word:** a wrong or hostile helper hides a peer from an asker for up to the
   negative cache's 60 s each time it is asked (§ 8.4). It cannot forge a record.
 - **Load from helping:** a helper answers strangers' walks with its own links and CPU, bounded by § 8.3.
+- **Dials from helping:** an asker chooses a helped walk's target, so the servers near that target choose, by their
+  hints, which addresses the helper dials, and a hostile one can name any address. A dial to an address that never
+  answers sends 7 handshake packets over about 6.3 s (Amp's `kPreAuthDialMaxRtx`); one that answers costs a
+  handshake. At the starting limits, helped walks dial as yielding work, at most 4 at once (Amp's
+  `max_concurrent_dials` of 6, less 2): about 38 dials (about 270 packets) a minute toward addresses that never
+  answer, and up to 120 walks of 30 asks a minute toward ones that answer at once. Toward any one network (a /24 or
+  /48; every hostname counts as one), a helper's helped walks dial at most 12 a minute
+  (`kHelpDialsPerNetworkPerMinute`, about 84 packets toward addresses that never answer). An ask past that fails at
+  once and sends nothing. The host's own lookups are not paced.
 
 ## 7. Build order
 
@@ -491,7 +500,8 @@ absent.
 | Message | New field | Meaning |
 |---------|-----------|---------|
 | `find_peer` | `walk` (bool) | the asker asks the server to walk for it if it has no record. Only an asker sets it: a helper's own asks for that walk never carry it, so helping never cascades |
-| `find_peer_result` | `walked` (bool) | this answer reflects a walk for the target run for this asker: the one the server ran for this ask, or one for this asker whose "nobody had it" is still in the server's negative cache (§ 4.4). Absent or `false` with no record: the server did not walk (it does not help, or it is older) |
+| `find_peer_result` | `walked` (bool) | this answer reflects a walk for the target, run for this asker, that ended with someone answering: the one the server ran for this ask, or one for this asker whose "nobody had it" is still in the server's negative cache (§ 4.4). Absent or `false` with no record: no such walk (the server does not help or is older, nobody could be asked, nobody answered, or the answer is `unfinished`) |
+| `find_peer_result` | `unfinished` (bool) | the walk for this ask had not ended by its deadline (§ 8.2): the answer says nothing of the target, with `walked: false` and no record. The asker does not take it as a miss (§ 8.4) |
 | `find_peer_result`, `pong` | `helps` (bool) | the server walks for askers that set `walk` |
 | `error` `rate_limited` | `retry_after_ms` (int) | how long before the server takes the same asker's ask again. Any `rate_limited` may carry it; the asker bounds it (§ 8.4) |
 
@@ -508,19 +518,37 @@ A server that helps (`AmpDhtProtocolConfig::help`, off by default; only a host t
 2. A record its subject STOREd here (the store, § 8.6) answers at once, `walked: false`. So does what a walk for this
    same asker found or missed, while it is held (the found-record cache and the negative cache, both keyed by the
    asker, § 8.6): with the record, or with none and `walked: true`.
-3. The help limits (§ 8.3): over one, `rate_limited` with `retry_after_ms`.
-4. Otherwise one ordinary walk for this asker, as a host that takes part runs one for itself (§ 4.4: the table's
+3. A walk for this same asker and target that was answered at its deadline and still settles (below): this ask
+   waits for it.
+4. The help limits (§ 8.3): over one, `rate_limited` with `retry_after_ms`.
+5. Otherwise one ordinary walk for this asker, as a host that takes part runs one for itself (§ 4.4: the table's
    closest and the query peers as seeds, `closer_peers` followed), its asks without `walk`, with a hard deadline of
    8 s from the ask's arrival (`kHelpWalkDeadlineMs`). The answer goes back through the inbound reply the server
-   already uses (`InboundReply`), so the channel stays open for the walk: when the walk ends, or at the deadline with
-   no record if it has not, whichever comes first, `walked: true` and no `closer_peers`. Its slot in the help limits
-   is held until then; asks still open at the deadline settle on their own (at most α), and what they find is kept
-   too. What it finds or misses is kept for this asker only (§ 8.6).
+   already uses (`InboundReply`), so the channel stays open for the walk, and it has no `closer_peers`. When the walk
+   ends: the record if it found one, with `walked: true`; none, with `walked: true` if someone answered, or
+   `walked: false` if nobody could be asked or nobody answered. At the deadline, if it has not ended:
+   `walked: false, unfinished: true`, and no record. Its slot in the help limits is held until the answer; asks still
+   open at the deadline settle on their own (at most α), and what they find is kept too. What it finds or misses is
+   kept for this asker only (§ 8.6); a walk nobody answered keeps nothing.
+
+**A walk that settles.** While a walk answered at its deadline settles, its asker may ask again for the same
+target. That ask waits for the walk and does not start another. It holds its link as any helped ask does (below), and
+is answered when the walk ends, with what the walk found, or at its own deadline, `unfinished`. Only one ask waits: a
+further ask from that asker for that target, while one waits, is answered `unfinished` at once. A walk's entry goes
+when the walk ends (a minute after its deadline if it never did), so what the server keeps for settling walks is
+bounded by the walks the limits let start.
 
 **A helped walk and the table.** An asker chooses a helped walk's target, so it would choose which peers the helper
 asks and hears from. So a helped walk never touches the routing table (§ 4.2): its answers admit nobody, move no
 address and refresh nobody's last heard, its hints are no entry, and an ask of it that fails takes
 nobody out. The table changes only through the host's own walks (its lookups, publish, refresh) and what it serves.
+
+**A helped walk and the dial book.** For the same reason a helped walk leaves Amp's dial book as it found it. An
+address it registers to dial a hint's peer (the host knew none for it) is taken back when that ask ends, answered or
+not. When it asks a peer again at a hint's address after a failure (§ 4.4), the address dialled first before is put
+back, answered or not. Neither happens if another address was registered for the peer meanwhile. A link a helped
+walk made stays, as Amp's rule is for any link, and goes when idle as any link does. The host's own walks keep what
+they dialled, as before. A helped walk's dials are paced per network (§ 6).
 A bad answer met in a helped walk still counts against its server's soft reputation (§ 4.4): it is the server's own
 act, whoever the walk was for.
 
@@ -538,8 +566,9 @@ timeout only holds a channel that sends nothing 4 s longer. The asker's side: it
 
 **The link meanwhile.** Nothing crosses the link while the walk runs, and Amp lets a link that neither end keeps a
 keepalive cadence on go after 5 s silent (`kAliveTimeoutMs`, Amp's KEEPALIVE.md). So the helper's channel for a
-helped ask holds its link warm (`ChannelSession::SetKeepaliveTier`) while it waits. Only an ask the limits let in
-holds: one answered at once (from the store, from what was held, or refused) holds nothing. Every way out closes the
+helped ask holds its link warm (`ChannelSession::SetKeepaliveTier`) while it waits. Only an ask the limits let in,
+or the one that waits for a settling walk, holds: one answered at once (from the store, from what was held,
+`unfinished`, or refused) holds nothing. Every way out closes the
 channel, and the close lets the link go back to whatever else holds it: the answer, the deadline, the asker closing
 the channel first, the 12 s read timeout (a backstop: the deadline answers first), and the server's Stop, which closes
 the helped asks still open. The helper's end is enough for both: its keepalives announce their cadence, and each
@@ -586,9 +615,10 @@ askers it knows. Known askers use the whole of the helper's limits; strangers sh
 every asker is a stranger. The hook is given the asker only, never the target.
 
 **Logs and status** count, never name: helped walks, known and stranger; refused by limit (by which); answered
-from what an earlier walk for the same asker found or missed; answered at the deadline; in flight; the found records
-held. The status's `help` object and the `pp_dht_help_*` metrics carry them while the host helps. No log line names
-an asker and a target together.
+from what an earlier walk for the same asker found or missed; answered `unfinished` at the deadline; waited for a
+settling walk, and answered `unfinished` at once since one already waited; asks not dialled, past the pace to a
+network (§ 6); in flight; the found records held. The status's `help` object and the `pp_dht_help_*` metrics carry
+them while the host helps. No log line names an asker and a target together.
 
 ### 8.4 Looking up through helpers
 
@@ -603,7 +633,10 @@ an asker and a target together.
 - **`helpers`** (`AmpDhtProtocolConfig::helpers`, kept current like the query peers) is a list of its own, apart
   from the query peers: the query peers remain what the host publishes to and bootstraps from (§ 4.2, § 4.5).
 - **Helped**: one helper asked at a time. A helper that answers a record ends the lookup. One that answers no record
-  with `walked: true` ends it as `NotFound`. One that did not walk, failed, is held (`NotServed`) or answered
+  with `walked: true` ends it as `NotFound`. One that answers `unfinished` is asked once more, at once, before the
+  next helper: its walk is still settling and the second ask waits for it (§ 8.2), while the next helper would be one
+  more that learns the target (what `ByTarget` keeps small). A second `unfinished` passes the lookup on, and an
+  `unfinished` answer never enters the negative cache. One that did not walk, failed, is held (`NotServed`) or answered
   `rate_limited` passes the lookup to the next in the order, at most 3 helpers a lookup. With `helpers` empty a
   lookup fails `NoHelpers` at once (a new `DhtClient::Err`): it never falls back to the query peers, since the
   consumer chose whom its lookups go to. Its ask's channel holds its link warm until answered, as the helper's does
@@ -715,11 +748,13 @@ them (the k closest and the query peers, § 4.5), which is what lookups find.
 1. The store split, found records and misses kept for whom they were found (§ 8.6). Built in v16.4.0 for the
    host's own lookups.
 2. The v3 record reader, the record's version in its signed bytes, and the vectors (§ 8.5).
-3. The wire fields (§ 8.1); the server's help with its deadline, its channels' read timeout, its limits and
-   `help_priority` (§ 8.2, § 8.3). Built for the server; the asker's side is item 4.
+3. The wire fields (§ 8.1); the server's help with its deadline, `unfinished` and the settling walk's one waiting
+   ask, its channels' read timeout, its limits and `help_priority`, the dial book left as found and the pace of its
+   dials (§ 6, § 8.2, § 8.3). Built for the server; the asker's side is item 4.
 4. `lookup` with `helpers`, `helper_order` and `NoHelpers`; `retry_after_ms`'s bounds; the result's helper;
    `dht_lookup`; `helper_as_carrier` (§ 8.4).
-5. Tests: the help limits under load, relayed and direct askers; a walk answered at its deadline; an older server's
+5. Tests: the help limits under load, relayed and direct askers; end to end, a peer that asks directly and nests
+   askers over a carrier on the same link, all held to one network; a walk answered at its deadline; an older server's
    answer to `walk`; fields of the wrong type; a helped lookup over the simulated network under each order; the lab
    with helpers and hosts that look up only through them.
 
@@ -730,6 +765,14 @@ All in mesh (`AmpDhtProtocolConfig`, `MeshHopPolicy`), no mesh-types change. Add
 The costs, estimated and to be measured: a walk sends at most 30 asks, about 7 KB a record and 2.5 KB of hints an
 answer, so up to about 300 KB and up to about 30 Amp handshakes a helped walk, and 1–3 ML-DSA-65 verifies typical.
 The limits of § 8.3 follow from what a helper can carry.
+
+**Links.** An asker's link to its helper is the asker's: it dialled, so the link is inbound at the helper, counts
+against Amp's `max_links` as any inbound link does, and is taken when idle as Amp's rule is. That is the cost of
+serving. A helped walk's own dials and links yield to the host's (Amp's yielding work), so they never cost the host's
+own lookups a dial or a link. To measure at the starting limits and a busy hour: how often the helper refuses for its
+dials or its link table (Amp counts dials refused at the dial cap and at a full table, inbound links refused at a
+full table, yielding dials refused and yielding links taken), and how often helped walks are answered `unfinished`
+for it.
 
 The strangers' pool is the first number to measure. In step 1 most askers are strangers to the helper they ask (a
 helper knows few of the hosts that list it), so that pool, not the known askers' share, decides whether looking up
