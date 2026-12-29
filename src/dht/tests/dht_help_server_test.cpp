@@ -72,6 +72,9 @@ struct Helper {
   Helper() = default;
   Helper(Helper&&) = default;
   ~Helper() {
+    if (h && !silent.empty()) {
+      h->runtime_r->SetProtocolHandler(kDhtProtocolId, {});
+    }
     if (b) {
       b->Stop();
     }
@@ -80,13 +83,32 @@ struct Helper {
     }
   }
 
-  /** A asks B one request and reads the answer. */
-  common::Object Ask(common::Object request, const size_t max_rounds = 4000) {
+  /** The keepalive tier B keeps its link to A at now. */
+  pp::amp::KeepaliveTier TierToAsker() const { return h->runtime_b->SnapshotByPeerId(h->peer_id_a).keepalive_tier; }
+
+  /** A sends B one request by hand; `each_round` runs after every pump while it waits (it may stop B). */
+  test::RawJsonReplies Exchange(common::Object request, const size_t max_rounds,
+                                const std::function<void(size_t)>& each_round = {}) {
     request.set("req_id", "q");
     request.set("version", int64_t{kDhtWireVersion});
-    const test::RawJsonReplies replies = test::RawJsonExchange(
-        *h->runtime_a, [this] { h->PumpAll(); }, h->peer_id_b, kDhtProtocolId, {common::DumpJson(request)}, 1,
-        max_rounds, pp::amp::ControlJsonChannelPolicy(std::chrono::milliseconds(kHelpedAskTimeoutMs)));
+    size_t round = 0;
+    return test::RawJsonExchange(
+        *h->runtime_a,
+        [&] {
+          h->PumpAll();
+          if (each_round) {
+            each_round(round);
+          }
+          ++round;
+        },
+        h->peer_id_b, kDhtProtocolId, {common::DumpJson(request)}, 1, max_rounds,
+        pp::amp::ControlJsonChannelPolicy(std::chrono::milliseconds(kHelpedAskTimeoutMs)));
+  }
+
+  /** A asks B one request and reads the answer. */
+  common::Object Ask(common::Object request, const size_t max_rounds = 4000,
+                     const std::function<void(size_t)>& each_round = {}) {
+    const test::RawJsonReplies replies = Exchange(std::move(request), max_rounds, each_round);
     EXPECT_EQ(replies.frames.size(), 1u);
     if (replies.frames.empty()) {
       return {};
@@ -96,14 +118,42 @@ struct Helper {
     return answer.value_or(common::Object{});
   }
 
-  common::Object FindPeer(const std::string& target, std::optional<common::Value> walk) {
+  static common::Object FindPeerRequest(const std::string& target, std::optional<common::Value> walk) {
     common::Object request;
     request.set("op", "find_peer");
     request.set("peer_id", target);
     if (walk) {
       request.set("walk", *walk);
     }
-    return Ask(std::move(request));
+    return request;
+  }
+
+  common::Object FindPeer(const std::string& target, std::optional<common::Value> walk) {
+    return Ask(FindPeerRequest(target, std::move(walk)));
+  }
+
+  /** R takes B's asks and never answers, and holds its link up (as a server still working would). */
+  void SilenceR() {
+    pp::amp::ChannelPolicy holding =
+        pp::amp::InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy(std::chrono::seconds(30)));
+    holding.keepalive = pp::amp::KeepaliveTier::Warm;
+    h->runtime_r->SetProtocolHandler(
+        kDhtProtocolId,
+        [this, holding](pp::amp::LinkHandle, const std::string& remote_peer_id, const uint32_t channel_id) {
+          silent.push_back(h->runtime_r->BindChannel(remote_peer_id, channel_id, holding,
+                                                     [](Roe<std::vector<uint8_t>>) { return true; }));
+        });
+  }
+  std::vector<std::shared_ptr<pp::amp::ChannelSession>> silent;
+
+  /** Pumps `rounds` times; true when B's link to A was above cold at none of them. */
+  bool StaysCold(const size_t rounds) {
+    bool cold = true;
+    for (size_t i = 0; i < rounds; ++i) {
+      h->PumpAll();
+      cold = cold && TierToAsker() == pp::amp::KeepaliveTier::None;
+    }
+    return cold;
   }
 };
 
@@ -214,31 +264,88 @@ TEST(DhtHelpServerTest, AnAskerOverItsLimitIsToldWhenToComeBack) {
 // channel holds up meanwhile, though the asker keeps no cadence on it (Amp lets a link go after 5 s silent).
 TEST(DhtHelpServerTest, AHelpedWalkIsAnsweredAtItsDeadline) {
   Helper helper = Helper::Make(true, [](AmpDhtProtocolConfig& cfg) { cfg.tunables.find_peer_timeout_ms = 20'000; });
-  // R holds the link up (as a server still working would), so only the deadline can end B's walk.
-  pp::amp::ChannelPolicy holding =
-      pp::amp::InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy(std::chrono::seconds(30)));
-  holding.keepalive = pp::amp::KeepaliveTier::Warm;
-  std::vector<std::shared_ptr<pp::amp::ChannelSession>> silent;
-  helper.h->runtime_r->SetProtocolHandler(
-      kDhtProtocolId, [&](pp::amp::LinkHandle, const std::string& remote_peer_id, const uint32_t channel_id) {
-        silent.push_back(helper.h->runtime_r->BindChannel(remote_peer_id, channel_id, holding,
-                                                          [](Roe<std::vector<uint8_t>>) { return true; }));
-      });
+  helper.SilenceR();
   const int64_t asked_at = helper.h->clock->NowMs();
-  common::Object request;
-  request.set("op", "find_peer");
-  request.set("peer_id", kNobody);
-  request.set("walk", true);
-  const common::Object answer = helper.Ask(std::move(request), 20'000);
+  pp::amp::KeepaliveTier while_waiting = pp::amp::KeepaliveTier::None;
+  const common::Object answer =
+      helper.Ask(Helper::FindPeerRequest(kNobody, common::Value(true)), 20'000, [&](const size_t round) {
+        if (round == 4000) {
+          while_waiting = helper.TierToAsker();
+        }
+      });
   const int64_t answered_after = helper.h->clock->NowMs() - asked_at;
   EXPECT_EQ(answer.getString("op").value_or(""), "find_peer_result") << common::DumpJson(answer);
   EXPECT_TRUE(answer.getIf<bool>("walked").value_or(false));
-  EXPECT_FALSE(silent.empty()) << "R took B's ask";
+  EXPECT_FALSE(helper.silent.empty()) << "R took B's ask";
   EXPECT_GE(answered_after, kHelpWalkDeadlineMs);
   EXPECT_LT(answered_after, kDhtServeReadTimeoutMs);
   EXPECT_EQ(helper.b->Stats().help_deadline_answers, 1u);
   EXPECT_EQ(helper.b->Stats().help_in_flight, 0u) << "its slot went with the answer";
-  helper.h->runtime_r->SetProtocolHandler(kDhtProtocolId, {});
+  EXPECT_EQ(while_waiting, pp::amp::KeepaliveTier::Warm) << "the waiting ask held its link";
+  helper.h->PumpUntil([&] { return helper.TierToAsker() == pp::amp::KeepaliveTier::None; }, 200);
+  EXPECT_EQ(helper.TierToAsker(), pp::amp::KeepaliveTier::None) << "the answer let it go";
+}
+
+// The hold goes with the ask, on every way out but the answer too (§ 8.2).
+TEST(DhtHelpServerTest, AHelpedAsksLinkGoesBackWhenTheWalkAnswers) {
+  Helper helper = Helper::Make(true);
+  const common::Object walked = helper.FindPeer(helper.h->peer_id_r, common::Value(true));
+  EXPECT_TRUE(walked.getIf<bool>("walked").value_or(false));
+  helper.h->PumpUntil([&] { return helper.TierToAsker() == pp::amp::KeepaliveTier::None; }, 200);
+  EXPECT_TRUE(helper.StaysCold(100));
+}
+
+TEST(DhtHelpServerTest, AHelpedAsksLinkGoesBackWhenTheAskerCloses) {
+  Helper helper = Helper::Make(true, [](AmpDhtProtocolConfig& cfg) { cfg.tunables.find_peer_timeout_ms = 20'000; });
+  helper.SilenceR();
+  pp::amp::KeepaliveTier while_waiting = pp::amp::KeepaliveTier::None;
+  const test::RawJsonReplies gave_up =
+      helper.Exchange(Helper::FindPeerRequest(kNobody, common::Value(true)), 2000, [&](const size_t round) {
+        if (round == 1500) {
+          while_waiting = helper.TierToAsker();
+        }
+      }); // A stops waiting at 2 s and closes the channel
+  EXPECT_TRUE(gave_up.frames.empty());
+  EXPECT_EQ(while_waiting, pp::amp::KeepaliveTier::Warm);
+  helper.h->PumpUntil([&] { return helper.TierToAsker() == pp::amp::KeepaliveTier::None; }, 200);
+  EXPECT_TRUE(helper.StaysCold(200)) << "the asker closed: the walk runs on, the link is let go";
+  helper.h->PumpUntil([&] { return helper.b->Stats().help_in_flight == 0; }, 8000);
+  EXPECT_EQ(helper.b->Stats().help_in_flight, 0u) << "its deadline still ends it";
+}
+
+TEST(DhtHelpServerTest, StopClosesTheHelpedAsksAndLetsTheirLinksGo) {
+  Helper helper = Helper::Make(true, [](AmpDhtProtocolConfig& cfg) { cfg.tunables.find_peer_timeout_ms = 20'000; });
+  helper.SilenceR();
+  pp::amp::KeepaliveTier before_stop = pp::amp::KeepaliveTier::None;
+  int64_t stopped_at = 0;
+  const test::RawJsonReplies stopped =
+      helper.Exchange(Helper::FindPeerRequest(kNobody, common::Value(true)), 4000, [&](const size_t round) {
+        if (round == 1500) {
+          before_stop = helper.TierToAsker();
+          helper.b->Stop();
+          stopped_at = helper.h->clock->NowMs();
+        }
+      });
+  EXPECT_EQ(before_stop, pp::amp::KeepaliveTier::Warm);
+  EXPECT_TRUE(stopped.frames.empty());
+  EXPECT_TRUE(stopped.closed) << "the asker is told: its channel ended";
+  EXPECT_LT(helper.h->clock->NowMs() - stopped_at, 500) << "closed at Stop, not held until the deadline";
+  helper.h->PumpUntil([&] { return helper.TierToAsker() == pp::amp::KeepaliveTier::None; }, 200);
+  EXPECT_TRUE(helper.StaysCold(100));
+}
+
+// A refused ask holds nothing: the hold starts only for an ask the limits let in.
+TEST(DhtHelpServerTest, ARefusedAskHoldsNoLink) {
+  Helper helper = Helper::Make(true, [](AmpDhtProtocolConfig& cfg) { cfg.help_limits.asker_per_minute = 1; });
+  EXPECT_TRUE(helper.FindPeer(kNobody, common::Value(true)).getIf<bool>("walked").value_or(false));
+  helper.h->PumpUntil([&] { return helper.TierToAsker() == pp::amp::KeepaliveTier::None; }, 200);
+  bool cold = true;
+  const common::Object refused =
+      helper.Ask(Helper::FindPeerRequest(kNobodyElse, common::Value(true)), 4000,
+                 [&](size_t) { cold = cold && helper.TierToAsker() == pp::amp::KeepaliveTier::None; });
+  EXPECT_EQ(refused.getString("code").value_or(""), "rate_limited");
+  EXPECT_TRUE(cold);
+  EXPECT_TRUE(helper.StaysCold(100));
 }
 
 } // namespace

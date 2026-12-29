@@ -527,9 +527,14 @@ timeout only holds a channel that sends nothing 4 s longer. The asker's side: it
 2 s after the helper's deadline.
 
 **The link meanwhile.** Nothing crosses the link while the walk runs, and Amp lets a link that neither end keeps a
-keepalive cadence on go after 5 s silent (`kAliveTimeoutMs`, Amp's KEEPALIVE.md). So a helped ask's channel holds its
-link warm (`ChannelSession::SetKeepaliveTier`) until it is answered, at the helper's end and at the asker's, and its
-close lets the link go back to what else holds it.
+keepalive cadence on go after 5 s silent (`kAliveTimeoutMs`, Amp's KEEPALIVE.md). So the helper's channel for a
+helped ask holds its link warm (`ChannelSession::SetKeepaliveTier`) while it waits. Only an ask the limits let in
+holds: one answered at once (from the store, from what was held, or refused) holds nothing. Every way out closes the
+channel, and the close lets the link go back to whatever else holds it: the answer, the deadline, the asker closing
+the channel first, the 12 s read timeout (a backstop: the deadline answers first), and the server's Stop, which closes
+the helped asks still open. The helper's end is enough for both: its keepalives announce their cadence, and each
+end's window follows the longer of the two (KEEPALIVE.md), so an asker that holds nothing on its end keeps the link
+too. The asker's lookup holds its own end as well (§ 8.4), so as not to lean on the helper's.
 
 A server that does not help answers a `walk` ask as § 4.3 does, `helps: false`. Helped walks are counted apart from
 the host's own lookups (`max_concurrent_lookups`, § 4.8), so askers cannot starve the host's own lookups, nor its
@@ -591,7 +596,8 @@ an asker and a target together.
   with `walked: true` ends it as `NotFound`. One that did not walk, failed, is held (`NotServed`) or answered
   `rate_limited` passes the lookup to the next in the order, at most 3 helpers a lookup. With `helpers` empty a
   lookup fails `NoHelpers` at once (a new `DhtClient::Err`): it never falls back to the query peers, since the
-  consumer chose whom its lookups go to.
+  consumer chose whom its lookups go to. Its ask's channel holds its link warm until answered, as the helper's does
+  (§ 8.2), and lets it go on any way out.
 - **Which helper first** (`AmpDhtProtocolConfig::helper_order`, the consumer's choice):
   - `InTurn` (the default): each lookup starts at the next helper in turn. Load spreads, and a lookup a wrong helper
     missed goes to another next time; but a target looked up again and again reaches every helper in time, so each

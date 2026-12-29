@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <unordered_map>
 namespace pp::mesh {
 namespace {
 
@@ -86,6 +87,21 @@ struct DhtServer::Impl {
   std::atomic<bool> help{false};
   DhtHelpLimiter help_limiter; // after clocks too
   HelpWalks help_walks;        // set before Start
+  /** The helped asks waiting for their walk, by slot: answered once, or closed by Stop. */
+  std::mutex helped_mutex;
+  std::unordered_map<uint64_t, std::shared_ptr<pp::amp::InboundReply>> helped;
+
+  /** Stop: the helped asks still open are closed now, so their links go as they would have; nothing answers them. */
+  void CloseHelped() {
+    std::unordered_map<uint64_t, std::shared_ptr<pp::amp::InboundReply>> open;
+    {
+      std::lock_guard lock(helped_mutex);
+      open.swap(helped);
+    }
+    for (auto& [slot, reply] : open) {
+      reply->Close();
+    }
+  }
   mutable std::mutex priority_mutex;
   std::function<DhtHelpPriority(const std::string&)> help_priority;
   mutable std::mutex stats_mutex;
@@ -174,15 +190,23 @@ struct DhtServer::Impl {
     }
 
     // Nothing crosses the link while the walk runs, and a link neither end keeps a cadence on is let go after 5 s
-    // silent (Amp's cold window): the channel holds its link warm until it is answered, and its close lets it go.
+    // silent (Amp's cold window): the channel holds its link warm while it waits. Only an admitted ask holds; every
+    // way out closes the channel, which lets the link go: the answer, the deadline, the asker closing it, its read
+    // timeout, and Stop (which closes the helped asks still open).
     runtime->PostToIo(pp::amp::Named("hold a helped ask's link",
                                      [session] { (void)session->SetKeepaliveTier(pp::amp::KeepaliveTier::Warm); }));
+    {
+      std::lock_guard lock(helped_mutex);
+      helped.emplace(admission.slot, reply);
+    }
     // Answered once: by the walk's end or by the deadline, whichever comes first; the slot is held until then.
-    auto answered = std::make_shared<std::atomic<bool>>(false);
-    auto answer = deferred.Bind([this, reply, answered, req_id, target, slot = admission.slot](
+    auto answer = deferred.Bind([this, reply, req_id, target, slot = admission.slot](
                                     std::optional<PeerRoutingRecord> record, const bool at_deadline) {
-      if (answered->exchange(true, std::memory_order_acq_rel)) {
-        return;
+      {
+        std::lock_guard lock(helped_mutex);
+        if (helped.erase(slot) == 0) {
+          return; // answered already, or closed by Stop
+        }
       }
       help_limiter.Release(slot);
       if (at_deadline) {
@@ -436,6 +460,7 @@ void DhtServer::Stop() {
   impl_->stopped.store(true, std::memory_order_release);
   runtime_.RemoveProtocolHandler(kDhtProtocolId);
   impl_->deferred.Invalidate();
+  impl_->CloseHelped();
 }
 
 void DhtServer::SetHelpWalks(HelpWalks walks) {
