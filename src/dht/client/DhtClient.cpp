@@ -17,6 +17,7 @@
 #include "mesh/shared/AmpChannelOpen.h"
 
 #include <algorithm>
+#include <iterator>
 #include <optional>
 namespace pp::mesh {
 namespace {
@@ -757,13 +758,15 @@ bool DhtClient::TakeHelpDial(const std::string& network) {
   constexpr int64_t kMinuteMs = 60 * 1000;
   const int64_t now_ms = clocks_.SteadyMs();
   std::lock_guard lock(help_dials_mutex_);
-  std::erase_if(help_dials_, [now_ms](auto& entry) {
-    std::deque<int64_t>& begun = entry.second;
+  // Dials older than a minute go, and a network with none left with them. A loop, not erase_if: its predicate must not
+  // change what it looks at (and some standard libraries hand it the element as const).
+  for (auto it = help_dials_.begin(); it != help_dials_.end();) {
+    std::deque<int64_t>& begun = it->second;
     while (!begun.empty() && now_ms - begun.front() >= kMinuteMs) {
       begun.pop_front();
     }
-    return begun.empty();
-  });
+    it = begun.empty() ? help_dials_.erase(it) : std::next(it);
+  }
   std::deque<int64_t>& begun = help_dials_[network];
   if (begun.size() >= kHelpDialsPerNetworkPerMinute) {
     std::lock_guard stats_lock(stats_mutex_);
