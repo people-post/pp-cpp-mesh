@@ -57,8 +57,9 @@ IChatPeerLinks::ChannelRoe ToChannelRoe(const pp::amp::ChannelRoe& result) {
 }
 
 // IChatPeerLinks::Err is Amp's LinkErr, code for code (MeshPorts.h keeps Amp's link headers out of
-// feature code, so it is its own enum): each value is Amp's, and Generic is last in both — so neither has a code
-// the other lacks between them. ToMeshLinkErr below names every Amp code, so one Amp adds fails the build there.
+// feature code, so it is its own enum): each value is Amp's up to Generic — so neither has a code the other lacks
+// between them. Amp's Yielded (after Generic) has none here: no chat link is yielding work, so none is ever told it.
+// ToMeshLinkErr below names every Amp code, so one Amp adds fails the build there.
 #define PP_MESH_SAME_LINK_ERR(name)                                                                              \
   static_assert(static_cast<int32_t>(IChatPeerLinks::Err::name) == static_cast<int32_t>(pp::amp::LinkErr::name), \
                 "IChatPeerLinks::Err::" #name " is not Amp's LinkErr::" #name)
@@ -125,6 +126,8 @@ IChatPeerLinks::Err ToMeshLinkErr(const pp::amp::LinkErr code) {
       return Mesh::VersionMismatch;
     case Amp::Generic:
       return Mesh::Generic;
+    case Amp::Yielded: // never for a chat link (no yielding work): the nearest, this host's dials are busy
+      return Mesh::TooManyConcurrentDials;
   }
   return Mesh::Generic; // not an Amp enumerator
 }
