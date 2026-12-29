@@ -406,6 +406,41 @@ TEST(PeerReachRecordTest, AFailureKeepsWhereItFailed) {
   EXPECT_TRUE(record.Facts("QmCalledIn", kNet).failed_at.empty());
 }
 
+// A dial answered from another address: Connected at the address dialed, then PathChanged to the answering one. A
+// path change says nothing of reach: the peer stays Live with its path, no failure, and a path change alone touches
+// nobody.
+TEST(PeerReachRecordTest, APathChangeAfterConnectedLeavesThePeerLive) {
+  PeerReachRecord record;
+  LinkEvent connected = Connected("QmMoved");
+  connected.outbound = true;
+  connected.remote = pp::adp::IpEndpoint::V4(203, 0, 113, 10, 1000);
+  record.OnLinkEvent(connected, 1000, kNet);
+  LinkEvent moved;
+  moved.kind = LinkEvent::Kind::PathChanged;
+  moved.peer_id = "QmMoved";
+  moved.dial_key = "QmMoved";
+  moved.outbound = true;
+  moved.previous_remote = connected.remote;
+  moved.remote = pp::adp::IpEndpoint::V4(203, 0, 113, 11, 1100);
+  moved.heard_outside = true;
+  record.OnLinkEvent(moved, 1010, kNet);
+  const PeerReachFacts f = record.Facts("QmMoved", kNet);
+  EXPECT_EQ(f.state, PeerReachState::Live);
+  EXPECT_EQ(f.last_ok_ms, 1000) << "the path change is not a new connection";
+  EXPECT_EQ(f.last_ok_path, PeerLinkKind::Direct);
+  EXPECT_EQ(f.last_failure, PeerReachFailure::None);
+  EXPECT_TRUE(f.failed_at.empty());
+
+  moved.peer_id = "QmOnlyMoved";
+  moved.dial_key = "QmOnlyMoved";
+  record.OnLinkEvent(moved, 1020, kNet);
+  EXPECT_EQ(record.Size(), 1u) << "a path change alone touches nobody";
+  const PeerReachRecordStats stats = record.Stats();
+  EXPECT_EQ(stats.failures_taken + stats.failures_not_taken_unproven + stats.failures_not_taken_nobody_heard +
+                stats.failures_not_taken_carried,
+            0u);
+}
+
 TEST(PeerReachRecordTest, ItStaysBounded) {
   PeerReachRecord record;
   for (size_t i = 0; i < PeerReachRecord::kMaxPeers + 10; ++i) {

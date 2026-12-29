@@ -567,6 +567,136 @@ TEST(MeshHostAmpTest, AnAnswerFromAProvedAddressIsTakenOnAQuietHost) {
   f.host.Stop();
 }
 
+// A peer that answers from another address than the one dialed (a multi-homed host, a hairpinning router): the dial
+// completes at the dialed address (Connected names it), and the path moves to the answering one at its first
+// authenticated packet (PathChanged, after Connected). The record has the peer Live with no failure; a path change
+// says nothing of reach. The completed dial proves the address dialed, not the answering one: a later dial that fails
+// tried the dialed address as proved.
+TEST(MeshHostAmpTest, APeerAnsweringFromAnotherAddressIsLiveAndTheDialedAddressProved) {
+  ASSERT_GE(sodium_init(), 0);
+  SilentPeerFixture f;
+  f.outside = true;
+  MeshConnectivity connectivity;
+  f.after_attach = [&]() {
+    MeshConnectivityDeps deps;
+    deps.mesh = [&f]() { return &f.host; };
+    connectivity.SetDeps(std::move(deps));
+    connectivity.Wire();
+  };
+  f.SetUp();
+  if (::testing::Test::HasFatalFailure()) {
+    return;
+  }
+  f.Run(5, 10);
+  const PeerReachRecordStats before = connectivity.ReachRecord().Stats();
+
+  // D answers from `answering`; what is sent to `dialed` reaches D's socket with its sender kept.
+  const auto dialed = pp::adp::IpEndpoint::V4(198, 51, 100, 10, 1000);
+  const auto answering = pp::adp::IpEndpoint::V4(198, 51, 100, 11, 1100);
+  std::string peer_d;
+  auto stack_d = MakeTestAmpStack(f.clock, std::make_shared<pp::adp::MemoryDatagramIo>(f.hub, answering), &peer_d);
+  ASSERT_TRUE(stack_d);
+  stack_d->Runtime().SetAcceptInbound(true);
+  stack_d->Start();
+  pp::adp::MemoryDatagramIo front(f.hub, dialed);
+  bool d_answers = true;
+  const auto run = [&](const int rounds) {
+    for (int i = 0; i < rounds; ++i) {
+      f.Run(1, 10);
+      for (auto got = front.RecvFrom(); got && got->has_value(); got = front.RecvFrom()) {
+        if (d_answers) {
+          ASSERT_TRUE(static_cast<bool>(f.hub->Deliver((*got)->first, answering, std::move((*got)->second))));
+        }
+      }
+      if (d_answers) {
+        stack_d->Runtime().Drive();
+      }
+    }
+  };
+  const auto ma_dialed = pp::amp::FormatAdpMultiaddr(dialed, peer_d);
+  const auto ma_answering = pp::amp::FormatAdpMultiaddr(answering, peer_d);
+  ASSERT_TRUE(ma_dialed && ma_answering);
+  auto& links = MeshHostInternal::Amp(f.host)->Runtime();
+  // Unproven: only the completed dial can prove it.
+  ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint(peer_d, *ma_dialed, pp::amp::AddressProof::Unproven)));
+  const size_t seen = f.events.size();
+  std::optional<bool> ok;
+  links.EnsureAssociation(peer_d, [&](pp::amp::LinkRoe r) { ok = static_cast<bool>(r); });
+  const auto path_changed = [&] {
+    for (size_t i = seen; i < f.events.size(); ++i) {
+      if (f.events[i].kind == pp::amp::LinkEvent::Kind::PathChanged && f.events[i].peer_id == peer_d) {
+        return i;
+      }
+    }
+    return f.events.size();
+  };
+  for (int i = 0; i < 1000 && (!ok || path_changed() == f.events.size()); ++i) {
+    run(1);
+  }
+  ASSERT_TRUE(ok.value_or(false)) << "the dial completes though every answer comes from another address";
+  const size_t moved = path_changed();
+  ASSERT_LT(moved, f.events.size()) << "the path moves to the answering address";
+  size_t connected = f.events.size();
+  for (size_t i = seen; i < f.events.size(); ++i) {
+    const pp::amp::LinkEvent& e = f.events[i];
+    if (e.peer_id != peer_d) {
+      continue;
+    }
+    EXPECT_NE(e.kind, pp::amp::LinkEvent::Kind::DialFailed);
+    EXPECT_NE(e.kind, pp::amp::LinkEvent::Kind::Dropped);
+    if (e.kind == pp::amp::LinkEvent::Kind::Connected && connected == f.events.size()) {
+      connected = i;
+      EXPECT_TRUE(e.outbound);
+      ASSERT_TRUE(e.remote.has_value());
+      EXPECT_EQ(*e.remote, dialed) << "Connected names the address dialed";
+    }
+  }
+  ASSERT_LT(connected, moved) << "PathChanged follows Connected";
+  ASSERT_TRUE(f.events[moved].previous_remote.has_value() && f.events[moved].remote.has_value());
+  EXPECT_EQ(*f.events[moved].previous_remote, dialed);
+  EXPECT_EQ(*f.events[moved].remote, answering);
+  run(5); // link events are posted
+
+  const PeerReachRecord& record = connectivity.ReachRecord();
+  const PeerReachFacts live = record.Facts(peer_d, connectivity.NetworkGeneration());
+  EXPECT_EQ(live.state, PeerReachState::Live);
+  EXPECT_EQ(live.last_ok_path, PeerLinkKind::Direct);
+  EXPECT_EQ(live.last_failure, PeerReachFailure::None);
+  EXPECT_EQ(live.fails_in_row, 0);
+  EXPECT_TRUE(live.failed_at.empty());
+  const PeerReachRecordStats after_path = record.Stats();
+  EXPECT_EQ(after_path.failures_taken, before.failures_taken);
+  EXPECT_EQ(after_path.failures_not_taken_unproven, before.failures_not_taken_unproven);
+  EXPECT_EQ(after_path.failures_not_taken_nobody_heard, before.failures_not_taken_nobody_heard);
+  EXPECT_EQ(after_path.failures_not_taken_carried, before.failures_not_taken_carried);
+
+  // The link goes (this host's own drop), D falls silent, and the host dials again: the dial tries the address it
+  // dialed before, proved by that dial; the answering address was never a candidate.
+  EXPECT_GT(links.RequestDropLink(peer_d), 0u);
+  run(20);
+  d_answers = false;
+  const size_t seen_again = f.events.size();
+  std::optional<bool> again;
+  links.EnsureAssociation(peer_d, [&](pp::amp::LinkRoe r) { again = static_cast<bool>(r); });
+  for (int i = 0; i < 1500 && !again; ++i) {
+    run(1);
+  }
+  ASSERT_TRUE(again.has_value());
+  EXPECT_FALSE(*again);
+  bool failed_event = false;
+  for (size_t i = seen_again; i < f.events.size(); ++i) {
+    const pp::amp::LinkEvent& e = f.events[i];
+    if (e.kind == pp::amp::LinkEvent::Kind::DialFailed && e.peer_id == peer_d) {
+      failed_event = true;
+      EXPECT_EQ(e.proved_addresses_tried, std::vector<std::string>{*ma_dialed});
+      EXPECT_FALSE(e.proved_answer.has_value()) << "silence";
+    }
+  }
+  EXPECT_TRUE(failed_event);
+  connectivity.Clear();
+  f.host.Stop();
+}
+
 // The rendezvous surface's hops, walked for a bridge (DialableRelayIds): a hop the DHT found is registered unproved,
 // and so is a hop's address the dial book held, put back. A hop the app named (a contact) is its word: proved
 // (docs/PEER_REACH.md § 4.2a). Each is dialled where nobody answers; the failed dial says what it tried as proved.
