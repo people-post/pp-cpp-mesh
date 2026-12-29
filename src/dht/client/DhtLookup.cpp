@@ -39,14 +39,22 @@ void DhtLookup::AddLocked(DhtLookupCandidate candidate, const std::string& from)
     const auto it = std::find_if(shortlist_.begin(), shortlist_.end(),
                                  [&](const Entry& e) { return e.candidate.peer_key == candidate.peer_key; });
     if (it == shortlist_.end() || it->state == State::Answered || candidate.hint_addr.empty() ||
-        it->hinted.size() >= kHintedPerPeer ||
         std::find(it->addresses.begin(), it->addresses.end(), candidate.hint_addr) != it->addresses.end() ||
-        std::any_of(it->hinted.begin(), it->hinted.end(), [&](const auto& kept) {
-          return kept.second == candidate.hint_addr || (!from.empty() && kept.first == from);
-        })) {
+        (!from.empty() && std::find(it->hinted_by.begin(), it->hinted_by.end(), from) != it->hinted_by.end())) {
       return;
     }
-    it->hinted.emplace_back(from, std::move(candidate.hint_addr));
+    const auto kept = std::find_if(it->hinted.begin(), it->hinted.end(),
+                                   [&](const Entry::Hinted& h) { return h.address == candidate.hint_addr; });
+    if (kept != it->hinted.end()) {
+      ++kept->named_by;
+    } else if (it->hinted.size() < kHintedPerPeer) {
+      it->hinted.push_back(Entry::Hinted{std::move(candidate.hint_addr), 1});
+    } else {
+      return; // full: dropped
+    }
+    if (!from.empty()) {
+      it->hinted_by.push_back(from);
+    }
     RetryIfDueLocked(*it);
     return;
   }
@@ -74,8 +82,12 @@ void DhtLookup::RetryIfDueLocked(Entry& entry) {
     return;
   }
   ++retries_;
-  entry.candidate.hint_addr = entry.hinted.front().second;
-  entry.hinted.erase(entry.hinted.begin());
+  // The address the most servers named; the earliest on a tie (max_element keeps the first of equals).
+  const auto best =
+      std::max_element(entry.hinted.begin(), entry.hinted.end(),
+                       [](const Entry::Hinted& a, const Entry::Hinted& b) { return a.named_by < b.named_by; });
+  entry.candidate.hint_addr = best->address;
+  entry.hinted.erase(best);
   entry.addresses.push_back(entry.candidate.hint_addr);
   entry.candidate.after_failure = true;
   entry.state = State::Fresh;

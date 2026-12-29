@@ -199,12 +199,14 @@ all k it must store at.)
   not take part follows no hints (D2). A peer whose ask fails is asked again at an address a hint named it at and it was
   not asked at, whether the hint came before or after the failure (it may have moved; the table and older hints still
   name where it was). A lookup keeps at most 3 such addresses a peer (`kHintedPerPeer`), in order of arrival and at most
-  one from each server that answered, so one server cannot fill them; later ones are dropped. At most 3 such asks a
-  lookup (`DhtLookup::kRetriesPerLookup`), counted apart from the 30 and sent only with the slots the peers never asked
-  leave free, so they take no one's turn. Such an ask dials the hint's address first unless the peer is connected; if
-  nobody answers there, the address dialled first before is again. A hint is not signed, so a lying server chooses those
-  addresses: it can make a host dial at most 3 addresses of its choosing a lookup, each for a PeerId the lookup already
-  asked, and the session proves the PeerId, so a wrong address yields no answer.
+  one from each server that answered, so one server cannot fill them; later ones are dropped. A retry asks first at the
+  one the most servers named, the earliest on a tie. At most 3 such asks a lookup (`DhtLookup::kRetriesPerLookup`),
+  counted apart from the 30 and sent only with the slots the peers never asked leave free, so they take no one's turn.
+  Such an ask dials the hint's address first unless the peer is connected; if nobody answers there, the address it was
+  dialled at first before is dialled first again. A hint is not signed, so a lying server chooses those addresses: it
+  can make a host dial at most 3 addresses of its choosing a lookup, each for a PeerId the lookup already asked, and the
+  session proves the PeerId, so a wrong address yields no answer. One that answers first, alone in naming each, can
+  spend the 3 on its own addresses; the lookup then ends as it did before retries.
 - **Stop:** no new asks once a valid record arrived, the k closest seen have all answered or failed, 30 asks were
   sent, or 8 s (`kLookupBudgetMs`) passed; it finishes when the asks in flight settle. The best record wins: a self
   answer (the subject answering for itself) over any other at any `seq`, else the highest `seq`.

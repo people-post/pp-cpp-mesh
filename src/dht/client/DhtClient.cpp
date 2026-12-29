@@ -760,7 +760,9 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
       [this, peer_key, target_peer_id, reached_at = candidate.hint_addr, preferred_before,
        done = std::move(done)](RpcRoe resp) {
         if (!resp) {
-          if (!preferred_before.empty() && !runtime_.IsConnected(peer_key)) {
+          // Only while the hint's address is still first: an address registered since (a record found) stays.
+          if (!preferred_before.empty() && !runtime_.IsConnected(peer_key) &&
+              runtime_.GetLinkSnapshot(peer_key).multiaddr == reached_at) {
             (void)runtime_.RegisterEndpoint(peer_key, preferred_before);
           }
           done(CodedRoe<DhtLookupAnswer, Err>::error(resp.error()));

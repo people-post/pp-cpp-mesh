@@ -406,7 +406,8 @@ TEST(DhtLookupTest, RetriesLeaveThePeersNeverAskedTheirTurn) {
 }
 
 // The addresses kept for one peer from hints, before its ask settles: one from each server, kHintedPerPeer at most,
-// in order of arrival. A server that answers first and names many cannot fill them and crowd out the true one.
+// in order of arrival. A server that answers first and names many cannot fill them and crowd out the true one, and
+// the retry asks first where the most servers said it is.
 TEST(DhtLookupTest, EachServerKeepsAtMostOneAddressForAPeer) {
   const std::string target = Pid(7);
   const auto addr = [&](int i) { return "/ip4/10.9.9." + std::to_string(i) + "/udp/1/adp/2/p2p/" + target; };
@@ -455,14 +456,14 @@ TEST(DhtLookupTest, EachServerKeepsAtMostOneAddressForAPeer) {
   };
   hint(liar, {1, 2, 3, 4, 5}); // first, and many: one is kept
   hint(honest[0], {9});        // where it is
-  hint(honest[1], {9});        // the same again: kept once
+  hint(honest[1], {9});        // the same again: named by two
   hint(late[0], {8});          // the third kept
   hint(late[1], {6});          // full: dropped
   ASSERT_FALSE(outcome.has_value());
   waiting.at(target)(std::nullopt); // nobody at the old address
   ASSERT_TRUE(outcome.has_value());
   ASSERT_TRUE(outcome->record.has_value()) << "the true address was kept beside the liar's one";
-  EXPECT_EQ(target_asks, (std::vector<std::string>{addr(0), addr(1), addr(9)}));
+  EXPECT_EQ(target_asks, (std::vector<std::string>{addr(0), addr(9)})) << "the most named first, before the liar's";
 }
 
 } // namespace

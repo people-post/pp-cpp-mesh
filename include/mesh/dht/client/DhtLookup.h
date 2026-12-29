@@ -40,8 +40,9 @@ struct DhtLookupAnswer {
 /**
  * One iterative Kademlia lookup (docs/DHT.md § 4.4): a shortlist ordered by XOR distance to the
  * target; `alpha` asks in flight to the closest not yet asked; `closer_peers` hints join the
- * shortlist (deduplicated, minus `skip`; a peer that failed is asked again at an address a hint gives that it was not
- * asked at, `kRetriesPerLookup` such asks a lookup, beside `max_asks` and after the peers never asked). It stops issuing once a valid record has arrived (unless
+ * shortlist (deduplicated, minus `skip`; a peer that failed is asked again at an address a hint gives that it was
+ * not asked at, `kRetriesPerLookup` such asks a lookup, beside `max_asks` and after the peers never asked). It stops
+ * issuing once a valid record has arrived (unless
  * `stop_at_record` is off — a walk to the k closest, for publishing and refresh), the k closest
  * known have all answered or failed, `max_asks` were sent, or `budget` has passed — and finishes
  * when the asks in flight settle, with the best record (a self answer first, else the highest seq)
@@ -57,9 +58,10 @@ public:
    */
   static constexpr size_t kRetriesPerLookup = 3;
   /**
-   * The addresses kept for one peer from hints, not yet asked: in order of arrival, at most one from each server
-   * that answered (so one server cannot fill them), later ones dropped. A lookup keeps at most this many per peer in
-   * its shortlist, and asks again at most kRetriesPerLookup of all it keeps.
+   * The addresses kept for one peer from hints, not yet asked: in order of arrival, each server that answered naming
+   * at most one (so one server cannot fill them), later ones dropped. A retry asks first at the one the most servers
+   * named, the earliest on a tie. A lookup keeps at most this many per peer in its shortlist, and asks again at most
+   * kRetriesPerLookup of all it keeps: one server that answers first, alone in naming each, can spend those.
    */
   static constexpr size_t kHintedPerPeer = 3;
   struct Limits {
@@ -113,8 +115,14 @@ private:
     State state = State::Fresh;
     /** The addresses it was asked at or is to be: its first, then those hints gave after a failure. */
     std::vector<std::string> addresses;
-    /** Other addresses hints named it at, not yet asked, with the server that named each (kHintedPerPeer). */
-    std::vector<std::pair<std::string, std::string>> hinted; // {from, address}
+    struct Hinted {
+      std::string address;
+      size_t named_by = 0; // servers that named it
+    };
+    /** Other addresses hints named it at, not yet asked (kHintedPerPeer), in order of arrival. */
+    std::vector<Hinted> hinted;
+    /** The servers whose hints named it at an address: each counts once. */
+    std::vector<std::string> hinted_by;
   };
 
   /** `from`: the server whose answer hinted it (empty for a seed). */
