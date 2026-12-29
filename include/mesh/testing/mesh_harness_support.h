@@ -26,10 +26,10 @@ pp::amp::PeerLinkConfig AmpMeshTestLinkConfig();
  * One harness node on Amp's supported surface (v12): `AmpStack::Create` over `io` (a MemoryDatagramIo on the
  * harness's hub) and the harness's VirtualClock, with `identity` and `peer_id`, AmpMeshTestLinkConfig, not started.
  */
-pp::Roe<std::unique_ptr<pp::amp::AmpStack>> MakeHarnessStack(std::shared_ptr<pp::adp::DatagramIo> io,
-                                                             std::shared_ptr<pp::adp::Clock> clock,
-                                                             const pp::amp::MshIdentity& identity,
-                                                             const std::string& peer_id);
+pp::Roe<std::unique_ptr<pp::amp::AmpStack>> MakeHarnessStack(
+    std::shared_ptr<pp::adp::DatagramIo> io, std::shared_ptr<pp::adp::Clock> clock,
+    const pp::amp::MshIdentity& identity, const std::string& peer_id,
+    const std::function<void(pp::amp::PeerLinkConfig&)>& tune = {});
 
 /**
  * A sync call on a manually driven harness (v12): the mesh's sync forms block their thread while the host's driver runs

@@ -45,7 +45,9 @@ struct AmpMeshTripleHarness {
   std::string ma_r;
   std::string ma_b;
 
-  static pp::Roe<std::unique_ptr<AmpMeshTripleHarness>> Create();
+  /** `tune_b`: changes B's link config (its caps, say) before its node is made. */
+  static pp::Roe<std::unique_ptr<AmpMeshTripleHarness>> Create(
+      const std::function<void(pp::amp::PeerLinkConfig&)>& tune_b = {});
 
   void PumpAll();
   void PumpUntil(const std::function<bool()>& done, size_t max_rounds = 800);

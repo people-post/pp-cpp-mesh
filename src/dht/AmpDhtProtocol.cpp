@@ -176,7 +176,11 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.self_publishes = outbound.self_publishes;
   stats.last_publish_targets = outbound.last_publish_targets;
   stats.soft_reputation_skips = outbound.soft_reputation_skips;
+  stats.asks_refused_here = outbound.asks_refused_here;
   stats.help_dials_paced = outbound.help_dials_paced;
+  stats.help_walks_not_looked = outbound.help_walks_not_looked;
+  stats.help_asks = outbound.help_asks;
+  stats.help_asks_refused_here = outbound.help_asks_refused_here;
   stats.soft_reputation_penalized_peers = outbound.soft_reputation_penalized_peers;
   stats.records_update_needed = outbound.records_update_needed;
   stats.records_older = outbound.records_older;
@@ -201,6 +205,7 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
   object.set("self_publishes", static_cast<int64_t>(stats.self_publishes));
   object.set("last_publish_targets", static_cast<int64_t>(stats.last_publish_targets));
   object.set("soft_reputation_skips", static_cast<int64_t>(stats.soft_reputation_skips));
+  object.set("asks_refused_here", static_cast<int64_t>(stats.asks_refused_here));
   object.set("soft_reputation_penalized_peers", static_cast<int64_t>(stats.soft_reputation_penalized_peers));
   object.set("records_update_needed", static_cast<int64_t>(stats.records_update_needed));
   object.set("records_older", static_cast<int64_t>(stats.records_older));
@@ -216,6 +221,9 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
     help.set("waited", static_cast<int64_t>(stats.help_waited));
     help.set("busy", static_cast<int64_t>(stats.help_busy));
     help.set("dials_paced", static_cast<int64_t>(stats.help_dials_paced));
+    help.set("not_looked", static_cast<int64_t>(stats.help_walks_not_looked));
+    help.set("asks", static_cast<int64_t>(stats.help_asks));
+    help.set("asks_refused_here", static_cast<int64_t>(stats.help_asks_refused_here));
     common::Object refused;
     refused.set("helper", static_cast<int64_t>(stats.help_refused_helper));
     refused.set("strangers", static_cast<int64_t>(stats.help_refused_strangers));

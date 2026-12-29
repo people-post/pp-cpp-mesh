@@ -68,6 +68,8 @@ public:
     size_t last_publish_targets = 0;
     uint64_t soft_reputation_skips = 0;
     uint64_t soft_reputation_penalized_peers = 0;
+    /** DhtOpsStats::asks_refused_here. */
+    uint64_t asks_refused_here = 0;
     /** Answered records skipped as "update needed" (DhtOpsStats::records_update_needed). */
     uint64_t records_update_needed = 0;
     /** Answered records skipped as made by an older build (DhtOpsStats::records_older). */
@@ -80,6 +82,11 @@ public:
     uint64_t help_walks = 0;
     /** DhtOpsStats::help_dials_paced. */
     uint64_t help_dials_paced = 0;
+    /** DhtOpsStats::help_walks_not_looked. */
+    uint64_t help_walks_not_looked = 0;
+    /** DhtOpsStats::help_asks, help_asks_refused_here. */
+    uint64_t help_asks = 0;
+    uint64_t help_asks_refused_here = 0;
   };
 
   /** Map immediate link-manager failure → DHT Err (never inspect ADP/PeerLink codes). */
@@ -106,6 +113,11 @@ public:
   static int64_t NextPublishSettleSeconds(int64_t previous_seconds, int ttl_seconds);
   /** An ask that failed this way is a refusal, not silence: the peer answered that it cannot serve us. */
   static bool IsRefusal(Err code) { return code == Err::VersionMismatch || code == Err::NotServed; }
+  /**
+   * An ask that failed this way never left this host: its own link caps (or a yielding dial's headroom) or the help
+   * pace refused it. No fact about the peer: a walk counts it not asked (DhtLookupReply::NotAsked).
+   */
+  static bool IsLocalRefusal(Err code) { return code == Err::ConcurrencyLimit; }
   /** A DHT `op`:`error` reply as a failure: `bad_version` is VersionMismatch, any other code a ProtocolError. */
   static Failure FailureFromErrorReply(const common::Object& reply, const std::string& context);
   /** Query peers whose record we lack are looked up again this often. */
@@ -227,7 +239,9 @@ private:
   void NoteWarmResult(const std::string& peer_key, bool found);
   /** `reach_held_down` says so and no link is up: not dialled, not kept. */
   bool HeldDown(const std::string& peer_id) const;
-  void Rpc(const std::string& peer_key, common::Object request, std::function<void(RpcRoe)> on_response);
+  /** `work`: Yielding for a helped walk's ask (its dial and channel give way to the host's own; Amp's LinkWork). */
+  void Rpc(const std::string& peer_key, common::Object request, std::function<void(RpcRoe)> on_response,
+           pp::amp::LinkWork work = pp::amp::LinkWork::Own);
   void NoteSoftReputationBad(const std::string& peer_key);
   bool SoftReputationAllows(const std::string& peer_key) const;
   std::vector<std::string> FilteredQueryPeerKeys();
@@ -287,6 +301,10 @@ private:
   uint64_t records_older_ = 0;
   uint64_t help_walks_ = 0;
   uint64_t help_dials_paced_ = 0;
+  uint64_t asks_refused_here_ = 0;
+  uint64_t help_walks_not_looked_ = 0;
+  uint64_t help_asks_ = 0;
+  uint64_t help_asks_refused_here_ = 0;
 
   /** A helped walk's dial to `network` may start now: under kHelpDialsPerNetworkPerMinute, and counted if so. */
   bool TakeHelpDial(const std::string& network);

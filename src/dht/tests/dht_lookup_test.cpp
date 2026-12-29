@@ -316,6 +316,56 @@ TEST(DhtLookupTest, AContactThatFailedIsAskedAgainAtTheAddressAHintGives) {
   EXPECT_EQ(std::count(dialled.begin(), dialled.end(), target + " " + new_addr), 1);
 }
 
+// An ask this host refused itself (its link caps, the help pace) says nothing about the peer: it is not failed, so a
+// hint naming it elsewhere spends no retry on it, whether the hint comes before the refusal or after.
+TEST(DhtLookupTest, APeerNotAskedIsNotAskedAgainAtTheAddressAHintGives) {
+  const std::string target = Pid(7);
+  const std::string new_addr = "/ip4/10.9.9.9/udp/1/adp/2/p2p/" + target;
+  const std::string helper = Pid(8);
+  for (const bool hint_first : {false, true}) {
+    std::deque<std::pair<DhtLookupCandidate, DhtLookup::AnswerCb>> pending;
+    std::vector<std::string> target_asks;
+    std::optional<DhtLookup::Outcome> outcome;
+    DhtLookup::Run(
+        target, {{target, DhtKeyOfPeerId(target), Ma(7)}, {helper, DhtKeyOfPeerId(helper), Ma(8)}},
+        DhtLookup::Limits::ForK(3),
+        [&](const DhtLookupCandidate& asked, DhtLookup::AnswerCb answer) {
+          if (asked.peer_key == target) {
+            target_asks.push_back(asked.hint_addr);
+          }
+          pending.emplace_back(asked, std::move(answer));
+        },
+        {}, [&](DhtLookup::Outcome done) { outcome = std::move(done); });
+    ASSERT_EQ(pending.size(), 2u);
+    const auto answer = [&](const std::string& who) {
+      const auto it =
+          std::find_if(pending.begin(), pending.end(), [&](const auto& p) { return p.first.peer_key == who; });
+      ASSERT_NE(it, pending.end());
+      auto cb = std::move(it->second);
+      pending.erase(it);
+      if (who == target) {
+        cb(DhtLookupReply::NotAsked());
+        return;
+      }
+      DhtLookupAnswer hints;
+      hints.closer.push_back(DhtCloserPeer{target, new_addr});
+      cb(std::move(hints));
+    };
+    answer(hint_first ? helper : target);
+    answer(hint_first ? target : helper);
+    while (!pending.empty()) { // nothing else is due; settle whatever was asked
+      auto cb = std::move(pending.front().second);
+      pending.pop_front();
+      cb(std::nullopt);
+    }
+    ASSERT_TRUE(outcome.has_value()) << "hint first: " << hint_first;
+    EXPECT_EQ(target_asks.size(), 1u) << "hint first: " << hint_first;
+    EXPECT_EQ(outcome->not_asked, 1u);
+    EXPECT_EQ(outcome->answered, 1u);
+    EXPECT_TRUE(outcome->not_looked) << "one of its closest went unasked: no record is no miss";
+  }
+}
+
 // Hints are not signed: a lying server chooses where a retry dials. So never twice at one address, and at most
 // kRetriesPerLookup retries a lookup, however many addresses hints name.
 TEST(DhtLookupTest, AFailedContactIsAskedAgainAFewTimesAtMost) {

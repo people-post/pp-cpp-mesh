@@ -106,6 +106,11 @@ struct DhtOpsStats {
   uint64_t soft_reputation_skips = 0;
   size_t soft_reputation_penalized_peers = 0;
   /**
+   * Walk asks this host refused itself, so nothing reached the peer: its link caps, a yielding dial's headroom, or the
+   * pace on helped walks' dials (help_dials_paced counts those too). No fact about the peer (docs/DHT.md § 8.2).
+   */
+  uint64_t asks_refused_here = 0;
+  /**
    * Answered records skipped as "update needed": a newer `version`, a key or signature of an algorithm this build does
    * not know, or (once it verifies) an unknown critical extension.
    */
@@ -139,6 +144,14 @@ struct DhtOpsStats {
   uint64_t help_busy = 0;
   /** Helped walks' asks that failed at once: a dial past kHelpDialsPerNetworkPerMinute to its network. */
   uint64_t help_dials_paced = 0;
+  /**
+   * Helped walks that ended with no record while one of the closest they knew was refused here (asks_refused_here):
+   * answered `walked: false`, no miss kept; apart from walks nobody answered.
+   */
+  uint64_t help_walks_not_looked = 0;
+  /** Asks helped walks made, and of those the ones refused here (asks_refused_here counts the host's own too). */
+  uint64_t help_asks = 0;
+  uint64_t help_asks_refused_here = 0;
   /** Walk asks refused `rate_limited`, by the limit that refused them (§ 8.3). */
   uint64_t help_refused_helper = 0;
   uint64_t help_refused_strangers = 0;

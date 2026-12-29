@@ -130,6 +130,8 @@ void WriteServices(MetricsRegistry& r, const MeshOperatorSnapshot& snap) {
         .Mirror(ops.inbound_rate_limited);
     r.Counter("pp_dht_store_rejected_total", "DHT stores rejected.").Mirror(ops.store_rejected);
     r.Counter("pp_dht_lookups_total", "DHT find_peer lookups issued.").Mirror(ops.find_peer_issued);
+    r.Counter("pp_dht_asks_refused_here_total", "DHT walk asks this host refused itself (link caps, help pace).")
+        .Mirror(ops.asks_refused_here);
     if (ops.help) {
       const char* walks = "DHT walks run for askers, by what the consumer said of the asker.";
       r.Counter("pp_dht_help_walks_total", walks, {{"asker", "known"}}).Mirror(ops.help_walks_known);
@@ -146,6 +148,15 @@ void WriteServices(MetricsRegistry& r, const MeshOperatorSnapshot& snap) {
           .Mirror(ops.help_busy);
       r.Counter("pp_dht_help_dials_paced_total", "DHT walks for askers: asks not dialled, past the pace to a network.")
           .Mirror(ops.help_dials_paced);
+      r.Counter("pp_dht_help_not_looked_total",
+                "DHT walks for askers that missed one of the closest, refused here: answered not walked.")
+          .Mirror(ops.help_walks_not_looked);
+      r.Counter("pp_dht_help_asks_total", "DHT walks for askers: their asks, and of those refused here.",
+                {{"event", "asked"}})
+          .Mirror(ops.help_asks);
+      r.Counter("pp_dht_help_asks_total", "DHT walks for askers: their asks, and of those refused here.",
+                {{"event", "refused_here"}})
+          .Mirror(ops.help_asks_refused_here);
       const char* refused = "DHT walk asks refused, by the help limit that refused them.";
       r.Counter("pp_dht_help_refused_total", refused, {{"limit", "helper"}}).Mirror(ops.help_refused_helper);
       r.Counter("pp_dht_help_refused_total", refused, {{"limit", "strangers"}}).Mirror(ops.help_refused_strangers);

@@ -38,13 +38,34 @@ struct DhtLookupAnswer {
 };
 
 /**
+ * How one ask ended: an answer, nothing (the peer failed: silent, refused, gone), or not asked at all — this host
+ * refused the ask itself before anything reached the peer (its own dial caps or pace). Not asked is no fact about the
+ * peer: it is not failed, and no address a hint gives is tried for it.
+ */
+struct DhtLookupReply {
+  std::optional<DhtLookupAnswer> answer;
+  bool not_asked = false;
+
+  DhtLookupReply() = default;
+  DhtLookupReply(std::nullopt_t) {}
+  DhtLookupReply(DhtLookupAnswer a) : answer(std::move(a)) {}
+  DhtLookupReply(std::optional<DhtLookupAnswer> a) : answer(std::move(a)) {}
+  static DhtLookupReply NotAsked() {
+    DhtLookupReply reply;
+    reply.not_asked = true;
+    return reply;
+  }
+};
+
+/**
  * One iterative Kademlia lookup (docs/DHT.md § 4.4): a shortlist ordered by XOR distance to the
  * target; `alpha` asks in flight to the closest not yet asked; `closer_peers` hints join the
  * shortlist (deduplicated, minus `skip`; a peer that failed is asked again at an address a hint gives that it was
  * not asked at, `kRetriesPerLookup` such asks a lookup, beside `max_asks` and after the peers never asked). It stops
  * issuing once a valid record has arrived (unless
  * `stop_at_record` is off — a walk to the k closest, for publishing and refresh), the k closest
- * known have all answered or failed, `max_asks` were sent, or `budget` has passed — and finishes
+ * known have all answered or failed (or were not asked: DhtLookupReply::NotAsked), `max_asks` were sent, or `budget`
+ * has passed — and finishes
  * when the asks in flight settle, with the best record (a self answer first, else the highest seq)
  * and the k closest that answered.
  *
@@ -96,8 +117,15 @@ public:
     std::vector<std::string> closest;
     size_t asked = 0;
     size_t answered = 0;
+    /** Of `asked`, those this host refused itself (DhtLookupReply::NotAsked): nothing reached the peer. */
+    size_t not_asked = 0;
+    /**
+     * One of the k closest it knew at the end was not asked: it did not look everywhere it would have, so no record is
+     * not a miss (docs/DHT.md § 4.4).
+     */
+    bool not_looked = false;
   };
-  using AnswerCb = std::function<void(std::optional<DhtLookupAnswer>)>;
+  using AnswerCb = std::function<void(DhtLookupReply)>;
   using Ask = std::function<void(const DhtLookupCandidate&, AnswerCb)>;
   using Skip = std::function<bool(const std::string& peer_id)>;
   using Done = std::function<void(Outcome)>;
@@ -109,7 +137,8 @@ public:
   DhtLookup(const std::string& target_peer_id, Limits limits, Ask ask, Skip skip, Done done);
 
 private:
-  enum class State { Fresh, Asking, Answered, Failed };
+  /** NotAsked: this host refused the ask itself; out of the walk like a failed peer, but never asked again. */
+  enum class State { Fresh, Asking, Answered, Failed, NotAsked };
   struct Entry {
     DhtLookupCandidate candidate;
     State state = State::Fresh;
@@ -130,7 +159,7 @@ private:
   /** A peer that failed, with an address a hint named it at and a retry left: due to be asked there. */
   void RetryIfDueLocked(Entry& entry);
   void Pump();
-  void OnAnswer(const std::string& peer_key, std::optional<DhtLookupAnswer> answer);
+  void OnAnswer(const std::string& peer_key, DhtLookupReply reply);
   bool StopIssuingLocked() const;
 
   std::optional<DhtKey> target_key_;
@@ -150,6 +179,7 @@ private:
   size_t retries_ = 0;     // asks again after a failure, held to kRetriesPerLookup (counted when one is due)
   size_t asked_again_ = 0; // of those, the ones sent
   size_t answered_ = 0;
+  size_t not_asked_ = 0;
   std::optional<PeerRoutingRecord> best_self_;
   std::optional<PeerRoutingRecord> best_other_;
   bool finished_ = false;

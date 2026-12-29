@@ -38,7 +38,8 @@ void DhtLookup::AddLocked(DhtLookupCandidate candidate, const std::string& from)
     // the ask at the old address is still waiting on its dial.
     const auto it = std::find_if(shortlist_.begin(), shortlist_.end(),
                                  [&](const Entry& e) { return e.candidate.peer_key == candidate.peer_key; });
-    if (it == shortlist_.end() || it->state == State::Answered || candidate.hint_addr.empty() ||
+    if (it == shortlist_.end() || it->state == State::Answered || it->state == State::NotAsked ||
+        candidate.hint_addr.empty() ||
         std::find(it->addresses.begin(), it->addresses.end(), candidate.hint_addr) != it->addresses.end() ||
         (!from.empty() && std::find(it->hinted_by.begin(), it->hinted_by.end(), from) != it->hinted_by.end())) {
       return;
@@ -115,7 +116,7 @@ void DhtLookup::Pump() {
       size_t considered = 0;
       for (size_t i = 0; i < shortlist_.size() && considered < limits_.k; ++i) {
         Entry& entry = shortlist_[i];
-        if (entry.state == State::Failed || due_again(entry)) {
+        if (entry.state == State::Failed || entry.state == State::NotAsked || due_again(entry)) {
           continue;
         }
         ++considered;
@@ -144,6 +145,10 @@ void DhtLookup::Pump() {
       outcome.record = best_self_ ? best_self_ : best_other_;
       outcome.asked = asked_ + asked_again_;
       outcome.answered = answered_;
+      outcome.not_asked = not_asked_;
+      for (size_t i = 0; i < shortlist_.size() && i < limits_.k; ++i) {
+        outcome.not_looked = outcome.not_looked || shortlist_[i].state == State::NotAsked;
+      }
       for (const Entry& entry : shortlist_) {
         if (entry.state == State::Answered && outcome.closest.size() < limits_.k) {
           outcome.closest.push_back(entry.candidate.peer_key);
@@ -159,25 +164,27 @@ void DhtLookup::Pump() {
   }
   auto self = shared_from_this();
   for (const DhtLookupCandidate& candidate : to_ask) {
-    ask_(candidate, [self, key = candidate.peer_key](std::optional<DhtLookupAnswer> answer) {
-      self->OnAnswer(key, std::move(answer));
-    });
+    ask_(candidate, [self, key = candidate.peer_key](DhtLookupReply reply) { self->OnAnswer(key, std::move(reply)); });
   }
 }
 
-void DhtLookup::OnAnswer(const std::string& peer_key, std::optional<DhtLookupAnswer> answer) {
+void DhtLookup::OnAnswer(const std::string& peer_key, DhtLookupReply reply) {
+  std::optional<DhtLookupAnswer>& answer = reply.answer;
   {
     std::lock_guard lock(mutex_);
     // Entries shift as hints arrive: find ours by key.
     const auto it = std::find_if(shortlist_.begin(), shortlist_.end(),
                                  [&](const Entry& e) { return e.candidate.peer_key == peer_key; });
     if (it != shortlist_.end() && it->state == State::Asking) {
-      it->state = answer ? State::Answered : State::Failed;
-      if (answer) {
-        it->hinted.clear();
+      it->state = answer ? State::Answered : reply.not_asked ? State::NotAsked : State::Failed;
+      if (answer || reply.not_asked) {
+        it->hinted.clear(); // a peer never asked spends no retry: nothing says it moved
       } else {
         RetryIfDueLocked(*it);
       }
+    }
+    if (reply.not_asked && !answer) {
+      ++not_asked_;
     }
     if (inflight_ > 0) {
       --inflight_;

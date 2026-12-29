@@ -14,14 +14,17 @@ pp::amp::PeerLinkConfig AmpMeshTestLinkConfig() {
   return MakeMeshLinkConfig(MeshRole::Desktop);
 }
 
-pp::Roe<std::unique_ptr<pp::amp::AmpStack>> MakeHarnessStack(std::shared_ptr<pp::adp::DatagramIo> io,
-                                                             std::shared_ptr<pp::adp::Clock> clock,
-                                                             const pp::amp::MshIdentity& identity,
-                                                             const std::string& peer_id) {
+pp::Roe<std::unique_ptr<pp::amp::AmpStack>> MakeHarnessStack(
+    std::shared_ptr<pp::adp::DatagramIo> io, std::shared_ptr<pp::adp::Clock> clock,
+    const pp::amp::MshIdentity& identity, const std::string& peer_id,
+    const std::function<void(pp::amp::PeerLinkConfig&)>& tune) {
   pp::amp::AmpStack::Config config;
   config.identity = identity;
   config.local_peer_id = peer_id;
   config.link_config = AmpMeshTestLinkConfig();
+  if (tune) {
+    tune(config.link_config);
+  }
   return pp::amp::AmpStack::Create(std::move(io), std::move(clock), std::move(config));
 }
 

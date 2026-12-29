@@ -1,0 +1,226 @@
+// A whole host walking for an asker (docs/DHT.md § 8.2, § 8.8): its helped walks' dials and links are yielding work,
+// nothing the host runs on a new link claims them, and its own lookup at full help load is never refused for them.
+#include "amp/L1/Clock.h"
+#include "amp/L1/MemoryDatagramIo.h"
+#include "amp/L3/ChannelPolicy.h"
+#include "amp/link/AdpMultiaddr.h"
+#include "amp/link/AmpStack.h"
+#include "amp/link/PeerId.h"
+#include "common/ValueJson.h"
+#include "common/metrics/MetricsRegistry.h"
+#include "crypto/MlDsa.h"
+#include "crypto/PeerId.h"
+#include "mesh/connectivity/MeshConnectivity.h"
+#include "mesh/dht/DhtRecordCodec.h"
+#include "mesh/dht/DhtTypes.h"
+#include "mesh/host/MeshHost.h"
+#include "mesh/host/MeshHostInternal.h"
+#include "mesh/testing/mesh_harness_support.h"
+#include "mesh/testing/raw_json_exchange.h"
+
+#include <gtest/gtest.h>
+#include <sodium.h>
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace pp::mesh {
+namespace {
+
+const std::string kNobody = "QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP";
+const std::string kNobodyElse = "QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco";
+
+struct Node {
+  std::unique_ptr<MetricsRegistry> metrics = std::make_unique<MetricsRegistry>();
+  std::unique_ptr<MeshHost> host = std::make_unique<MeshHost>(MeshExecutors{}, *metrics);
+  std::string peer_id;
+  std::string ma;
+  pp::amp::MshIdentity identity;
+  pp::amp::AmpRuntime& Runtime() { return MeshHostInternal::Amp(*host)->Runtime(); }
+};
+
+/** H helps; R, in H's query peers, answers every walk ask by naming `named`; X asks H to walk. */
+struct HelpingHost {
+  std::shared_ptr<pp::adp::VirtualClock> clock = std::make_shared<pp::adp::VirtualClock>(1'000'000);
+  std::shared_ptr<pp::adp::MemoryDatagramHub> hub = pp::adp::MemoryDatagramIo::MakeHub();
+  Node h;
+  Node r;
+  Node x;
+  std::vector<DhtCloserPeer> named;
+  /** Off while H starts (its own lookups there would name them too, and fill its dials). */
+  bool r_names = false;
+  size_t r_asked = 0;
+  std::vector<std::shared_ptr<pp::amp::ChannelSession>> r_sessions;
+  std::optional<MeshConnectivity> connectivity;
+
+  bool Attach(Node& node, const uint8_t last_octet, const std::function<void(pp::amp::PeerLinkConfig&)>& tune = {}) {
+    const auto addr = pp::adp::IpEndpoint::V4(10, 0, 0, last_octet, 1000);
+    auto keys = crypto::MlDsa::GenerateKeyPair();
+    if (!keys) {
+      return false;
+    }
+    node.identity.ml_dsa_secret_key = std::move(keys->secret_key);
+    node.identity.ml_dsa_public_key = std::move(keys->public_key);
+    auto peer_id = crypto::PeerIdFromMlDsaPublicKey(node.identity.ml_dsa_public_key);
+    auto stack = peer_id ? test::MakeHarnessStack(std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr), clock,
+                                                  node.identity, *peer_id, tune)
+                         : pp::Roe<std::unique_ptr<pp::amp::AmpStack>>(pp::Error("no peer id"));
+    auto ma = peer_id ? pp::amp::FormatAdpMultiaddr(addr, *peer_id) : pp::Roe<std::string>(pp::Error("no peer id"));
+    if (!stack || !ma) {
+      return false;
+    }
+    node.peer_id = *peer_id;
+    node.ma = *ma;
+    (*stack)->Runtime().SetAcceptInbound(true);
+    return static_cast<bool>(MeshHostInternal::AttachAmpStack(*node.host, std::move(*stack), node.ma));
+  }
+
+  bool Make() {
+    // H's dial cap leaves a yielding dial room for one in flight (cap − headroom − 1): a walk's three asks at once
+    // meet it, so its own lookup beside runs at a full help load.
+    const auto small_cap = [](pp::amp::PeerLinkConfig& c) {
+      c.max_concurrent_dials = pp::amp::kYieldingDialHeadroom + 2;
+    };
+    if (!Attach(h, 1, small_cap) || !Attach(r, 2) || !Attach(x, 3)) {
+      return false;
+    }
+    for (uint8_t i = 1; i <= 20; ++i) { // nobody listens there: each dial to them stays in flight until it times out
+      const std::string peer_id = pp::amp::PeerIdFromIdentityKey(pp::amp::ByteVector(1952, i));
+      const auto at = pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(10, 0, 9, i, 1000), peer_id);
+      if (peer_id.empty() || !at) {
+        return false;
+      }
+      named.push_back({peer_id, *at});
+    }
+    r.Runtime().SetProtocolHandler(
+        kDhtProtocolId, [this](pp::amp::LinkHandle, const std::string& remote, const uint32_t channel_id) {
+          auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
+          *holder = r.Runtime().BindChannel(
+              remote, channel_id, pp::amp::ControlJsonChannelPolicy(), [this, holder](Roe<std::vector<uint8_t>> frame) {
+                if (!frame || !*holder) {
+                  return false;
+                }
+                ++r_asked;
+                const auto request = common::TryParseObject(std::string(frame->begin(), frame->end()));
+                common::Object answer;
+                answer.set("op", "find_peer_result");
+                answer.set("req_id", request ? request->getString("req_id").value_or("") : "");
+                answer.set("version", int64_t{kDhtWireVersion});
+                answer.set("peer_id", request ? request->getString("peer_id").value_or("") : "");
+                answer.set("records", common::makeArray({}));
+                answer.set("closer_peers", DhtCloserPeersToArray(r_names ? named : std::vector<DhtCloserPeer>{}));
+                answer.set("participant", true);
+                const std::string body = common::DumpJson(answer);
+                (void)(*holder)->Send(std::vector<uint8_t>(body.begin(), body.end()));
+                return true;
+              });
+          r_sessions.push_back(*holder);
+        });
+
+    // H as a product runs it: its connectivity wired, its DHT taking part and helping.
+    connectivity.emplace();
+    MeshConnectivityDeps deps;
+    deps.mesh = [this]() { return h.host.get(); };
+    connectivity->SetDeps(std::move(deps));
+    connectivity->Wire();
+    if (!h.host->RegisterEndpoint(r.peer_id, r.ma).isOk() || !x.host->RegisterEndpoint(h.peer_id, h.ma).isOk()) {
+      return false;
+    }
+    AmpDhtProtocolConfig config;
+    config.local_peer_id = h.peer_id;
+    config.listen_multiaddrs = {h.ma};
+    config.current_listen_multiaddrs = [ma = h.ma]() { return std::vector<std::string>{ma}; };
+    config.device_signing_secret = h.identity.ml_dsa_secret_key;
+    config.device_signing_public = h.identity.ml_dsa_public_key;
+    config.query_peer_keys = {r.peer_id};
+    config.participate = true;
+    config.help = true;
+    h.host->ConfigureAmpDht(std::move(config));
+    return true;
+  }
+
+  void Pump() {
+    h.host->Tick();
+    r.host->Tick();
+    x.host->Tick();
+    clock->Advance(10);
+  }
+
+  void PumpUntil(const std::function<bool()>& done, const int rounds = 2000) {
+    for (int i = 0; i < rounds && !done(); ++i) {
+      Pump();
+    }
+  }
+
+  pp::amp::LinkSnapshotEx HToR() { return h.Runtime().SnapshotByPeerId(r.peer_id); }
+
+  ~HelpingHost() {
+    r.Runtime().RemoveProtocolHandler(kDhtProtocolId);
+    r_sessions.clear();
+    if (connectivity) {
+      connectivity->Clear();
+    }
+    x.host->Stop();
+    r.host->Stop();
+    h.host->Stop();
+  }
+};
+
+TEST(MeshHostDhtHelpTest, AHelpedWalksLinksStayYieldingAndTheHostsOwnLookupIsNeverRefusedForThem) {
+  ASSERT_GE(sodium_init(), 0);
+  HelpingHost net;
+  ASSERT_TRUE(net.Make());
+  // H's start dials R as its own (warming its query peer): that link is the host's. Dropped, so the walk dials anew.
+  net.PumpUntil([&] { return net.r_asked > 0; });
+  (void)net.h.Runtime().RequestDropLink(net.r.peer_id);
+  net.PumpUntil([&] { return !net.h.Runtime().IsConnected(net.r.peer_id); });
+  ASSERT_FALSE(net.h.Runtime().IsConnected(net.r.peer_id));
+  const size_t r_asked_before = net.r_asked;
+  net.r_names = true;
+
+  bool saw_yielding = false;
+  bool stayed_yielding = true;
+  std::optional<MeshHost::PeerRecordRoe> own;
+  int rounds_since_answer = 0;
+  common::Object request;
+  request.set("op", "find_peer");
+  request.set("peer_id", kNobody);
+  request.set("walk", true);
+  request.set("req_id", "q");
+  request.set("version", int64_t{kDhtWireVersion});
+  const test::RawJsonReplies replies = test::RawJsonExchange(
+      net.x.Runtime(),
+      [&] {
+        net.Pump();
+        if (net.r_asked == r_asked_before) {
+          return; // the walk's ask to R has not been answered yet
+        }
+        const pp::amp::LinkSnapshotEx link = net.HToR();
+        if (rounds_since_answer < 100) { // a second of H at full help load, with everything it runs
+          saw_yielding = saw_yielding || link.yielding;
+          stayed_yielding = stayed_yielding && link.base.phase == pp::amp::PeerLinkPhase::Connected && link.yielding;
+        } else if (rounds_since_answer == 100) {
+          net.h.host->FindPeerRecord(kNobodyElse, [&own](MeshHost::PeerRecordRoe result) { own = std::move(result); });
+        }
+        ++rounds_since_answer;
+      },
+      net.h.peer_id, kDhtProtocolId, {common::DumpJson(request)}, 1, 3000,
+      pp::amp::ControlJsonChannelPolicy(std::chrono::milliseconds(kHelpedAskTimeoutMs)));
+  ASSERT_EQ(replies.frames.size(), 1u);
+  EXPECT_TRUE(saw_yielding) << "the walk dialled R as yielding work";
+  EXPECT_TRUE(stayed_yielding) << "nothing H runs on a new link claimed it";
+
+  // Its asks dial peers nobody answers: each waits out its dial (virtual time, about 50 s).
+  net.PumpUntil([&] { return own.has_value(); }, 10000);
+  ASSERT_TRUE(own.has_value()) << "H's own lookup settled";
+  const pp::amp::PeerLinkCapStats caps = net.h.Runtime().CapStats();
+  EXPECT_GT(caps.yielding_dials_refused, 0u) << "the walk's dials met their headroom: a full help load";
+  EXPECT_EQ(caps.dials_refused_at_cap, 0u) << "the host's own dials were never refused at the cap";
+  EXPECT_EQ(caps.dials_refused_table_full, 0u);
+  EXPECT_FALSE(net.HToR().yielding) << "the host's own lookup asked R: the link is its own now";
+}
+
+} // namespace
+} // namespace pp::mesh

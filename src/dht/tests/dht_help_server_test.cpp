@@ -29,9 +29,10 @@ struct Helper {
   std::unique_ptr<AmpDhtProtocol> b;
 
   /** B helps (or not) and has R in its table; A can reach B. */
-  static Helper Make(const bool help, const std::function<void(AmpDhtProtocolConfig&)>& tune = {}) {
+  static Helper Make(const bool help, const std::function<void(AmpDhtProtocolConfig&)>& tune = {},
+                     const std::function<void(pp::amp::PeerLinkConfig&)>& tune_b_links = {}) {
     Helper out;
-    auto created = test::AmpMeshTripleHarness::Create();
+    auto created = test::AmpMeshTripleHarness::Create(tune_b_links);
     EXPECT_TRUE(static_cast<bool>(created)) << created.error().message;
     out.h = std::move(*created);
     test::AmpMeshTripleHarness& h = *out.h;
@@ -147,6 +148,53 @@ struct Helper {
         });
   }
   std::vector<std::shared_ptr<pp::amp::ChannelSession>> silent;
+
+  /** Asks R answered through RNames. */
+  std::shared_ptr<std::atomic<size_t>> r_named_answers = std::make_shared<std::atomic<size_t>>(0);
+
+  /** R answers every ask with no record, naming `named` as closer (the handler is cleared at the end). */
+  void RNames(std::vector<DhtCloserPeer> named) {
+    pp::amp::AmpRuntime& r_runtime = *h->runtime_r;
+    r_runtime.SetProtocolHandler(
+        kDhtProtocolId,
+        [this, &r_runtime, named](pp::amp::LinkHandle, const std::string& remote_peer_id, const uint32_t channel_id) {
+          auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
+          *holder = r_runtime.BindChannel(
+              remote_peer_id, channel_id, pp::amp::ControlJsonChannelPolicy(),
+              [holder, named, answers = r_named_answers](Roe<std::vector<uint8_t>> frame) {
+                if (!frame || !*holder) {
+                  return false;
+                }
+                answers->fetch_add(1);
+                const auto request = common::TryParseObject(std::string(frame->begin(), frame->end()));
+                common::Object answer;
+                answer.set("op", "find_peer_result");
+                answer.set("req_id", request ? request->getString("req_id").value_or("") : "");
+                answer.set("version", int64_t{kDhtWireVersion});
+                answer.set("peer_id", request ? request->getString("peer_id").value_or("") : "");
+                answer.set("records", common::makeArray({}));
+                answer.set("closer_peers", DhtCloserPeersToArray(named));
+                answer.set("participant", true);
+                const std::string body = common::DumpJson(answer);
+                (void)(*holder)->Send(std::vector<uint8_t>(body.begin(), body.end()));
+                return true;
+              });
+          silent.push_back(*holder);
+        });
+  }
+
+  /** `n` peers nobody answers as, at R's address (a dial to them reaches R, which proves another PeerId). */
+  std::vector<DhtCloserPeer> NamedAtR(const uint8_t n) const {
+    std::vector<DhtCloserPeer> named;
+    for (uint8_t i = 1; i <= n; ++i) {
+      const std::string peer_id = pp::amp::PeerIdFromIdentityKey(pp::amp::ByteVector(1952, i));
+      const auto at_r = pp::amp::FormatAdpMultiaddr(h->addr_r, peer_id);
+      EXPECT_FALSE(peer_id.empty());
+      EXPECT_TRUE(static_cast<bool>(at_r));
+      named.push_back({peer_id, at_r.valueOr("")});
+    }
+    return named;
+  }
 
   /** Pumps `rounds` times; true when B's link to A was above cold at none of them. */
   bool StaysCold(const size_t rounds) {
@@ -296,39 +344,8 @@ TEST(DhtHelpServerTest, AHelpedWalkIsAnsweredAtItsDeadline) {
 TEST(DhtHelpServerTest, AHelpedWalksDialsToOneNetworkArePaced) {
   Helper helper = Helper::Make(true, [](AmpDhtProtocolConfig& cfg) { cfg.tunables.find_peer_timeout_ms = 20'000; });
   test::AmpMeshTripleHarness& h = *helper.h;
-  std::vector<DhtCloserPeer> named;
-  for (uint8_t i = 1; i <= 20; ++i) {
-    const std::string peer_id = pp::amp::PeerIdFromIdentityKey(pp::amp::ByteVector(1952, i));
-    ASSERT_FALSE(peer_id.empty());
-    const auto at_r = pp::amp::FormatAdpMultiaddr(h.addr_r, peer_id);
-    ASSERT_TRUE(static_cast<bool>(at_r));
-    named.push_back({peer_id, *at_r});
-  }
-  std::vector<std::shared_ptr<pp::amp::ChannelSession>> sessions;
-  h.runtime_r->SetProtocolHandler(kDhtProtocolId, [&](pp::amp::LinkHandle, const std::string& remote_peer_id,
-                                                      const uint32_t channel_id) {
-    auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
-    *holder = h.runtime_r->BindChannel(
-        remote_peer_id, channel_id, pp::amp::ControlJsonChannelPolicy(), [&, holder](Roe<std::vector<uint8_t>> frame) {
-          if (!frame || !*holder) {
-            return false;
-          }
-          const auto request = common::TryParseObject(std::string(frame->begin(), frame->end()));
-          common::Object answer;
-          answer.set("op", "find_peer_result");
-          answer.set("req_id", request ? request->getString("req_id").value_or("") : "");
-          answer.set("version", int64_t{kDhtWireVersion});
-          answer.set("peer_id", request ? request->getString("peer_id").value_or("") : "");
-          answer.set("records", common::makeArray({}));
-          answer.set("closer_peers", DhtCloserPeersToArray(named));
-          answer.set("participant", true);
-          const std::string body = common::DumpJson(answer);
-          (void)(*holder)->Send(std::vector<uint8_t>(body.begin(), body.end()));
-          return true;
-        });
-    sessions.push_back(*holder);
-  });
-  helper.silent = sessions; // the handler is cleared at the end
+  const std::vector<DhtCloserPeer> named = helper.NamedAtR(20);
+  helper.RNames(named);
 
   const common::Object walked = helper.Ask(Helper::FindPeerRequest(kNobody, common::Value(true)), 20'000);
   EXPECT_EQ(walked.getString("op").value_or(""), "find_peer_result") << common::DumpJson(walked);
@@ -442,6 +459,88 @@ TEST(DhtHelpServerTest, AWalkNobodyAnsweredSaysItDidNotWalk) {
   EXPECT_FALSE(again.getIf<bool>("walked").value_or(true));
   EXPECT_EQ(helper.b->Stats().help_answered_held, 0u) << "nothing was kept";
   EXPECT_EQ(helper.b->Stats().help_walks_strangers, 2u);
+}
+
+// An ask the helper refused itself (here: its dial cap leaves no room for yielding dials) is no fact about the peer:
+// the walk did not walk, the peer keeps its place, and the host's own lookup dials it as always (§ 8.2).
+TEST(DhtHelpServerTest, AWalkWhoseAsksWereRefusedHereSaysItDidNotWalk) {
+  Helper helper = Helper::Make(true, {}, [](pp::amp::PeerLinkConfig& c) {
+    c.max_concurrent_dials = pp::amp::kYieldingDialHeadroom; // no yielding dial ever starts
+  });
+  test::AmpMeshTripleHarness& h = *helper.h;
+  (void)h.runtime_b->RequestDropLink(h.peer_id_r); // so asking R needs a dial
+  h.PumpUntil([&] { return !h.runtime_b->IsConnected(h.peer_id_r); });
+  ASSERT_FALSE(h.runtime_b->IsConnected(h.peer_id_r));
+  const uint64_t r_asked = helper.r->Stats().inbound_find_peer;
+
+  const common::Object answer = helper.FindPeer(kNobody, common::Value(true));
+  EXPECT_EQ(answer.getString("op").value_or(""), "find_peer_result") << common::DumpJson(answer);
+  EXPECT_FALSE(answer.getIf<bool>("walked").value_or(true)) << "nobody was asked";
+  EXPECT_FALSE(answer.getIf<bool>("unfinished").has_value()) << "it ended";
+  EXPECT_GE(helper.b->Stats().asks_refused_here, 1u);
+  EXPECT_EQ(helper.r->Stats().inbound_find_peer, r_asked) << "nothing reached R";
+  EXPECT_FALSE(h.runtime_b->IsConnected(h.peer_id_r));
+  EXPECT_TRUE(helper.b->RoutingTable().Contains(h.peer_id_r)) << "R keeps its place";
+
+  const uint64_t refused = helper.b->Stats().asks_refused_here;
+  SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+  helper.b->FindPeer(kNobodyElse, [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
+  h.PumpUntil([&] { return wait.IsSettled(); }, 20'000);
+  ASSERT_TRUE(wait.IsSettled());
+  EXPECT_GT(helper.r->Stats().inbound_find_peer, r_asked) << "the host's own lookup dialled R";
+  EXPECT_EQ(helper.b->Stats().asks_refused_here, refused);
+}
+
+// A walk that could not ask one of the closest it knew (refused here) has not looked there: no record is no miss.
+// Answered not walked, and nothing kept for the asker (§ 8.2).
+TEST(DhtHelpServerTest, AHelpedWalkThatSkippedOneOfTheClosestKeepsNoMiss) {
+  Helper helper = Helper::Make(true, {}, [](pp::amp::PeerLinkConfig& c) {
+    c.max_concurrent_dials = pp::amp::kYieldingDialHeadroom; // no yielding dial ever starts
+  });
+  test::AmpMeshTripleHarness& h = *helper.h;
+  ASSERT_TRUE(h.runtime_b->IsConnected(h.peer_id_r)) << "R is asked over the link B has";
+  helper.RNames(helper.NamedAtR(3)); // each needs a dial: refused here
+
+  const common::Object answer = helper.FindPeer(kNobody, common::Value(true));
+  EXPECT_EQ(answer.getString("op").value_or(""), "find_peer_result") << common::DumpJson(answer);
+  EXPECT_FALSE(answer.getIf<bool>("walked").value_or(true)) << "R answered, but the walk did not look everywhere";
+  EXPECT_EQ(helper.b->Stats().help_walks_not_looked, 1u);
+  EXPECT_GE(helper.b->Stats().asks_refused_here, 1u);
+  (void)helper.FindPeer(kNobody, common::Value(true));
+  EXPECT_EQ(helper.b->Stats().help_answered_held, 0u) << "no miss was kept";
+  EXPECT_EQ(helper.b->Stats().help_walks_strangers, 2u) << "it walked again";
+}
+
+// The host's own lookup: one of the closest refused here (its own dial cap full) keeps no 60 s miss either; once the
+// cap has room the next lookup asks it (§ 4.4).
+TEST(DhtHelpServerTest, AHostsOwnLookupThatSkippedOneOfTheClosestKeepsNoMiss) {
+  Helper helper = Helper::Make(true, {}, [](pp::amp::PeerLinkConfig& c) { c.max_concurrent_dials = 1; });
+  test::AmpMeshTripleHarness& h = *helper.h;
+  ASSERT_TRUE(h.runtime_b->IsConnected(h.peer_id_r)) << "R answers over the link B has";
+  helper.RNames(helper.NamedAtR(3)); // each needs a dial: refused here while the slot is taken
+  // B's one dial slot: its own dial to an address nobody answers at.
+  const auto nowhere = pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(10, 0, 9, 9, 9), kNobodyElse);
+  ASSERT_TRUE(static_cast<bool>(nowhere));
+  ASSERT_TRUE(static_cast<bool>(h.runtime_b->RegisterEndpoint("nowhere", *nowhere)));
+  std::optional<bool> nowhere_done;
+  h.runtime_b->EnsureAssociation("nowhere", [&](pp::amp::LinkRoe r) { nowhere_done = static_cast<bool>(r); });
+  h.PumpAll();
+  const uint64_t r_asked = helper.r_named_answers->load();
+
+  const auto find = [&] {
+    SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+    helper.b->FindPeer(kNobody, [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
+    h.PumpUntil([&] { return wait.IsSettled(); }, 20'000);
+    EXPECT_TRUE(wait.IsSettled());
+  };
+  find();
+  EXPECT_GT(helper.r_named_answers->load(), r_asked) << "R answered";
+  EXPECT_GE(helper.b->Stats().asks_refused_here, 1u) << "the peers R named were refused here";
+  const uint64_t r_asked_once = helper.r_named_answers->load();
+  h.PumpUntil([&] { return nowhere_done.has_value(); }, 20'000);
+  ASSERT_TRUE(nowhere_done.has_value());
+  find();
+  EXPECT_GT(helper.r_named_answers->load(), r_asked_once) << "no miss was kept: the next lookup asked R";
 }
 
 // The hold goes with the ask, on every way out but the answer too (§ 8.2).
