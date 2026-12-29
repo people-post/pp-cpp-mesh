@@ -798,18 +798,34 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
 void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::string& target_peer_id,
                            const bool note_table, std::function<void(CodedRoe<DhtLookupAnswer, Err>)> done) {
   const std::string& peer_key = candidate.peer_key;
-  // A helped walk's asker chose its target, so it chose which hints are dialled: an address registered for one is
-  // forgotten when the ask ends, answered or not (a link it made stays, as Amp's rule is), so the dial book is left as
-  // the walk found it (docs/DHT.md § 8.2).
-  bool registered_for_asker = false;
-  if (!candidate.hint_addr.empty() && !runtime_.GetLinkSnapshot(peer_key).has_endpoint) {
-    (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr); // dialling it proves the PeerId
-    registered_for_asker = !note_table;
+  // Where a hint's address is dialled, the session proves the PeerId: at a wrong address nobody answers as it.
+  std::string preferred_before; // a retry's: put back first if nobody answered at the hint's address
+  bool registered = false;      // none was known for the peer
+  if (!candidate.hint_addr.empty()) {
+    const pp::amp::PeerLinkSnapshot link = runtime_.GetLinkSnapshot(peer_key);
+    if (!link.has_endpoint) {
+      (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr);
+      registered = true;
+    } else if (candidate.after_failure && link.phase != pp::amp::PeerLinkPhase::Connected &&
+               link.multiaddr != candidate.hint_addr) {
+      // Asked again after a failure (it may have moved): the hint's address is dialled first. A hint is not signed,
+      // so if nobody answers there, the address dialled first before is again (the hint's stays a later candidate).
+      preferred_before = link.multiaddr;
+      (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr);
+    }
   }
-  if (registered_for_asker) {
-    done = [this, peer_key, hint = candidate.hint_addr, done = std::move(done)](CodedRoe<DhtLookupAnswer, Err> asked) {
-      if (runtime_.PreferredMultiaddr(peer_key) == hint) { // nobody registered another for it meanwhile
-        runtime_.UnregisterEndpoint(peer_key);
+  if (!note_table && (registered || !preferred_before.empty())) {
+    // A helped walk's asker chose its target, so it chose which hints are dialled: when the ask ends, answered or
+    // not, the dial book is put back as the walk found it (a link it made stays, as Amp's rule is), unless another
+    // address was registered for the peer meanwhile (docs/DHT.md § 8.2).
+    done = [this, peer_key, hint = candidate.hint_addr, preferred_before,
+            done = std::move(done)](CodedRoe<DhtLookupAnswer, Err> asked) {
+      if (runtime_.PreferredMultiaddr(peer_key) == hint) {
+        if (preferred_before.empty()) {
+          runtime_.UnregisterEndpoint(peer_key);
+        } else {
+          (void)runtime_.RegisterEndpoint(peer_key, preferred_before);
+        }
       }
       done(std::move(asked));
     };
@@ -820,9 +836,14 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
   request.set("version", int64_t{kDhtWireVersion});
   request.set("peer_id", target_peer_id);
   Rpc(peer_key, request,
-      [this, peer_key, target_peer_id, note_table, reached_at = candidate.hint_addr,
+      [this, peer_key, target_peer_id, note_table, reached_at = candidate.hint_addr, preferred_before,
        done = std::move(done)](RpcRoe resp) {
         if (!resp) {
+          // Only while the hint's address is still first: an address registered since (a record found) stays.
+          if (!preferred_before.empty() && !runtime_.IsConnected(peer_key) &&
+              runtime_.GetLinkSnapshot(peer_key).multiaddr == reached_at) {
+            (void)runtime_.RegisterEndpoint(peer_key, preferred_before);
+          }
           done(CodedRoe<DhtLookupAnswer, Err>::error(resp.error()));
           return;
         }
