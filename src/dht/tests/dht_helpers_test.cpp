@@ -235,10 +235,18 @@ TEST(DhtHelpersTest, AHeldHelperIsHeldForItsRetryAfter) {
   EXPECT_EQ(helpers.HeldCount(), 0u);
 }
 
+// Built by appending: GCC 12 at -O2 and up warns falsely (-Wrestrict, inside the standard library) on "h" + a
+// temporary std::string.
+std::string HelperNamed(const size_t i) {
+  std::string name = "h";
+  name += std::to_string(i);
+  return name;
+}
+
 std::vector<std::string> Listed(const size_t n) {
   std::vector<std::string> out;
   for (size_t i = 0; i < n; ++i) {
-    out.push_back("h" + std::to_string(i));
+    out.push_back(HelperNamed(i));
   }
   return out;
 }
@@ -299,9 +307,7 @@ TEST(DhtHelpersTest, ARoundCountsAHelperOnceFromTheFirstAskThatReachedIt) {
 
 TEST(DhtHelpersTest, ARoundSkipsHeldHelpersWithinItsBound) {
   DhtHelpedRound round(Listed(kHelpersLookedAtPerLookup + 1));
-  const auto held_but_last = [](const std::string& helper) {
-    return helper != "h" + std::to_string(kHelpersLookedAtPerLookup);
-  };
+  const auto held_but_last = [](const std::string& helper) { return helper != HelperNamed(kHelpersLookedAtPerLookup); };
   EXPECT_EQ(round.Next(held_but_last), std::nullopt) << "the one free helper is past the places looked at";
   DhtHelpedRound empty({});
   EXPECT_TRUE(empty.Empty());

@@ -79,16 +79,11 @@ TEST(MeshPartiesTest, TheWindowIsTwentyFourHours) {
 TEST(MeshPartiesTest, ItKeepsAtMostTheCapTheLeastRecentOut) {
   MeshPartiesLog log;
   for (size_t i = 0; i <= MeshPartiesLog::kMaxPeers; ++i) {
-// GCC 12 at -O2 and up warns falsely on a string literal + std::string here (inside the standard library's memcpy;
-// GCC 13 does not): the code is right as written.
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 12
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wrestrict"
-#endif
-    log.OnChannel(Channel("p" + std::to_string(i), kDhtProtocolId, true), kT0 + static_cast<int64_t>(i));
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 12
-#pragma GCC diagnostic pop
-#endif
+    // Built by appending: GCC 12 at -O2 and up warns falsely (-Wrestrict, inside the standard library) on "p" + a
+    // temporary std::string.
+    std::string peer = "p";
+    peer += std::to_string(i);
+    log.OnChannel(Channel(peer, kDhtProtocolId, true), kT0 + static_cast<int64_t>(i));
   }
   const auto parties = log.Snapshot({}, kT0 + 10'000, MeshPartiesLog::kMaxPeers + 10);
   EXPECT_EQ(parties.size(), MeshPartiesLog::kMaxPeers);
