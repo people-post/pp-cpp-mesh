@@ -761,7 +761,9 @@ void MeshConnectivity::LookUpPeerFound(const std::string& peer_id, std::function
         return;
       }
       // The helper as a relay is keyed: by the PeerId of the link its dial key reaches (an alias or an address names
-      // none), else by the key itself.
+      // none), else by the key itself. A found record is answered where the lookup finished: the mesh's io lane, the
+      // DHT's (only a lookup that did not start answers elsewhere, and it found nothing). SnapshotByDialKey is safe
+      // there: Amp's link-state reads are any thread's, and on the lane they read the table directly (AmpRuntime.h).
       std::string helper = found.value().helper;
       if (MeshHost* host = helper.empty() ? nullptr : mesh()) {
         if (pp::amp::AmpStack* amp = MeshHostInternal::Amp(*host)) {

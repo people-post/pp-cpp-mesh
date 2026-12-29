@@ -737,14 +737,15 @@ port's side below is the next minor):
 
 `AfterMiss` asks a helper only when the peer's known addresses and relays did not answer, so a helper learns fewer
 targets. A peer the port has nothing to try for (no address, no relay named) is a miss at once, so `AfterMiss` looks
-it up then. One lookup an open, in either mode.
+it up then. One lookup an open, in either mode; a refused one (below) is not one, and an open asks at most twice: once
+before the reach, if that was refused, and once after a miss.
 
 **A lookup refused here is not looked at.** The port's lookups share the DHT's one cap on lookups in flight
 (`max_concurrent_lookups`) with the host's own. A lookup refused at it (`ConcurrencyLimit`) learned nothing of the
 peer, so it is never read as a miss: `MeshConnectivity::LookUpPeerFound` answers `not_looked` (and `LookUpPeer` not
 known), nothing is kept against the peer, the refused lookup is not the open's one lookup (an open whose lookup before
-the reach was refused still asks after a miss), and the next reach asks again. An open that fails so says the DHT did
-not look.
+the reach was refused still asks after a miss), and the next reach asks again. A refusal after the miss ends the open:
+it fails, and says the DHT did not look.
 
 **The helper as carrier.** A consumer may rank the helper that found a peer lower as a relay for the connection that
 follows, so the same node does not see both the lookup and the connection. What mesh gives for it: the result names
@@ -760,7 +761,16 @@ or `Lower`). The consumer chooses; mesh only applies it, and exactly here:
   the peer names are put first. The helper then goes after the other relays of its band: the relays the peer names
   are one band, the rest the other (`PutRelayLastInBand`). A direct dial and a punch are not touched.
 - It only reorders: the helper stays in the walk, and is tried when the relays before it miss; when it is the only
-  relay, it is walked as before. Nothing is dropped.
+  relay, it is walked as before. Nothing is dropped from the order.
+- But the walk still stops at its bridges and its time (at most 4 bridges, `kCircuitMaxStartBridgeAttempts`, within
+  14 s, `kCircuitReachEnvelopeMs`). With that many relays bridged before the helper, the helper is not tried in this
+  open; if it was the one relay that would have carried, the open fails. That is what `Lower` costs. A same-relay
+  retry can also take the helper's turn: the retry at a relay the peer names, after a `not registered` (or the one at
+  the relay that worked last), goes before the relays not yet tried.
+- What follows such a failure: nothing is kept against the peer or the helper (no refusal is noted for a relay not
+  bridged, and the ranking is not stored). The next open has the peer's record, so it does no lookup before its reach,
+  and that reach walks the helper in its usual place. Only if that reach misses does its lookup after the miss rank
+  the helper lower again, for the reach after it.
 - The helper is matched by the PeerId of the link its dial key reaches (`PeerLookUp::helper`), as a relay is keyed.
   The port passes it as `PeerReachRequest::relay_last_in_band`, and the reach as `CircuitReachHints::last_in_band`
   (`ICircuitHopReach::TryEnsurePeerReachableWithAsync`, `TryEnsureCircuitOnlyWithAsync`; a circuit reach that does

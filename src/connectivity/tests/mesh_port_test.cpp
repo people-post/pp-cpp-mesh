@@ -1344,9 +1344,20 @@ TEST_F(MeshPortTest, UnderLowerTheReachAfterTheLookupWalksTheHelperLastInItsBand
     EXPECT_EQ(hint.last_in_band, s.host.LocalPeerId()) << "the helper, by its PeerId";
   }
 
-  // Same: the next open's reaches carry no helper (C's relays are known now, so its lookup comes after the miss).
+  // Still Lower, the next open has C's record: no lookup before its reach, so that reach ranks nothing and walks the
+  // helper in its usual place (only a lookup after its miss would rank it again).
+  size_t before = hints.size();
+  const auto next = OpenAndWait(*port, c.host.LocalPeerId(), 3s);
+  ASSERT_TRUE(next.has_value());
+  EXPECT_FALSE(*next);
+  hints = seen.Seen();
+  ASSERT_GT(hints.size(), before);
+  EXPECT_TRUE(hints[before].last_in_band.empty()) << "the next open's first reach carries no helper";
+  EXPECT_EQ(hints[before].advertised_relays, std::vector<std::string>{s.host.LocalPeerId()});
+
+  // Same: the next open's reaches carry no helper, its lookup after the miss included.
   a.connectivity.SetHopPolicy(MeshHopPolicy{});
-  const size_t before = hints.size();
+  before = hints.size();
   const auto again = OpenAndWait(*port, c.host.LocalPeerId(), 3s);
   ASSERT_TRUE(again.has_value());
   EXPECT_FALSE(*again);
