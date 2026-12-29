@@ -19,6 +19,7 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <random>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -102,6 +103,9 @@ public:
     uint64_t helped_asks = 0;
     uint64_t helped_lookups_out_of_time = 0;
     size_t helpers_held = 0;
+    /** DhtOpsStats::candidate_pings, candidates_admitted. */
+    uint64_t candidate_pings = 0;
+    uint64_t candidates_admitted = 0;
   };
 
   /** Map immediate link-manager failure → DHT Err (never inspect ADP/PeerLink codes). */
@@ -133,6 +137,18 @@ public:
    * pace refused it. No fact about the peer: a walk counts it not asked (DhtLookupReply::NotAsked).
    */
   static bool IsLocalRefusal(Err code) { return code == Err::ConcurrencyLimit; }
+  /** What a `ping` learned of the peer it went to. */
+  enum class PingHeard {
+    /** It answered as itself and takes part. */
+    Participant,
+    /** It answered as itself, and does not take part (`participant` false or absent). */
+    NotAParticipant,
+    /** Nothing was sent: this host refused it (IsLocalRefusal) or the client stopped. No fact about the peer. */
+    NotSent,
+    /** No answer as itself: a failure past this host, an answer of another kind, or as another PeerId. */
+    Gone,
+  };
+  static PingHeard PingHeardOf(const RpcRoe& answer, const std::string& peer_id);
   /** A DHT `op`:`error` reply as a failure: `bad_version` is VersionMismatch, any other code a ProtocolError. */
   static Failure FailureFromErrorReply(const common::Object& reply, const std::string& context);
   /** Query peers whose record we lack are looked up again this often. */
@@ -200,8 +216,16 @@ public:
    * a walk to it, and at the query peers (docs/DHT.md § 4.5).
    */
   void PublishSelfIfDue();
-  /** Taking part: walk into buckets nobody was heard from for an hour, a few an hour (§ 4.6). */
+  /**
+   * Taking part: walk into buckets nobody was heard from for an hour, and toward a candidate of an empty bucket, a
+   * few an hour in all (§ 4.6).
+   */
   void RefreshIfDue();
+  /**
+   * Taking part: ping the candidates the table hands out (DhtRoutingTable::TakeCandidateToPing, its pace); a pong as
+   * itself that says it takes part admits one (docs/DHT.md § 4.2a).
+   */
+  void PingCandidatesIfDue();
   /** `SweepHeldDown` every kSweepSeconds. */
   void SweepIfDue();
   /** Contacts the reach record holds down (and not linked) leave the routing table (D5). */
@@ -306,8 +330,15 @@ private:
   /** `note_table`: a participant's answer admits or refreshes it (the host's own walks only). */
   void AskForPeer(const DhtLookupCandidate& candidate, const std::string& target_peer_id, bool note_table,
                   std::function<void(CodedRoe<DhtLookupAnswer, Err>)> done);
-  /** Ping a full bucket's oldest: it stays if it answers, else it leaves for a replacement. */
+  /**
+   * Ping a full bucket's oldest: it stays if it answers, and if this host did not send the ping (a local refusal); else
+   * it leaves for a replacement.
+   */
   void PingContact(const DhtContact& contact);
+  /** The `closer_peers` a server answered the host's own walk with: candidates, while taking part (§ 4.2a). */
+  void NoteCandidates(const std::string& peer_key, const std::vector<DhtCloserPeer>& closer);
+  /** One candidate's ping (TakeCandidateToPing's). */
+  void PingCandidate(const DhtCandidate& candidate);
   /**
    * The answering peer took part: admit it with the dial address from its own record, else the
    * address we just reached it at (`reached_at`, a hint the authenticated dial proved).
@@ -408,6 +439,10 @@ private:
 
   std::mutex ping_mutex_;
   std::unordered_set<std::string> pinging_;
+  /** Which candidate is pinged, and toward which a refresh walks: the io lane's (Tick). */
+  std::mt19937_64 candidate_random_{std::random_device{}()};
+  uint64_t candidate_pings_ = 0;     // stats_mutex_
+  uint64_t candidates_admitted_ = 0; // stats_mutex_
 
   /** Timers a helped lookup posts: no-ops once this client is gone. Last, so it goes first. */
   pp::Lifetime timers_;

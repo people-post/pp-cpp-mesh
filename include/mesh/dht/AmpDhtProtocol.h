@@ -67,11 +67,12 @@ public:
   /** A server is built and this host serves the DHT. Any thread. */
   bool IsServing() const { return serving_.load(std::memory_order_acquire); }
 
-  /** Periodic, on the io lane: publish the self record when due, refresh stale buckets, and drop
-   * contacts the reach record holds down. */
+  /** Periodic, on the io lane: publish the self record when due, refresh stale buckets, ping the routing table's
+   * candidates (docs/DHT.md § 4.2a), and drop contacts the reach record holds down. */
   void Tick() {
     client_.PublishSelfIfDue();
     client_.RefreshIfDue();
+    client_.PingCandidatesIfDue();
     client_.SweepIfDue();
   }
   /**

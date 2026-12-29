@@ -1,4 +1,5 @@
 #include "mesh/dht/AmpDhtProtocol.h"
+#include "mesh/dht/DhtKey.h"
 #include "mesh/dht/DhtRecordCodec.h"
 
 #include "common/SettledWait.h"
@@ -11,7 +12,9 @@
 
 #include <atomic>
 #include <ctime>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 namespace pp::mesh {
 namespace {
@@ -211,6 +214,202 @@ TEST(AmpDhtProtocolTest, ParticipantsEnterTheRoutingTable) {
   node_a.Stop();
   node_b.Stop();
   node_r.Stop();
+}
+
+// A hint the host's own lookup was given, and did not follow, waits as a candidate (docs/DHT.md § 4.2a). A looks up
+// through its query peer R alone (`QueryPeers`, no hint followed); R's answer names B. A's tick pings B, whose pong
+// says it takes part: B is admitted. While A starts, B is held down at A, so A's publish walk does not ask it. A host
+// that does not take part keeps no candidates.
+void HintsBecomeCandidates(const bool a_takes_part) {
+  auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto h = std::move(*created);
+  ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_b->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+
+  AmpDhtProtocol node_a(*h->runtime_a);
+  AmpDhtProtocol node_r(*h->runtime_r);
+  AmpDhtProtocol node_b(*h->runtime_b);
+  std::atomic<bool> a_holds_b_down{true};
+  const auto config = [](const std::string& peer_id, const std::string& ma, const pp::amp::MshIdentity& id,
+                         std::vector<std::string> query_peers) {
+    AmpDhtProtocolConfig cfg;
+    cfg.local_peer_id = peer_id;
+    cfg.listen_multiaddrs = {ma};
+    cfg.device_signing_secret = id.ml_dsa_secret_key;
+    cfg.device_signing_public = id.ml_dsa_public_key;
+    cfg.query_peer_keys = std::move(query_peers);
+    cfg.participate = true;
+    return cfg;
+  };
+  node_r.Configure(config(h->peer_id_r, h->ma_r, h->relay, {}));
+  node_r.Start();
+  node_b.Configure(config(h->peer_id_b, h->ma_b, h->bob, {h->peer_id_r}));
+  node_b.Start();
+  h->PumpUntil([&]() { return node_r.RoutingTable().Contains(h->peer_id_b); }, 4000);
+  ASSERT_TRUE(node_r.RoutingTable().Contains(h->peer_id_b));
+  AmpDhtProtocolConfig cfg_a = config(h->peer_id_a, h->ma_a, h->alice, {h->peer_id_r});
+  cfg_a.participate = a_takes_part;
+  cfg_a.lookup = DhtLookupMode::QueryPeers;
+  cfg_a.reach_held_down = [&](const std::string& peer_id) { return a_holds_b_down && peer_id == h->peer_id_b; };
+  node_a.Configure(cfg_a);
+  node_a.Start();
+  h->PumpUntil([&]() { return false; }, 1000); // its publish ends; B is not asked
+  ASSERT_FALSE(node_a.RoutingTable().Contains(h->peer_id_b));
+  a_holds_b_down = false;
+
+  SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+  node_a.FindPeer(h->peer_id_b, [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
+  h->PumpUntil([&]() { return wait.IsSettled(); }, 4000);
+  auto found = wait.Wait(std::chrono::seconds(5), AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::Timeout, "unset"));
+  ASSERT_TRUE(static_cast<bool>(found)) << found.error().message;
+  h->PumpUntil([&]() { return false; }, 300);
+  ASSERT_FALSE(node_a.RoutingTable().Contains(h->peer_id_b)) << "nobody asked B";
+  EXPECT_EQ(node_b.Stats().inbound_find_peer, 0u);
+
+  if (!a_takes_part) {
+    EXPECT_EQ(node_a.RoutingTable().CandidateCount(), 0u) << "taking part only";
+    node_a.Tick();
+    h->PumpUntil([&]() { return false; }, 300);
+    EXPECT_EQ(node_a.Stats().candidate_pings, 0u);
+    EXPECT_FALSE(node_a.RoutingTable().Contains(h->peer_id_b));
+  } else {
+    const int bucket = DhtBucketIndex(node_a.RoutingTable().SelfKey(), *DhtKeyOfPeerId(h->peer_id_b));
+    const auto candidates = node_a.RoutingTable().CandidatesInBucket(bucket, DhtClocks{}.SteadyMs());
+    ASSERT_EQ(candidates.size(), 1u);
+    EXPECT_EQ(candidates[0].peer_id, h->peer_id_b);
+    EXPECT_EQ(candidates[0].hinted_by, h->peer_id_r) << "by the PeerId R's session proved";
+    EXPECT_EQ(node_a.Stats().routing_candidates, 1u);
+
+    node_a.Tick();
+    h->PumpUntil([&]() { return node_a.RoutingTable().Contains(h->peer_id_b); }, 4000);
+    ASSERT_TRUE(node_a.RoutingTable().Contains(h->peer_id_b)) << "its pong said it takes part";
+    EXPECT_EQ(node_a.RoutingTable().Find(h->peer_id_b)->multiaddr, h->ma_b);
+    const DhtOpsStats stats = node_a.Stats();
+    EXPECT_EQ(stats.candidate_pings, 1u);
+    EXPECT_EQ(stats.candidates_admitted, 1u);
+    EXPECT_EQ(stats.routing_candidates, 0u);
+    EXPECT_EQ(node_b.Stats().inbound_find_peer, 0u) << "a ping, not a walk";
+  }
+
+  node_a.Stop();
+  node_b.Stop();
+  node_r.Stop();
+}
+
+TEST(AmpDhtProtocolTest, AHintTheWalkDidNotFollowIsPingedIntoTheTable) {
+  HintsBecomeCandidates(true);
+}
+
+TEST(AmpDhtProtocolTest, AHostNotTakingPartKeepsNoCandidates) {
+  HintsBecomeCandidates(false);
+}
+
+// An empty bucket that holds a candidate gets a refresh walk toward it (docs/DHT.md § 4.6): A's table holds R alone,
+// in another bucket than B; A's lookup through R made B a candidate. At the next refresh check A walks toward B, and
+// asks B (a find_peer, which a candidate's ping is not).
+TEST(AmpDhtProtocolTest, AnEmptyBucketIsRefreshedTowardItsCandidate) {
+  std::unique_ptr<pp::mesh::test::AmpMeshTripleHarness> h;
+  for (int tries = 0; tries < 30 && !h; ++tries) {
+    auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
+    ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+    const DhtKey a_key = *DhtKeyOfPeerId((*created)->peer_id_a);
+    if (DhtBucketIndex(a_key, *DhtKeyOfPeerId((*created)->peer_id_r)) !=
+        DhtBucketIndex(a_key, *DhtKeyOfPeerId((*created)->peer_id_b))) {
+      h = std::move(*created);
+    }
+  }
+  ASSERT_TRUE(h) << "R and B in one bucket of A, every try";
+  ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_b->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+
+  std::atomic<int64_t> a_ahead_ms{0};
+  AmpDhtProtocol node_a(*h->runtime_a, {},
+                        DhtClocks{.steady_ms = [&a_ahead_ms] { return DhtClocks{}.SteadyMs() + a_ahead_ms.load(); }});
+  AmpDhtProtocol node_r(*h->runtime_r);
+  AmpDhtProtocol node_b(*h->runtime_b);
+  std::atomic<bool> a_holds_b_down{true};
+  const auto config = [](const std::string& peer_id, const std::string& ma, const pp::amp::MshIdentity& id,
+                         std::vector<std::string> query_peers) {
+    AmpDhtProtocolConfig cfg;
+    cfg.local_peer_id = peer_id;
+    cfg.listen_multiaddrs = {ma};
+    cfg.device_signing_secret = id.ml_dsa_secret_key;
+    cfg.device_signing_public = id.ml_dsa_public_key;
+    cfg.query_peer_keys = std::move(query_peers);
+    cfg.participate = true;
+    return cfg;
+  };
+  node_r.Configure(config(h->peer_id_r, h->ma_r, h->relay, {}));
+  node_r.Start();
+  node_b.Configure(config(h->peer_id_b, h->ma_b, h->bob, {h->peer_id_r}));
+  node_b.Start();
+  h->PumpUntil([&]() { return node_r.RoutingTable().Contains(h->peer_id_b); }, 4000);
+  ASSERT_TRUE(node_r.RoutingTable().Contains(h->peer_id_b));
+  AmpDhtProtocolConfig cfg_a = config(h->peer_id_a, h->ma_a, h->alice, {h->peer_id_r});
+  cfg_a.lookup = DhtLookupMode::QueryPeers;
+  cfg_a.reach_held_down = [&](const std::string& peer_id) { return a_holds_b_down && peer_id == h->peer_id_b; };
+  node_a.Configure(cfg_a);
+  node_a.Start();
+  h->PumpUntil([&]() { return false; }, 1000);
+  // The publish after it settles (due a minute after the next tick), while B is still held down: B not asked. The
+  // next one is half a record's life away, so none walks to B below.
+  for (int i = 0; i < 2; ++i) {
+    a_ahead_ms += 61'000;
+    node_a.Tick();
+    h->PumpUntil([&]() { return false; }, 1000);
+  }
+  ASSERT_EQ(node_a.Stats().self_publishes, 2u);
+  ASSERT_EQ(node_b.Stats().inbound_find_peer, 0u);
+  a_holds_b_down = false;
+
+  SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+  node_a.FindPeer(h->peer_id_b, [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
+  h->PumpUntil([&]() { return wait.IsSettled(); }, 4000);
+  ASSERT_TRUE(wait.IsSettled());
+  ASSERT_EQ(node_a.RoutingTable().CandidateCount(), 1u);
+  ASSERT_EQ(node_b.Stats().inbound_find_peer, 0u);
+
+  a_ahead_ms += int64_t{DhtClient::kRefreshCheckSeconds} * 1000; // the next refresh check
+  node_a.Tick();
+  h->PumpUntil([&]() { return node_b.Stats().inbound_find_peer > 0; }, 4000);
+  EXPECT_GT(node_b.Stats().inbound_find_peer, 0u) << "a refresh walked toward the empty bucket's candidate";
+  EXPECT_EQ(node_a.Stats().self_publishes, 2u) << "not a publish";
+  h->PumpUntil([&]() { return node_a.RoutingTable().Contains(h->peer_id_b); }, 4000);
+  EXPECT_TRUE(node_a.RoutingTable().Contains(h->peer_id_b));
+
+  node_a.Stop();
+  node_b.Stop();
+  node_r.Stop();
+}
+
+// What a ping learned (docs/DHT.md § 4.2, § 4.2a): only a pong as the peer itself is word from it; a ping this host
+// did not send is no word at all.
+TEST(AmpDhtProtocolTest, APingIsReadForWhoAnsweredAndWhetherItTakesPart) {
+  using Heard = DhtClient::PingHeard;
+  const std::string peer = "QmPingedPeer";
+  const auto pong = [&](const std::string& as, std::optional<bool> participant) {
+    common::Object o;
+    o.set("op", "pong");
+    o.set("peer_id", as);
+    if (participant) {
+      o.set("participant", *participant);
+    }
+    return DhtClient::RpcRoe(o);
+  };
+  const auto failed = [](DhtClient::Err code) { return DhtClient::RpcRoe(DhtClient::Failure::Of(code, "test")); };
+  EXPECT_EQ(DhtClient::PingHeardOf(pong(peer, true), peer), Heard::Participant);
+  EXPECT_EQ(DhtClient::PingHeardOf(pong(peer, false), peer), Heard::NotAParticipant);
+  EXPECT_EQ(DhtClient::PingHeardOf(pong(peer, std::nullopt), peer), Heard::NotAParticipant);
+  EXPECT_EQ(DhtClient::PingHeardOf(pong("QmSomeoneElse", true), peer), Heard::Gone);
+  common::Object other;
+  other.set("op", "find_peer_result");
+  other.set("peer_id", peer);
+  EXPECT_EQ(DhtClient::PingHeardOf(DhtClient::RpcRoe(other), peer), Heard::Gone);
+  EXPECT_EQ(DhtClient::PingHeardOf(failed(DhtClient::Err::ConcurrencyLimit), peer), Heard::NotSent);
+  EXPECT_EQ(DhtClient::PingHeardOf(failed(DhtClient::Err::NotStarted), peer), Heard::NotSent);
+  EXPECT_EQ(DhtClient::PingHeardOf(failed(DhtClient::Err::Timeout), peer), Heard::Gone);
+  EXPECT_EQ(DhtClient::PingHeardOf(failed(DhtClient::Err::LinkFailed), peer), Heard::Gone);
 }
 
 // A lookup follows closer_peers over the wire: R does not have the target but knows B, so A asks B
