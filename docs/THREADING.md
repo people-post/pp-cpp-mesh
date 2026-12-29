@@ -10,7 +10,7 @@ A mesh runs on two kinds of thread:
 | Lane | Runs | Given by |
 |------|------|----------|
 | **I/O** — one serial lane, Amp's driver | Amp, the L4 engines, **and mesh control**: connectivity, reach, rendezvous, reachability steps, media-relay attach orchestration. Timers are Amp timers (`PostAfter`, Amp's clock). | The mesh's runtime, as a `pp::SerialExecutor` (`AmpRuntime::IoExecutor()`): post = `PostToIo`, timers = `PostAfter`, on-lane = `OnDriverThread`; tests pass a `pp::ManualExecutor` |
-| **Work** — `work` and `blocking` executors | Off-lane work the mesh hands out: `work` is short and bounded (signature checks, disk, a lock-order hop such as relay quote / attach); `blocking` waits on the outside world (HTTP directory refresh, UPnP discovery) | The host, per mesh instance (`MeshExecutors` in `mesh/types/`, two `pp::Executor`s — an app's lower layers can name them); empty executors run inline (manual-drive harnesses) |
+| **Work** — `work` and `blocking` executors | Off-lane work the mesh hands out: `work` is short and bounded (signature checks, disk, a lock-order hop such as relay quote / attach); `blocking` waits on the outside world (HTTP directory refresh, UPnP discovery, listing the interfaces) | The host, per mesh instance (`MeshExecutors` in `mesh/types/`, two `pp::Executor`s — an app's lower layers can name them); empty executors run inline (manual-drive harnesses) |
 
 | Amp / mesh dispatch | Through | Examples |
 |---------------------|---------|----------|
@@ -18,7 +18,7 @@ A mesh runs on two kinds of thread:
 | I/O work | `AmpRuntime::PostToIo` | PeerLink mutations, state-machine steps, dial start |
 | Deferred teardown | `AmpRuntime::PostDeferred` | Abort, Close, DropLink, L4 `on_done` |
 | Timers | `AmpRuntime::PostAfter` | punch window, channel-open deadlines |
-| Off the I/O lane | `MeshExecutors::work` / `blocking` | L4 inbound handlers, relay quote / attach, directory refresh, UPnP |
+| Off the I/O lane | `MeshExecutors::work` / `blocking` | L4 inbound handlers, relay quote / attach, directory refresh, UPnP, interface listing |
 
 Frame size caps: `pp::amp::AmpChannelLimits`.
 
@@ -47,6 +47,10 @@ every `kReceiveErrorCheckGap`).
 3. **Waits go one way: the app may wait on the mesh, never the reverse.** Lifecycle edges (wire,
    rewire, teardown) run on the I/O lane and the caller waits (`SerialExecutor::RunAndWait`); steady
    state is posts and completions. Nothing on the I/O lane waits on anything.
+   The system's interface list included: listing it (`getifaddrs`, `GetAdaptersAddresses`) can wait on the system,
+   for most of a second while network namespaces are taken down. Mesh code reads the addresses from a snapshot
+   (`NetIfSnapshot`), listed at a host's Start, before its lanes run, and then on its `blocking` executor: when a
+   reading is 5 s old, one listing at a time, and at a network change. Code with no host started lists on the caller.
 4. **Control lives with its runtime.** Control state is created and freed with the runtime it runs on,
    so its timers and completions never outlive their clock; what must survive a mesh restart is the
    app's input, which it pushes again.
