@@ -228,10 +228,15 @@ struct Asker {
   }
 
   FoundRoe Find(const std::string& target, const size_t max_rounds = 30'000,
-                const std::function<void(int64_t)>& each_round = {}) {
+                const std::function<void(int64_t)>& each_round = {}, const bool after_miss = false) {
     SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
     const int64_t start = h->clock->NowMs();
-    a->FindPeer(target, [&wait](FoundRoe found) { wait.Finish(std::move(found)); });
+    auto done = [&wait](FoundRoe found) { wait.Finish(std::move(found)); };
+    if (after_miss) {
+      a->FindPeerAfterMiss(target, done);
+    } else {
+      a->FindPeer(target, done);
+    }
     for (size_t i = 0; i < max_rounds && !wait.IsSettled(); ++i) {
       h->PumpAll();
       if (each_round) {
@@ -280,6 +285,55 @@ TEST(DhtHelpedLookupTest, AHelperFindsTheRecordAndTheResultNamesIt) {
   EXPECT_TRUE(held.value().from_cache);
   EXPECT_TRUE(held.value().helper.empty());
   EXPECT_EQ(asker.a->Stats().helped_asks, 1u);
+}
+
+// After a miss (§ 4.4), a helper's record no newer than the one held is passed over: B answers A from memory with what
+// it found for A a moment ago, and A's lookup ends with the held one, saying nothing newer was found.
+TEST(DhtHelpedLookupTest, AfterAMissAHelpersRecordAtTheFloorIsPassedOver) {
+  Asker asker = Asker::Real();
+  test::AmpMeshTripleHarness& h = *asker.h;
+  const FoundRoe found = asker.Find(h.peer_id_r);
+  ASSERT_TRUE(found) << found.error().message;
+  const int64_t held_seq = found.value().record.seq;
+
+  const FoundRoe after = asker.Find(h.peer_id_r, 30'000, {}, /*after_miss=*/true);
+  ASSERT_TRUE(after) << after.error().message;
+  EXPECT_TRUE(after.value().nothing_newer);
+  EXPECT_EQ(after.value().record.seq, held_seq);
+  EXPECT_EQ(asker.a->Stats().helped_asks, 2u) << "B was asked again";
+  EXPECT_EQ(asker.b->Stats().help_answered_held, 1u) << "and answered from memory, at the floor";
+  EXPECT_EQ(asker.a->Stats().after_miss_lookups, 1u);
+  EXPECT_EQ(asker.a->Stats().after_miss_nothing_newer, 1u);
+
+  // Nothing newer is no miss: the held record still answers a plain lookup, at once.
+  const FoundRoe plain = asker.Find(h.peer_id_r);
+  ASSERT_TRUE(plain);
+  EXPECT_TRUE(plain.value().from_cache);
+  EXPECT_EQ(asker.a->Stats().helped_asks, 2u);
+}
+
+// A helper that answered without a word on the target (it did not walk, or its walk had not ended) settles nothing:
+// a lookup after a miss that ends so does not spend the minute, and the next one inside it asks again (DHT.md § 4.4).
+TEST(DhtHelpedLookupTest, AfterAMissAHelperWithNoWordLeavesTheMinutesTurn) {
+  Asker asker = Asker::Real();
+  test::AmpMeshTripleHarness& h = *asker.h;
+  const FoundRoe found = asker.Find(h.peer_id_r);
+  ASSERT_TRUE(found) << found.error().message;
+  asker.Wait(DhtClient::kNotFoundCacheMs + 1000); // B no longer answers A from memory
+
+  h.io_r->SetDropRate(1.0); // R gone: B has no word on it, and A's ask to R goes unanswered
+  const uint64_t asks_before = asker.a->Stats().helped_asks;
+  const FoundRoe first = asker.Find(h.peer_id_r, 30'000, {}, /*after_miss=*/true);
+  ASSERT_FALSE(first);
+  EXPECT_NE(CodeOf(first), Err::NotFound) << first.error().message;
+  EXPECT_GT(asker.a->Stats().helped_asks, asks_before) << "a helper answered";
+  EXPECT_EQ(asker.a->Stats().after_miss_lookups, 1u);
+  const uint64_t asks = asker.a->Stats().helped_asks;
+
+  (void)asker.Find(h.peer_id_r, 30'000, {}, /*after_miss=*/true);
+  EXPECT_EQ(asker.a->Stats().after_miss_lookups, 2u) << "inside the minute, and it asked again";
+  EXPECT_GT(asker.a->Stats().helped_asks, asks);
+  EXPECT_EQ(asker.a->Stats().after_miss_nothing_newer, 0u);
 }
 
 TEST(DhtHelpedLookupTest, AHelpedMissIsKeptAsAnyMissIs) {

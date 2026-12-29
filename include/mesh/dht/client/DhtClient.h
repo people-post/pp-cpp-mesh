@@ -73,6 +73,9 @@ public:
 
   struct Stats {
     uint64_t find_peer_issued = 0;
+    /** DhtOpsStats::after_miss_lookups, after_miss_nothing_newer. */
+    uint64_t after_miss_lookups = 0;
+    uint64_t after_miss_nothing_newer = 0;
     uint64_t self_publishes = 0;
     size_t last_publish_targets = 0;
     uint64_t soft_reputation_skips = 0;
@@ -234,6 +237,13 @@ public:
    */
   void FindPeer(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
   /**
+   * A lookup after a dial to what this host holds for `target_peer_id` failed (docs/DHT.md § 4.4): the held record
+   * does not answer it. It looks up as `Lookup()` says, a record no newer than the held one counting as none found, and
+   * answers a newer one, else the held one with `nothing_newer`. One a target runs per kNotFoundCacheMs; inside that,
+   * the held one with `nothing_newer` at once. With nothing held, as FindPeer. As FindPeer for threads and `on_done`.
+   */
+  void FindPeerAfterMiss(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
+  /**
    * The live record this host holds for `peer_id`, STOREd here (or its own) or found by its own lookups (docs/DHT.md
    * § 8.6): the higher seq when both hold one, the stored one on a tie.
    */
@@ -286,10 +296,12 @@ private:
             const std::string& walked_for = DhtFoundRecords::kSelf,
             std::chrono::milliseconds budget = std::chrono::milliseconds(kLookupBudgetMs), bool wide = true);
   /** FindPeer in `mode`: a query peer's warm-up walks in any mode (§ 8.4), the rest as `Lookup()` says. */
-  void FindPeerIn(DhtLookupMode mode, const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
+  void FindPeerIn(DhtLookupMode mode, const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done,
+                  std::optional<int64_t> seq_floor = std::nullopt);
   /** A `Helped` lookup (docs/DHT.md § 8.4); its state is on the io lane. */
   struct HelpedLookup;
-  void FindPeerHelped(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
+  void FindPeerHelped(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done,
+                      std::optional<int64_t> seq_floor);
   void AskNextHelper(const std::shared_ptr<HelpedLookup>& lookup);
   void AskHelper(const std::shared_ptr<HelpedLookup>& lookup, const std::string& helper);
   void OnHelperAnswer(const std::shared_ptr<HelpedLookup>& lookup, const std::string& helper, RpcRoe answer);
@@ -382,6 +394,8 @@ private:
 
   mutable std::mutex stats_mutex_;
   uint64_t find_peer_issued_ = 0;
+  uint64_t after_miss_lookups_ = 0;
+  uint64_t after_miss_nothing_newer_ = 0;
   uint64_t soft_reputation_skips_ = 0;
   uint64_t self_publishes_ = 0;
   size_t last_publish_targets_ = 0;
@@ -429,6 +443,8 @@ private:
   std::unordered_map<std::string, int64_t> not_found_until_ms_;
   /** Misses walked for askers, by AskerMissKey: each answers only the asker it was walked for (§ 8.6). */
   std::unordered_map<std::string, int64_t> asker_not_found_until_ms_;
+  /** Targets a lookup after a miss ran for, until when another waits (kNotFoundCacheMs; under not_found_mutex_). */
+  std::unordered_map<std::string, int64_t> after_miss_until_ms_;
 
   struct WarmMiss {
     int64_t next_ms = 0;

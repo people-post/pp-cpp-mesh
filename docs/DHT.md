@@ -262,6 +262,21 @@ all k it must store at.)
   itself (§ 8.2: its own dial cap or table full): it did not look there, so no record is not a miss.
   `DhtLookup::Outcome::not_looked` says so.
 
+**After a miss** (`FindPeerAfterMiss`: a port's lookup after a reach to the peer missed, § 8.4), what this host holds
+for the peer is what that reach just failed at, if a lookup's answer registered it (`MeshConnectivity` keeps the `seq`
+it registered, per peer): then it does not answer, nor does a miss in the negative cache. A record held that no lookup
+registered (a STORE taken here, a walk of the DHT's own) was not dialled: it is registered and dialled first, with no
+walk and no turn of the minute spent. The lookup runs with a `seq` floor, the held record's
+(`DhtLookup::Limits::seq_floor`): a record at or below it is nothing found, and the walk goes on (helped: the next
+helper is asked, § 8.4). A newer record answers as any record does. If none turns up, the held record answers with
+`nothing_newer`: it stays held, no miss is kept, and the port does not dial it again (`LookUpPeerAfterMiss` answers
+`known: false`, `nothing_newer`; `known: true` if the walk left the peer connected). One such walk a target runs per
+60 s (`kNotFoundCacheMs`); another inside that answers the same at once, with no walk. A walk nobody answered (refused
+here before it asked anyone, § 8.2; nobody to ask; no answer heard) does not use up the 60 s. A second lookup after a
+miss while the first still walks answers `nothing_newer` at once: that open fails, and the next finds what the first
+registered. With nothing held it is an ordinary lookup. The floor stays on this host: nothing on the wire changes. The
+status counts `after_miss_lookups` and `after_miss_nothing_newer`.
+
 An answered record is used only when it reads (§ 4.5a), names the target `peer_id`, is not expired (§ 4.5b), and
 verifies: when its subject answered, under the session's key (which then becomes its `public_key_b64`); otherwise
 under its own `public_key_b64`, whose raw key must derive the `peer_id`. A record from anyone but its subject with no
@@ -568,8 +583,10 @@ A server that helps (`AmpDhtProtocolConfig::help`, off by default; only a host t
 
 1. The § 4.3 checks, and the per-peer window (§ 4.8), which counts the ask once as it counts any `find_peer`.
 2. A record its subject STOREd here (the store, § 8.6) answers at once, `walked: false`. So does what a walk for this
-   same asker found or missed, while it is held (the found-record cache and the negative cache, both keyed by the
-   asker, § 8.6): with the record, or with none and `walked: true`.
+   same asker found or missed (the found-record cache and the negative cache, both keyed by the asker, § 8.6): with
+   the record, or with none and `walked: true`. A found record answers so only for 60 s from when it was last found
+   (`kNotFoundCacheMs`, as long as a miss is kept): an asker's own memory answers its repeats, so an ask after that is
+   its lookup after a miss (§ 4.4), and the server walks again.
 3. A walk for this same asker and target that was answered at its deadline and still settles (below): this ask
    waits for it.
 4. The help limits (§ 8.3): over one, `rate_limited` with `retry_after_ms`.
@@ -582,7 +599,9 @@ A server that helps (`AmpDhtProtocolConfig::help`, off by default; only a host t
    the closest was refused here (below; counted apart, `help.not_looked`). At the deadline, if it has not ended:
    `walked: false, unfinished: true`, and no record. Its slot in the help limits is held until the answer; asks still
    open at the deadline settle on their own (at most α), and what they find is kept too. What it finds or misses is
-   kept for this asker only (§ 8.6); a walk nobody answered keeps nothing.
+   kept for this asker only (§ 8.6); a walk nobody answered keeps nothing. Holding a record found for this asker
+   before, the walk looks past it (its `seq` is the walk's floor, § 4.4), so it never answers an older one; if nothing
+   newer turns up, the one held answers, `walked: true`, and is held for another 60 s.
 
 **A walk that settles.** While a walk answered at its deadline settles, its asker may ask again for the same
 target. That ask waits for the walk and does not start another. It holds its link as any helped ask does (below), and
@@ -784,8 +803,14 @@ port's side below is the next minor):
 
 `AfterMiss` asks a helper only when the peer's known addresses and relays did not answer, so a helper learns fewer
 targets. A peer the port has nothing to try for (no address, no relay named) is a miss at once, so `AfterMiss` looks
-it up then. One lookup an open, in either mode; a refused one (below) is not one, and an open asks at most twice: once
-before the reach, if that was refused, and once after a miss.
+it up then. An open looks a peer up at most twice: before the reach (`Early`) and after a miss. The one before is
+answered by a record held, if there is one; the one after a miss looks past it (§ 4.4), and inside 60 s of the last
+such walk for that peer answers `nothing_newer` with no walk. A refused one (below) does not count.
+
+**After a miss, one more helper may learn the target.** A helper that found the target for this asker answers from
+memory for 60 s (§ 8.2); a lookup after a miss passes over what it answers at or below the record held, and asks the
+next helper in the order, which then learns the target too. That helper's STOREd copy (§ 8.6) is passed over the same
+way: the floor is the asker's, so an old record handed back on purpose is never taken.
 
 **A lookup refused here is not looked at.** The port's lookups share the DHT's one cap on lookups in flight
 (`max_concurrent_lookups`) with the host's own. A lookup refused at it (`ConcurrencyLimit`) learned nothing of the
@@ -871,7 +896,7 @@ splits it (v16.4.0 for the host's own lookups; the parts for askers come with he
 | Part | Holds | Answers | Bound | When full |
 |------|-------|---------|-------|-----------|
 | Store (`DhtRecordStore`) | records their subjects STOREd (§ 4.3), and the host's own | anyone's `find_peer`, and `FindPeer` | 4096 | refuses, as today |
-| Found-record cache (`DhtFoundRecords`) | records lookups found, each with whom it was found for: the host itself, or the asker a helped walk was for | `FindPeer` for the host's own; a helped asker's `find_peer` for its own | 2048 | evicts the least recently used |
+| Found-record cache (`DhtFoundRecords`) | records lookups found, each with whom it was found for: the host itself, or the asker a helped walk was for | `FindPeer` for the host's own; a helped asker's `find_peer` for its own, within 60 s of being found (§ 8.2) | 2048 | evicts the least recently used |
 
 The negative cache (§ 4.4) is keyed the same way: a miss walked for one asker answers only that asker. So what a
 server answers at once tells an asker nothing about anyone else's lookups; another asker after the same target gets

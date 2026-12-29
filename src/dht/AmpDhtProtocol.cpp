@@ -105,12 +105,26 @@ void AmpDhtProtocol::Stop() {
 }
 
 void AmpDhtProtocol::FindPeer(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done) {
+  FindPeerOnLane(target_peer_id, false, std::move(on_done));
+}
+
+void AmpDhtProtocol::FindPeerAfterMiss(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done) {
+  FindPeerOnLane(target_peer_id, true, std::move(on_done));
+}
+
+void AmpDhtProtocol::FindPeerOnLane(const std::string& target_peer_id, const bool after_miss,
+                                    std::function<void(FindPeerRoe)> on_done) {
   auto pending = pending_.Hold(std::move(on_done), RefuseStopped);
   if (!pending) {
     return; // stopped: answered at once
   }
-  auto run = [this, target_peer_id, pending]() {
-    client_.FindPeer(target_peer_id, [pending](FindPeerRoe found) { (void)pending->Answer(std::move(found)); });
+  auto run = [this, target_peer_id, after_miss, pending]() {
+    auto answer = [pending](FindPeerRoe found) { (void)pending->Answer(std::move(found)); };
+    if (after_miss) {
+      client_.FindPeerAfterMiss(target_peer_id, std::move(answer));
+    } else {
+      client_.FindPeer(target_peer_id, std::move(answer));
+    }
   };
   if (runtime_.OnDriverThread()) {
     run();
@@ -174,6 +188,8 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.help_in_flight = inbound.help_in_flight;
   const DhtClient::Stats outbound = client_.OutboundStats();
   stats.find_peer_issued = outbound.find_peer_issued;
+  stats.after_miss_lookups = outbound.after_miss_lookups;
+  stats.after_miss_nothing_newer = outbound.after_miss_nothing_newer;
   stats.self_publishes = outbound.self_publishes;
   stats.last_publish_targets = outbound.last_publish_targets;
   stats.soft_reputation_skips = outbound.soft_reputation_skips;
@@ -213,6 +229,8 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
   object.set("inbound_rate_limited", static_cast<int64_t>(stats.inbound_rate_limited));
   object.set("store_rejected", static_cast<int64_t>(stats.store_rejected));
   object.set("find_peer_issued", static_cast<int64_t>(stats.find_peer_issued));
+  object.set("after_miss_lookups", static_cast<int64_t>(stats.after_miss_lookups));
+  object.set("after_miss_nothing_newer", static_cast<int64_t>(stats.after_miss_nothing_newer));
   object.set("self_publishes", static_cast<int64_t>(stats.self_publishes));
   object.set("last_publish_targets", static_cast<int64_t>(stats.last_publish_targets));
   object.set("soft_reputation_skips", static_cast<int64_t>(stats.soft_reputation_skips));

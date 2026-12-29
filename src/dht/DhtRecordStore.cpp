@@ -144,6 +144,7 @@ bool DhtFoundRecords::Put(const std::string& found_for, PeerRoutingRecord record
     return false;
   }
   std::string key = KeyOf(found_for, record.peer_id);
+  const int64_t found_ms = clocks_.SteadyMs();
   std::lock_guard lock(mutex_);
   if (const auto it = by_key_.find(key); it != by_key_.end()) {
     Entry& entry = *it->second;
@@ -152,6 +153,7 @@ bool DhtFoundRecords::Put(const std::string& found_for, PeerRoutingRecord record
     }
     entry.record = std::move(record);
     entry.effective_expiry_seconds = effective_expiry;
+    entry.found_ms = found_ms;
     uses_.splice(uses_.begin(), uses_, it->second);
     return true;
   }
@@ -163,7 +165,7 @@ bool DhtFoundRecords::Put(const std::string& found_for, PeerRoutingRecord record
     by_key_.erase(KeyOf(oldest.found_for, oldest.record.peer_id));
     uses_.pop_back();
   }
-  uses_.push_front(Entry{found_for, std::move(record), effective_expiry});
+  uses_.push_front(Entry{found_for, std::move(record), effective_expiry, found_ms});
   by_key_.emplace(std::move(key), uses_.begin());
   return true;
 }
@@ -185,6 +187,21 @@ std::optional<PeerRoutingRecord> DhtFoundRecords::Get(const std::string& found_f
   }
   uses_.splice(uses_.begin(), uses_, it->second);
   return it->second->record;
+}
+
+std::optional<PeerRoutingRecord> DhtFoundRecords::GetFoundSince(const std::string& found_for,
+                                                                const std::string& peer_id, const int64_t since_ms) {
+  if (peer_id.empty()) {
+    return std::nullopt;
+  }
+  {
+    std::lock_guard lock(mutex_);
+    const auto it = by_key_.find(KeyOf(found_for, peer_id));
+    if (it == by_key_.end() || it->second->found_ms < since_ms) {
+      return std::nullopt;
+    }
+  }
+  return Get(found_for, peer_id);
 }
 
 std::vector<PeerRoutingRecord> DhtFoundRecords::Snapshot(const std::string& found_for) const {

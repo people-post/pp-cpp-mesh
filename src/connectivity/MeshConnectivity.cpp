@@ -713,6 +713,15 @@ void MeshConnectivity::LookUpPeer(const std::string& peer_id, std::function<void
 }
 
 void MeshConnectivity::LookUpPeerFound(const std::string& peer_id, std::function<void(PeerLookUp)> done) {
+  LookUpPeerIn(peer_id, false, std::move(done));
+}
+
+void MeshConnectivity::LookUpPeerAfterMiss(const std::string& peer_id, std::function<void(PeerLookUp)> done) {
+  LookUpPeerIn(peer_id, true, std::move(done));
+}
+
+void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after_miss,
+                                    std::function<void(PeerLookUp)> done) {
   // Held until answered (v11.4.1): an edge that invalidates the wiring answers what is still pending not known.
   auto pending = lookups_.Hold(std::move(done), AnswerNotKnown);
   if (!pending) {
@@ -725,14 +734,15 @@ void MeshConnectivity::LookUpPeerFound(const std::string& peer_id, std::function
     found.helper = std::move(helper);
     return found;
   };
-  Post([this, peer_id, tell, known]() {
+  Post([this, peer_id, after_miss, tell, known]() {
     IDialRegistry* dial = Dial();
     MeshHost* m = wired_ ? mesh() : nullptr;
     if (peer_id.empty() || !dial || !m) {
       tell(known(false));
       return;
     }
-    if (dial->IsConnected(peer_id) || dial->IsDialable(peer_id)) {
+    // After a miss, what it was dialable at just failed: it is looked up all the same (docs/DHT.md § 4.4).
+    if (dial->IsConnected(peer_id) || (!after_miss && dial->IsDialable(peer_id))) {
       tell(known(true));
       return;
     }
@@ -741,14 +751,48 @@ void MeshConnectivity::LookUpPeerFound(const std::string& peer_id, std::function
       tell(known(false));
       return;
     }
+    if (after_miss) {
+      // The record held is what the reach failed at only if a lookup registered it. One never registered (a STORE
+      // taken here, a walk of the DHT's own) is registered now and dialled, with no walk (docs/DHT.md § 4.4).
+      if (std::optional<PeerRoutingRecord> held = dht->LocalRecord(peer_id);
+          held && !DhtRegisteredOnLane(peer_id, held->seq)) {
+        const std::vector<std::string> relays = PeerRoutingRecordRelays(*held);
+        if (!held->multiaddrs.empty() || !relays.empty()) {
+          log().info << "DHT lookup after a miss: the record held was not dialled yet peer=" << logging::LogId(peer_id);
+          NoteDhtRegisteredOnLane(peer_id, held->seq);
+          RegisterPeerRelaysOnLane(peer_id, relays);
+          if (held->multiaddrs.empty()) {
+            tell(known(true));
+            return;
+          }
+          RegisterPeerListenMultiaddrs(
+              peer_id, held->multiaddrs, [this, tell, known, named = !relays.empty()](const std::string& registered) {
+                Post([tell, known, is_known = !registered.empty() || named]() { tell(known(is_known)); });
+              });
+          return;
+        }
+      }
+    }
     // On the lane: the lookup starts at once, and answers where it finishes (the lane, or here when it cannot start).
-    dht->FindPeer(peer_id, deferred_.Bind([this, peer_id, tell, known](const AmpDhtProtocol::FindPeerRoe& found) {
+    auto looked = deferred_.Bind([this, peer_id, tell, known](const AmpDhtProtocol::FindPeerRoe& found) {
       if (!found && found.error().GetCode() == AmpDhtProtocol::Err::ConcurrencyLimit) {
         // Refused here (the lookups in flight at their cap): not looked at, no word on the peer (docs/DHT.md § 8.4).
         log().info << "DHT lookup not looked at peer=" << logging::LogId(peer_id) << " error=" << found.error().message;
         PeerLookUp refused;
         refused.not_looked = true;
         Post([tell, refused]() { tell(refused); });
+        return;
+      }
+      if (found && found.value().nothing_newer) {
+        // Nothing newer than what failed: nothing to register, and the address that failed is not dialled again.
+        log().info << "DHT lookup after a miss found nothing newer peer=" << logging::LogId(peer_id);
+        PeerLookUp nothing;
+        nothing.nothing_newer = true;
+        Post([this, peer_id, tell, known, nothing]() {
+          // The walk may have reached the peer itself (a hint at a new address): connected now, it is known.
+          IDialRegistry* dial = Dial();
+          tell(dial && dial->IsConnected(peer_id) ? known(true) : nothing);
+        });
         return;
       }
       // The relays it names (HR005): a home node nothing dials directly is known by them.
@@ -772,14 +816,19 @@ void MeshConnectivity::LookUpPeerFound(const std::string& peer_id, std::function
           }
         }
       }
+      const int64_t seq = found.value().record.seq;
       if (found.value().record.multiaddrs.empty()) { // a record with relays alone (docs/DHT.md § 8.5)
-        Post([this, peer_id, relays, tell, known, helper]() {
+        Post([this, peer_id, relays, seq, tell, known, helper]() {
           RegisterPeerRelaysOnLane(peer_id, relays);
+          NoteDhtRegisteredOnLane(peer_id, seq);
           tell(known(true, helper));
         });
         return;
       }
-      Post([this, peer_id, relays]() { RegisterPeerRelaysOnLane(peer_id, relays); });
+      Post([this, peer_id, relays, seq]() {
+        RegisterPeerRelaysOnLane(peer_id, relays);
+        NoteDhtRegisteredOnLane(peer_id, seq);
+      });
       RegisterPeerListenMultiaddrs(peer_id, found.value().record.multiaddrs,
                                    [this, tell, known, helper, named = !relays.empty()](const std::string& registered) {
                                      // The dial registry posts its write to the lane: told after it, so the peer reads dialable by then.
@@ -787,8 +836,26 @@ void MeshConnectivity::LookUpPeerFound(const std::string& peer_id, std::function
                                        tell(known(is_known, is_known ? helper : std::string()));
                                      });
                                    });
-    }));
+    });
+    if (after_miss) {
+      dht->FindPeerAfterMiss(peer_id, std::move(looked));
+    } else {
+      dht->FindPeer(peer_id, std::move(looked));
+    }
   });
+}
+
+void MeshConnectivity::NoteDhtRegisteredOnLane(const std::string& peer_id, const int64_t seq) {
+  if (dht_registered_seq_.size() >= kMaxPeerRelaysBook && !dht_registered_seq_.contains(peer_id)) {
+    dht_registered_seq_.clear(); // its peers' next lookup after a miss registers the held record once more
+  }
+  int64_t& kept = dht_registered_seq_[peer_id];
+  kept = std::max(kept, seq);
+}
+
+bool MeshConnectivity::DhtRegisteredOnLane(const std::string& peer_id, const int64_t seq) const {
+  const auto it = dht_registered_seq_.find(peer_id);
+  return it != dht_registered_seq_.end() && it->second >= seq;
 }
 
 bool MeshConnectivity::PeerLanConfirmed(const std::string& peer_id) const {

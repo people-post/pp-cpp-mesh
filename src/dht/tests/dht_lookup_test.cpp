@@ -36,6 +36,7 @@ struct Network {
     std::unique_ptr<DhtRoutingTable> table;
     bool holds_record = false;
     bool liar = false; // answers with made-up hints, never the record
+    int64_t seq = 1;   // the record it holds
   };
   std::map<std::string, Node> nodes;
   std::string target;
@@ -88,7 +89,7 @@ struct Network {
       return;
     }
     if (it->second.holds_record || asked.peer_key == target) {
-      out.record = Record();
+      out.record = Record(it->second.seq);
       out.self_answer = asked.peer_key == target;
     }
     for (DhtContact& c : it->second.table->Closest(*DhtKeyOfPeerId(target), kDhtCloserPeers)) {
@@ -131,6 +132,44 @@ TEST(DhtLookupTest, FindsARecordHeldNearItsKeyFromFarAway) {
     EXPECT_EQ(outcome.record->peer_id, net.target);
     EXPECT_LE(outcome.asked, 12u) << "O(log n) asks, not a sweep";
   }
+}
+
+// After a miss (docs/DHT.md § 4.4): a record at or below the floor is none found. The walk goes on past the holders
+// of the old one to the closest, where the newer is; with nothing newer anywhere, it ends with no record, looked
+// everywhere it would have.
+TEST(DhtLookupTest, ARecordAtTheFloorIsNoneFoundAndTheWalkGoesOn) {
+  Network net(200, 42, 20);
+  const DhtKey key = *DhtKeyOfPeerId(net.target);
+  std::vector<std::string> holders;
+  net.nodes.erase(net.target); // its own answer is not there to find
+  for (const auto& [id, node] : net.nodes) {
+    if (node.holds_record) {
+      holders.push_back(id);
+    }
+  }
+  std::sort(holders.begin(), holders.end(), [&](const std::string& a, const std::string& b) {
+    return DhtCloser(key, *DhtKeyOfPeerId(a), *DhtKeyOfPeerId(b));
+  });
+  for (size_t i = 1; i < holders.size(); ++i) {
+    net.nodes[holders[i]].seq = 1; // the old record: all but the closest holder
+  }
+  net.nodes[holders[0]].seq = 2;
+
+  const auto plain = RunInline(net, FarSeeds(net));
+  ASSERT_TRUE(plain.record.has_value());
+  EXPECT_EQ(plain.record->seq, 1) << "without a floor the first holder met ends it";
+
+  DhtLookup::Limits after_miss;
+  after_miss.seq_floor = 1;
+  const auto past = RunInline(net, FarSeeds(net), after_miss);
+  ASSERT_TRUE(past.record.has_value()) << "walked on to the closest";
+  EXPECT_EQ(past.record->seq, 2);
+
+  net.nodes[holders[0]].seq = 1;
+  const auto none = RunInline(net, FarSeeds(net), after_miss);
+  EXPECT_FALSE(none.record.has_value()) << "at the floor everywhere: none found";
+  EXPECT_GT(none.answered, 0u);
+  EXPECT_FALSE(none.not_looked);
 }
 
 TEST(DhtLookupTest, NoRecordAnywhereEndsAfterTheClosestAnswered) {
