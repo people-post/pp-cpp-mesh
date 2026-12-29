@@ -197,9 +197,9 @@ std::vector<std::string> DhtClient::FilteredQueryPeerKeys() {
   return keys;
 }
 
-void DhtClient::NoteHeard(const std::string& peer_id, const std::string& dial_addr) {
+DhtRoutingTable::Heard DhtClient::NoteHeard(const std::string& peer_id, const std::string& dial_addr) {
   if (peer_id.empty() || dial_addr.empty()) {
-    return;
+    return DhtRoutingTable::Heard::Rejected;
   }
   const int64_t now_ms = clocks_.SteadyMs();
   const DhtRoutingTable::HeardResult heard = table_.NoteHeard(peer_id, dial_addr, now_ms);
@@ -207,6 +207,7 @@ void DhtClient::NoteHeard(const std::string& peer_id, const std::string& dial_ad
       now_ms - heard.ping->last_heard_ms >= kQuietBeforePingMs) {
     PingContact(*heard.ping);
   }
+  return heard.heard;
 }
 
 void DhtClient::NoteAnswered(const std::string& peer_key, const common::Object& response,
@@ -237,6 +238,17 @@ std::optional<PeerRoutingRecord> DhtClient::Held(const std::string& peer_id) con
   return stored;
 }
 
+DhtClient::PingHeard DhtClient::PingHeardOf(const RpcRoe& answer, const std::string& peer_id) {
+  if (!answer) {
+    const Err code = answer.error().GetCode();
+    return code == Err::NotStarted || IsLocalRefusal(code) ? PingHeard::NotSent : PingHeard::Gone;
+  }
+  if (answer->getString("op").value_or("") != "pong" || answer->getString("peer_id").value_or("") != peer_id) {
+    return PingHeard::Gone;
+  }
+  return answer->getIf<bool>("participant").value_or(false) ? PingHeard::Participant : PingHeard::NotAParticipant;
+}
+
 void DhtClient::PingContact(const DhtContact& contact) {
   if (HeldDown(contact.peer_id)) {
     table_.Remove(contact.peer_id); // the record already knows: no ping needed
@@ -262,14 +274,110 @@ void DhtClient::PingContact(const DhtContact& contact) {
           std::lock_guard lock(ping_mutex_);
           pinging_.erase(contact.peer_id);
         }
-        if (resp && resp->getString("op").value_or("") == "pong" &&
-            resp->getString("peer_id").value_or("") == contact.peer_id) {
-          table_.NoteHeard(contact.peer_id, contact.multiaddr, clocks_.SteadyMs());
-        } else if (resp || resp.error().GetCode() != Err::NotStarted) {
-          table_.Remove(contact.peer_id); // a replacement moves in
+        switch (PingHeardOf(resp, contact.peer_id)) {
+          case PingHeard::Participant:
+          case PingHeard::NotAParticipant:
+            table_.NoteHeard(contact.peer_id, contact.multiaddr, clocks_.SteadyMs());
+            break;
+          case PingHeard::NotSent:
+            break; // refused here or stopped: no word on the contact, it stays
+          case PingHeard::Gone:
+            table_.Remove(contact.peer_id); // a replacement moves in
+            break;
         }
       },
       RpcOptions{});
+}
+
+void DhtClient::NoteCandidates(const std::string& peer_key, const std::vector<DhtCloserPeer>& closer) {
+  if (closer.empty() || !config_.participate) {
+    return;
+  }
+  // The server whose answer named them, by the PeerId its session proved: one candidate a bucket from each.
+  const std::string hinted_by = runtime_.SnapshotByDialKey(peer_key).peer_id;
+  if (hinted_by.empty()) {
+    return;
+  }
+  const int64_t now_ms = clocks_.SteadyMs();
+  for (const DhtCloserPeer& peer : closer) {
+    if (peer.peer_id == config_.local_peer_id || pp::amp::PeerIdFromMultiaddr(peer.multiaddr) != peer.peer_id ||
+        HeldDown(peer.peer_id) || !SoftReputationAllows(peer.peer_id)) {
+      continue;
+    }
+    (void)table_.NoteCandidate(peer.peer_id, peer.multiaddr, hinted_by, now_ms);
+  }
+}
+
+void DhtClient::PingCandidatesIfDue() {
+  if (!IsStarted() || !config_.participate) {
+    return;
+  }
+  const int64_t now_ms = clocks_.SteadyMs();
+  while (std::optional<DhtCandidate> candidate = table_.TakeCandidateToPing(now_ms, candidate_random_())) {
+    PingCandidate(*candidate);
+  }
+}
+
+void DhtClient::PingCandidate(const DhtCandidate& candidate) {
+  const std::string& peer_id = candidate.peer_id;
+  if (HeldDown(peer_id) || !SoftReputationAllows(peer_id)) {
+    table_.CandidatePinged(peer_id, /*keep=*/false); // never a candidate (§ 4.2a)
+    return;
+  }
+  // A hint's address, by the walk's rule for one: dialled when none is known for the peer, never in place of one.
+  const bool registered = !runtime_.GetLinkSnapshot(peer_id).has_endpoint;
+  if (registered) {
+    (void)runtime_.RegisterEndpoint(peer_id, candidate.multiaddr);
+  }
+  common::Object request;
+  request.set("op", "ping");
+  request.set("req_id", util::GenerateUuid());
+  request.set("version", int64_t{kDhtWireVersion});
+  Rpc(
+      peer_id, request,
+      [this, candidate, registered](RpcRoe resp) {
+        const std::string& peer_id = candidate.peer_id;
+        const PingHeard heard = PingHeardOf(resp, peer_id);
+        // One ping each: a failed or refused one is not tried again. One this host did not send says nothing of the
+        // peer: it waits for another turn (its age and the minute's cap bound it).
+        table_.CandidatePinged(peer_id, /*keep=*/heard == PingHeard::NotSent);
+        if (heard != PingHeard::NotSent) {
+          std::lock_guard lock(stats_mutex_);
+          ++candidate_pings_;
+        }
+        DhtRoutingTable::Heard admitted = DhtRoutingTable::Heard::Rejected;
+        if (heard == PingHeard::Participant) {
+          // At an address something proved. The one its link dialled, if that names it: the session proved it is
+          // there now, unless the record held lists it, whose dial address then stays first (the peer's own word,
+          // and the same one). A held record that does not list it states an address only, and may be an old one.
+          // With neither, none yet: it is admitted once its record is cached, as any participant. As any participant
+          // heard from, a bucket that filled since the take holds it as a replacement and pings its oldest.
+          const std::string dialled = runtime_.GetLinkSnapshot(peer_id).multiaddr;
+          const bool dialled_names_it = pp::amp::PeerIdFromMultiaddr(dialled) == peer_id;
+          const std::optional<PeerRoutingRecord> held = Held(peer_id);
+          std::string at;
+          if (held && (!dialled_names_it || std::find(held->multiaddrs.begin(), held->multiaddrs.end(), dialled) !=
+                                                held->multiaddrs.end())) {
+            at = PeerRoutingRecordDialAddr(*held);
+          } else if (dialled_names_it) {
+            at = dialled;
+          }
+          admitted = NoteHeard(peer_id, at);
+          if (admitted == DhtRoutingTable::Heard::Added) {
+            std::lock_guard lock(stats_mutex_);
+            ++candidates_admitted_;
+          }
+        }
+        // Not taken in: the dial book is put back as the ping found it, as a helped ask's is (a link it made stays),
+        // unless another address was registered for the peer meanwhile. An unsigned hint is no peer's address.
+        if (registered && admitted == DhtRoutingTable::Heard::Rejected &&
+            runtime_.PreferredMultiaddr(peer_id) == candidate.multiaddr) {
+          runtime_.UnregisterEndpoint(peer_id);
+        }
+      },
+      // Upkeep, as a helped walk's ask is: its dial and link give way to the host's own, and a dial that fails at a
+      // hint's address holds nobody down in the reach record (docs/DHT.md § 4.2a, § 8.2).
+      RpcOptions{.work = pp::amp::LinkWork::Yielding});
 }
 
 void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::function<void(RpcRoe)> on_response,
@@ -1223,6 +1331,7 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
           NoteSoftReputationBad(peer_key); // the server's own act, whoever the walk was for
         } else if (note_table) {
           NoteAnswered(peer_key, *resp, self_answer, reached_at);
+          NoteCandidates(peer_key, answer.closer); // the host's own walks only (§ 4.2a, § 8.2)
         }
         done(std::move(answer));
       },
@@ -1243,6 +1352,8 @@ DhtClient::Stats DhtClient::OutboundStats() const {
     stats.records_older = records_older_;
     stats.help_walks = help_walks_;
     stats.help_dials_paced = help_dials_paced_;
+    stats.candidate_pings = candidate_pings_;
+    stats.candidates_admitted = candidates_admitted_;
     stats.help_walks_not_looked = help_walks_not_looked_;
     stats.help_asks = help_asks_;
     stats.help_asks_refused_here = help_asks_refused_here_;

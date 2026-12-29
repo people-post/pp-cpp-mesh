@@ -100,21 +100,63 @@ preference make costly to use.
 the query peers at start). Thread-safe: the server and the client share one table.
 
 - **Admission:** only a peer we have exchanged an authenticated DHT RPC with (the Amp session proves its PeerId) and
-  that takes part: it answered `find_peer` with `participant: true`, or its `store` was accepted. A `closer_peers`
-  entry is a *hint* to ask, never a table entry by itself. The entry's dial address comes from the peer's own signed
-  record (its first ADP multiaddr, `PeerRoutingRecordDialAddr`), or is the hinted address an authenticated dial to
-  it just reached. A query peer whose record we do not hold yet is admitted once it is cached: while taking part, the
-  client looks those records up (checked every 15 s; one nobody has is asked about after 1 min, then twice as long
-  each time, at most 30 min; `kWarmSeconds`, `kWarmMissFirstMs`, `kWarmMissMaxMs`).
+  that takes part: it answered `find_peer` with `participant: true`, or its `store` was accepted, or, as a candidate
+  (§ 4.2a), its `pong` said so. A `closer_peers` entry is a *hint* to ask, never a table entry by itself. The entry's
+  dial address comes from the peer's own signed record (its first ADP multiaddr, `PeerRoutingRecordDialAddr`), or is
+  the hinted address an authenticated dial to it just reached. A query peer whose record we do not hold yet is
+  admitted once it is cached: while taking part, the client looks those records up (checked every 15 s; one nobody
+  has is asked about after 1 min, then twice as long each time, at most 30 min; `kWarmSeconds`, `kWarmMissFirstMs`,
+  `kWarmMissMaxMs`).
 - **Full bucket:** the oldest entry stays; the newcomer waits in a replacement list (8, newest kept). When the oldest
   has not been heard from for 15 min (`kQuietBeforePingMs`) it gets a `ping`: it stays if it answers `pong` with its
-  PeerId, else it leaves and the newest replacement moves in.
+  PeerId, else it leaves and the newest replacement moves in. A ping this host did not send (refused here: its own
+  link caps, `ConcurrencyLimit`; or the client stopped) is no word on the entry, which stays.
 - **Liveness (D5):** a peer the reach record holds down (`reach_held_down`, wired by the host) and with no link up is
   not dialled, not stored at, and leaves the table (swept every 30 s, `SweepHeldDown`).
-- **Diversity:** at most 2 entries per IPv4 /24 (or IPv6 /48) per bucket (`kMaxPerSubnet`).
+- **Diversity:** at most 2 entries per IPv4 /24 (or IPv6 /48) per bucket (`kMaxPerSubnet`), read from the parsed
+  address (another spelling of one network is that network).
 - **Bootstrap:** the query peers (`MeshHost::QueryPeerKeys`: a host's own first ones, the directory rows the host
   pushed that offer `dht`, the configured `bootstrap_peers`, and a host's last ones; docs/PEER_REACH.md § 1.1,
   § 1.1a) are the first contacts; the walk to our own key at each publish fills the table around us.
+
+### 4.2a Candidates
+
+A host whose only entries toward one side of the space are gone (moved, stopped) never gains new ones by § 4.2 alone:
+only peers that answered are admitted, and the walks it runs ask its own entries, so they never reach that side. The
+hints those walks are given still name live peers there. So, taking part only, a hint can make its peer a
+*candidate*: not an entry, but pinged when its bucket has room, and admitted if it answers.
+
+- **Sources:** the `closer_peers` of answers to the host's own walks (its lookups, publish, refresh, the query peers'
+  records), from a server whose answer was not bad. Never a helped walk's (§ 8.2), never a peer that asks us.
+- **Never a candidate:** ourselves, an entry or a replacement already, a peer the reach record holds down, one in its
+  soft-reputation cooldown, a hint whose address does not end in its own `/p2p/`, or one whose address is not a
+  direct ADP address (`/ip4` or `/ip6`, no hostname, no relay the server chose) of at most `kCandidateAddrMaxBytes`
+  (256). A hint never changes a candidate's or an entry's address.
+- **Per bucket**, `kCandidates` 8, and not steerable by the newest hint:
+  - at most one candidate from each hinting server (by the PeerId its session proved), across walks;
+  - at most `kMaxPerSubnet` (2) from one IPv4 /24 (IPv6 /48), read from the parsed address, so another spelling of
+    one network (`1.2.03.4`) is that network;
+  - a full list refuses newcomers, until one is admitted, dropped, or ages out (`kCandidateAgeMs`, 1 h, pinged or
+    not: a ping whose end never came frees its bucket's turn then).
+- **Pings:** on the tick, a candidate is picked at random among the buckets with room (fewer than `k` entries) and
+  then among that bucket's candidates; one ping in flight a bucket, at most `kCandidatePingsPerMinute` (4) a minute
+  in all, however many lists are full. Its address is dialled by the rule for a hint: only when none is known for the
+  peer, never in place of one; when it is not taken in, the dial book is put back as the ping found it (a link it
+  made stays), as a helped ask's is, so an unsigned hint is left as nobody's address. A ping is upkeep, so yielding
+  work as a helped walk's ask is (§ 8.2): its dial and link give way to the host's own, and a dial that fails holds
+  nobody down in the reach record.
+- **Admission:** a `pong` as itself (the session proves the PeerId) with `participant: true` admits it as § 4.2 does
+  (its bucket's subnet share still holds), at an address something proved: the one its link dialled if that names
+  it, unless its own record held lists that one, whose dial address then stays first; its held record's when the
+  dialled one does not name it; else it is admitted once its record is cached, as any participant. A held record
+  that does not list the dialled address only states one, and may be an old one: the session proved the other. A
+  bucket that filled since its ping went out holds it as a replacement, and pings its oldest, as for any newcomer.
+  Any other answer, or none, drops it: it is not pinged again unless a later hint names it anew. A ping this host did
+  not send (its own caps refused it) says nothing of the peer: the candidate waits for another turn.
+- **What a party gains.** A place in the list frees when its candidate is admitted or dropped, so over time one server
+  brings in many peers, as its answers could already make a walk ask them. What holds is: candidates fill only room
+  (a full bucket takes none, and no entry is ever pushed out for one), the subnet share holds for candidates and
+  entries alike, and at most 4 are pinged a minute.
 
 ### 4.3 Wire
 
@@ -368,9 +410,10 @@ file (new hedged signatures, everything else equal).
 ### 4.6 Refresh
 
 Taking part only. A bucket not heard from for an hour gets one walk toward one of its own contacts' PeerId (a key in
-its range, so no new wire op is needed — `find_peer` takes a PeerId); looked for every 10 min, at
-most 3 refreshes an hour in total. No other background traffic but the publish (§ 4.5) and the query peers' records
-(§ 4.2).
+its range, so no new wire op is needed — `find_peer` takes a PeerId); looked for every 10 min, at most 3 refreshes an
+hour in total. An empty bucket gets none: its candidates' pings (§ 4.2a) fill it, and a walk toward one would let
+the server that named it choose the walk's target. No other background traffic but the publish (§ 4.5), the query
+peers' records (§ 4.2) and the candidates' pings (§ 4.2a: one a bucket at a time, at most 4 a minute).
 
 ### 4.7 What a consumer does
 
@@ -439,7 +482,10 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   Records publish a node's addresses to anyone — that is what taking part means (opt-in, default off).
 - **Load:** nodes answer strangers' `find_peer`; the inbound rate limits stay, plus the per-lookup
   RPC bound.
-- **Eclipse:** v1 mitigations above; the lab measures how many hostile nodes it takes.
+- **Eclipse:** v1 mitigations above; the lab measures how many hostile nodes it takes. Candidates (§ 4.2a) take
+  hints from the host's own walks only, at most one a bucket from each server at a time and 2 from one subnet, picked
+  at random, and admit only a peer whose own pong says it takes part. They fill only a bucket's room: a full bucket
+  takes none and no entry is pushed out for one, the subnet share holds, and at most 4 are pinged a minute.
 - **Helping (§ 8):** a helper sees whom each asker looks for. The cover that many askers give one another grows with
   a helper's volume and is promised nowhere. `ByTarget` limits each helper to a share of an asker's targets; `InTurn`
   spreads load and lets each learn all of them in time (§ 8.4). Neither hides a target from the helper asked. Step 1
@@ -547,8 +593,9 @@ bounded by the walks the limits let start.
 
 **A helped walk and the table.** An asker chooses a helped walk's target, so it would choose which peers the helper
 asks and hears from. So a helped walk never touches the routing table (§ 4.2): its answers admit nobody, move no
-address and refresh nobody's last heard, its hints are no entry, and an ask of it that fails takes
-nobody out. The table changes only through the host's own walks (its lookups, publish, refresh) and what it serves.
+address and refresh nobody's last heard, its hints are no entry and no candidate (§ 4.2a), and an ask of it that
+fails takes nobody out. The table changes only through the host's own walks (its lookups, publish, refresh) and what
+it serves.
 The reach record (PEER_REACH.md § 4) is apart from the table. It takes no failure and no drop from a helped walk:
 Amp names a yielding dial's failure and a yielding link's drop (`LinkEvent::yielding`, v9.21), and the record leaves
 them out, so a helped walk holds nobody down and takes nobody out of the table through the record's sweep. It takes a
@@ -853,6 +900,8 @@ them (the k closest and the query peers, § 4.5), which is what lookups find.
    askers over a carrier on the same link, all held to one network; a walk answered at its deadline; an older server's
    answer to `walk`; fields of the wrong type; a helped lookup over the simulated network under each order; the lab
    with helpers and hosts that look up only through them.
+6. The routing table's candidates (§ 4.2a): hints from the host's own walks pinged into buckets with room. In before
+   item 5's labs are judged and before any default changes.
 
 All in mesh (`AmpDhtProtocolConfig`, `MeshHopPolicy`), no mesh-types change. Additive: a minor (`DhtLookup`'s
 answer callback takes a `DhtLookupReply`, which an answer, `std::nullopt` and an optional answer convert to, so a

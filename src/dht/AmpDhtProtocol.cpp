@@ -148,6 +148,7 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   }
   stats.cached_records = store_.Size() + stats.found_records - held_twice;
   stats.routing_contacts = table_.Size();
+  stats.routing_candidates = table_.CandidateCount();
   DhtServer::Stats inbound;
   {
     std::lock_guard lock(server_mu_);
@@ -191,6 +192,8 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.helped_asks = outbound.helped_asks;
   stats.helped_lookups_out_of_time = outbound.helped_lookups_out_of_time;
   stats.helpers_held = outbound.helpers_held;
+  stats.candidate_pings = outbound.candidate_pings;
+  stats.candidates_admitted = outbound.candidates_admitted;
   return stats;
 }
 
@@ -202,6 +205,9 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
   object.set("cached_records", static_cast<int64_t>(stats.cached_records));
   object.set("found_records", static_cast<int64_t>(stats.found_records));
   object.set("routing_contacts", static_cast<int64_t>(stats.routing_contacts));
+  object.set("routing_candidates", static_cast<int64_t>(stats.routing_candidates)); // counts only, never a peer
+  object.set("candidate_pings", static_cast<int64_t>(stats.candidate_pings));
+  object.set("candidates_admitted", static_cast<int64_t>(stats.candidates_admitted));
   object.set("inbound_find_peer", static_cast<int64_t>(stats.inbound_find_peer));
   object.set("inbound_store", static_cast<int64_t>(stats.inbound_store));
   object.set("inbound_rate_limited", static_cast<int64_t>(stats.inbound_rate_limited));

@@ -270,6 +270,7 @@ TEST(DhtHelpServerTest, AHelpedWalkLeavesTheTableAsItWas) {
   EXPECT_EQ(RecordsIn(missed), 0u);
   EXPECT_TRUE(missed.getIf<bool>("walked").value_or(false)) << "walked, and nobody had it";
   EXPECT_EQ(TableOf(*helper.b), before) << "R answered the walk; the table did not hear it";
+  EXPECT_EQ(helper.b->RoutingTable().CandidateCount(), 0u) << "nor took its hints as candidates (§ 4.2a)";
 
   const common::Object held = helper.FindPeer(kNobody, common::Value(true));
   EXPECT_TRUE(held.getIf<bool>("walked").value_or(false)) << "this asker's miss, still cached";
@@ -384,12 +385,14 @@ TEST(DhtHelpServerTest, AHelpedWalksDialsToOneNetworkArePaced) {
   EXPECT_EQ(walked.getString("op").value_or(""), "find_peer_result") << common::DumpJson(walked);
   const uint64_t paced = helper.b->Stats().help_dials_paced;
   EXPECT_EQ(paced, named.size() - kHelpDialsPerNetworkPerMinute) << "every name asked; past twelve, none dialled";
+  EXPECT_EQ(helper.b->RoutingTable().CandidateCount(), 0u) << "a helped walk's hints are no candidates (§ 4.2a)";
 
   SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
   helper.b->FindPeer(kNobodyElse, [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
   h.PumpUntil([&] { return wait.IsSettled(); }, 20'000);
   ASSERT_TRUE(wait.IsSettled());
   EXPECT_EQ(helper.b->Stats().help_dials_paced, paced) << "the host's own lookup dials as it always has";
+  EXPECT_GT(helper.b->RoutingTable().CandidateCount(), 0u) << "the host's own lookup's hints are";
 
   // A minute on, the network's pace has room again (all twenty would be paced otherwise; R itself, its link gone
   // idle meanwhile, may be one of the twelve dials).
