@@ -146,11 +146,13 @@ hints those walks are given still name live peers there. So, taking part only, a
   work as a helped walk's ask is (§ 8.2): its dial and link give way to the host's own, and a dial that fails holds
   nobody down in the reach record.
 - **Admission:** a `pong` as itself (the session proves the PeerId) with `participant: true` admits it as § 4.2 does
-  (its bucket's subnet share still holds), at an address something proved: its own record's if held, else the one
-  its link dialled if that names it; else it is admitted once its record is cached, as any participant. A bucket that
-  filled since its ping went out holds it as a replacement, and pings its oldest, as for any newcomer. Any other
-  answer, or none, drops it: it is not pinged again unless a later hint names it anew. A ping this host did not send
-  (its own caps refused it) says nothing of the peer: the candidate waits for another turn.
+  (its bucket's subnet share still holds), at an address something proved: the one its link dialled if that names
+  it, unless its own record held lists that one, whose dial address then stays first; its held record's when the
+  dialled one does not name it; else it is admitted once its record is cached, as any participant. A held record
+  that does not list the dialled address only states one, and may be an old one: the session proved the other. A
+  bucket that filled since its ping went out holds it as a replacement, and pings its oldest, as for any newcomer.
+  Any other answer, or none, drops it: it is not pinged again unless a later hint names it anew. A ping this host did
+  not send (its own caps refused it) says nothing of the peer: the candidate waits for another turn.
 - **What a party gains.** A place in the list frees when its candidate is admitted or dropped, so over time one server
   brings in many peers, as its answers could already make a walk ask them. What holds is: candidates fill only room
   (a full bucket takes none, and no entry is ever pushed out for one), the subnet share holds for candidates and

@@ -220,8 +220,9 @@ TEST(AmpDhtProtocolTest, ParticipantsEnterTheRoutingTable) {
 // through its query peer R alone (`QueryPeers`, no hint followed); R's answer names B. A's tick pings B, whose pong
 // says it takes part: B is admitted. While A starts, B is held down at A, so A's publish walk does not ask it. A host
 // that does not take part keeps no candidates. A candidate whose ping nobody answers as a participant (B's DHT gone)
-// is dropped, and the hint's address it registered leaves A's dial book.
-enum class Candidates { Admitted, NotTakingPart, PeerGone };
+// is dropped, and the hint's address it registered leaves A's dial book. When the record A holds for B names an address
+// B is not at, and A's ping reaches B at another it knows, the entry is at the one the ping reached.
+enum class Candidates { Admitted, NotTakingPart, PeerGone, HeldRecordIsOld };
 void HintsBecomeCandidates(const Candidates how) {
   const bool a_takes_part = how != Candidates::NotTakingPart;
   auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
@@ -247,7 +248,11 @@ void HintsBecomeCandidates(const Candidates how) {
   };
   node_r.Configure(config(h->peer_id_r, h->ma_r, h->relay, {}));
   node_r.Start();
-  node_b.Configure(config(h->peer_id_b, h->ma_b, h->bob, {h->peer_id_r}));
+  pp::adp::IpEndpoint gone = h->addr_b;
+  gone.port = static_cast<uint16_t>(gone.port + 1);
+  const std::string ma_b_old = *pp::amp::FormatAdpMultiaddr(gone, h->peer_id_b); // nobody there
+  const bool old_record = how == Candidates::HeldRecordIsOld;
+  node_b.Configure(config(h->peer_id_b, old_record ? ma_b_old : h->ma_b, h->bob, {h->peer_id_r}));
   node_b.Start();
   h->PumpUntil([&]() { return node_r.RoutingTable().Contains(h->peer_id_b); }, 4000);
   ASSERT_TRUE(node_r.RoutingTable().Contains(h->peer_id_b));
@@ -269,6 +274,10 @@ void HintsBecomeCandidates(const Candidates how) {
   h->PumpUntil([&]() { return false; }, 300);
   ASSERT_FALSE(node_a.RoutingTable().Contains(h->peer_id_b)) << "nobody asked B";
   EXPECT_EQ(node_b.Stats().inbound_find_peer, 0u);
+  if (old_record) {
+    ASSERT_EQ(PeerRoutingRecordDialAddr(found.value().record), ma_b_old) << "A holds a record naming where B is not";
+    ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_b, h->ma_b))) << "A knows where B is";
+  }
 
   if (!a_takes_part) {
     EXPECT_EQ(node_a.RoutingTable().CandidateCount(), 0u) << "taking part only";
@@ -297,7 +306,8 @@ void HintsBecomeCandidates(const Candidates how) {
     node_a.Tick();
     h->PumpUntil([&]() { return node_a.RoutingTable().Contains(h->peer_id_b); }, 4000);
     ASSERT_TRUE(node_a.RoutingTable().Contains(h->peer_id_b)) << "its pong said it takes part";
-    EXPECT_EQ(node_a.RoutingTable().Find(h->peer_id_b)->multiaddr, h->ma_b);
+    EXPECT_EQ(node_a.RoutingTable().Find(h->peer_id_b)->multiaddr, h->ma_b)
+        << (old_record ? "where the ping reached it, not the held record's" : "its own record's");
     const DhtOpsStats stats = node_a.Stats();
     EXPECT_EQ(stats.candidate_pings, 1u);
     EXPECT_EQ(stats.candidates_admitted, 1u);
@@ -313,6 +323,10 @@ void HintsBecomeCandidates(const Candidates how) {
 
 TEST(AmpDhtProtocolTest, AHintTheWalkDidNotFollowIsPingedIntoTheTable) {
   HintsBecomeCandidates(Candidates::Admitted);
+}
+
+TEST(AmpDhtProtocolTest, ACandidateIsAdmittedWhereItsPingReachedItNotWhereAnOldRecordSays) {
+  HintsBecomeCandidates(Candidates::HeldRecordIsOld);
 }
 
 TEST(AmpDhtProtocolTest, AHostNotTakingPartKeepsNoCandidates) {

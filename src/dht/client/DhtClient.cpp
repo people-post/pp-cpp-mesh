@@ -347,15 +347,19 @@ void DhtClient::PingCandidate(const DhtCandidate& candidate) {
         }
         DhtRoutingTable::Heard admitted = DhtRoutingTable::Heard::Rejected;
         if (heard == PingHeard::Participant) {
-          // At an address something proved: its own record's, held; else the one its link dialled, which the session
-          // proved, if that names it. Else none yet: it is admitted once its record is cached, as any participant.
-          // As any participant heard from, a bucket that filled since the take holds it as a replacement and pings
-          // its oldest.
+          // At an address something proved. The one its link dialled, if that names it: the session proved it is
+          // there now, unless the record held lists it, whose dial address then stays first (the peer's own word,
+          // and the same one). A held record that does not list it states an address only, and may be an old one.
+          // With neither, none yet: it is admitted once its record is cached, as any participant. As any participant
+          // heard from, a bucket that filled since the take holds it as a replacement and pings its oldest.
+          const std::string dialled = runtime_.GetLinkSnapshot(peer_id).multiaddr;
+          const bool dialled_names_it = pp::amp::PeerIdFromMultiaddr(dialled) == peer_id;
+          const std::optional<PeerRoutingRecord> held = Held(peer_id);
           std::string at;
-          if (auto held = Held(peer_id)) {
+          if (held && (!dialled_names_it || std::find(held->multiaddrs.begin(), held->multiaddrs.end(), dialled) !=
+                                                held->multiaddrs.end())) {
             at = PeerRoutingRecordDialAddr(*held);
-          } else if (const std::string dialled = runtime_.GetLinkSnapshot(peer_id).multiaddr;
-                     pp::amp::PeerIdFromMultiaddr(dialled) == peer_id) {
+          } else if (dialled_names_it) {
             at = dialled;
           }
           admitted = NoteHeard(peer_id, at);
