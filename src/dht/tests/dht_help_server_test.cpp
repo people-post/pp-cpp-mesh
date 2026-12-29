@@ -396,6 +396,35 @@ TEST(DhtHelpServerTest, AHostsLookupAfterAMissWalksPastWhatItHolds) {
   EXPECT_EQ(helper.b->Stats().after_miss_nothing_newer, 2u);
 }
 
+// A lookup after a miss that nobody answered says nothing about the target: the next one, inside the minute, walks
+// (docs/DHT.md § 4.4).
+TEST(DhtHelpServerTest, ALookupAfterAMissNobodyAnsweredLeavesTheMinutesTurn) {
+  Helper helper = Helper::Make(true);
+  test::AmpMeshTripleHarness& h = *helper.h;
+  const std::string& r = h.peer_id_r;
+  const auto after_miss = [&helper, &h](const std::string& target) {
+    SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+    helper.b->FindPeerAfterMiss(target,
+                                [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
+    h.PumpUntil([&] { return wait.IsSettled(); }, 30'000);
+    EXPECT_TRUE(wait.IsSettled());
+    return wait.Wait(std::chrono::seconds(1), AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::Timeout, "unsettled"));
+  };
+  ASSERT_TRUE(helper.b->LocalRecord(r).has_value()) << "B found R while warming its query peers";
+  const uint64_t issued = helper.b->Stats().find_peer_issued;
+
+  h.io_b->SetDropRate(1.0); // B's own network is gone: its walk hears nobody
+  const auto unheard = after_miss(r);
+  EXPECT_FALSE(static_cast<bool>(unheard)) << "nobody answered: no word on R, not nothing_newer";
+  EXPECT_EQ(helper.b->Stats().after_miss_lookups, 1u);
+  EXPECT_EQ(helper.b->Stats().after_miss_nothing_newer, 0u);
+
+  h.io_b->SetDropRate(0.0);
+  (void)after_miss(r);
+  EXPECT_EQ(helper.b->Stats().after_miss_lookups, 2u) << "inside the minute, and it walked again";
+  EXPECT_EQ(helper.b->Stats().find_peer_issued, issued + 2);
+}
+
 // An asker chooses a helped walk's target, so it must not choose what the helper's table learns (§ 8.2).
 TEST(DhtHelpServerTest, AHelpedWalkLeavesTheTableAsItWas) {
   Helper helper = Helper::Make(true);

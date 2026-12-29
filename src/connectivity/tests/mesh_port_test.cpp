@@ -1251,6 +1251,46 @@ TEST_F(MeshPortTest, AnOpenToAPeerThatWentWalksOnceAfterItsMissAndNotAgainInTheM
   EXPECT_EQ(after_two.after_miss_nothing_newer, after_one.after_miss_nothing_newer + 1);
 }
 
+// The record a host holds is what a reach failed at only if a lookup registered it (docs/DHT.md § 4.4): one the DHT
+// found on its own, never dialled, is dialled after the miss, with no walk.
+TEST_F(MeshPortTest, AfterAMissARecordHeldButNeverDialledIsDialledWithNoWalk) {
+  auto served = std::make_shared<Served>();
+  Node s;
+  Node a;
+  Node b;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(b, {s.host.LocalPeerId()}, true);
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(a, {s.host.LocalPeerId()}, false);
+  ASSERT_TRUE(WaitHeld(s, b.host.LocalPeerId()));
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  const std::string peer = b.host.LocalPeerId();
+
+  // A's DHT holds B's record (its own lookup, not a port's: nothing registered), and A's dial book an old address.
+  AmpDhtProtocol* dht = MeshHostInternal::AmpDht(a.host);
+  ASSERT_NE(dht, nullptr);
+  std::promise<bool> held;
+  dht->FindPeer(peer, [&held](const AmpDhtProtocol::FindPeerRoe& found) { held.set_value(static_cast<bool>(found)); });
+  ASSERT_TRUE(held.get_future().get());
+  ASSERT_TRUE(a.connectivity.Dial()->RegisterEndpoint(peer, "/ip4/127.0.0.1/udp/9/adp/2/p2p/" + peer));
+
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  const DhtOpsStats before = dht->Stats();
+  const auto opened = OpenAndWait(*port, peer, 40s); // the old address's dials time out (~16 s), then the held one
+  ASSERT_TRUE(opened.has_value());
+  EXPECT_TRUE(*opened) << opened->error().message;
+  const DhtOpsStats after = dht->Stats();
+  EXPECT_EQ(after.find_peer_issued, before.find_peer_issued) << "no walk past a record never dialled";
+  EXPECT_EQ(after.after_miss_lookups, before.after_miss_lookups);
+}
+
 // A lookup through a helper (docs/DHT.md § 8.4) answers the helper's PeerId beside `known`, though `helpers` names it
 // by a dial key of its own; a relay's key is its PeerId, so that is what Lower ranks. Under Lower the open still
 // reaches the peer: the helper is only moved in the circuit's walk, never dropped.

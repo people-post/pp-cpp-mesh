@@ -388,6 +388,14 @@ private:
   /** The relays peers name, by PeerId (state lane); at most kMaxPeerRelaysBook peers. */
   std::unordered_map<std::string, std::vector<std::string>> peer_relays_;
   static constexpr size_t kMaxPeerRelaysBook = 4096;
+  /**
+   * The `seq` of the newest DHT record a lookup's answer registered for each peer (state lane); at most
+   * kMaxPeerRelaysBook peers, emptied when full. A lookup after a miss looks past the record held only when it is one
+   * of these: one never registered was not what the reach failed at, so it is registered first (docs/DHT.md § 4.4).
+   */
+  std::unordered_map<std::string, int64_t> dht_registered_seq_;
+  void NoteDhtRegisteredOnLane(const std::string& peer_id, int64_t seq);
+  bool DhtRegisteredOnLane(const std::string& peer_id, int64_t seq) const;
   void RegisterPeerRelaysOnLane(const std::string& peer_id, const std::vector<std::string>& relays);
   /** LookUpPeerFound and LookUpPeerAfterMiss. */
   void LookUpPeerIn(const std::string& peer_id, bool after_miss, std::function<void(PeerLookUp)> done);

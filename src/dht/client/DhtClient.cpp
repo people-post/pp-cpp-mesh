@@ -825,13 +825,17 @@ void DhtClient::FindPeerAfterMiss(const std::string& target_peer_id, std::functi
     ++after_miss_lookups_;
   }
   const int64_t floor = held->seq;
+  auto answered = std::make_shared<std::atomic<bool>>(false);
   FindPeerIn(
       Lookup(), target_peer_id,
-      [this, target_peer_id, floor, nothing_newer, on_done = std::move(on_done)](FindPeerRoe found) {
-        if (!found && (found.error().GetCode() == Err::ConcurrencyLimit || IsLocalRefusal(found.error().GetCode()))) {
-          // Not looked: refused here before anything was asked. The minute's turn is not spent.
+      [this, target_peer_id, floor, nothing_newer, answered, on_done = std::move(on_done)](FindPeerRoe found) {
+        if (!found && !answered->load()) {
+          // Nobody answered (refused here, nobody to ask, no answer heard): no word on the target, so the minute's turn
+          // is not spent, as FindPeer keeps no miss for a walk nobody answered.
           std::lock_guard lock(not_found_mutex_);
           after_miss_until_ms_.erase(target_peer_id);
+          on_done(std::move(found));
+          return;
         }
         if (!found && found.error().GetCode() == Err::NotFound) {
           // Nobody had one newer: the record held (the newest this host knows of) is the answer, and says so.
@@ -851,11 +855,12 @@ void DhtClient::FindPeerAfterMiss(const std::string& target_peer_id, std::functi
         }
         on_done(std::move(found));
       },
-      floor);
+      floor, answered);
 }
 
 void DhtClient::FindPeerIn(const DhtLookupMode mode, const std::string& target_peer_id,
-                           std::function<void(FindPeerRoe)> on_done, const std::optional<int64_t> seq_floor) {
+                           std::function<void(FindPeerRoe)> on_done, const std::optional<int64_t> seq_floor,
+                           std::shared_ptr<std::atomic<bool>> answered) {
   if (!IsStarted()) {
     on_done(FindPeerRoe::error(Failure::Of(Err::NotStarted, "dht service not started")));
     return;
@@ -902,7 +907,7 @@ void DhtClient::FindPeerIn(const DhtLookupMode mode, const std::string& target_p
     ++find_peer_issued_;
   }
   if (mode == DhtLookupMode::Helped) {
-    FindPeerHelped(target_peer_id, std::move(on_done), seq_floor);
+    FindPeerHelped(target_peer_id, std::move(on_done), seq_floor, std::move(answered));
     return;
   }
   // QueryPeers asks the query peers alone and follows no hints, as a host that does not take part does (§ 4.4).
@@ -911,8 +916,11 @@ void DhtClient::FindPeerIn(const DhtLookupMode mode, const std::string& target_p
   limits.seq_floor = seq_floor;
   Walk(
       target_peer_id, limits,
-      [this, target_peer_id, on_done, seq_floor](WalkOutcome outcome) {
+      [this, target_peer_id, on_done, seq_floor, answered](WalkOutcome outcome) {
         inflight_lookups_.fetch_sub(1, std::memory_order_acq_rel);
+        if (answered && outcome.answered > 0) {
+          answered->store(true);
+        }
         if (outcome.record) {
           found_.Put(DhtFoundRecords::kSelf, *outcome.record);
           DhtFindPeerResult result;
@@ -952,14 +960,17 @@ struct DhtClient::HelpedLookup {
   std::shared_ptr<std::function<void()>> let_go;
   /** After a miss: a helper's record at or below it is none found, and the next helper is asked (§ 8.4). */
   std::optional<int64_t> seq_floor;
+  /** Set once a helper answered (FindPeerIn's `answered`); may be null. */
+  std::shared_ptr<std::atomic<bool>> answered;
 };
 
 void DhtClient::FindPeerHelped(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done,
-                               const std::optional<int64_t> seq_floor) {
+                               const std::optional<int64_t> seq_floor, std::shared_ptr<std::atomic<bool>> answered) {
   auto lookup = std::make_shared<HelpedLookup>(helpers_.OrderFor(target_peer_id, config_.helpers));
   lookup->target = target_peer_id;
   lookup->done = std::move(on_done);
   lookup->seq_floor = seq_floor;
+  lookup->answered = std::move(answered);
   if (lookup->round.Empty()) {
     // The consumer chose whom its lookups go to: no falling back to the query peers (docs/DHT.md § 8.4).
     FinishHelped(lookup, FindPeerRoe::error(Failure::Of(Err::NoHelpers, "dht: no helpers listed")));
@@ -1054,6 +1065,9 @@ void DhtClient::OnHelperAnswer(const std::shared_ptr<HelpedLookup>& lookup, cons
     }
     pass_on(FailureFromErrorReply(response, "find_peer"));
     return;
+  }
+  if (lookup->answered) {
+    lookup->answered->store(true);
   }
   bool saw_bad = false;
   std::optional<PeerRoutingRecord> self_answer;

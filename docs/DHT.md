@@ -263,14 +263,19 @@ all k it must store at.)
   `DhtLookup::Outcome::not_looked` says so.
 
 **After a miss** (`FindPeerAfterMiss`: a port's lookup after a reach to the peer missed, § 8.4), what this host holds
-for the peer is what that reach just failed at, so it does not answer, nor does a miss in the negative cache. The
-lookup runs with a `seq` floor, the held record's (`DhtLookup::Limits::seq_floor`): a record at or below it is nothing
-found, and the walk goes on (helped: the next helper is asked, § 8.4). A newer record answers as any record does. If
-none turns up, the held record answers with `nothing_newer`: it stays held, no miss is kept, and the port does not
-dial it again (`LookUpPeerFound` answers `known: false`, `nothing_newer`). One such walk a target runs per 60 s
-(`kNotFoundCacheMs`); another inside that answers the same at once, with no walk. One refused here before it asked
-anyone (§ 8.2) does not use up the 60 s. With nothing held it is an ordinary lookup. The floor stays on this host:
-nothing on the wire changes. The status counts `after_miss_lookups` and `after_miss_nothing_newer`.
+for the peer is what that reach just failed at, if a lookup's answer registered it (`MeshConnectivity` keeps the `seq`
+it registered, per peer): then it does not answer, nor does a miss in the negative cache. A record held that no lookup
+registered (a STORE taken here, a walk of the DHT's own) was not dialled: it is registered and dialled first, with no
+walk and no turn of the minute spent. The lookup runs with a `seq` floor, the held record's
+(`DhtLookup::Limits::seq_floor`): a record at or below it is nothing found, and the walk goes on (helped: the next
+helper is asked, § 8.4). A newer record answers as any record does. If none turns up, the held record answers with
+`nothing_newer`: it stays held, no miss is kept, and the port does not dial it again (`LookUpPeerAfterMiss` answers
+`known: false`, `nothing_newer`; `known: true` if the walk left the peer connected). One such walk a target runs per
+60 s (`kNotFoundCacheMs`); another inside that answers the same at once, with no walk. A walk nobody answered (refused
+here before it asked anyone, § 8.2; nobody to ask; no answer heard) does not use up the 60 s. A second lookup after a
+miss while the first still walks answers `nothing_newer` at once: that open fails, and the next finds what the first
+registered. With nothing held it is an ordinary lookup. The floor stays on this host: nothing on the wire changes. The
+status counts `after_miss_lookups` and `after_miss_nothing_newer`.
 
 An answered record is used only when it reads (§ 4.5a), names the target `peer_id`, is not expired (§ 4.5b), and
 verifies: when its subject answered, under the session's key (which then becomes its `public_key_b64`); otherwise
