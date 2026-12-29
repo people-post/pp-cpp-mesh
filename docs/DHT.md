@@ -196,7 +196,10 @@ all k it must store at.)
   reputation cooldown are skipped.
 - **Walk:** a shortlist ordered by XOR distance to the key; α = 3 asks in flight to the closest not yet asked;
   `closer_peers` hints join the shortlist (once each; not ourselves, not held down, not in cooldown). A host that
-  does not take part follows no hints (D2).
+  does not take part follows no hints (D2). A peer whose ask failed is asked again if a hint names it at an address
+  it was not asked at (it may have moved; the table and older hints still name where it was), at most 3 addresses
+  a lookup (`DhtLookup::kAddressesPerCandidate`). Such an ask dials the hint's address first unless the peer is
+  connected; the address it had stays one of its dial candidates.
 - **Stop:** no new asks once a valid record arrived, the k closest seen have all answered or failed, 30 asks were
   sent, or 8 s (`kLookupBudgetMs`) passed; it finishes when the asks in flight settle. The best record wins: a self
   answer (the subject answering for itself) over any other at any `seq`, else the highest `seq`.

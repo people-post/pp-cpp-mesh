@@ -23,6 +23,8 @@ struct DhtLookupCandidate {
   std::optional<DhtKey> key;
   /** From a `closer_peers` hint or the routing table; empty for the configured query peers. */
   std::string hint_addr;
+  /** Asked again at `hint_addr` after an ask at another address failed: the peer may have moved. */
+  bool after_failure = false;
 };
 
 /** What one asked peer answered, already checked by the asker. */
@@ -37,7 +39,8 @@ struct DhtLookupAnswer {
 /**
  * One iterative Kademlia lookup (docs/DHT.md § 4.4): a shortlist ordered by XOR distance to the
  * target; `alpha` asks in flight to the closest not yet asked; `closer_peers` hints join the
- * shortlist (deduplicated, minus `skip`). It stops issuing once a valid record has arrived (unless
+ * shortlist (deduplicated, minus `skip`; a peer that failed is asked again at an address a hint gives that it was not
+ * asked at, up to `kAddressesPerCandidate` addresses). It stops issuing once a valid record has arrived (unless
  * `stop_at_record` is off — a walk to the k closest, for publishing and refresh), the k closest
  * known have all answered or failed, `max_asks` were sent, or `budget` has passed — and finishes
  * when the asks in flight settle, with the best record (a self answer first, else the highest seq)
@@ -47,6 +50,8 @@ struct DhtLookupAnswer {
  */
 class DhtLookup : public std::enable_shared_from_this<DhtLookup> {
 public:
+  /** The addresses one peer is asked at in one lookup: its first, and those hints give after a failure. */
+  static constexpr size_t kAddressesPerCandidate = 3;
   struct Limits {
     size_t alpha = 3;
     size_t k = 20;
@@ -96,6 +101,8 @@ private:
   struct Entry {
     DhtLookupCandidate candidate;
     State state = State::Fresh;
+    /** The addresses it was asked at or is to be (its first, then hints' after a failure). */
+    std::vector<std::string> addresses;
   };
 
   void AddLocked(DhtLookupCandidate candidate);

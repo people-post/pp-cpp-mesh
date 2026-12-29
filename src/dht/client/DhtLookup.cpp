@@ -29,7 +29,23 @@ DhtLookup::DhtLookup(const std::string& target_peer_id, const Limits limits, Ask
 }
 
 void DhtLookup::AddLocked(DhtLookupCandidate candidate) {
-  if (candidate.peer_key.empty() || seen_.contains(candidate.peer_key)) {
+  if (candidate.peer_key.empty()) {
+    return;
+  }
+  if (seen_.contains(candidate.peer_key)) {
+    // A peer that failed, hinted at an address it was not asked at: it may have moved there (its table entry, or an
+    // older hint, still named where it was). Asked once more there; a dial to it proves the PeerId.
+    const auto it = std::find_if(shortlist_.begin(), shortlist_.end(),
+                                 [&](const Entry& e) { return e.candidate.peer_key == candidate.peer_key; });
+    if (it == shortlist_.end() || it->state != State::Failed || candidate.hint_addr.empty() ||
+        it->addresses.size() >= kAddressesPerCandidate ||
+        std::find(it->addresses.begin(), it->addresses.end(), candidate.hint_addr) != it->addresses.end()) {
+      return;
+    }
+    it->addresses.push_back(candidate.hint_addr);
+    it->candidate.hint_addr = std::move(candidate.hint_addr);
+    it->candidate.after_failure = true;
+    it->state = State::Fresh;
     return;
   }
   seen_.insert(candidate.peer_key);
@@ -44,7 +60,11 @@ void DhtLookup::AddLocked(DhtLookupCandidate candidate) {
     return e.candidate.key && !DhtCloser(*target_key_, *candidate.key, *e.candidate.key);
   };
   auto at = std::find_if_not(shortlist_.begin(), shortlist_.end(), before);
-  shortlist_.insert(at, Entry{std::move(candidate)});
+  Entry entry{std::move(candidate)};
+  if (!entry.candidate.hint_addr.empty()) {
+    entry.addresses.push_back(entry.candidate.hint_addr);
+  }
+  shortlist_.insert(at, std::move(entry));
 }
 
 bool DhtLookup::StopIssuingLocked() const {

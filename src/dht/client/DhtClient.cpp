@@ -737,8 +737,14 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
 void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::string& target_peer_id,
                            std::function<void(CodedRoe<DhtLookupAnswer, Err>)> done) {
   const std::string& peer_key = candidate.peer_key;
-  if (!candidate.hint_addr.empty() && !runtime_.GetLinkSnapshot(peer_key).has_endpoint) {
-    (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr); // dialling it proves the PeerId
+  if (!candidate.hint_addr.empty()) {
+    // Dialling it proves the PeerId. A known endpoint is kept, unless the ask there failed and the peer is not
+    // connected: then the hint's address is dialled first (the others stay its candidates).
+    const pp::amp::PeerLinkSnapshot link = runtime_.GetLinkSnapshot(peer_key);
+    if (!link.has_endpoint || (candidate.after_failure && link.phase != pp::amp::PeerLinkPhase::Connected &&
+                               link.multiaddr != candidate.hint_addr)) {
+      (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr);
+    }
   }
   common::Object request;
   request.set("op", "find_peer");
