@@ -197,9 +197,9 @@ std::vector<std::string> DhtClient::FilteredQueryPeerKeys() {
   return keys;
 }
 
-void DhtClient::NoteHeard(const std::string& peer_id, const std::string& dial_addr) {
+DhtRoutingTable::Heard DhtClient::NoteHeard(const std::string& peer_id, const std::string& dial_addr) {
   if (peer_id.empty() || dial_addr.empty()) {
-    return;
+    return DhtRoutingTable::Heard::Rejected;
   }
   const int64_t now_ms = clocks_.SteadyMs();
   const DhtRoutingTable::HeardResult heard = table_.NoteHeard(peer_id, dial_addr, now_ms);
@@ -207,6 +207,7 @@ void DhtClient::NoteHeard(const std::string& peer_id, const std::string& dial_ad
       now_ms - heard.ping->last_heard_ms >= kQuietBeforePingMs) {
     PingContact(*heard.ping);
   }
+  return heard.heard;
 }
 
 void DhtClient::NoteAnswered(const std::string& peer_key, const common::Object& response,
@@ -343,10 +344,11 @@ void DhtClient::PingCandidate(const DhtCandidate& candidate) {
         if (PingHeardOf(resp, peer_id) != PingHeard::Participant) {
           return;
         }
-        // Admitted where the session proved it: the address its link dialled, if that names it, else the hint's.
+        // Admitted where the session proved it: the address its link dialled, if that names it, else the hint's. As any
+        // participant heard from: a bucket that filled since the take holds it as a replacement and pings its oldest.
         const std::string dialled = runtime_.GetLinkSnapshot(peer_id).multiaddr;
         const std::string at = pp::amp::PeerIdFromMultiaddr(dialled) == peer_id ? dialled : candidate.multiaddr;
-        if (table_.NoteHeard(peer_id, at, clocks_.SteadyMs()).heard == DhtRoutingTable::Heard::Added) {
+        if (NoteHeard(peer_id, at) == DhtRoutingTable::Heard::Added) {
           std::lock_guard lock(stats_mutex_);
           ++candidates_admitted_;
         }

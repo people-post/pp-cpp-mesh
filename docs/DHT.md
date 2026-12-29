@@ -142,7 +142,8 @@ hints those walks are given still name live peers there. So, taking part only, a
   peer, never in place of one. A ping is upkeep, so yielding work as a helped walk's ask is (§ 8.2): its dial and link
   give way to the host's own, and a dial that fails holds nobody down in the reach record.
 - **Admission:** a `pong` as itself (the session proves the PeerId) with `participant: true` admits it as § 4.2 does
-  (its bucket's subnet share still holds), at the address its link dialled. Any other answer, none, or a ping this
+  (its bucket's subnet share still holds), at the address its link dialled; a bucket that filled since its ping went
+  out holds it as a replacement, and pings its oldest, as for any newcomer. Any other answer, none, or a ping this
   host did not send drops it: it is not pinged again unless a later hint names it anew.
 - What a party that runs many servers gains is bounded as before: each of its servers holds one candidate a bucket,
   its peers of one subnet at most 2, and an admitted one is an entry as any other (`kMaxPerSubnet` a bucket).

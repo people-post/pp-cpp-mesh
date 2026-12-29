@@ -262,8 +262,11 @@ public:
    */
   void WalkForAsker(const std::string& asker, const std::string& target_peer_id, std::chrono::milliseconds budget,
                     std::function<void(HelpWalked)> done);
-  /** A DHT participant was heard from over an authenticated exchange: admit or refresh it. */
-  void NoteHeard(const std::string& peer_id, const std::string& dial_addr);
+  /**
+   * A DHT participant was heard from over an authenticated exchange: admit or refresh it. A full bucket's oldest, quiet
+   * long enough, is pinged (§ 4.2). What the table did; `Rejected` when either is empty.
+   */
+  DhtRoutingTable::Heard NoteHeard(const std::string& peer_id, const std::string& dial_addr);
   /** The peer's row changed what it offers: a NotServed hold on it ends now. */
   void ForgetNotServed(const std::string& peer_id);
   /** Held after a NotServed answer: asked nothing until the hold ends. */
