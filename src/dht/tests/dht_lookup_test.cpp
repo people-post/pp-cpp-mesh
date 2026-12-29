@@ -366,6 +366,50 @@ TEST(DhtLookupTest, APeerNotAskedIsNotAskedAgainAtTheAddressAHintGives) {
   }
 }
 
+// The k closest a walk ends on are those that have not failed (a stale table often has several): a peer not asked
+// behind them is still one of its closest, and no record then is no miss. Behind k that answered, it is not.
+TEST(DhtLookupTest, APeerNotAskedBehindTheFailedClosestIsStillNotLooked) {
+  const std::string target = Pid(7);
+  std::vector<std::string> ids;
+  for (int i = 20; i < 27; ++i) {
+    ids.push_back(Pid(i));
+  }
+  const DhtKey key = *DhtKeyOfPeerId(target);
+  std::sort(ids.begin(), ids.end(), [&](const std::string& a, const std::string& b) {
+    return DhtCloser(key, *DhtKeyOfPeerId(a), *DhtKeyOfPeerId(b)); // closest first
+  });
+  // Known at first: positions 3 to 6, the 3rd refused here. Their answers name 0 to 2, closer; those fail, or answer.
+  std::vector<DhtLookupCandidate> seeds;
+  for (size_t at = 3; at < ids.size(); ++at) {
+    seeds.push_back({ids[at], std::nullopt, {}});
+  }
+  for (const bool closest_fail : {true, false}) {
+    std::optional<DhtLookup::Outcome> outcome;
+    DhtLookup::Run(
+        target, seeds, DhtLookup::Limits::ForK(3),
+        [&](const DhtLookupCandidate& asked, DhtLookup::AnswerCb answer) {
+          const size_t at = static_cast<size_t>(std::find(ids.begin(), ids.end(), asked.peer_key) - ids.begin());
+          if (at == 3) {
+            answer(DhtLookupReply::NotAsked());
+          } else if (at < 3) {
+            answer(closest_fail ? DhtLookupReply(std::nullopt) : DhtLookupReply(DhtLookupAnswer{}));
+          } else {
+            DhtLookupAnswer hints;
+            for (size_t closer = 0; closer < 3; ++closer) {
+              hints.closer.push_back(DhtCloserPeer{ids[closer], Ma(20 + static_cast<int>(closer))});
+            }
+            answer(std::move(hints));
+          }
+        },
+        {}, [&](DhtLookup::Outcome done) { outcome = std::move(done); });
+    ASSERT_TRUE(outcome.has_value()) << "closest fail: " << closest_fail;
+    EXPECT_FALSE(outcome->record.has_value());
+    EXPECT_EQ(outcome->not_asked, 1u);
+    EXPECT_EQ(outcome->answered, closest_fail ? 3u : 6u);
+    EXPECT_EQ(outcome->not_looked, closest_fail) << "closest fail: " << closest_fail;
+  }
+}
+
 // Hints are not signed: a lying server chooses where a retry dials. So never twice at one address, and at most
 // kRetriesPerLookup retries a lookup, however many addresses hints name.
 TEST(DhtLookupTest, AFailedContactIsAskedAgainAFewTimesAtMost) {

@@ -146,7 +146,14 @@ void DhtLookup::Pump() {
       outcome.asked = asked_ + asked_again_;
       outcome.answered = answered_;
       outcome.not_asked = not_asked_;
-      for (size_t i = 0; i < shortlist_.size() && i < limits_.k; ++i) {
+      // The k closest the walk ended on are those that have not failed, as Pump counts them: a peer not asked among
+      // them, behind any number that failed, is a place the walk did not look.
+      size_t considered = 0;
+      for (size_t i = 0; i < shortlist_.size() && considered < limits_.k; ++i) {
+        if (shortlist_[i].state == State::Failed) {
+          continue;
+        }
+        ++considered;
         outcome.not_looked = outcome.not_looked || shortlist_[i].state == State::NotAsked;
       }
       for (const Entry& entry : shortlist_) {
