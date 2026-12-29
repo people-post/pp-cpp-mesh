@@ -54,7 +54,7 @@ using MeshPortOpenCb = std::function<void(MeshPortOpenRoe)>;
  * without the first.
  *
  * Before reaching a peer it has no address for, an open (and Warm) looks the peer up in the DHT and registers what
- * its record holds (`MeshConnectivity::LookUpPeerFound`), as the app's policy says (`MeshHopPolicy::dht_lookup`,
+ * its record holds (`MeshConnectivity::LookUpPeerFound`), as the host's policy says (`MeshHopPolicy::dht_lookup`,
  * docs/DHT.md § 8.4): `Early` before the reach and after a miss, `AfterMiss` only after a miss (a peer with nothing to
  * try is one at once), `Off` never; one lookup an open. A lookup the DHT refuses here (its lookups in flight at their
  * cap, `ConcurrencyLimit`) is not looked at, never a miss of the peer: it does not count as the open's lookup, nothing
