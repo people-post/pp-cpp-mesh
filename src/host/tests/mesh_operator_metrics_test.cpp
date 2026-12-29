@@ -154,6 +154,9 @@ pp_circuit_relay_reservations
 # TYPE pp_circuit_relay_tunnels gauge
 pp_circuit_relay_tunnels{state="bridged"}
 pp_circuit_relay_tunnels{state="setup"}
+# HELP pp_dht_found_records DHT records cached that lookups found, served to nobody else.
+# TYPE pp_dht_found_records gauge
+pp_dht_found_records
 # HELP pp_dht_inbound_rate_limited_total DHT requests refused by the per-peer rate limit.
 # TYPE pp_dht_inbound_rate_limited_total counter
 pp_dht_inbound_rate_limited_total

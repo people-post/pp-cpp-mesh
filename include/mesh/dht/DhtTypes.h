@@ -81,7 +81,13 @@ struct DhtFindPeerResult {
 struct DhtOpsStats {
   bool started = false;
   bool participate = false;
+  /**
+   * Records held: those in the store (STOREd here by their subjects, and the host's own) and `found_records`. A PeerId
+   * the host holds in both counts once, as the status's `records` lists it.
+   */
   size_t cached_records = 0;
+  /** The records lookups found, kept for whom they were found and served to nobody else (DHT.md § 8.6). */
+  size_t found_records = 0;
   /** Routing-table contacts (docs/DHT.md § 4.2). */
   size_t routing_contacts = 0;
   uint64_t inbound_find_peer = 0;

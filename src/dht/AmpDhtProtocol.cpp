@@ -1,12 +1,16 @@
 #include "mesh/dht/AmpDhtProtocol.h"
 
 #include "common/ValueJson.h"
+
+#include <unordered_map>
+
 namespace pp::mesh {
 
 AmpDhtProtocol::AmpDhtProtocol(pp::amp::AmpRuntime& runtime, WorkerPost post_worker, DhtClocks clocks)
     : clocks_(std::move(clocks)),
       store_(clocks_),
-      client_(runtime, store_, table_, clocks_),
+      found_(clocks_),
+      client_(runtime, store_, found_, table_, clocks_),
       post_worker_(std::move(post_worker)),
       runtime_(runtime) {}
 
@@ -96,11 +100,34 @@ void AmpDhtProtocol::FindPeer(const std::string& target_peer_id, std::function<v
   runtime_.PostToIo(pp::amp::Named("find a peer in the DHT", lane_calls_.Bind(std::move(run))));
 }
 
+std::vector<PeerRoutingRecord> AmpDhtProtocol::SnapshotRecords() const {
+  // One record per PeerId, chosen as DhtClient::Held chooses: the higher seq, the stored one on a tie.
+  std::vector<PeerRoutingRecord> out = store_.Snapshot();
+  std::unordered_map<std::string, size_t> index_of;
+  for (size_t i = 0; i < out.size(); ++i) {
+    index_of.emplace(out[i].peer_id, i);
+  }
+  for (PeerRoutingRecord& record : found_.Snapshot(DhtFoundRecords::kSelf)) {
+    const auto [it, added] = index_of.emplace(record.peer_id, out.size());
+    if (added) {
+      out.push_back(std::move(record));
+    } else if (record.seq > out[it->second].seq) {
+      out[it->second] = std::move(record);
+    }
+  }
+  return out;
+}
+
 DhtOpsStats AmpDhtProtocol::Stats() const {
   DhtOpsStats stats;
   stats.started = IsStarted();
   stats.participate = config_.participate;
-  stats.cached_records = store_.Size();
+  stats.found_records = found_.Size();
+  size_t held_twice = 0; // found for the host and also in the store: one record to the host, as `records` lists it
+  for (const std::string& peer_id : found_.PeerIds(DhtFoundRecords::kSelf)) {
+    held_twice += store_.Contains(peer_id) ? 1 : 0;
+  }
+  stats.cached_records = store_.Size() + stats.found_records - held_twice;
   stats.routing_contacts = table_.Size();
   DhtServer::Stats inbound;
   {
@@ -132,6 +159,7 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
   object.set("started", stats.started);
   object.set("participate", stats.participate);
   object.set("cached_records", static_cast<int64_t>(stats.cached_records));
+  object.set("found_records", static_cast<int64_t>(stats.found_records));
   object.set("routing_contacts", static_cast<int64_t>(stats.routing_contacts));
   object.set("inbound_find_peer", static_cast<int64_t>(stats.inbound_find_peer));
   object.set("inbound_store", static_cast<int64_t>(stats.inbound_store));
