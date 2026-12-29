@@ -502,8 +502,17 @@ A server that helps (`AmpDhtProtocolConfig::help`, off by default; only a host t
 4. Otherwise one ordinary walk for this asker, as a host that takes part runs one for itself (§ 4.4: the table's
    closest and the query peers as seeds, `closer_peers` followed), its asks without `walk`, with a hard deadline of
    8 s from the ask's arrival (`kHelpWalkDeadlineMs`). The answer goes back through the inbound reply the server
-   already uses (`InboundReply`), so the channel stays open for the walk. What it finds or misses is kept for this
-   asker only (§ 8.6).
+   already uses (`InboundReply`), so the channel stays open for the walk: when the walk ends, or at the deadline with
+   no record if it has not, whichever comes first, `walked: true` and no `closer_peers`. Its slot in the help limits
+   is held until then; asks still open at the deadline settle on their own (at most α), and what they find is kept
+   too. What it finds or misses is kept for this asker only (§ 8.6).
+
+**A helped walk and the table.** An asker chooses a helped walk's target, so it would choose which peers the helper
+asks and hears from. So a helped walk never touches the routing table (§ 4.2): its answers admit nobody, move no
+address and refresh nobody's last heard, its hints are no entry, and an ask of it that fails takes
+nobody out. The table changes only through the host's own walks (its lookups, publish, refresh) and what it serves.
+A bad answer met in a helped walk still counts against its server's soft reputation (§ 4.4): it is the server's own
+act, whoever the walk was for.
 
 Walks are not shared between askers. One asker's walk joined to another's would answer sooner than its own, which
 tells it that someone looked the same target up in the last 8 s; the help limits bound the cost of walking twice.
@@ -516,6 +525,11 @@ by 8 s, 4 s before the server's channel would reset. Asks without `walk` are ans
 timeout only holds a channel that sends nothing 4 s longer. The asker's side: its walk ask's timeout is 10 s
 (`kHelpedAskTimeoutMs`, which its channel's read timeout follows, as today's 5 s ask does) plus 2 s for the open,
 2 s after the helper's deadline.
+
+**The link meanwhile.** Nothing crosses the link while the walk runs, and Amp lets a link that neither end keeps a
+keepalive cadence on go after 5 s silent (`kAliveTimeoutMs`, Amp's KEEPALIVE.md). So a helped ask's channel holds its
+link warm (`ChannelSession::SetKeepaliveTier`) until it is answered, at the helper's end and at the asker's, and its
+close lets the link go back to what else holds it.
 
 A server that does not help answers a `walk` ask as § 4.3 does, `helps: false`. Helped walks are counted apart from
 the host's own lookups (`max_concurrent_lookups`, § 4.8), so askers cannot starve the host's own lookups, nor its
@@ -541,19 +555,25 @@ helper.
 The limits are keyed by the asker's PeerId and network, whatever kind of host it is: an asker that also takes part
 counts the same.
 
-**An asker's network** is its link's remote address's IPv4 /24 or IPv6 /48 when the link is direct or punched. An
-asker whose link runs over a relay carrier (Amp `LinkPathKind::Carrier`) has no address of its own there; its
-network is the relay (the carrier link's peer). So strangers behind one relay share half the strangers' pool, and so do
-strangers behind one carrier's NAT on one /24. That is meant: many strangers from one place is what the limit is
-for. Known askers are not held to it, so the devices of one household behind one relay or one NAT do not share it;
+**An asker's network** is the IPv4 /24 or IPv6 /48 of its link's remote address when the link is direct or punched
+(an IPv4 address in IPv6 is its IPv4 /24). An asker whose link runs over a carrier (Amp `LinkPathKind::Carrier`) has
+no address of its own there: its network is that of the far side of the direct link the carrier rides on
+(`LinkSnapshotEx::carrier_remote`, followed down through carriers on carrier links, Amp v9.18.0). Never a PeerId: any
+peer with a link to the helper may open carriers on it and nest askers of any PeerId, and those askers, with its own
+direct asks, are one network. So strangers behind one relay share half the strangers' pool, and so do strangers
+behind one carrier's NAT on one /24. That is meant: many strangers from one place is what the limit is for. When the
+link under a carrier is gone, the asker's network is not known; every such stranger shares one network, under the
+same limit, never none. Known askers are not held to it, so the devices of one household behind one relay or one NAT do not share it;
 each is still held to its own 1 in flight.
 
 **`help_priority(asker)`** (`AmpDhtProtocolConfig::help_priority`) → `Known` or `Stranger`: the consumer says which
 askers it knows. Known askers use the whole of the helper's limits; strangers share the strangers' pool. With no hook,
 every asker is a stranger. The hook is given the asker only, never the target.
 
-**Logs and status** count, never name: helped walks, refused by limit (by which), known and stranger, the found
-records held. No log line names an asker and a target together.
+**Logs and status** count, never name: helped walks, known and stranger; refused by limit (by which); answered
+from what an earlier walk for the same asker found or missed; answered at the deadline; in flight; the found records
+held. The status's `help` object and the `pp_dht_help_*` metrics carry them while the host helps. No log line names
+an asker and a target together.
 
 ### 8.4 Looking up through helpers
 
@@ -680,7 +700,7 @@ them (the k closest and the query peers, § 4.5), which is what lookups find.
    host's own lookups.
 2. The v3 record reader, the record's version in its signed bytes, and the vectors (§ 8.5).
 3. The wire fields (§ 8.1); the server's help with its deadline, its channels' read timeout, its limits and
-   `help_priority` (§ 8.2, § 8.3).
+   `help_priority` (§ 8.2, § 8.3). Built for the server; the asker's side is item 4.
 4. `lookup` with `helpers`, `helper_order` and `NoHelpers`; `retry_after_ms`'s bounds; the result's helper;
    `dht_lookup`; `helper_as_carrier` (§ 8.4).
 5. Tests: the help limits under load, relayed and direct askers; a walk answered at its deadline; an older server's
