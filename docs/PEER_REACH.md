@@ -202,6 +202,11 @@ reaches it through those events — no extra traffic:
 - the directory refresh's RPC outcomes (every 300 s) — the regular seed signal;
 - the reachability probe.
 
+The record takes no failure and no drop from work done for others: a `DialFailed` or `Dropped` with `yielding` set
+(Amp v9.21; a helped walk's dials and links, DHT.md § 8.2) is not taken. Those dials give up a silent address at
+800 ms, and their targets are another's choice, so taking them would let an asker hold the host's own reach down. It
+takes a finished handshake as from any dial: a yielding `Connected` is taken, since the peer is up whoever chose it.
+
 Transitions: any Connected → **Live**. A failure → **Down** only when it says the peer cannot be
 reached now (dial timeout, OS unreachable, keepalive lost on a link we used); "refused / table
 full" → Down with a short retry (the peer is up but busy); a version mismatch → Down for the longest

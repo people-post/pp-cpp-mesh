@@ -548,13 +548,21 @@ bounded by the walks the limits let start.
 asks and hears from. So a helped walk never touches the routing table (§ 4.2): its answers admit nobody, move no
 address and refresh nobody's last heard, its hints are no entry, and an ask of it that fails takes
 nobody out. The table changes only through the host's own walks (its lookups, publish, refresh) and what it serves.
+The reach record (PEER_REACH.md § 4) is apart from the table. It takes no failure and no drop from a helped walk:
+Amp names a yielding dial's failure and a yielding link's drop (`LinkEvent::yielding`, v9.21), and the record leaves
+them out, so a helped walk holds nobody down and takes nobody out of the table through the record's sweep. It takes a
+finished handshake as from any dial (the peer is up, whoever chose it); the table still takes nothing from that
+handshake, not even a last-heard refresh. A yielding dial's failure arms a backoff only yielding dials see: the host's
+own dial to that peer is never refused for it.
 
 **A helped walk and the dial book.** For the same reason a helped walk leaves Amp's dial book as it found it. An
 address it registers to dial a hint's peer (the host knew none for it) is taken back when that ask ends, answered or
 not. When it asks a peer again at a hint's address after a failure (§ 4.4), the address dialled first before is put
 back, answered or not. Neither happens if another address was registered for the peer meanwhile. A link a helped
 walk made stays, as Amp's rule is for any link, and goes when idle as any link does. The host's own walks keep what
-they dialled, as before. A helped walk's dials are paced per network (§ 6).
+they dialled, as before. A helped walk's dials are paced per network (§ 6). For a peer registered only for the ask,
+taking the address back also clears Amp's yielding backoff for it, so there the pace, not that backoff, bounds how
+often it is dialled again.
 
 **A helped walk's dials and links.** Every ask of a helped walk is Amp's yielding work (`LinkWork::Yielding`, its
 channel opened and bound `yielding`): its dials start only with headroom under the dial cap and the link table, and give
@@ -815,9 +823,11 @@ Asks refused here are not what costs: the walk skips them and asks the next. Wha
 never answers: it holds one of the walk's α asks and one of the 4 yielding dials for as long as a walk's deadline (Amp's
 `dial_timeout`, 8 s; § 6). Fewer walks in flight do not help (4 does as 8 does; 2 does worse), nor do more dials (a dial
 cap of 26 refuses almost nothing here, and finds 18–21 and 1–13 of 48). The helper's dials given up after 1 s, at the
-dial cap of 6: 46–47, 48 and 39–46 of 48, with 50–76 % of asks still refused here. So the walk limits stay, and before
-release a yielding dial gives up an address that has not answered sooner than the host's own dial does (an Amp minor,
-its own pull request; one that answers keeps `dial_timeout`, and the host's own dials are unchanged). At 8 s, 7–16 asks
+dial cap of 6: 46–47, 48 and 39–46 of 48, with 50–76 % of asks still refused here. So the walk limits stay, and a
+yielding dial gives up an address that has not answered at Amp's `dial_attempt_timeout`, 800 ms (Amp v9.21; one that
+answers keeps `dial_timeout`, and the host's own dials are unchanged). On it, at the starting limits, three runs found
+45–48, 36–48 and 35–46 of 48, none left unfinished; what is still lost at half gone is walks whose dials could not
+start (refused here, or paced). At 8 s, 7–16 asks
 a minute also had no answer at all. The hold held while they waited (each held link sent its keepalive and heard the
 echo), but the answer ended it: the answer closed the channel, the link's cadence fell to none, and its liveness window
 fell back at once to Amp's cold 5 s, against a last packet heard 6–8 s before (the echo, just after the ask came). So

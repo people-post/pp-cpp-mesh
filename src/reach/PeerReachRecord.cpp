@@ -154,10 +154,13 @@ void PeerReachRecord::OnLinkEvent(const pp::amp::LinkEvent& event, const int64_t
       NoteConnected(event.peer_id, PathOf(event.path_kind), now_ms);
       return;
     case pp::amp::LinkEvent::Kind::DialFailed:
+      if (event.yielding) {
+        return; // work done for others (a helped walk): its short dial and its target say nothing the host acts on
+      }
       NoteFailed(FailedPeer(event), FailureOfDial(event.reason), now_ms, network_gen);
       return;
     case pp::amp::LinkEvent::Kind::Dropped:
-      if (event.was_connected) {
+      if (event.was_connected && !event.yielding) {
         NoteFailed(event.peer_id, LossFailure(event), now_ms, network_gen);
       }
       return;

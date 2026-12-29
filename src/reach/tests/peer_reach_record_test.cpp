@@ -107,6 +107,26 @@ TEST(PeerReachRecordTest, OnlyALossThatMeansGoneCounts) {
   EXPECT_EQ(record.Facts("QmSilent", kNet).last_failure, PeerReachFailure::NoAnswer) << "it did not answer a probe";
 }
 
+// Work done for others (Amp's yielding work: a helped walk) marks nobody Down; its Connected still proves the peer up.
+TEST(PeerReachRecordTest, YieldingWorksFailuresAndDropsAreNotTaken) {
+  PeerReachRecord record;
+  LinkEvent failed = DialFailed("QmTarget", LinkDropReason::HandshakeTimeout, "QmTarget");
+  failed.yielding = true;
+  record.OnLinkEvent(failed, 0, kNet);
+  EXPECT_EQ(record.Facts("QmTarget", kNet).state, PeerReachState::Unknown) << "a helped walk's give-up";
+  EXPECT_TRUE(record.MayDial("QmTarget", 0, kNet));
+  LinkEvent lost = Lost("QmTaken", LinkDropReason::Unresponsive, 0);
+  lost.yielding = true;
+  record.OnLinkEvent(lost, 0, kNet);
+  EXPECT_EQ(record.Facts("QmTaken", kNet).state, PeerReachState::Unknown) << "a helped walk's link drop";
+  LinkEvent connected = Connected("QmUp");
+  connected.yielding = true;
+  record.OnLinkEvent(connected, 1000, kNet);
+  EXPECT_EQ(record.Facts("QmUp", kNet).state, PeerReachState::Live) << "a handshake proves the peer up";
+  record.OnLinkEvent(DialFailed("QmTarget", LinkDropReason::HandshakeTimeout, "QmTarget"), 0, kNet);
+  EXPECT_EQ(record.Facts("QmTarget", kNet).state, PeerReachState::Down) << "the host's own failure is taken";
+}
+
 TEST(PeerReachRecordTest, AFailedDialNamesItsPeerOrNothing) {
   PeerReachRecord record;
   record.OnLinkEvent(DialFailed("account:abc", LinkDropReason::HandshakeTimeout, "QmBehindAlias"), 0, kNet);

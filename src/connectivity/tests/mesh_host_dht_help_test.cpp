@@ -15,12 +15,15 @@
 #include "mesh/dht/DhtTypes.h"
 #include "mesh/host/MeshHost.h"
 #include "mesh/host/MeshHostInternal.h"
+#include "mesh/reach/PeerReachRecord.h"
+#include "mesh/reach/PeerReachSelect.h"
 #include "mesh/testing/mesh_harness_support.h"
 #include "mesh/testing/raw_json_exchange.h"
 
 #include <gtest/gtest.h>
 #include <sodium.h>
 
+#include <ctime>
 #include <memory>
 #include <optional>
 #include <string>
@@ -38,6 +41,7 @@ struct Node {
   std::string peer_id;
   std::string ma;
   pp::amp::MshIdentity identity;
+  std::shared_ptr<pp::adp::MemoryDatagramIo> io;
   pp::amp::AmpRuntime& Runtime() { return MeshHostInternal::Amp(*host)->Runtime(); }
 };
 
@@ -52,6 +56,12 @@ struct HelpingHost {
   /** Off while H starts (its own lookups there would name them too, and fill its dials). */
   bool r_names = false;
   size_t r_asked = 0;
+  /** R answers a lookup of itself with its own signed record (so H admits it to its table). */
+  bool r_serves_own_record = false;
+  /** H's table drops what its reach record holds down, as a consumer wires it. */
+  bool wire_reach_held_down = false;
+  /** H's yielding dials wait out the whole dial_timeout too (Amp gives a silent address up at 800 ms otherwise). */
+  bool h_waits_out_dials = false;
   std::vector<std::shared_ptr<pp::amp::ChannelSession>> r_sessions;
   std::optional<MeshConnectivity> connectivity;
 
@@ -64,8 +74,8 @@ struct HelpingHost {
     node.identity.ml_dsa_secret_key = std::move(keys->secret_key);
     node.identity.ml_dsa_public_key = std::move(keys->public_key);
     auto peer_id = crypto::PeerIdFromMlDsaPublicKey(node.identity.ml_dsa_public_key);
-    auto stack = peer_id ? test::MakeHarnessStack(std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr), clock,
-                                                  node.identity, *peer_id, tune)
+    node.io = std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr);
+    auto stack = peer_id ? test::MakeHarnessStack(node.io, clock, node.identity, *peer_id, tune)
                          : pp::Roe<std::unique_ptr<pp::amp::AmpStack>>(pp::Error("no peer id"));
     auto ma = peer_id ? pp::amp::FormatAdpMultiaddr(addr, *peer_id) : pp::Roe<std::string>(pp::Error("no peer id"));
     if (!stack || !ma) {
@@ -80,8 +90,11 @@ struct HelpingHost {
   bool Make() {
     // H's dial cap leaves a yielding dial room for one in flight (cap − headroom − 1): a walk's three asks at once
     // meet it, so its own lookup beside runs at a full help load.
-    const auto small_cap = [](pp::amp::PeerLinkConfig& c) {
+    const auto small_cap = [this](pp::amp::PeerLinkConfig& c) {
       c.max_concurrent_dials = pp::amp::kYieldingDialHeadroom + 2;
+      if (h_waits_out_dials) {
+        c.dial_attempt_timeout = c.dial_timeout;
+      }
     };
     if (!Attach(h, 1, small_cap) || !Attach(r, 2) || !Attach(x, 3)) {
       return false;
@@ -109,7 +122,19 @@ struct HelpingHost {
                 answer.set("req_id", request ? request->getString("req_id").value_or("") : "");
                 answer.set("version", int64_t{kDhtWireVersion});
                 answer.set("peer_id", request ? request->getString("peer_id").value_or("") : "");
-                answer.set("records", common::makeArray({}));
+                std::vector<common::Value> records;
+                if (r_serves_own_record && request && request->getString("peer_id").value_or("") == r.peer_id) {
+                  PeerRoutingRecord own;
+                  own.peer_id = r.peer_id;
+                  own.seq = 1;
+                  own.issued_at = static_cast<int64_t>(std::time(nullptr));
+                  own.multiaddrs = {r.ma};
+                  if (auto signed_own = SignPeerRoutingRecord(own, r.identity.ml_dsa_secret_key)) {
+                    signed_own->public_key_b64 = PeerRoutingPublicKeyB64(r.identity.ml_dsa_public_key).valueOr("");
+                    records.emplace_back(std::make_shared<common::Object>(PeerRoutingRecordToObject(*signed_own)));
+                  }
+                }
+                answer.set("records", common::makeArray(std::move(records)));
                 answer.set("closer_peers", DhtCloserPeersToArray(r_names ? named : std::vector<DhtCloserPeer>{}));
                 answer.set("participant", true);
                 const std::string body = common::DumpJson(answer);
@@ -137,6 +162,12 @@ struct HelpingHost {
     config.query_peer_keys = {r.peer_id};
     config.participate = true;
     config.help = true;
+    if (wire_reach_held_down) {
+      // As a consumer wires it: the table drops contacts the host's reach record holds down (SweepHeldDown).
+      config.reach_held_down = [this](const std::string& peer_id) {
+        return connectivity && ReachHeldDown(connectivity->ReachFacts(peer_id), PeerReachRecord::NowMs());
+      };
+    }
     h.host->ConfigureAmpDht(std::move(config));
     return true;
   }
@@ -171,6 +202,7 @@ struct HelpingHost {
 TEST(MeshHostDhtHelpTest, AHelpedWalksLinksStayYieldingAndTheHostsOwnLookupIsNeverRefusedForThem) {
   ASSERT_GE(sodium_init(), 0);
   HelpingHost net;
+  net.h_waits_out_dials = true; // the walk's dials hold the help load while H's own lookup runs beside it
   ASSERT_TRUE(net.Make());
   // H's start dials R as its own (warming its query peer): that link is the host's. Dropped, so the walk dials anew.
   net.PumpUntil([&] { return net.r_asked > 0; });
@@ -220,6 +252,60 @@ TEST(MeshHostDhtHelpTest, AHelpedWalksLinksStayYieldingAndTheHostsOwnLookupIsNev
   EXPECT_EQ(caps.dials_refused_at_cap, 0u) << "the host's own dials were never refused at the cap";
   EXPECT_EQ(caps.dials_refused_table_full, 0u);
   EXPECT_FALSE(net.HToR().yielding) << "the host's own lookup asked R: the link is its own now";
+}
+
+// A helped walk's failed dial takes nobody out of the table and holds nobody down (§ 8.2): R, in H's table, has gone
+// silent; the walk's ask of it gives up (yielding work, Amp's short budget), and H's reach record takes nothing from it.
+// R stays in the table through a sweep, and H's own dial to it, once R answers again, is not refused.
+TEST(MeshHostDhtHelpTest, AHelpedWalksFailedDialLeavesThePeerInTheTableAndTheHostsOwnDialAllowed) {
+  ASSERT_GE(sodium_init(), 0);
+  HelpingHost net;
+  net.r_serves_own_record = true;
+  net.wire_reach_held_down = true;
+  ASSERT_TRUE(net.Make());
+  AmpDhtProtocol* dht = MeshHostInternal::AmpDht(*net.h.host);
+  ASSERT_NE(dht, nullptr);
+  net.PumpUntil([&] { return net.r_asked > 0; });
+  std::optional<MeshHost::PeerRecordRoe> found_r; // H's own lookup of R: R answers with its record, H admits R
+  net.h.host->FindPeerRecord(net.r.peer_id, [&](MeshHost::PeerRecordRoe result) { found_r = std::move(result); });
+  net.PumpUntil([&] { return found_r.has_value() && dht->RoutingTable().Contains(net.r.peer_id); });
+  ASSERT_TRUE(dht->RoutingTable().Contains(net.r.peer_id)) << "R is in H's table";
+  (void)net.h.Runtime().RequestDropLink(net.r.peer_id);
+  net.PumpUntil([&] { return !net.h.Runtime().IsConnected(net.r.peer_id); });
+  ASSERT_FALSE(net.h.Runtime().IsConnected(net.r.peer_id));
+
+  std::vector<pp::amp::LinkEvent> failed;
+  net.h.Runtime().AddLinkEventListener([&](const pp::amp::LinkEvent& e) {
+    if (e.kind == pp::amp::LinkEvent::Kind::DialFailed && e.peer_id == net.r.peer_id) {
+      failed.push_back(e);
+    }
+  });
+  net.r.io->SetDropRate(1.0); // R has gone silent (or is only slow): nothing it sends reaches H
+  common::Object request;
+  request.set("op", "find_peer");
+  request.set("peer_id", kNobody);
+  request.set("walk", true);
+  request.set("req_id", "q");
+  request.set("version", int64_t{kDhtWireVersion});
+  const test::RawJsonReplies replies = test::RawJsonExchange(
+      net.x.Runtime(), [&] { net.Pump(); }, net.h.peer_id, kDhtProtocolId, {common::DumpJson(request)}, 1, 3000,
+      pp::amp::ControlJsonChannelPolicy(std::chrono::milliseconds(kHelpedAskTimeoutMs)));
+  ASSERT_EQ(replies.frames.size(), 1u);
+  net.PumpUntil([&] { return !failed.empty(); });
+  ASSERT_FALSE(failed.empty()) << "the walk's dial to R failed";
+  EXPECT_TRUE(failed.front().yielding) << "as yielding work";
+
+  EXPECT_NE(net.connectivity->ReachFacts(net.r.peer_id).state, PeerReachState::Down) << "the reach record took nothing";
+  dht->SweepHeldDown();
+  EXPECT_TRUE(dht->RoutingTable().Contains(net.r.peer_id)) << "nobody taken out of the table";
+
+  net.r.io->SetDropRate(0.0);
+  std::optional<pp::amp::LinkErr> own;
+  net.h.Runtime().EnsureAssociation(net.r.peer_id,
+                                    [&](pp::amp::LinkRoe r) { own = r ? pp::amp::LinkErr::Ok : r.error().GetCode(); });
+  net.PumpUntil([&] { return own.has_value(); });
+  ASSERT_TRUE(own.has_value());
+  EXPECT_EQ(*own, pp::amp::LinkErr::Ok) << "H's own dial to R is not held back by the walk's give-up";
 }
 
 } // namespace
