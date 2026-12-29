@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -67,6 +68,8 @@ public:
     size_t last_publish_targets = 0;
     uint64_t soft_reputation_skips = 0;
     uint64_t soft_reputation_penalized_peers = 0;
+    /** DhtOpsStats::asks_refused_here. */
+    uint64_t asks_refused_here = 0;
     /** Answered records skipped as "update needed" (DhtOpsStats::records_update_needed). */
     uint64_t records_update_needed = 0;
     /** Answered records skipped as made by an older build (DhtOpsStats::records_older). */
@@ -75,6 +78,15 @@ public:
     int64_t publish_backoff_seconds = 0;
     /** DhtOpsStats::publish_settle_seconds. */
     int64_t publish_settle_seconds = 0;
+    /** Walks run for askers (WalkForAsker), apart from find_peer_issued. */
+    uint64_t help_walks = 0;
+    /** DhtOpsStats::help_dials_paced. */
+    uint64_t help_dials_paced = 0;
+    /** DhtOpsStats::help_walks_not_looked. */
+    uint64_t help_walks_not_looked = 0;
+    /** DhtOpsStats::help_asks, help_asks_refused_here. */
+    uint64_t help_asks = 0;
+    uint64_t help_asks_refused_here = 0;
   };
 
   /** Map immediate link-manager failure → DHT Err (never inspect ADP/PeerLink codes). */
@@ -101,6 +113,11 @@ public:
   static int64_t NextPublishSettleSeconds(int64_t previous_seconds, int ttl_seconds);
   /** An ask that failed this way is a refusal, not silence: the peer answered that it cannot serve us. */
   static bool IsRefusal(Err code) { return code == Err::VersionMismatch || code == Err::NotServed; }
+  /**
+   * An ask that failed this way never left this host: its own link caps (or a yielding dial's headroom) or the help
+   * pace refused it. No fact about the peer: a walk counts it not asked (DhtLookupReply::NotAsked).
+   */
+  static bool IsLocalRefusal(Err code) { return code == Err::ConcurrencyLimit; }
   /** A DHT `op`:`error` reply as a failure: `bad_version` is VersionMismatch, any other code a ProtocolError. */
   static Failure FailureFromErrorReply(const common::Object& reply, const std::string& context);
   /** Query peers whose record we lack are looked up again this often. */
@@ -171,6 +188,27 @@ public:
    * § 8.6): the higher seq when both hold one, the stored one on a tie.
    */
   std::optional<PeerRoutingRecord> Held(const std::string& peer_id) const;
+  /** What a walk for `asker` already found for `target_peer_id` or missed (docs/DHT.md § 8.6): that asker's only. */
+  struct HelpHeld {
+    /** Empty: a miss still in this asker's negative cache. */
+    std::optional<PeerRoutingRecord> record;
+  };
+  std::optional<HelpHeld> HeldForAsker(const std::string& asker, const std::string& target_peer_id);
+  /** How a walk for an asker ended. */
+  struct HelpWalked {
+    std::optional<PeerRoutingRecord> record;
+    /** Found, or someone answered and nobody had it. False: nobody could be asked or nobody answered. */
+    bool walked = false;
+  };
+  /**
+   * Taking part: one walk toward `target_peer_id` for `asker` (docs/DHT.md § 8.2), asking for `budget` (the asks in
+   * flight then still settle), its asks without `walk`. Not held to max_concurrent_lookups: the server's help limits
+   * bound these. Its answers never touch the routing table (no admission, no address, no liveness), and a bad answer
+   * still counts against its server. What it finds or misses is kept for `asker` only; a walk nobody answered keeps
+   * nothing. `done` exactly once.
+   */
+  void WalkForAsker(const std::string& asker, const std::string& target_peer_id, std::chrono::milliseconds budget,
+                    std::function<void(HelpWalked)> done);
   /** A DHT participant was heard from over an authenticated exchange: admit or refresh it. */
   void NoteHeard(const std::string& peer_id, const std::string& dial_addr);
   /** The peer's row changed what it offers: a NotServed hold on it ends now. */
@@ -187,20 +225,29 @@ private:
     /** Asks that failed as refusals (`IsRefusal`): the peer cannot serve us, it did not just stay silent. */
     size_t refused = 0;
   };
-  /** A `DhtLookup` toward `target_peer_id` from the query peers and the table (no cache, no cap). */
-  void Walk(const std::string& target_peer_id, DhtLookup::Limits limits, std::function<void(WalkOutcome)> done);
+  /**
+   * A `DhtLookup` toward `target_peer_id` from the query peers and the table (no cache, no cap), asking for `budget`.
+   * `walked_for`: the host (kSelf), whose walks teach the table, or an asker, whose never do.
+   */
+  void Walk(const std::string& target_peer_id, DhtLookup::Limits limits, std::function<void(WalkOutcome)> done,
+            const std::string& walked_for = DhtFoundRecords::kSelf,
+            std::chrono::milliseconds budget = std::chrono::milliseconds(kLookupBudgetMs));
+  static std::string AskerMissKey(const std::string& asker, const std::string& target_peer_id);
   std::vector<std::string> PublishableAddrs() const;
   void WarmQueryPeersIfDue(int64_t now_steady_ms);
   /** A warm-up lookup of `peer_key` answered: found clears its backoff, a miss doubles it. */
   void NoteWarmResult(const std::string& peer_key, bool found);
   /** `reach_held_down` says so and no link is up: not dialled, not kept. */
   bool HeldDown(const std::string& peer_id) const;
-  void Rpc(const std::string& peer_key, common::Object request, std::function<void(RpcRoe)> on_response);
+  /** `work`: Yielding for a helped walk's ask (its dial and channel give way to the host's own; Amp's LinkWork). */
+  void Rpc(const std::string& peer_key, common::Object request, std::function<void(RpcRoe)> on_response,
+           pp::amp::LinkWork work = pp::amp::LinkWork::Own);
   void NoteSoftReputationBad(const std::string& peer_key);
   bool SoftReputationAllows(const std::string& peer_key) const;
   std::vector<std::string> FilteredQueryPeerKeys();
   /** One `find_peer` to `candidate` within a lookup; the answer's records already checked. */
-  void AskForPeer(const DhtLookupCandidate& candidate, const std::string& target_peer_id,
+  /** `note_table`: a participant's answer admits or refreshes it (the host's own walks only). */
+  void AskForPeer(const DhtLookupCandidate& candidate, const std::string& target_peer_id, bool note_table,
                   std::function<void(CodedRoe<DhtLookupAnswer, Err>)> done);
   /** Ping a full bucket's oldest: it stays if it answers, else it leaves for a replacement. */
   void PingContact(const DhtContact& contact);
@@ -252,6 +299,18 @@ private:
   size_t last_publish_targets_ = 0;
   uint64_t records_update_needed_ = 0;
   uint64_t records_older_ = 0;
+  uint64_t help_walks_ = 0;
+  uint64_t help_dials_paced_ = 0;
+  uint64_t asks_refused_here_ = 0;
+  uint64_t help_walks_not_looked_ = 0;
+  uint64_t help_asks_ = 0;
+  uint64_t help_asks_refused_here_ = 0;
+
+  /** A helped walk's dial to `network` may start now: under kHelpDialsPerNetworkPerMinute, and counted if so. */
+  bool TakeHelpDial(const std::string& network);
+  std::mutex help_dials_mutex_;
+  /** Helped walks' dials in the last minute, by network: a network with none left is dropped. */
+  std::unordered_map<std::string, std::deque<int64_t>> help_dials_;
 
   mutable std::mutex reputation_mutex_;
   struct SoftRep {
@@ -273,6 +332,8 @@ private:
 
   std::mutex not_found_mutex_;
   std::unordered_map<std::string, int64_t> not_found_until_ms_;
+  /** Misses walked for askers, by AskerMissKey: each answers only the asker it was walked for (§ 8.6). */
+  std::unordered_map<std::string, int64_t> asker_not_found_until_ms_;
 
   struct WarmMiss {
     int64_t next_ms = 0;

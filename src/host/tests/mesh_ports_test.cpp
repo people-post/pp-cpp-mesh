@@ -109,7 +109,10 @@ TEST(MeshLinkErrTest, EveryAmpCodeCrossesAsItself) {
   }
   EXPECT_EQ(ToMeshLinkErr(Amp::VersionMismatch), IChatPeerLinks::Err::VersionMismatch);
   EXPECT_EQ(ToMeshLinkErr(Amp::Generic), IChatPeerLinks::Err::Generic);
-  EXPECT_EQ(ToMeshLinkErr(static_cast<Amp>(last + 1)), IChatPeerLinks::Err::Generic) << "no Amp code: unclassified";
+  // After Generic: Yielded, which no chat link is ever told (no yielding work), reads as the nearest.
+  EXPECT_EQ(ToMeshLinkErr(Amp::Yielded), IChatPeerLinks::Err::TooManyConcurrentDials);
+  const auto past = static_cast<int32_t>(Amp::Yielded) + 1;
+  EXPECT_EQ(ToMeshLinkErr(static_cast<Amp>(past)), IChatPeerLinks::Err::Generic) << "no Amp code: unclassified";
 }
 
 TEST(MeshLinkErrTest, AFailureKeepsAmpsMessage) {

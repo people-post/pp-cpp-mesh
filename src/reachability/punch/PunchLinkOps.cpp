@@ -90,6 +90,7 @@ PunchFailure WrapPunchLinkFailure(const pp::amp::LinkFailure& child) {
     case pp::amp::LinkErr::DialInBackoff:
     case pp::amp::LinkErr::TooManyConcurrentDials:
     case pp::amp::LinkErr::MaxLinksReached:
+    case pp::amp::LinkErr::Yielded: // yielding work gave way (Amp v9.19)
     case pp::amp::LinkErr::AssociationNotReady:
     case pp::amp::LinkErr::LinkNotFound:
     case pp::amp::LinkErr::NestedCarrierIncomplete:

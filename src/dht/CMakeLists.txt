@@ -5,10 +5,12 @@ pp_mesh_add_folder_library(dht
     MeshDeviceSigner.cpp
     DhtRecordStore.cpp
     DhtKey.cpp
+    DhtNetwork.cpp
     DhtRateLimiter.cpp
     DhtRoutingTable.cpp
     AmpDhtProtocol.cpp
     serve/DhtServer.cpp
+    serve/DhtHelpLimiter.cpp
     client/DhtClient.cpp
     client/DhtLookup.cpp
   DEPS shared)

@@ -106,6 +106,11 @@ struct DhtOpsStats {
   uint64_t soft_reputation_skips = 0;
   size_t soft_reputation_penalized_peers = 0;
   /**
+   * Walk asks this host refused itself, so nothing reached the peer: its link caps, a yielding dial's headroom, or the
+   * pace on helped walks' dials (help_dials_paced counts those too). No fact about the peer (docs/DHT.md § 8.2).
+   */
+  uint64_t asks_refused_here = 0;
+  /**
    * Answered records skipped as "update needed": a newer `version`, a key or signature of an algorithm this build does
    * not know, or (once it verifies) an unknown critical extension.
    */
@@ -124,7 +129,77 @@ struct DhtOpsStats {
    * `publish_backoff_seconds`) is what runs.
    */
   int64_t publish_settle_seconds = 0;
+  /** Walking for askers (docs/DHT.md § 8.2): `help` set and taking part. */
+  bool help = false;
+  /** Walks run for askers, by what `help_priority` said of them; apart from `find_peer_issued`. */
+  uint64_t help_walks_known = 0;
+  uint64_t help_walks_strangers = 0;
+  /** Walk asks answered from what an earlier walk for the same asker found or missed. */
+  uint64_t help_answered_held = 0;
+  /** Walk asks answered at their deadline, `unfinished` (§ 8.2). */
+  uint64_t help_deadline_answers = 0;
+  /** Walk asks that waited for a walk for their asker still settling after its deadline. */
+  uint64_t help_waited = 0;
+  /** Walk asks answered `unfinished` at once: one already waited for that walk. */
+  uint64_t help_busy = 0;
+  /** Helped walks' asks that failed at once: a dial past kHelpDialsPerNetworkPerMinute to its network. */
+  uint64_t help_dials_paced = 0;
+  /**
+   * Helped walks that ended with no record while one of the closest they knew was refused here (asks_refused_here):
+   * answered `walked: false`, no miss kept; apart from walks nobody answered.
+   */
+  uint64_t help_walks_not_looked = 0;
+  /** Asks helped walks made, and of those the ones refused here (asks_refused_here counts the host's own too). */
+  uint64_t help_asks = 0;
+  uint64_t help_asks_refused_here = 0;
+  /** Walk asks refused `rate_limited`, by the limit that refused them (§ 8.3). */
+  uint64_t help_refused_helper = 0;
+  uint64_t help_refused_strangers = 0;
+  uint64_t help_refused_network = 0;
+  uint64_t help_refused_asker = 0;
+  /** Helped walks in flight now. */
+  size_t help_in_flight = 0;
 };
+
+/** What `help_priority` says of an asker (docs/DHT.md § 8.3): one the consumer knows, or a stranger. */
+enum class DhtHelpPriority { Known, Stranger };
+
+/**
+ * A helper's limits on the walks it runs for askers (docs/DHT.md § 8.3), each held within the one above it: the
+ * strangers' pool is a share of the helper's, and the network limit a share of the strangers' pool. Starting values.
+ */
+struct DhtHelpLimits {
+  /** The helper's: walks in flight, and walks begun in a minute. */
+  size_t in_flight = 8;
+  size_t per_minute = 120;
+  /** Strangers together (`help_priority` says Stranger): known askers always keep the rest. */
+  size_t strangers_in_flight = 6;
+  size_t strangers_per_minute = 90;
+  /**
+   * Strangers from one network (an IPv4 /24 or IPv6 /48, for a carried asker that of the direct link under its carrier),
+   * in flight: half the strangers' pool. 0 closes the pool to strangers.
+   */
+  size_t network_in_flight = 3;
+  /** One asker (PeerId), whatever kind of host it is. */
+  size_t asker_in_flight = 1;
+  size_t asker_per_minute = 6;
+};
+
+/** A helped walk's hard deadline, from the ask's arrival (docs/DHT.md § 8.2). */
+inline constexpr int64_t kHelpWalkDeadlineMs = 8000;
+/**
+ * The read timeout a server binds its DHT channels with: a helped walk's answer leaves by its 8 s deadline, before the
+ * channel would reset (docs/DHT.md § 8.2).
+ */
+inline constexpr int64_t kDhtServeReadTimeoutMs = 12000;
+/** An asker's wait for a helper's answer to a `walk` ask, before the channel's open (docs/DHT.md § 8.2). */
+inline constexpr int64_t kHelpedAskTimeoutMs = 10000;
+/**
+ * The pace of a helper's helped walks' dials (docs/DHT.md § 6, § 8.2): at most this many a minute to addresses in one
+ * network (`NetworkOfAddress`: a /24 or /48; every hostname one). An ask past it fails at once, sending nothing; an ask
+ * over a link the helper already has is not a dial.
+ */
+inline constexpr size_t kHelpDialsPerNetworkPerMinute = 12;
 
 struct AmpDhtProtocolConfig {
   std::string local_peer_id;
@@ -159,6 +234,19 @@ struct AmpDhtProtocolConfig {
    */
   std::optional<std::vector<std::string>> query_peer_keys;
   bool participate = false;
+  /**
+   * Walk for askers that set `walk` (docs/DHT.md § 8.2), within `help_limits`. Only a host that takes part helps:
+   * without `participate` this is ignored.
+   */
+  bool help = false;
+  /** The operator's limits on helped walks (§ 8.3). */
+  DhtHelpLimits help_limits{};
+  /**
+   * Which askers the consumer knows (§ 8.3): known askers use the whole of the helper's limits, strangers share the
+   * strangers' pool. Given the asker only, never the target. Called on the server's worker for each helped ask that
+   * would start a walk: must not block. Unset: every asker is a stranger.
+   */
+  std::function<DhtHelpPriority(const std::string& asker)> help_priority;
   /** Published in signed record when participate (from Node mesh capabilities). */
   bool publish_circuit_relay = false;
   bool publish_media_relay = false;

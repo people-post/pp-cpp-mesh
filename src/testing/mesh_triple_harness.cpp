@@ -2,7 +2,8 @@
 
 namespace pp::mesh::test {
 
-pp::Roe<std::unique_ptr<AmpMeshTripleHarness>> AmpMeshTripleHarness::Create() {
+pp::Roe<std::unique_ptr<AmpMeshTripleHarness>> AmpMeshTripleHarness::Create(
+    const std::function<void(pp::amp::PeerLinkConfig&)>& tune_b) {
   auto harness = std::make_unique<AmpMeshTripleHarness>();
   harness->clock = std::make_shared<pp::adp::VirtualClock>(1'000'000);
   harness->hub = pp::adp::MemoryDatagramIo::MakeHub();
@@ -38,7 +39,7 @@ pp::Roe<std::unique_ptr<AmpMeshTripleHarness>> AmpMeshTripleHarness::Create() {
 
   auto stack_a = MakeHarnessStack(harness->io_a, harness->clock, harness->alice, harness->peer_id_a);
   auto stack_r = MakeHarnessStack(harness->io_r, harness->clock, harness->relay, harness->peer_id_r);
-  auto stack_b = MakeHarnessStack(harness->io_b, harness->clock, harness->bob, harness->peer_id_b);
+  auto stack_b = MakeHarnessStack(harness->io_b, harness->clock, harness->bob, harness->peer_id_b, tune_b);
   if (!stack_a || !stack_r || !stack_b) {
     return pp::Error("amp triple harness: stack failed");
   }
