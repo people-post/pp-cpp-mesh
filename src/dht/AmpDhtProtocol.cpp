@@ -51,11 +51,13 @@ void AmpDhtProtocol::ApplyServing() {
           return DhtServer::HelpHeld{std::move(held->record)};
         },
         [this](const std::string& asker, const std::string& target, const std::chrono::milliseconds budget,
-               std::function<void(std::optional<PeerRoutingRecord>)> done) {
-          runtime_.PostToIo(pp::amp::Named("walk in the DHT for an asker",
-                                           lane_calls_.Bind([this, asker, target, budget, done = std::move(done)] {
-                                             client_.WalkForAsker(asker, target, budget, done);
-                                           })));
+               std::function<void(DhtServer::HelpWalked)> done) {
+          runtime_.PostToIo(pp::amp::Named(
+              "walk in the DHT for an asker", lane_calls_.Bind([this, asker, target, budget, done = std::move(done)] {
+                client_.WalkForAsker(asker, target, budget, [done](DhtClient::HelpWalked walked) {
+                  done(DhtServer::HelpWalked{std::move(walked.record), walked.walked});
+                });
+              })));
         }});
     if (configured_) {
       server->Configure(config_);
@@ -162,6 +164,8 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.help_walks_strangers = inbound.help_walks_strangers;
   stats.help_answered_held = inbound.help_answered_held;
   stats.help_deadline_answers = inbound.help_deadline_answers;
+  stats.help_waited = inbound.help_waited;
+  stats.help_busy = inbound.help_busy;
   stats.help_refused_helper = inbound.help_refused_helper;
   stats.help_refused_strangers = inbound.help_refused_strangers;
   stats.help_refused_network = inbound.help_refused_network;
@@ -208,6 +212,8 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
     help.set("in_flight", static_cast<int64_t>(stats.help_in_flight));
     help.set("answered_held", static_cast<int64_t>(stats.help_answered_held));
     help.set("deadline_answers", static_cast<int64_t>(stats.help_deadline_answers));
+    help.set("waited", static_cast<int64_t>(stats.help_waited));
+    help.set("busy", static_cast<int64_t>(stats.help_busy));
     common::Object refused;
     refused.set("helper", static_cast<int64_t>(stats.help_refused_helper));
     refused.set("strangers", static_cast<int64_t>(stats.help_refused_strangers));

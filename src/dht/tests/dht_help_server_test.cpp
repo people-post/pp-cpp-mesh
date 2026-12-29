@@ -276,7 +276,9 @@ TEST(DhtHelpServerTest, AHelpedWalkIsAnsweredAtItsDeadline) {
       });
   const int64_t answered_after = helper.h->clock->NowMs() - asked_at;
   EXPECT_EQ(answer.getString("op").value_or(""), "find_peer_result") << common::DumpJson(answer);
-  EXPECT_TRUE(answer.getIf<bool>("walked").value_or(false));
+  EXPECT_FALSE(answer.getIf<bool>("walked").value_or(true)) << "unfinished says nothing of the target";
+  EXPECT_TRUE(answer.getIf<bool>("unfinished").value_or(false));
+  EXPECT_EQ(RecordsIn(answer), 0u);
   EXPECT_FALSE(helper.silent.empty()) << "R took B's ask";
   EXPECT_GE(answered_after, kHelpWalkDeadlineMs);
   EXPECT_LT(answered_after, kDhtServeReadTimeoutMs);
@@ -285,6 +287,99 @@ TEST(DhtHelpServerTest, AHelpedWalkIsAnsweredAtItsDeadline) {
   EXPECT_EQ(while_waiting, pp::amp::KeepaliveTier::Warm) << "the waiting ask held its link";
   helper.h->PumpUntil([&] { return helper.TierToAsker() == pp::amp::KeepaliveTier::None; }, 200);
   EXPECT_EQ(helper.TierToAsker(), pp::amp::KeepaliveTier::None) << "the answer let it go";
+}
+
+// After its deadline a walk settles (§ 8.2): the asker's next ask for the target waits for it rather than starting
+// another, one more is answered `unfinished` at once, and the walk's end answers the one that waits.
+TEST(DhtHelpServerTest, AWalkStillSettlingAnswersTheOneAskThatWaits) {
+  Helper helper = Helper::Make(true, [](AmpDhtProtocolConfig& cfg) { cfg.tunables.find_peer_timeout_ms = 20'000; });
+  test::AmpMeshTripleHarness& h = *helper.h;
+  // R takes B's asks and answers them when told: that nobody has the target.
+  struct Held {
+    std::shared_ptr<pp::amp::ChannelSession> session;
+    std::string req_id;
+  };
+  auto held = std::make_shared<std::vector<Held>>();
+  pp::amp::ChannelPolicy holding =
+      pp::amp::InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy(std::chrono::seconds(30)));
+  holding.keepalive = pp::amp::KeepaliveTier::Warm;
+  h.runtime_r->SetProtocolHandler(
+      kDhtProtocolId, [&h, held, holding](pp::amp::LinkHandle, const std::string& remote, const uint32_t channel_id) {
+        auto slot = std::make_shared<size_t>(held->size());
+        held->push_back({});
+        (*held)[*slot].session =
+            h.runtime_r->BindChannel(remote, channel_id, holding, [held, slot](Roe<std::vector<uint8_t>> frame) {
+              if (frame) {
+                const auto request = common::TryParseObject(std::string(frame->begin(), frame->end()));
+                (*held)[*slot].req_id = request ? request->getString("req_id").value_or("") : "";
+              }
+              return true;
+            });
+      });
+  helper.silent.push_back(nullptr); // the handler is cleared at the end
+  const auto answer_held = [&] {
+    for (const Held& ask : *held) {
+      common::Object answer;
+      answer.set("op", "find_peer_result");
+      answer.set("req_id", ask.req_id);
+      answer.set("version", int64_t{kDhtWireVersion});
+      answer.set("peer_id", kNobody);
+      answer.set("records", common::makeArray({}));
+      answer.set("closer_peers", DhtCloserPeersToArray({}));
+      answer.set("participant", true);
+      const std::string body = common::DumpJson(answer);
+      (void)ask.session->Send(std::vector<uint8_t>(body.begin(), body.end()));
+    }
+  };
+
+  const common::Object first = helper.Ask(Helper::FindPeerRequest(kNobody, common::Value(true)), 20'000);
+  EXPECT_TRUE(first.getIf<bool>("unfinished").value_or(false)) << common::DumpJson(first);
+  ASSERT_FALSE(held->empty()) << "R took B's ask";
+
+  common::Object busy;
+  pp::amp::KeepaliveTier while_waiting = pp::amp::KeepaliveTier::None;
+  bool answered_r = false;
+  const common::Object waited = helper.Ask(Helper::FindPeerRequest(kNobody, common::Value(true)), 20'000, [&](size_t) {
+    if (answered_r || helper.b->Stats().help_waited == 0) {
+      return;
+    }
+    busy = helper.Ask(Helper::FindPeerRequest(kNobody, common::Value(true)));
+    while_waiting = helper.TierToAsker();
+    answer_held(); // the walk ends now
+    answered_r = true;
+  });
+  EXPECT_TRUE(answered_r);
+  EXPECT_TRUE(busy.getIf<bool>("unfinished").value_or(false)) << common::DumpJson(busy);
+  EXPECT_FALSE(busy.getIf<bool>("walked").value_or(true));
+  EXPECT_EQ(while_waiting, pp::amp::KeepaliveTier::Warm) << "the ask that waits holds its link";
+  EXPECT_TRUE(waited.getIf<bool>("walked").value_or(false)) << common::DumpJson(waited);
+  EXPECT_FALSE(waited.getIf<bool>("unfinished").has_value());
+  const DhtOpsStats stats = helper.b->Stats();
+  EXPECT_EQ(stats.help_waited, 1u);
+  EXPECT_EQ(stats.help_busy, 1u);
+  EXPECT_EQ(stats.help_walks_strangers, 1u) << "one walk answered all three";
+  EXPECT_EQ(stats.help_in_flight, 0u);
+
+  // The walk's miss is this asker's now: asked again, it is answered from it.
+  const common::Object again = helper.FindPeer(kNobody, common::Value(true));
+  EXPECT_TRUE(again.getIf<bool>("walked").value_or(false));
+  EXPECT_EQ(helper.b->Stats().help_answered_held, 1u);
+}
+
+// A walk nobody answered is no walk: `walked` false, and nothing is kept for its asker (§ 8.2).
+TEST(DhtHelpServerTest, AWalkNobodyAnsweredSaysItDidNotWalk) {
+  Helper helper = Helper::Make(true);
+  helper.h->runtime_r->RemoveProtocolHandler(kDhtProtocolId); // R refuses DHT asks now ("no handler")
+  helper.h->runtime_r->SetRefuseUnhandledOpens(true);
+  const common::Object answer = helper.FindPeer(kNobody, common::Value(true));
+  EXPECT_EQ(answer.getString("op").value_or(""), "find_peer_result") << common::DumpJson(answer);
+  EXPECT_FALSE(answer.getIf<bool>("walked").value_or(true));
+  EXPECT_FALSE(answer.getIf<bool>("unfinished").has_value()) << "it ended";
+  EXPECT_EQ(helper.b->Stats().help_walks_strangers, 1u);
+  const common::Object again = helper.FindPeer(kNobody, common::Value(true));
+  EXPECT_FALSE(again.getIf<bool>("walked").value_or(true));
+  EXPECT_EQ(helper.b->Stats().help_answered_held, 0u) << "nothing was kept";
+  EXPECT_EQ(helper.b->Stats().help_walks_strangers, 2u);
 }
 
 // The hold goes with the ask, on every way out but the answer too (§ 8.2).

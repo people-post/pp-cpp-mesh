@@ -702,10 +702,9 @@ std::optional<DhtClient::HelpHeld> DhtClient::HeldForAsker(const std::string& as
 }
 
 void DhtClient::WalkForAsker(const std::string& asker, const std::string& target_peer_id,
-                             const std::chrono::milliseconds budget,
-                             std::function<void(std::optional<PeerRoutingRecord>)> done) {
+                             const std::chrono::milliseconds budget, std::function<void(HelpWalked)> done) {
   if (!IsStarted() || !config_.participate || asker.empty() || target_peer_id.empty()) {
-    done(std::nullopt);
+    done({});
     return;
   }
   {
@@ -717,14 +716,18 @@ void DhtClient::WalkForAsker(const std::string& asker, const std::string& target
       [this, asker, target_peer_id, done = std::move(done)](WalkOutcome outcome) {
         if (outcome.record) {
           found_.Put(asker, *outcome.record);
-          done(std::move(outcome.record));
+          done({std::move(outcome.record), true});
           return;
         }
-        if (outcome.answered > 0) { // someone answered and nobody had it: this asker's miss, for this asker only
+        if (outcome.answered == 0) {
+          done({}); // nobody answered: not walked, and nothing kept
+          return;
+        }
+        { // someone answered and nobody had it: this asker's miss, for this asker only
           std::lock_guard lock(not_found_mutex_);
           asker_not_found_until_ms_[AskerMissKey(asker, target_peer_id)] = clocks_.SteadyMs() + kNotFoundCacheMs;
         }
-        done(std::nullopt);
+        done({std::nullopt, true});
       },
       asker, budget);
 }

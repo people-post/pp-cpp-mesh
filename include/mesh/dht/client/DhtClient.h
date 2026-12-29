@@ -179,14 +179,21 @@ public:
     std::optional<PeerRoutingRecord> record;
   };
   std::optional<HelpHeld> HeldForAsker(const std::string& asker, const std::string& target_peer_id);
+  /** How a walk for an asker ended. */
+  struct HelpWalked {
+    std::optional<PeerRoutingRecord> record;
+    /** Found, or someone answered and nobody had it. False: nobody could be asked or nobody answered. */
+    bool walked = false;
+  };
   /**
    * Taking part: one walk toward `target_peer_id` for `asker` (docs/DHT.md § 8.2), asking for `budget` (the asks in
    * flight then still settle), its asks without `walk`. Not held to max_concurrent_lookups: the server's help limits
    * bound these. Its answers never touch the routing table (no admission, no address, no liveness), and a bad answer
-   * still counts against its server. What it finds or misses is kept for `asker` only. `done` gets the record, or none.
+   * still counts against its server. What it finds or misses is kept for `asker` only; a walk nobody answered keeps
+   * nothing. `done` exactly once.
    */
   void WalkForAsker(const std::string& asker, const std::string& target_peer_id, std::chrono::milliseconds budget,
-                    std::function<void(std::optional<PeerRoutingRecord>)> done);
+                    std::function<void(HelpWalked)> done);
   /** A DHT participant was heard from over an authenticated exchange: admit or refresh it. */
   void NoteHeard(const std::string& peer_id, const std::string& dial_addr);
   /** The peer's row changed what it offers: a NotServed hold on it ends now. */

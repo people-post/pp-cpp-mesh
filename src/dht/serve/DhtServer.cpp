@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 namespace pp::mesh {
 namespace {
@@ -90,17 +91,62 @@ struct DhtServer::Impl {
   /** The helped asks waiting for their walk, by slot: answered once, or closed by Stop. */
   std::mutex helped_mutex;
   std::unordered_map<uint64_t, std::shared_ptr<pp::amp::InboundReply>> helped;
+  /** The one ask waiting for a walk that settles. */
+  struct Waiter {
+    uint64_t id = 0;
+    std::shared_ptr<pp::amp::InboundReply> reply;
+    std::string req_id;
+  };
+  /**
+   * A walk answered at its deadline, settling (§ 8.2), by its asker and target: since when, and the ask that waits for
+   * it. Dropped when the walk ends, which it always does; kSettlingBoundMs after its deadline otherwise, so what it
+   * holds is bounded by the walks the limits let start in that time.
+   */
+  struct Settling {
+    int64_t since_ms = 0;
+    std::optional<Waiter> waiter;
+  };
+  std::unordered_map<std::string, Settling> settling; // under helped_mutex
+  uint64_t next_waiter = 1;                           // under helped_mutex
+  static constexpr int64_t kSettlingBoundMs = 60 * 1000;
+
+  static std::string SettlingKey(const std::string& asker, const std::string& target) { return asker + '\n' + target; }
+
+  /** Settling walks past their bound go (helped_mutex held). */
+  void SweepSettlingLocked(const int64_t now_ms) {
+    std::erase_if(settling, [now_ms](const auto& entry) {
+      return now_ms - entry.second.since_ms >= kSettlingBoundMs && !entry.second.waiter;
+    });
+  }
 
   /** Stop: the helped asks still open are closed now, so their links go as they would have; nothing answers them. */
   void CloseHelped() {
     std::unordered_map<uint64_t, std::shared_ptr<pp::amp::InboundReply>> open;
+    std::unordered_map<std::string, Settling> settled;
     {
       std::lock_guard lock(helped_mutex);
       open.swap(helped);
+      settled.swap(settling);
     }
     for (auto& [slot, reply] : open) {
       reply->Close();
     }
+    for (auto& [key, walk] : settled) {
+      if (walk.waiter) {
+        walk.waiter->reply->Close();
+      }
+    }
+  }
+
+  /** The ask's link held warm while it waits (Amp drops a link silent for 5 s on both ends). */
+  void HoldLink(const std::shared_ptr<pp::amp::ChannelSession>& session) {
+    runtime->PostToIo(pp::amp::Named("hold a helped ask's link",
+                                     [session] { (void)session->SetKeepaliveTier(pp::amp::KeepaliveTier::Warm); }));
+  }
+
+  void SendWalkAnswer(const std::shared_ptr<pp::amp::InboundReply>& reply, const common::Object& answer) {
+    reply->Send(JsonToBody(common::DumpJson(answer)));
+    reply->Close();
   }
   mutable std::mutex priority_mutex;
   std::function<DhtHelpPriority(const std::string&)> help_priority;
@@ -127,9 +173,13 @@ struct DhtServer::Impl {
     ++(stats.*field);
   }
 
-  /** A `find_peer_result` that a walk for this asker answers: no hints, the asker that set `walk` follows none. */
+  /**
+   * A `find_peer_result` that a walk for this asker answers: no hints, the asker that set `walk` follows none.
+   * `unfinished`: answered before the walk ended (§ 8.1), which says nothing of the target.
+   */
   common::Object WalkAnswer(const std::string& req_id, const std::string& target,
-                            const std::optional<PeerRoutingRecord>& record, const bool walked) const {
+                            const std::optional<PeerRoutingRecord>& record, const bool walked,
+                            const bool unfinished = false) const {
     common::Object answer;
     answer.set("op", "find_peer_result");
     answer.set("req_id", req_id);
@@ -141,12 +191,16 @@ struct DhtServer::Impl {
     answer.set("participant", participate.load(std::memory_order_acquire));
     answer.set("helps", true);
     answer.set("walked", walked);
+    if (unfinished) {
+      answer.set("unfinished", true);
+    }
     return answer;
   }
 
   /**
-   * A `walk` ask the store could not answer (§ 8.2 steps 2–4): what a walk for this asker found or missed, else the
-   * help limits, else a walk for it. Returns the answer to send now, or nullopt when a walk answers later.
+   * A `walk` ask the store could not answer (§ 8.2 steps 2–5): what a walk for this asker found or missed, else the
+   * walk for it still settling, else the help limits, else a walk for it. Returns the answer to send now, or nullopt
+   * when a walk answers later.
    */
   std::optional<common::Object> Help(const std::shared_ptr<pp::amp::InboundReply>& reply,
                                      const std::shared_ptr<pp::amp::ChannelSession>& session, const std::string& req_id,
@@ -156,7 +210,41 @@ struct DhtServer::Impl {
       Count(&Stats::help_answered_held);
       return WalkAnswer(req_id, target, held->record, !held->record.has_value());
     }
-    const int64_t left_ms = kHelpWalkDeadlineMs - (runtime->NowMs() - arrival_ms);
+    const int64_t now_ms = runtime->NowMs();
+    const int64_t left_ms = kHelpWalkDeadlineMs - (now_ms - arrival_ms);
+    const std::string key = SettlingKey(asker, target);
+    {
+      std::unique_lock lock(helped_mutex);
+      SweepSettlingLocked(now_ms);
+      if (auto it = settling.find(key); it != settling.end()) {
+        // Its walk is settling: this ask waits for it rather than starting another, and only one does.
+        if (it->second.waiter || left_ms <= 0) {
+          lock.unlock();
+          Count(left_ms <= 0 ? &Stats::help_deadline_answers : &Stats::help_busy);
+          return WalkAnswer(req_id, target, std::nullopt, false, true);
+        }
+        const uint64_t id = next_waiter++;
+        it->second.waiter = Waiter{id, reply, req_id};
+        lock.unlock();
+        Count(&Stats::help_waited);
+        HoldLink(session);
+        runtime->PostAfter(std::chrono::milliseconds(left_ms), deferred.Bind([this, key, id, target] {
+          std::optional<Waiter> waiter;
+          {
+            std::lock_guard held_lock(helped_mutex);
+            auto at = settling.find(key);
+            if (at == settling.end() || !at->second.waiter || at->second.waiter->id != id) {
+              return; // answered by the walk, or closed by Stop
+            }
+            waiter = std::move(at->second.waiter);
+            at->second.waiter.reset(); // the walk still settles: another ask may wait for it
+          }
+          Count(&Stats::help_deadline_answers);
+          SendWalkAnswer(waiter->reply, WalkAnswer(waiter->req_id, target, std::nullopt, false, true));
+        }));
+        return std::nullopt;
+      }
+    }
     DhtHelpLimiter::Admission admission;
     if (left_ms <= 0) { // it waited out its deadline in the worker's queue: no walk fits
       admission.retry_after_ms = 1000;
@@ -193,31 +281,49 @@ struct DhtServer::Impl {
     // silent (Amp's cold window): the channel holds its link warm while it waits. Only an admitted ask holds; every
     // way out closes the channel, which lets the link go: the answer, the deadline, the asker closing it, its read
     // timeout, and Stop (which closes the helped asks still open).
-    runtime->PostToIo(pp::amp::Named("hold a helped ask's link",
-                                     [session] { (void)session->SetKeepaliveTier(pp::amp::KeepaliveTier::Warm); }));
+    HoldLink(session);
     {
       std::lock_guard lock(helped_mutex);
       helped.emplace(admission.slot, reply);
     }
-    // Answered once: by the walk's end or by the deadline, whichever comes first; the slot is held until then.
-    auto answer = deferred.Bind([this, reply, req_id, target, slot = admission.slot](
-                                    std::optional<PeerRoutingRecord> record, const bool at_deadline) {
+    // Answered once: by the walk's end or by the deadline, whichever comes first; the slot is held until then. A walk
+    // that ends after its deadline answers the ask that waits for it, if one does.
+    const uint64_t slot = admission.slot;
+    auto at_deadline = deferred.Bind([this, reply, req_id, target, key, slot] {
       {
         std::lock_guard lock(helped_mutex);
         if (helped.erase(slot) == 0) {
           return; // answered already, or closed by Stop
         }
+        settling.try_emplace(key, Settling{runtime->NowMs(), std::nullopt});
       }
       help_limiter.Release(slot);
-      if (at_deadline) {
-        Count(&Stats::help_deadline_answers);
-      }
-      reply->Send(JsonToBody(common::DumpJson(WalkAnswer(req_id, target, record, true))));
-      reply->Close();
+      Count(&Stats::help_deadline_answers);
+      SendWalkAnswer(reply, WalkAnswer(req_id, target, std::nullopt, false, true));
     });
-    runtime->PostAfter(std::chrono::milliseconds(left_ms), [answer] { answer(std::nullopt, true); });
+    auto ended = deferred.Bind([this, reply, req_id, target, key, slot](HelpWalked walked) {
+      std::optional<Waiter> waiter;
+      bool open = false;
+      {
+        std::lock_guard lock(helped_mutex);
+        open = helped.erase(slot) > 0;
+        if (!open) {
+          if (auto it = settling.find(key); it != settling.end()) {
+            waiter = std::move(it->second.waiter);
+            settling.erase(it);
+          }
+        }
+      }
+      if (open) {
+        help_limiter.Release(slot);
+        SendWalkAnswer(reply, WalkAnswer(req_id, target, walked.record, walked.walked));
+      } else if (waiter) {
+        SendWalkAnswer(waiter->reply, WalkAnswer(waiter->req_id, target, walked.record, walked.walked));
+      }
+    });
+    runtime->PostAfter(std::chrono::milliseconds(left_ms), [at_deadline] { at_deadline(); });
     help_walks.walk(asker, target, std::chrono::milliseconds(left_ms),
-                    [answer](std::optional<PeerRoutingRecord> record) { answer(std::move(record), false); });
+                    [ended](HelpWalked walked) { ended(std::move(walked)); });
     return std::nullopt;
   }
 

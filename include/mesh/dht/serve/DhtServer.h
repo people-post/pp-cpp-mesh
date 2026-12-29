@@ -29,7 +29,9 @@ namespace pp::mesh {
  * from what a walk for the same asker found or missed, else within the help limits (§ 8.3) by a walk for that asker
  * (`HelpWalks`), answered when it ends or at its deadline, 8 s from the ask's arrival, whichever comes first. The
  * walk's slot is held until then; asks still open at the deadline settle on their own, and what they find is kept for
- * that asker. The server's channels are bound with a 12 s read timeout, so that answer leaves before they reset.
+ * that asker. The deadline's answer says `unfinished`. While such a walk settles, one more ask from its asker for its
+ * target waits for it (to its own deadline), and any other is answered `unfinished` at once. The server's channels are
+ * bound with a 12 s read timeout, so that answer leaves before they reset.
  */
 class DhtServer {
 public:
@@ -42,12 +44,18 @@ public:
     /** Empty: a miss walked for this asker, still in its negative cache. */
     std::optional<PeerRoutingRecord> record;
   };
+  /** How a walk for an asker ended. */
+  struct HelpWalked {
+    std::optional<PeerRoutingRecord> record;
+    /** Found, or someone answered and nobody had it. False: nobody could be asked or nobody answered. */
+    bool walked = false;
+  };
   struct HelpWalks {
     /** What a walk for `asker` found for `target` or missed lately; nothing walked for it: nullopt. */
     std::function<std::optional<HelpHeld>(const std::string& asker, const std::string& target)> held;
-    /** One walk for `asker`, asking for `budget`; `done` exactly once, on any thread, with the record or none. */
+    /** One walk for `asker`, asking for `budget`; `done` exactly once, on any thread. */
     std::function<void(const std::string& asker, const std::string& target, std::chrono::milliseconds budget,
-                       std::function<void(std::optional<PeerRoutingRecord>)> done)>
+                       std::function<void(HelpWalked)> done)>
         walk;
   };
 
@@ -60,6 +68,10 @@ public:
     uint64_t help_walks_strangers = 0;
     uint64_t help_answered_held = 0;
     uint64_t help_deadline_answers = 0;
+    /** Asks that waited for a walk for their asker still settling after its deadline. */
+    uint64_t help_waited = 0;
+    /** Asks answered `unfinished` at once: one already waited for that walk. */
+    uint64_t help_busy = 0;
     uint64_t help_refused_helper = 0;
     uint64_t help_refused_strangers = 0;
     uint64_t help_refused_network = 0;

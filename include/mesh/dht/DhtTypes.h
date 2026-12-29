@@ -131,8 +131,12 @@ struct DhtOpsStats {
   uint64_t help_walks_strangers = 0;
   /** Walk asks answered from what an earlier walk for the same asker found or missed. */
   uint64_t help_answered_held = 0;
-  /** Helped walks answered at their deadline, before they ended. */
+  /** Walk asks answered at their deadline, `unfinished` (§ 8.2). */
   uint64_t help_deadline_answers = 0;
+  /** Walk asks that waited for a walk for their asker still settling after its deadline. */
+  uint64_t help_waited = 0;
+  /** Walk asks answered `unfinished` at once: one already waited for that walk. */
+  uint64_t help_busy = 0;
   /** Walk asks refused `rate_limited`, by the limit that refused them (§ 8.3). */
   uint64_t help_refused_helper = 0;
   uint64_t help_refused_strangers = 0;
