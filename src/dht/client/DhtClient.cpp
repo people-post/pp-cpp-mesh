@@ -792,8 +792,74 @@ void DhtClient::FindPeer(const std::string& target_peer_id, std::function<void(F
   FindPeerIn(Lookup(), target_peer_id, std::move(on_done));
 }
 
+void DhtClient::FindPeerAfterMiss(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done) {
+  const std::optional<PeerRoutingRecord> held = IsStarted() ? Held(target_peer_id) : std::nullopt;
+  if (!held) {
+    FindPeerIn(Lookup(), target_peer_id, std::move(on_done)); // nothing held: nothing to look past
+    return;
+  }
+  const auto nothing_newer = [this, target_peer_id](PeerRoutingRecord record) {
+    {
+      std::lock_guard lock(stats_mutex_);
+      ++after_miss_nothing_newer_;
+    }
+    DhtFindPeerResult result;
+    result.peer_id = target_peer_id;
+    result.record = std::move(record);
+    result.from_cache = true;
+    result.nothing_newer = true;
+    return FindPeerRoe(std::move(result));
+  };
+  {
+    // One a target a minute: a peer that is gone costs one walk a minute however often it is dialled.
+    const int64_t now_ms = clocks_.SteadyMs();
+    std::lock_guard lock(not_found_mutex_);
+    std::erase_if(after_miss_until_ms_, [&](const auto& entry) { return entry.second <= now_ms; });
+    if (!after_miss_until_ms_.emplace(target_peer_id, now_ms + kNotFoundCacheMs).second) {
+      on_done(nothing_newer(*held));
+      return;
+    }
+  }
+  {
+    std::lock_guard lock(stats_mutex_);
+    ++after_miss_lookups_;
+  }
+  const int64_t floor = held->seq;
+  FindPeerIn(
+      Lookup(), target_peer_id,
+      [this, target_peer_id, floor, nothing_newer, on_done = std::move(on_done)](FindPeerRoe found) {
+        if (!found && found.error().GetCode() != Err::NotFound) {
+          // No word on the target (refused here, nobody to ask, nobody answered, a helper's walk unfinished): the
+          // minute's turn is not spent. NotFound is a full answer: a walk's or a helper's, or a helper's record at the
+          // floor.
+          std::lock_guard lock(not_found_mutex_);
+          after_miss_until_ms_.erase(target_peer_id);
+          on_done(std::move(found));
+          return;
+        }
+        if (!found && found.error().GetCode() == Err::NotFound) {
+          // Nobody had one newer: the record held (the newest this host knows of) is the answer, and says so.
+          std::optional<PeerRoutingRecord> now = Held(target_peer_id);
+          if (now && now->seq <= floor) {
+            on_done(nothing_newer(std::move(*now)));
+            return;
+          }
+          if (now) { // a newer one reached this host meanwhile (a STORE, another lookup)
+            DhtFindPeerResult result;
+            result.peer_id = target_peer_id;
+            result.record = std::move(*now);
+            result.from_cache = true;
+            on_done(std::move(result));
+            return;
+          }
+        }
+        on_done(std::move(found));
+      },
+      floor);
+}
+
 void DhtClient::FindPeerIn(const DhtLookupMode mode, const std::string& target_peer_id,
-                           std::function<void(FindPeerRoe)> on_done) {
+                           std::function<void(FindPeerRoe)> on_done, const std::optional<int64_t> seq_floor) {
   if (!IsStarted()) {
     on_done(FindPeerRoe::error(Failure::Of(Err::NotStarted, "dht service not started")));
     return;
@@ -802,7 +868,8 @@ void DhtClient::FindPeerIn(const DhtLookupMode mode, const std::string& target_p
     on_done(FindPeerRoe::error(Failure::Of(Err::InvalidRequest, "missing target peer_id")));
     return;
   }
-  if (auto local = Held(target_peer_id)) {
+  // After a miss (`seq_floor`), what is held is what failed: it does not answer (docs/DHT.md § 4.4).
+  if (auto local = seq_floor ? std::nullopt : Held(target_peer_id)) {
     DhtFindPeerResult result;
     result.peer_id = target_peer_id;
     result.record = *local;
@@ -827,7 +894,7 @@ void DhtClient::FindPeerIn(const DhtLookupMode mode, const std::string& target_p
   {
     std::lock_guard lock(not_found_mutex_);
     std::erase_if(not_found_until_ms_, [&](const auto& entry) { return entry.second <= now_ms; });
-    if (not_found_until_ms_.contains(target_peer_id)) {
+    if (!seq_floor && not_found_until_ms_.contains(target_peer_id)) {
       inflight_lookups_.fetch_sub(1, std::memory_order_acq_rel);
       on_done(FindPeerRoe::error(Failure::Of(Err::NotFound, "find_peer: not found lately")));
       return;
@@ -839,14 +906,16 @@ void DhtClient::FindPeerIn(const DhtLookupMode mode, const std::string& target_p
     ++find_peer_issued_;
   }
   if (mode == DhtLookupMode::Helped) {
-    FindPeerHelped(target_peer_id, std::move(on_done));
+    FindPeerHelped(target_peer_id, std::move(on_done), seq_floor);
     return;
   }
   // QueryPeers asks the query peers alone and follows no hints, as a host that does not take part does (§ 4.4).
   const bool wide = mode == DhtLookupMode::Walk;
+  DhtLookup::Limits limits = DhtLookup::Limits::ForK(table_.K());
+  limits.seq_floor = seq_floor;
   Walk(
-      target_peer_id, DhtLookup::Limits::ForK(table_.K()),
-      [this, target_peer_id, on_done](WalkOutcome outcome) {
+      target_peer_id, limits,
+      [this, target_peer_id, on_done, seq_floor](WalkOutcome outcome) {
         inflight_lookups_.fetch_sub(1, std::memory_order_acq_rel);
         if (outcome.record) {
           found_.Put(DhtFoundRecords::kSelf, *outcome.record);
@@ -857,8 +926,9 @@ void DhtClient::FindPeerIn(const DhtLookupMode mode, const std::string& target_p
           return;
         }
         // Someone answered and nobody had it — not just our link down, nor one of the closest refused here (§ 4.4).
+        // After a miss, nobody had one newer than the record held: not a miss to keep (a record is held).
         if (outcome.answered > 0 && !outcome.not_looked) {
-          {
+          if (!seq_floor) {
             std::lock_guard lock(not_found_mutex_);
             not_found_until_ms_[target_peer_id] = clocks_.SteadyMs() + kNotFoundCacheMs;
           }
@@ -884,12 +954,16 @@ struct DhtClient::HelpedLookup {
   std::function<void(FindPeerRoe)> done;
   /** Lets go of the ask in flight (RpcOptions::let_go). */
   std::shared_ptr<std::function<void()>> let_go;
+  /** After a miss: a helper's record at or below it is none found, and the next helper is asked (§ 8.4). */
+  std::optional<int64_t> seq_floor;
 };
 
-void DhtClient::FindPeerHelped(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done) {
+void DhtClient::FindPeerHelped(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done,
+                               const std::optional<int64_t> seq_floor) {
   auto lookup = std::make_shared<HelpedLookup>(helpers_.OrderFor(target_peer_id, config_.helpers));
   lookup->target = target_peer_id;
   lookup->done = std::move(on_done);
+  lookup->seq_floor = seq_floor;
   if (lookup->round.Empty()) {
     // The consumer chose whom its lookups go to: no falling back to the query peers (docs/DHT.md § 8.4).
     FinishHelped(lookup, FindPeerRoe::error(Failure::Of(Err::NoHelpers, "dht: no helpers listed")));
@@ -991,6 +1065,11 @@ void DhtClient::OnHelperAnswer(const std::shared_ptr<HelpedLookup>& lookup, cons
   if (saw_bad) {
     NoteSoftReputationBad(helper);
   }
+  if (found.record && lookup->seq_floor && found.record->seq <= *lookup->seq_floor) {
+    // No newer than the one held, which a dial already failed at: none found here, whatever the helper meant by it.
+    pass_on(Failure::Of(Err::NotFound, "dht: the helper's record is no newer than the one held"));
+    return;
+  }
   if (found.record) {
     found_.Put(DhtFoundRecords::kSelf, *found.record);
     DhtFindPeerResult result;
@@ -1004,8 +1083,9 @@ void DhtClient::OnHelperAnswer(const std::shared_ptr<HelpedLookup>& lookup, cons
   const bool unfinished = response.getIf<bool>("unfinished").value_or(false);
   const bool walked = response.getIf<bool>("walked").value_or(false);
   if (walked && !unfinished && !saw_bad) {
-    // One helper's word that nobody has it: a miss as any NotFound is, kept 60 s; ByTarget moves on (§ 8.4).
-    {
+    // One helper's word that nobody has it: a miss as any NotFound is, kept 60 s; ByTarget moves on (§ 8.4). After a
+    // miss a record is held: nothing newer, not a miss to keep.
+    if (!lookup->seq_floor) {
       std::lock_guard lock(not_found_mutex_);
       not_found_until_ms_[lookup->target] = clocks_.SteadyMs() + kNotFoundCacheMs;
     }
@@ -1036,10 +1116,12 @@ void DhtClient::FinishHelped(const std::shared_ptr<HelpedLookup>& lookup, FindPe
 
 std::optional<DhtClient::HelpHeld> DhtClient::HeldForAsker(const std::string& asker,
                                                            const std::string& target_peer_id) {
-  if (auto found = found_.Get(asker, target_peer_id)) {
+  const int64_t now_ms = clocks_.SteadyMs();
+  // From memory for as long as a miss is (§ 8.2): an asker's own memory answers its repeats, so one after that is its
+  // lookup after a miss, and it is walked again.
+  if (auto found = found_.GetFoundSince(asker, target_peer_id, now_ms - kNotFoundCacheMs + 1)) {
     return HelpHeld{std::move(found)};
   }
-  const int64_t now_ms = clocks_.SteadyMs();
   std::lock_guard lock(not_found_mutex_);
   std::erase_if(asker_not_found_until_ms_, [&](const auto& entry) { return entry.second <= now_ms; });
   if (asker_not_found_until_ms_.contains(AskerMissKey(asker, target_peer_id))) {
@@ -1058,12 +1140,24 @@ void DhtClient::WalkForAsker(const std::string& asker, const std::string& target
     std::lock_guard lock(stats_mutex_);
     ++help_walks_;
   }
+  // A record found for this asker before: the walk looks past it for a newer one, as the asker's own does after a miss.
+  std::optional<PeerRoutingRecord> held = found_.Get(asker, target_peer_id);
+  DhtLookup::Limits limits = DhtLookup::Limits::ForK(table_.K());
+  if (held) {
+    limits.seq_floor = held->seq;
+  }
   Walk(
-      target_peer_id, DhtLookup::Limits::ForK(table_.K()),
-      [this, asker, target_peer_id, done = std::move(done)](WalkOutcome outcome) {
+      target_peer_id, limits,
+      [this, asker, target_peer_id, held, done = std::move(done)](WalkOutcome outcome) {
         if (outcome.record) {
           found_.Put(asker, *outcome.record);
           done({std::move(outcome.record), true});
+          return;
+        }
+        if (held && outcome.answered > 0 && !outcome.not_looked) {
+          // Nobody had one newer: the one held for it, the newest known, answers it (and its repeats for a minute).
+          found_.Put(asker, *held);
+          done({held, true});
           return;
         }
         if (outcome.answered == 0) {
@@ -1135,7 +1229,8 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
     }
   }
   auto last_failure = std::make_shared<std::pair<std::mutex, Failure>>();
-  last_failure->second = Failure::Of(Err::NotFound, "find_peer not found");
+  // NotFound is only a full answer's (FindPeerIn's own): a walk none of whose asks ended says no more than that.
+  last_failure->second = Failure::Of(Err::Generic, "find_peer: no ask ended");
   auto refused = std::make_shared<std::atomic<size_t>>(0);
   limits.follow_hints = limits.follow_hints && from_table;
   limits.budget = budget;
@@ -1344,6 +1439,8 @@ DhtClient::Stats DhtClient::OutboundStats() const {
   {
     std::lock_guard lock(stats_mutex_);
     stats.find_peer_issued = find_peer_issued_;
+    stats.after_miss_lookups = after_miss_lookups_;
+    stats.after_miss_nothing_newer = after_miss_nothing_newer_;
     stats.soft_reputation_skips = soft_reputation_skips_;
     stats.asks_refused_here = asks_refused_here_;
     stats.self_publishes = self_publishes_;

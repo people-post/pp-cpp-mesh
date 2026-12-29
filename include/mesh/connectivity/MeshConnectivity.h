@@ -287,9 +287,21 @@ public:
      * reaches, as a relay is keyed (the key itself when no link is known for it); empty if none.
      */
     std::string helper;
+    /**
+     * LookUpPeerAfterMiss: the DHT found nothing newer than the record it held, the one the failed dial came from
+     * (DhtFindPeerResult::nothing_newer). `known` is false and nothing is registered: the address that failed is not
+     * dialled again for it.
+     */
+    bool nothing_newer = false;
   };
   /** LookUpPeer, answering what it learned beside `known`. */
   void LookUpPeerFound(const std::string& peer_id, std::function<void(PeerLookUp)> done);
+  /**
+   * LookUpPeerFound after a reach to `peer_id` missed (docs/DHT.md § 4.4): a peer dialable already is looked up all
+   * the same (what it was dialable at just failed), through AmpDhtProtocol::FindPeerAfterMiss, so the record the
+   * DHT held does not answer; a newer one is registered as LookUpPeerFound registers, else `nothing_newer`.
+   */
+  void LookUpPeerAfterMiss(const std::string& peer_id, std::function<void(PeerLookUp)> done);
   /**
    * Remember the relays `peer_id` names (a directory row's endpoint, a node's link: mesh-types RelayNames.h), kept as
    * NamedRelays keeps them; none forgets them. A mesh port's open to the peer tries them after the peer's addresses,
@@ -376,7 +388,17 @@ private:
   /** The relays peers name, by PeerId (state lane); at most kMaxPeerRelaysBook peers. */
   std::unordered_map<std::string, std::vector<std::string>> peer_relays_;
   static constexpr size_t kMaxPeerRelaysBook = 4096;
+  /**
+   * The `seq` of the newest DHT record a lookup's answer registered for each peer (state lane); at most
+   * kMaxPeerRelaysBook peers, emptied when full. A lookup after a miss looks past the record held only when it is one
+   * of these: one never registered was not what the reach failed at, so it is registered first (docs/DHT.md § 4.4).
+   */
+  std::unordered_map<std::string, int64_t> dht_registered_seq_;
+  void NoteDhtRegisteredOnLane(const std::string& peer_id, int64_t seq);
+  bool DhtRegisteredOnLane(const std::string& peer_id, int64_t seq) const;
   void RegisterPeerRelaysOnLane(const std::string& peer_id, const std::vector<std::string>& relays);
+  /** LookUpPeerFound and LookUpPeerAfterMiss. */
+  void LookUpPeerIn(const std::string& peer_id, bool after_miss, std::function<void(PeerLookUp)> done);
   mutable std::mutex listen_book_mu_;
   std::shared_ptr<const ListenBook> listen_book_ = std::make_shared<const ListenBook>();
   mutable std::mutex hop_policy_mu_;

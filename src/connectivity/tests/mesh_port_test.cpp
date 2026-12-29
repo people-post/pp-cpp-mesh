@@ -1197,6 +1197,105 @@ TEST_F(MeshPortTest, AfterMissLooksAPeerUpOnlyOnceAReachToItMissed) {
   a.host.RunOnLane([&session]() { session.reset(); });
 }
 
+// docs/DHT.md § 4.4: after a reach to what the host holds missed, the lookup looks past it. B went and nothing newer is
+// published: the open fails saying so, after one walk; a second open inside the minute walks no more (its lookup
+// before the reach is answered by the held record, and the one after its miss by the same "nothing newer").
+TEST_F(MeshPortTest, AnOpenToAPeerThatWentWalksOnceAfterItsMissAndNotAgainInTheMinute) {
+  auto served = std::make_shared<Served>();
+  Node s;
+  Node a;
+  Node b;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(b, {s.host.LocalPeerId()}, true);
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(a, {s.host.LocalPeerId()}, false);
+  ASSERT_TRUE(WaitHeld(s, b.host.LocalPeerId()));
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  const std::string peer = b.host.LocalPeerId();
+
+  const auto opened = OpenAndWait(*port, peer, 20s);
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(*opened) << opened->error().message;
+  auto session = opened->value().channel.session;
+  a.host.RunOnLane([&session]() { session.reset(); });
+  b.Stop();
+  // An open while A still holds a link to B rides the dying link and fails before it reaches the miss.
+  for (int i = 0; i < 100 && port->IsReachable(peer); ++i) {
+    std::this_thread::sleep_for(50ms);
+  }
+  ASSERT_FALSE(port->IsReachable(peer)) << "A's links to B close when B stops";
+
+  const DhtOpsStats before = MeshHostInternal::AmpDht(a.host)->Stats();
+  const auto missed = OpenAndWait(*port, peer, 30s); // its reach gives up after its dials time out (~16 s)
+  ASSERT_TRUE(missed.has_value());
+  ASSERT_FALSE(*missed);
+  EXPECT_NE(missed->error().message.find("(the DHT holds nothing newer)"), std::string::npos)
+      << missed->error().message;
+  const DhtOpsStats after_one = MeshHostInternal::AmpDht(a.host)->Stats();
+  const auto first_answered = std::chrono::steady_clock::now();
+  EXPECT_EQ(after_one.find_peer_issued, before.find_peer_issued + 1) << "one walk: the one after the miss";
+  EXPECT_EQ(after_one.after_miss_lookups, before.after_miss_lookups + 1);
+  EXPECT_EQ(after_one.after_miss_nothing_newer, before.after_miss_nothing_newer + 1);
+
+  const auto again = OpenAndWait(*port, peer, 30s);
+  ASSERT_TRUE(again.has_value());
+  ASSERT_FALSE(*again);
+  EXPECT_NE(again->error().message.find("(the DHT holds nothing newer)"), std::string::npos) << again->error().message;
+  const DhtOpsStats after_two = MeshHostInternal::AmpDht(a.host)->Stats();
+  ASSERT_LT(std::chrono::steady_clock::now() - first_answered, 50s) << "the second open's miss must fall in the minute";
+  EXPECT_EQ(after_two.find_peer_issued, after_one.find_peer_issued) << "inside the minute: no walk";
+  EXPECT_EQ(after_two.after_miss_lookups, after_one.after_miss_lookups);
+  EXPECT_EQ(after_two.after_miss_nothing_newer, after_one.after_miss_nothing_newer + 1);
+}
+
+// The record a host holds is what a reach failed at only if a lookup registered it (docs/DHT.md § 4.4): one the DHT
+// found on its own, never dialled, is dialled after the miss, with no walk.
+TEST_F(MeshPortTest, AfterAMissARecordHeldButNeverDialledIsDialledWithNoWalk) {
+  auto served = std::make_shared<Served>();
+  Node s;
+  Node a;
+  Node b;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(b, {s.host.LocalPeerId()}, true);
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(a, {s.host.LocalPeerId()}, false);
+  ASSERT_TRUE(WaitHeld(s, b.host.LocalPeerId()));
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  const std::string peer = b.host.LocalPeerId();
+
+  // A's DHT holds B's record (its own lookup, not a port's: nothing registered), and A's dial book an old address.
+  AmpDhtProtocol* dht = MeshHostInternal::AmpDht(a.host);
+  ASSERT_NE(dht, nullptr);
+  std::promise<bool> held;
+  dht->FindPeer(peer, [&held](const AmpDhtProtocol::FindPeerRoe& found) { held.set_value(static_cast<bool>(found)); });
+  ASSERT_TRUE(held.get_future().get());
+  ASSERT_TRUE(a.connectivity.Dial()->RegisterEndpoint(peer, "/ip4/127.0.0.1/udp/9/adp/2/p2p/" + peer));
+
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  const DhtOpsStats before = dht->Stats();
+  const auto opened = OpenAndWait(*port, peer, 40s); // the old address's dials time out (~16 s), then the held one
+  ASSERT_TRUE(opened.has_value());
+  EXPECT_TRUE(*opened) << opened->error().message;
+  const DhtOpsStats after = dht->Stats();
+  EXPECT_EQ(after.find_peer_issued, before.find_peer_issued) << "no walk past a record never dialled";
+  EXPECT_EQ(after.after_miss_lookups, before.after_miss_lookups);
+}
+
 // A lookup through a helper (docs/DHT.md § 8.4) answers the helper's PeerId beside `known`, though `helpers` names it
 // by a dial key of its own; a relay's key is its PeerId, so that is what Lower ranks. Under Lower the open still
 // reaches the peer: the helper is only moved in the circuit's walk, never dropped.

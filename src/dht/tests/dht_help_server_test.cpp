@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <tuple>
@@ -28,6 +29,8 @@ struct Helper {
   std::unique_ptr<test::AmpMeshTripleHarness> h;
   std::unique_ptr<AmpDhtProtocol> r;
   std::unique_ptr<AmpDhtProtocol> b;
+  /** R's publish gate: open for its first publish, closed after Make. */
+  std::shared_ptr<std::atomic<bool>> r_publishes = std::make_shared<std::atomic<bool>>(true);
 
   /** B helps (or not) and has R in its table; A can reach B. */
   static Helper Make(const bool help, const std::function<void(AmpDhtProtocolConfig&)>& tune = {},
@@ -56,7 +59,7 @@ struct Helper {
     AmpDhtProtocolConfig cfg_r = config_for(h.peer_id_r, h.ma_r, h.relay, {});
     // R keeps its own record from its first publish, which reaches nobody; then its gate closes, so the record is in
     // no other store and only R answers with it.
-    auto r_publishes = std::make_shared<std::atomic<bool>>(true);
+    auto r_publishes = out.r_publishes;
     cfg_r.may_publish = [r_publishes] { return r_publishes->load(); };
     out.r->Configure(cfg_r);
     out.r->Start();
@@ -153,16 +156,16 @@ struct Helper {
   /** Asks R answered through RNames. */
   std::shared_ptr<std::atomic<size_t>> r_named_answers = std::make_shared<std::atomic<size_t>>(0);
 
-  /** R answers every ask with no record, naming `named` as closer (the handler is cleared at the end). */
-  void RNames(std::vector<DhtCloserPeer> named) {
+  /** R answers every ask with `records`, naming `named` as closer (the handler is cleared at the end). */
+  void RNames(std::vector<DhtCloserPeer> named, std::vector<PeerRoutingRecord> records = {}) {
     pp::amp::AmpRuntime& r_runtime = *h->runtime_r;
     r_runtime.SetProtocolHandler(
-        kDhtProtocolId,
-        [this, &r_runtime, named](pp::amp::LinkHandle, const std::string& remote_peer_id, const uint32_t channel_id) {
+        kDhtProtocolId, [this, &r_runtime, named, records](pp::amp::LinkHandle, const std::string& remote_peer_id,
+                                                           const uint32_t channel_id) {
           auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
           *holder = r_runtime.BindChannel(
               remote_peer_id, channel_id, pp::amp::ControlJsonChannelPolicy(),
-              [holder, named, answers = r_named_answers](Roe<std::vector<uint8_t>> frame) {
+              [holder, named, records, answers = r_named_answers](Roe<std::vector<uint8_t>> frame) {
                 if (!frame || !*holder) {
                   return false;
                 }
@@ -173,7 +176,11 @@ struct Helper {
                 answer.set("req_id", request ? request->getString("req_id").value_or("") : "");
                 answer.set("version", int64_t{kDhtWireVersion});
                 answer.set("peer_id", request ? request->getString("peer_id").value_or("") : "");
-                answer.set("records", common::makeArray({}));
+                std::vector<common::Value> listed;
+                for (const PeerRoutingRecord& record : records) {
+                  listed.emplace_back(std::make_shared<common::Object>(PeerRoutingRecordToObject(record)));
+                }
+                answer.set("records", common::makeArray(std::move(listed)));
                 answer.set("closer_peers", DhtCloserPeersToArray(named));
                 answer.set("participant", true);
                 const std::string body = common::DumpJson(answer);
@@ -182,6 +189,17 @@ struct Helper {
               });
           silent.push_back(*holder);
         });
+  }
+
+  /** R's own record again, at `seq`, signed with R's key: as R would publish it later. */
+  PeerRoutingRecord RRecordAt(const int64_t seq) const {
+    PeerRoutingRecord record = r->LocalRecord(h->peer_id_r).value_or(PeerRoutingRecord{});
+    EXPECT_FALSE(record.peer_id.empty());
+    record.seq = seq;
+    record.signature_b64.clear();
+    auto signed_record = SignPeerRoutingRecord(std::move(record), h->relay.ml_dsa_secret_key);
+    EXPECT_TRUE(static_cast<bool>(signed_record));
+    return signed_record.valueOr(PeerRoutingRecord{});
   }
 
   /** `n` peers nobody answers as, at R's address (a dial to them reaches R, which proves another PeerId). */
@@ -256,6 +274,155 @@ TEST(DhtHelpServerTest, AHelperWalksForAnAskerAndKeepsWhatItFoundForItsOwn) {
   EXPECT_FALSE(odd.getIf<bool>("walked").has_value());
   EXPECT_EQ(helper.b->Stats().help_walks_strangers, 1u);
   EXPECT_EQ(helper.b->Stats().help_in_flight, 0u);
+}
+
+// A helper answers an asker's repeats from memory for as long as a miss is kept; one after that is the asker's lookup
+// after a miss, and the helper walks past what it found for it (§ 8.2).
+TEST(DhtHelpServerTest, AHelperAnswersFromMemoryForAMinuteThenWalksPastIt) {
+  Helper helper = Helper::Make(true);
+  const std::string& r = helper.h->peer_id_r;
+  const auto seq_in = [](const common::Object& answer) -> int64_t {
+    const common::Array* records = answer.getArray("records");
+    const common::Object* record =
+        records && records->elements.size() == 1 ? common::asObject(records->elements[0]) : nullptr;
+    return record ? record->getIf<int64_t>("seq").value_or(-1) : -1;
+  };
+  // Time passes a second at a time, pumped, so the links live through it as they would.
+  const auto pass = [&helper](int64_t ms) {
+    for (; ms > 0; ms -= 1000) {
+      helper.h->clock->Advance(std::min<int64_t>(ms, 1000));
+      helper.h->PumpAll();
+    }
+  };
+
+  const common::Object first = helper.FindPeer(r, common::Value(true));
+  const int64_t first_seq = seq_in(first);
+  ASSERT_GT(first_seq, 0) << common::DumpJson(first);
+  EXPECT_TRUE(first.getIf<bool>("walked").value_or(false));
+
+  pass(DhtClient::kNotFoundCacheMs - 5000); // inside the minute, with room for the pumps' steps
+  const common::Object held = helper.FindPeer(r, common::Value(true));
+  EXPECT_EQ(seq_in(held), first_seq);
+  EXPECT_FALSE(held.getIf<bool>("walked").value_or(true)) << "inside the minute: from memory";
+  EXPECT_EQ(helper.b->Stats().help_walks_strangers, 1u);
+
+  pass(6000);
+  const common::Object again = helper.FindPeer(r, common::Value(true));
+  EXPECT_EQ(seq_in(again), first_seq) << "nothing newer: the one held answers";
+  EXPECT_TRUE(again.getIf<bool>("walked").value_or(false)) << "the minute is over: walked past it";
+  EXPECT_EQ(helper.b->Stats().help_walks_strangers, 2u);
+  const common::Object repeat = helper.FindPeer(r, common::Value(true));
+  EXPECT_FALSE(repeat.getIf<bool>("walked").value_or(true)) << "that walk renewed the minute";
+  EXPECT_EQ(helper.b->Stats().help_walks_strangers, 2u);
+
+  // R answers a newer record of its own now (as after a publish the helper's store never took): the next walk, a
+  // minute on, finds it.
+  helper.RNames({}, {helper.RRecordAt(first_seq + 1)});
+  pass(DhtClient::kNotFoundCacheMs + 1000);
+  const common::Object newer = helper.FindPeer(r, common::Value(true));
+  EXPECT_EQ(seq_in(newer), first_seq + 1) << common::DumpJson(newer);
+  EXPECT_TRUE(newer.getIf<bool>("walked").value_or(false));
+  EXPECT_EQ(helper.b->Stats().help_walks_strangers, 3u);
+
+  // An older copy (a holder behind) is passed over: the walk never answers below what it found for this asker.
+  helper.RNames({}, {helper.RRecordAt(first_seq)});
+  pass(DhtClient::kNotFoundCacheMs + 1000);
+  const common::Object older = helper.FindPeer(r, common::Value(true));
+  EXPECT_EQ(seq_in(older), first_seq + 1) << common::DumpJson(older);
+  EXPECT_TRUE(older.getIf<bool>("walked").value_or(false));
+  EXPECT_EQ(helper.b->Stats().help_walks_strangers, 4u);
+}
+
+// A host's own lookup after a dial to what it holds failed (§ 4.4): the held record does not answer it; a newer one
+// does, else the held one with `nothing_newer`, and one such walk a target runs a minute.
+TEST(DhtHelpServerTest, AHostsLookupAfterAMissWalksPastWhatItHolds) {
+  Helper helper = Helper::Make(true);
+  const std::string& r = helper.h->peer_id_r;
+  const auto after_miss = [&helper](const std::string& target, const bool after) {
+    SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+    auto done = [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); };
+    if (after) {
+      helper.b->FindPeerAfterMiss(target, done);
+    } else {
+      helper.b->FindPeer(target, done);
+    }
+    helper.h->PumpUntil([&] { return wait.IsSettled(); }, 4000);
+    EXPECT_TRUE(wait.IsSettled());
+    return wait.Wait(std::chrono::seconds(1), AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::Timeout, "unsettled"));
+  };
+  const auto pass = [&helper](int64_t ms) {
+    for (; ms > 0; ms -= 1000) {
+      helper.h->clock->Advance(std::min<int64_t>(ms, 1000));
+      helper.h->PumpAll();
+    }
+  };
+  const std::optional<PeerRoutingRecord> held = helper.b->LocalRecord(r);
+  ASSERT_TRUE(held.has_value()) << "B found R while warming its query peers";
+  const uint64_t issued = helper.b->Stats().find_peer_issued;
+
+  const auto none_newer = after_miss(r, true);
+  ASSERT_TRUE(static_cast<bool>(none_newer)) << none_newer.error().message;
+  EXPECT_TRUE(none_newer->nothing_newer);
+  EXPECT_EQ(none_newer->record.seq, held->seq);
+  EXPECT_EQ(helper.b->Stats().find_peer_issued, issued + 1) << "walked: the held record did not answer it";
+  EXPECT_EQ(helper.b->Stats().after_miss_lookups, 1u);
+  EXPECT_EQ(helper.b->Stats().after_miss_nothing_newer, 1u);
+
+  const auto paced = after_miss(r, true);
+  ASSERT_TRUE(static_cast<bool>(paced));
+  EXPECT_TRUE(paced->nothing_newer) << "inside the minute: the held one, at once";
+  EXPECT_EQ(helper.b->Stats().find_peer_issued, issued + 1);
+  EXPECT_EQ(helper.b->Stats().after_miss_lookups, 1u);
+  EXPECT_EQ(helper.b->Stats().after_miss_nothing_newer, 2u);
+
+  const auto plain = after_miss(r, false);
+  ASSERT_TRUE(static_cast<bool>(plain)) << "nothing newer is no miss: the held record still answers a lookup";
+  EXPECT_FALSE(plain->nothing_newer);
+  EXPECT_EQ(plain->record.seq, held->seq);
+
+  const auto nobody = after_miss(kNobody, true);
+  EXPECT_FALSE(static_cast<bool>(nobody)) << "nothing held: an ordinary lookup, and a miss";
+  EXPECT_EQ(helper.b->Stats().after_miss_lookups, 1u);
+
+  // A minute on, R answers a newer record of its own: the walk finds it, and the host keeps it.
+  helper.RNames({}, {helper.RRecordAt(held->seq + 1)});
+  pass(DhtClient::kNotFoundCacheMs);
+  const auto newer = after_miss(r, true);
+  ASSERT_TRUE(static_cast<bool>(newer)) << newer.error().message;
+  EXPECT_FALSE(newer->nothing_newer);
+  EXPECT_EQ(newer->record.seq, held->seq + 1);
+  EXPECT_EQ(helper.b->LocalRecord(r).value_or(PeerRoutingRecord{}).seq, held->seq + 1);
+  EXPECT_EQ(helper.b->Stats().after_miss_lookups, 2u);
+  EXPECT_EQ(helper.b->Stats().after_miss_nothing_newer, 2u);
+}
+
+// A lookup after a miss that nobody answered says nothing about the target: the next one, inside the minute, walks
+// (docs/DHT.md § 4.4).
+TEST(DhtHelpServerTest, ALookupAfterAMissNobodyAnsweredLeavesTheMinutesTurn) {
+  Helper helper = Helper::Make(true);
+  test::AmpMeshTripleHarness& h = *helper.h;
+  const std::string& r = h.peer_id_r;
+  const auto after_miss = [&helper, &h](const std::string& target) {
+    SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+    helper.b->FindPeerAfterMiss(target,
+                                [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
+    h.PumpUntil([&] { return wait.IsSettled(); }, 30'000);
+    EXPECT_TRUE(wait.IsSettled());
+    return wait.Wait(std::chrono::seconds(1), AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::Timeout, "unsettled"));
+  };
+  ASSERT_TRUE(helper.b->LocalRecord(r).has_value()) << "B found R while warming its query peers";
+  const uint64_t issued = helper.b->Stats().find_peer_issued;
+
+  h.io_b->SetDropRate(1.0); // B's own network is gone: its walk hears nobody
+  const auto unheard = after_miss(r);
+  EXPECT_FALSE(static_cast<bool>(unheard)) << "nobody answered: no word on R, not nothing_newer";
+  EXPECT_EQ(helper.b->Stats().after_miss_lookups, 1u);
+  EXPECT_EQ(helper.b->Stats().after_miss_nothing_newer, 0u);
+
+  h.io_b->SetDropRate(0.0);
+  (void)after_miss(r);
+  EXPECT_EQ(helper.b->Stats().after_miss_lookups, 2u) << "inside the minute, and it walked again";
+  EXPECT_EQ(helper.b->Stats().find_peer_issued, issued + 2);
 }
 
 // An asker chooses a helped walk's target, so it must not choose what the helper's table learns (§ 8.2).

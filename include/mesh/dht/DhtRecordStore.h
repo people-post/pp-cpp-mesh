@@ -67,6 +67,13 @@ public:
    * of what it holds (DhtClient::Held) as well as answers.
    */
   std::optional<PeerRoutingRecord> Get(const std::string& found_for, const std::string& peer_id);
+  /**
+   * As Get, but only a record last found (Put, the same `seq` again too) at or after `since_ms` on the steady clock:
+   * what a helper answers an asker from memory (docs/DHT.md § 8.2). An older one stays, for its TTL, as the `seq` a
+   * new walk must beat.
+   */
+  std::optional<PeerRoutingRecord> GetFoundSince(const std::string& found_for, const std::string& peer_id,
+                                                 int64_t since_ms);
   /** The live records found for `found_for`. */
   std::vector<PeerRoutingRecord> Snapshot(const std::string& found_for) const;
   /** The PeerIds of the live records found for `found_for`. */
@@ -79,6 +86,8 @@ private:
     std::string found_for;
     PeerRoutingRecord record;
     int64_t effective_expiry_seconds = 0;
+    /** Steady ms it was last Put. */
+    int64_t found_ms = 0;
   };
   using Uses = std::list<Entry>; // most recently used first
 

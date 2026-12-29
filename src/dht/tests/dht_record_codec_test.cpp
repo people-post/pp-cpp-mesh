@@ -460,6 +460,29 @@ TEST(DhtFoundRecordsTest, ARecordExpiresOnTheHandedWallClock) {
   EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWNew").has_value());
 }
 
+// docs/DHT.md § 8.2: a helper answers from memory only a record found within the window; finding the same seq again
+// renews it, and an older one stays as the seq a new walk must beat.
+TEST(DhtFoundRecordsTest, FoundSinceAnswersOnlyARecordFoundAtOrAfterIt) {
+  int64_t steady_ms = 5'000'000;
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  DhtFoundRecords found(DhtClocks{.steady_ms = [&steady_ms] { return steady_ms; }});
+  ASSERT_TRUE(found.Put("12D3KooWAsker", FoundRecordFor("12D3KooWTarget", 3, now)));
+  const int64_t found_at = steady_ms;
+  steady_ms += 60'000;
+  EXPECT_TRUE(found.GetFoundSince("12D3KooWAsker", "12D3KooWTarget", found_at).has_value()) << "at the edge";
+  EXPECT_FALSE(found.GetFoundSince("12D3KooWAsker", "12D3KooWTarget", found_at + 1).has_value()) << "one past";
+  EXPECT_FALSE(found.GetFoundSince(DhtFoundRecords::kSelf, "12D3KooWTarget", found_at).has_value())
+      << "only for whom it was found";
+  EXPECT_EQ(found.Get("12D3KooWAsker", "12D3KooWTarget")->seq, 3) << "an old find stays held";
+
+  ASSERT_TRUE(found.Put("12D3KooWAsker", FoundRecordFor("12D3KooWTarget", 3, now))) << "the same seq found again";
+  EXPECT_TRUE(found.GetFoundSince("12D3KooWAsker", "12D3KooWTarget", steady_ms).has_value()) << "renewed";
+  steady_ms += 1;
+  EXPECT_FALSE(found.Put("12D3KooWAsker", FoundRecordFor("12D3KooWTarget", 2, now)));
+  EXPECT_FALSE(found.GetFoundSince("12D3KooWAsker", "12D3KooWTarget", steady_ms).has_value())
+      << "a refused lower seq renews nothing";
+}
+
 TEST(DhtRecordCodecTest, RejectsMultiaddrPeerMismatch) {
   common::Object object;
   object.set("type", "peer_routing");
