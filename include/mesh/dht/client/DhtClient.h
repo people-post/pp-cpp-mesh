@@ -75,6 +75,8 @@ public:
     int64_t publish_backoff_seconds = 0;
     /** DhtOpsStats::publish_settle_seconds. */
     int64_t publish_settle_seconds = 0;
+    /** Walks run for askers (WalkForAsker), apart from find_peer_issued. */
+    uint64_t help_walks = 0;
   };
 
   /** Map immediate link-manager failure → DHT Err (never inspect ADP/PeerLink codes). */
@@ -171,6 +173,20 @@ public:
    * § 8.6): the higher seq when both hold one, the stored one on a tie.
    */
   std::optional<PeerRoutingRecord> Held(const std::string& peer_id) const;
+  /** What a walk for `asker` already found for `target_peer_id` or missed (docs/DHT.md § 8.6): that asker's only. */
+  struct HelpHeld {
+    /** Empty: a miss still in this asker's negative cache. */
+    std::optional<PeerRoutingRecord> record;
+  };
+  std::optional<HelpHeld> HeldForAsker(const std::string& asker, const std::string& target_peer_id);
+  /**
+   * Taking part: one walk toward `target_peer_id` for `asker` (docs/DHT.md § 8.2), asking for `budget` (the asks in
+   * flight then still settle), its asks without `walk`. Not held to max_concurrent_lookups: the server's help limits
+   * bound these. Its answers never touch the routing table (no admission, no address, no liveness), and a bad answer
+   * still counts against its server. What it finds or misses is kept for `asker` only. `done` gets the record, or none.
+   */
+  void WalkForAsker(const std::string& asker, const std::string& target_peer_id, std::chrono::milliseconds budget,
+                    std::function<void(std::optional<PeerRoutingRecord>)> done);
   /** A DHT participant was heard from over an authenticated exchange: admit or refresh it. */
   void NoteHeard(const std::string& peer_id, const std::string& dial_addr);
   /** The peer's row changed what it offers: a NotServed hold on it ends now. */
@@ -187,8 +203,14 @@ private:
     /** Asks that failed as refusals (`IsRefusal`): the peer cannot serve us, it did not just stay silent. */
     size_t refused = 0;
   };
-  /** A `DhtLookup` toward `target_peer_id` from the query peers and the table (no cache, no cap). */
-  void Walk(const std::string& target_peer_id, DhtLookup::Limits limits, std::function<void(WalkOutcome)> done);
+  /**
+   * A `DhtLookup` toward `target_peer_id` from the query peers and the table (no cache, no cap), asking for `budget`.
+   * `walked_for`: the host (kSelf), whose walks teach the table, or an asker, whose never do.
+   */
+  void Walk(const std::string& target_peer_id, DhtLookup::Limits limits, std::function<void(WalkOutcome)> done,
+            const std::string& walked_for = DhtFoundRecords::kSelf,
+            std::chrono::milliseconds budget = std::chrono::milliseconds(kLookupBudgetMs));
+  static std::string AskerMissKey(const std::string& asker, const std::string& target_peer_id);
   std::vector<std::string> PublishableAddrs() const;
   void WarmQueryPeersIfDue(int64_t now_steady_ms);
   /** A warm-up lookup of `peer_key` answered: found clears its backoff, a miss doubles it. */
@@ -200,7 +222,8 @@ private:
   bool SoftReputationAllows(const std::string& peer_key) const;
   std::vector<std::string> FilteredQueryPeerKeys();
   /** One `find_peer` to `candidate` within a lookup; the answer's records already checked. */
-  void AskForPeer(const DhtLookupCandidate& candidate, const std::string& target_peer_id,
+  /** `note_table`: a participant's answer admits or refreshes it (the host's own walks only). */
+  void AskForPeer(const DhtLookupCandidate& candidate, const std::string& target_peer_id, bool note_table,
                   std::function<void(CodedRoe<DhtLookupAnswer, Err>)> done);
   /** Ping a full bucket's oldest: it stays if it answers, else it leaves for a replacement. */
   void PingContact(const DhtContact& contact);
@@ -252,6 +275,7 @@ private:
   size_t last_publish_targets_ = 0;
   uint64_t records_update_needed_ = 0;
   uint64_t records_older_ = 0;
+  uint64_t help_walks_ = 0;
 
   mutable std::mutex reputation_mutex_;
   struct SoftRep {
@@ -273,6 +297,8 @@ private:
 
   std::mutex not_found_mutex_;
   std::unordered_map<std::string, int64_t> not_found_until_ms_;
+  /** Misses walked for askers, by AskerMissKey: each answers only the asker it was walked for (§ 8.6). */
+  std::unordered_map<std::string, int64_t> asker_not_found_until_ms_;
 
   struct WarmMiss {
     int64_t next_ms = 0;

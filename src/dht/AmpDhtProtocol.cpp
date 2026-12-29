@@ -40,6 +40,23 @@ void AmpDhtProtocol::ApplyServing() {
         runtime_, store_, table_,
         [this](const std::string& peer_id, const std::string& dial_addr) { client_.NoteHeard(peer_id, dial_addr); },
         post_worker_, clocks_);
+    // A walk for an asker runs on the io lane, as the host's own lookups do; the server answers it by its deadline
+    // whether or not the walk ends (docs/DHT.md § 8.2).
+    server->SetHelpWalks(DhtServer::HelpWalks{
+        [this](const std::string& asker, const std::string& target) -> std::optional<DhtServer::HelpHeld> {
+          auto held = client_.HeldForAsker(asker, target);
+          if (!held) {
+            return std::nullopt;
+          }
+          return DhtServer::HelpHeld{std::move(held->record)};
+        },
+        [this](const std::string& asker, const std::string& target, const std::chrono::milliseconds budget,
+               std::function<void(std::optional<PeerRoutingRecord>)> done) {
+          runtime_.PostToIo(pp::amp::Named("walk in the DHT for an asker",
+                                           lane_calls_.Bind([this, asker, target, budget, done = std::move(done)] {
+                                             client_.WalkForAsker(asker, target, budget, done);
+                                           })));
+        }});
     if (configured_) {
       server->Configure(config_);
     }
@@ -140,6 +157,16 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.inbound_store = inbound.inbound_store;
   stats.inbound_rate_limited = inbound.inbound_rate_limited;
   stats.store_rejected = inbound.store_rejected;
+  stats.help = config_.help && config_.participate;
+  stats.help_walks_known = inbound.help_walks_known;
+  stats.help_walks_strangers = inbound.help_walks_strangers;
+  stats.help_answered_held = inbound.help_answered_held;
+  stats.help_deadline_answers = inbound.help_deadline_answers;
+  stats.help_refused_helper = inbound.help_refused_helper;
+  stats.help_refused_strangers = inbound.help_refused_strangers;
+  stats.help_refused_network = inbound.help_refused_network;
+  stats.help_refused_asker = inbound.help_refused_asker;
+  stats.help_in_flight = inbound.help_in_flight;
   const DhtClient::Stats outbound = client_.OutboundStats();
   stats.find_peer_issued = outbound.find_peer_issued;
   stats.self_publishes = outbound.self_publishes;
@@ -174,6 +201,21 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
   object.set("records_older", static_cast<int64_t>(stats.records_older));
   object.set("publish_backoff_seconds", stats.publish_backoff_seconds);
   object.set("publish_settle_seconds", stats.publish_settle_seconds);
+  if (stats.help) { // counts only, never an asker or a target (docs/DHT.md § 8.3)
+    common::Object help;
+    help.set("walks_known", static_cast<int64_t>(stats.help_walks_known));
+    help.set("walks_strangers", static_cast<int64_t>(stats.help_walks_strangers));
+    help.set("in_flight", static_cast<int64_t>(stats.help_in_flight));
+    help.set("answered_held", static_cast<int64_t>(stats.help_answered_held));
+    help.set("deadline_answers", static_cast<int64_t>(stats.help_deadline_answers));
+    common::Object refused;
+    refused.set("helper", static_cast<int64_t>(stats.help_refused_helper));
+    refused.set("strangers", static_cast<int64_t>(stats.help_refused_strangers));
+    refused.set("network", static_cast<int64_t>(stats.help_refused_network));
+    refused.set("asker", static_cast<int64_t>(stats.help_refused_asker));
+    help.set("refused", std::move(refused));
+    object.set("help", std::move(help));
+  }
   std::vector<common::Value> record_rows;
   for (const PeerRoutingRecord& record : SnapshotRecords()) {
     common::Object row;

@@ -161,6 +161,16 @@ void DhtHelpLimiter::SweepLocked(const int64_t now_ms) {
   }
 }
 
+void DhtHelpLimiter::Clear() {
+  std::lock_guard lock(mutex_);
+  walks_.clear();
+  begun_.clear();
+  strangers_begun_.clear();
+  strangers_in_flight_ = 0;
+  askers_.clear();
+  networks_in_flight_.clear();
+}
+
 size_t DhtHelpLimiter::InFlight() const {
   std::lock_guard lock(mutex_);
   return walks_.size();

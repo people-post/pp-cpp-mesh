@@ -49,6 +49,8 @@ public:
   /** The walk in `slot` ended (answered, missed, or its deadline passed). Unknown slots: nothing. */
   void Release(uint64_t slot);
 
+  /** Every walk and window dropped: the server started again, and walks from before answer nobody. */
+  void Clear();
   /** Walks in flight now. */
   size_t InFlight() const;
   /** Askers and networks with an entry (tests: those with nothing left are dropped). */

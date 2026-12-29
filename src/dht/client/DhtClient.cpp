@@ -687,8 +687,54 @@ void DhtClient::FindPeer(const std::string& target_peer_id, std::function<void(F
   });
 }
 
-void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits,
-                     std::function<void(WalkOutcome)> done) {
+std::optional<DhtClient::HelpHeld> DhtClient::HeldForAsker(const std::string& asker,
+                                                           const std::string& target_peer_id) {
+  if (auto found = found_.Get(asker, target_peer_id)) {
+    return HelpHeld{std::move(found)};
+  }
+  const int64_t now_ms = clocks_.SteadyMs();
+  std::lock_guard lock(not_found_mutex_);
+  std::erase_if(asker_not_found_until_ms_, [&](const auto& entry) { return entry.second <= now_ms; });
+  if (asker_not_found_until_ms_.contains(AskerMissKey(asker, target_peer_id))) {
+    return HelpHeld{};
+  }
+  return std::nullopt;
+}
+
+void DhtClient::WalkForAsker(const std::string& asker, const std::string& target_peer_id,
+                             const std::chrono::milliseconds budget,
+                             std::function<void(std::optional<PeerRoutingRecord>)> done) {
+  if (!IsStarted() || !config_.participate || asker.empty() || target_peer_id.empty()) {
+    done(std::nullopt);
+    return;
+  }
+  {
+    std::lock_guard lock(stats_mutex_);
+    ++help_walks_;
+  }
+  Walk(
+      target_peer_id, DhtLookup::Limits::ForK(table_.K()),
+      [this, asker, target_peer_id, done = std::move(done)](WalkOutcome outcome) {
+        if (outcome.record) {
+          found_.Put(asker, *outcome.record);
+          done(std::move(outcome.record));
+          return;
+        }
+        if (outcome.answered > 0) { // someone answered and nobody had it: this asker's miss, for this asker only
+          std::lock_guard lock(not_found_mutex_);
+          asker_not_found_until_ms_[AskerMissKey(asker, target_peer_id)] = clocks_.SteadyMs() + kNotFoundCacheMs;
+        }
+        done(std::nullopt);
+      },
+      asker, budget);
+}
+
+std::string DhtClient::AskerMissKey(const std::string& asker, const std::string& target_peer_id) {
+  return asker + '\n' + target_peer_id;
+}
+
+void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits, std::function<void(WalkOutcome)> done,
+                     const std::string& walked_for, const std::chrono::milliseconds budget) {
   // Seeds: the query peers, and (taking part) the routing table's closest to the target.
   std::vector<DhtLookupCandidate> seeds;
   for (const std::string& peer_key : FilteredQueryPeerKeys()) {
@@ -709,25 +755,30 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
   last_failure->second = Failure::Of(Err::NotFound, "find_peer not found");
   auto refused = std::make_shared<std::atomic<size_t>>(0);
   limits.follow_hints = limits.follow_hints && config_.participate;
-  limits.budget = std::chrono::milliseconds(kLookupBudgetMs);
+  limits.budget = budget;
   limits.clocks = clocks_;
+  // Only the host's own walks teach its table: an asker chooses a helped walk's target, so it would choose what the
+  // table learns (docs/DHT.md § 8.2).
+  const bool note_table = walked_for == DhtFoundRecords::kSelf;
   DhtLookup::Run(
       target_peer_id, std::move(seeds), limits,
-      [this, target_peer_id, last_failure, refused](const DhtLookupCandidate& candidate, DhtLookup::AnswerCb answer) {
-        AskForPeer(candidate, target_peer_id, [last_failure, refused, answer](CodedRoe<DhtLookupAnswer, Err> asked) {
-          if (asked) {
-            answer(std::move(*asked));
-            return;
-          }
-          if (IsRefusal(asked.error().GetCode())) {
-            refused->fetch_add(1, std::memory_order_acq_rel);
-          }
-          {
-            std::lock_guard lock(last_failure->first);
-            last_failure->second = asked.error();
-          }
-          answer(std::nullopt);
-        });
+      [this, target_peer_id, last_failure, refused, note_table](const DhtLookupCandidate& candidate,
+                                                                DhtLookup::AnswerCb answer) {
+        AskForPeer(candidate, target_peer_id, note_table,
+                   [last_failure, refused, answer](CodedRoe<DhtLookupAnswer, Err> asked) {
+                     if (asked) {
+                       answer(std::move(*asked));
+                       return;
+                     }
+                     if (IsRefusal(asked.error().GetCode())) {
+                       refused->fetch_add(1, std::memory_order_acq_rel);
+                     }
+                     {
+                       std::lock_guard lock(last_failure->first);
+                       last_failure->second = asked.error();
+                     }
+                     answer(std::nullopt);
+                   });
       },
       [this](const std::string& peer_id) {
         return peer_id == config_.local_peer_id || !SoftReputationAllows(peer_id) || HeldDown(peer_id);
@@ -745,7 +796,7 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
 }
 
 void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::string& target_peer_id,
-                           std::function<void(CodedRoe<DhtLookupAnswer, Err>)> done) {
+                           const bool note_table, std::function<void(CodedRoe<DhtLookupAnswer, Err>)> done) {
   const std::string& peer_key = candidate.peer_key;
   if (!candidate.hint_addr.empty() && !runtime_.GetLinkSnapshot(peer_key).has_endpoint) {
     (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr); // dialling it proves the PeerId
@@ -756,7 +807,8 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
   request.set("version", int64_t{kDhtWireVersion});
   request.set("peer_id", target_peer_id);
   Rpc(peer_key, request,
-      [this, peer_key, target_peer_id, reached_at = candidate.hint_addr, done = std::move(done)](RpcRoe resp) {
+      [this, peer_key, target_peer_id, note_table, reached_at = candidate.hint_addr,
+       done = std::move(done)](RpcRoe resp) {
         if (!resp) {
           done(CodedRoe<DhtLookupAnswer, Err>::error(resp.error()));
           return;
@@ -831,8 +883,8 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
         }
         answer.closer = DhtCloserPeersFromResponse(*resp);
         if (saw_bad) {
-          NoteSoftReputationBad(peer_key);
-        } else {
+          NoteSoftReputationBad(peer_key); // the server's own act, whoever the walk was for
+        } else if (note_table) {
           NoteAnswered(peer_key, *resp, self_answer, reached_at);
         }
         done(std::move(answer));
@@ -849,6 +901,7 @@ DhtClient::Stats DhtClient::OutboundStats() const {
     stats.last_publish_targets = last_publish_targets_;
     stats.records_update_needed = records_update_needed_;
     stats.records_older = records_older_;
+    stats.help_walks = help_walks_;
   }
   stats.publish_backoff_seconds = publish_backoff_seconds_.load(std::memory_order_acquire);
   stats.publish_settle_seconds = publish_settle_seconds_.load(std::memory_order_acquire);

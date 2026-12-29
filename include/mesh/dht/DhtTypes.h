@@ -124,6 +124,22 @@ struct DhtOpsStats {
    * `publish_backoff_seconds`) is what runs.
    */
   int64_t publish_settle_seconds = 0;
+  /** Walking for askers (docs/DHT.md § 8.2): `help` set and taking part. */
+  bool help = false;
+  /** Walks run for askers, by what `help_priority` said of them; apart from `find_peer_issued`. */
+  uint64_t help_walks_known = 0;
+  uint64_t help_walks_strangers = 0;
+  /** Walk asks answered from what an earlier walk for the same asker found or missed. */
+  uint64_t help_answered_held = 0;
+  /** Helped walks answered at their deadline, before they ended. */
+  uint64_t help_deadline_answers = 0;
+  /** Walk asks refused `rate_limited`, by the limit that refused them (§ 8.3). */
+  uint64_t help_refused_helper = 0;
+  uint64_t help_refused_strangers = 0;
+  uint64_t help_refused_network = 0;
+  uint64_t help_refused_asker = 0;
+  /** Helped walks in flight now. */
+  size_t help_in_flight = 0;
 };
 
 /** What `help_priority` says of an asker (docs/DHT.md § 8.3): one the consumer knows, or a stranger. */
