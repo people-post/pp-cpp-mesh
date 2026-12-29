@@ -18,7 +18,8 @@ per `MeshHost` while Amp is up, its client on every host, its server only on one
 |------|-------|------|
 | Keys | `DhtKey.h` | `Key256(PeerId)`, XOR distance, bucket index (§ 4.1) |
 | Routing table | `DhtRoutingTable` | 256 buckets of k; admission, eviction, the subnet cap (§ 4.2) |
-| Record store | `DhtRecordStore` | records by PeerId, the highest seq kept, bounded (§ 4.8) |
+| Record store | `DhtRecordStore` | the records their subjects STOREd, and the host's own: by PeerId, the highest seq kept, bounded (§ 4.8) |
+| Found records | `DhtFoundRecords` | the records lookups found, kept for whom they were found and served to nobody else (§ 4.8, § 8.6) |
 | Record codec | `DhtRecordCodec.h` | the v2 record, its signed bytes, the receiver's order (§ 4.5a, § 4.5b) |
 | Server | `serve/DhtServer` | `ping`; `find_peer` from the store with `closer_peers` from the table; self `store` (§ 4.3) |
 | Lookup | `client/DhtLookup` | iterative, α = 3 in flight, bounded (§ 4.4) |
@@ -200,7 +201,8 @@ all k it must store at.)
 - **Stop:** no new asks once a valid record arrived, the k closest seen have all answered or failed, 30 asks were
   sent, or 8 s (`kLookupBudgetMs`) passed; it finishes when the asks in flight settle. The best record wins: a self
   answer (the subject answering for itself) over any other at any `seq`, else the highest `seq`.
-- **Result:** a record is stored locally and answered. A lookup that someone answered and nobody had a record for is
+- **Result:** a record is kept with the records this host found (§ 4.8: answered to its own lookups, never served
+  to others) and answered. A lookup that someone answered and nobody had a record for is
   `NotFound`, and asking for that PeerId again answers `NotFound` at once for 60 s (`kNotFoundCacheMs`, the negative
   cache). One where nobody answered is not cached (that is our link, not the network): it answers the last ask's
   failure.
@@ -374,9 +376,9 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   on the io lane, or at once on the caller while the DHT (or the wiring) is down.
 - **Hop candidates**: `MeshHost::DhtNodes` (the records held) through `MeshDirectoryNodesFromDhtRecords`, with the
   `DhtDiscovered` affinity, scoped Public (§ 2).
-- **Status**: `MeshHost::DhtOpsStatusJson` / `DhtOpsStats` — started, participate, cached records, routing contacts,
-  inbound and outbound counts, soft-reputation skips, `records_update_needed`, `records_older`,
-  `publish_backoff_seconds`, `publish_settle_seconds`.
+- **Status**: `MeshHost::DhtOpsStatusJson` / `DhtOpsStats` — started, participate, cached records (a PeerId once; `found_records`
+  of them found by its lookups), routing contacts, inbound and outbound counts, soft-reputation skips,
+  `records_update_needed`, `records_older`, `publish_backoff_seconds`, `publish_settle_seconds`.
 
 `MeshDhtConfig` (pp-cpp-mesh-types `MeshConfigTypes.h`):
 
@@ -396,7 +398,8 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
 | Control | Behaviour |
 |---------|-----------|
 | Inbound rate | per remote PeerId, a sliding window over `find_peer` and `store` (`DhtRateLimiter`): over it, `rate_limited` |
-| Store | one record per PeerId, the highest `seq`; at most 4096 records (full of live ones: `store_failed`); held at most 24 h whatever the TTL |
+| Store | the records their subjects STOREd, and the host's own; one record per PeerId, the highest `seq`; at most 4096 records (full of live ones: `store_failed`); held at most 24 h whatever the TTL. `find_peer` answers from it alone |
+| Found records | the records the host's lookups found, kept for whom they were found (§ 8.6); the highest `seq` per PeerId; at most 2048, the least recently used evicted; held at most 24 h. Answered to the host's own lookups, served to nobody else (v16.4.0; servers before it serve them to anyone) |
 | Soft reputation | an answer with a malformed record (step 2), a record for another PeerId, one with no key from someone not its subject, or one that does not verify (step 4) counts against the peer that answered; 3 such and it is skipped for 300 s. Expired records and version refusals do not count |
 | Concurrency | at most `max_concurrent_lookups` lookups in flight; more answer `ConcurrencyLimit` (a store hit does not count) |
 | One lookup | α = 3 in flight, 30 asks (a walk to publish or refresh: 3k), 8 s of asking |
@@ -648,29 +651,33 @@ address, and who is findable without one is § 8.9's.
 
 ### 8.6 The store and the found-record cache
 
-Today the store (§ 4.8) holds the records subjects STOREd and the records lookups found, and `find_peer` serves both
-to anyone. That has two faults once hosts help. Askers choose what a helper looks up, so found records could fill
-the store and refuse publishers (`store_failed`). And a record (or a miss) answered at once tells the asker that the
-server held it: for a target not near the server's key, that someone looked it up there lately; a negative-cache
-answer says so outright. A host's own lookups show this today; helping would add every asker's. Step 1 splits it:
+Before v16.4.0 the store (§ 4.8) held the records subjects STOREd and the records lookups found, and `find_peer`
+served both to anyone. That has two faults once hosts help. Askers choose what a helper looks up, so found records
+could fill the store and refuse publishers (`store_failed`). And a record (or a miss) answered at once tells the
+asker that the server held it: for a target not near the server's key, that someone looked it up there lately; a
+negative-cache answer says so outright. A host's own lookups showed this; helping would add every asker's. Step 1
+splits it (v16.4.0 for the host's own lookups; the parts for askers come with helping, § 8.2):
 
 | Part | Holds | Answers | Bound | When full |
 |------|-------|---------|-------|-----------|
-| Store (`DhtRecordStore`) | records their subjects STOREd (§ 4.3) | anyone's `find_peer`, and `FindPeer` | 4096 | refuses, as today |
-| Found-record cache | records lookups found, each with whom it was found for: the host itself, or the asker a helped walk was for | `FindPeer` for the host's own; a helped asker's `find_peer` for its own | 2048 | evicts the least recently used |
+| Store (`DhtRecordStore`) | records their subjects STOREd (§ 4.3), and the host's own | anyone's `find_peer`, and `FindPeer` | 4096 | refuses, as today |
+| Found-record cache (`DhtFoundRecords`) | records lookups found, each with whom it was found for: the host itself, or the asker a helped walk was for | `FindPeer` for the host's own; a helped asker's `find_peer` for its own | 2048 | evicts the least recently used |
 
 The negative cache (§ 4.4) is keyed the same way: a miss walked for one asker answers only that asker. So what a
 server answers at once tells an asker nothing about anyone else's lookups; another asker after the same target gets
-a walk of its own. Both parts keep the highest `seq` per PeerId and a record at most its TTL (at most 24 h); a STOREd
-record wins over a found one. The status counts each.
+a walk of its own. Both parts keep the highest `seq` per PeerId and a record at most its TTL (at most 24 h). Where
+both hold a record for one PeerId, the higher `seq` is the one used, as one store kept it: both are signed by the
+subject, and the newer is its later word; on a tie, the STOREd one. The status counts each, and `cached_records` a
+PeerId held in both once.
 
-This changes what every server serves, helping or not: records it found for itself are no longer served to others.
-Records are served where their subjects STOREd them (the k closest and the query peers, § 4.5), which is what
-lookups find.
+This changes what every server serves, helping or not: from v16.4.0, records it found for itself are no longer
+served to others; servers before it still serve them to anyone. Records are served where their subjects STOREd
+them (the k closest and the query peers, § 4.5), which is what lookups find.
 
 ### 8.7 Step 1, in order
 
-1. The store split, found records and misses kept for whom they were found (§ 8.6).
+1. The store split, found records and misses kept for whom they were found (§ 8.6). Built in v16.4.0 for the
+   host's own lookups.
 2. The v3 record reader, the record's version in its signed bytes, and the vectors (§ 8.5).
 3. The wire fields (§ 8.1); the server's help with its deadline, its channels' read timeout, its limits and
    `help_priority` (§ 8.2, § 8.3).
