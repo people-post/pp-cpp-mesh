@@ -40,6 +40,24 @@ struct MeshConnectivityDeps {
   std::function<void(const std::string& key, const std::string& multiaddr)> register_direct_endpoint;
 };
 
+/** When a mesh port looks a peer with no known address up in the DHT (docs/DHT.md § 8.4). */
+enum class MeshDhtLookup : uint8_t {
+  /** Never. */
+  Off,
+  /** Only after a reach to it missed, or found nothing to try: not before the open, nor in Warm. */
+  AfterMiss,
+  /** Before the open, in Warm, and after a miss (today's). */
+  Early,
+};
+
+/** Whether a port ranks the helper that found a peer lower as a relay for the reach after (docs/DHT.md § 8.4). */
+enum class MeshHelperAsCarrier : uint8_t {
+  /** As any relay. */
+  Same,
+  /** After the other relays of its band in the circuit's walk: reordered, never dropped. */
+  Lower,
+};
+
 /**
  * Candidate policy as the app last pushed it (read on the Amp IO strand): one list, in the app's
  * order, each candidate with the roles it may play (docs/PEER_REACH.md § 3.3). Self / target are
@@ -58,8 +76,23 @@ struct MeshHopPolicy {
   /**
    * A mesh port's open and Warm look a peer with no known address up in the DHT first (v11.3; `LookUpPeer`). The app
    * turns it off where it wants no lookups (asking the DHT tells its nodes whom this node looks for). On by default.
+   * False is `dht_lookup` Off whatever that says (until the next major, when this goes).
    */
   bool dht_peer_lookup = true;
+  /**
+   * When a mesh port looks a peer up (docs/DHT.md § 8.4): `AfterMiss` asks the DHT, and so a helper, only when the
+   * peer's known addresses and relays did not answer, so a helper learns fewer targets.
+   */
+  MeshDhtLookup dht_lookup = MeshDhtLookup::Early;
+  /**
+   * The reach that follows a port's own lookup, when a helper found the peer: `Lower` moves that helper after the other
+   * relays of its band in the circuit's walk, so the same node does not see both the lookup and the connection: only a
+   * move, the helper stays in the walk. The helper is matched by its PeerId (PeerLookUp::helper). The consumer chooses.
+   */
+  MeshHelperAsCarrier helper_as_carrier = MeshHelperAsCarrier::Same;
+
+  /** `dht_lookup` as in force: Off when `dht_peer_lookup` is false. */
+  MeshDhtLookup DhtLookupInForce() const { return dht_peer_lookup ? dht_lookup : MeshDhtLookup::Off; }
 
   /** Those allowed `role`, in the policy's order. */
   std::vector<MeshHopCandidate> WithRole(uint32_t role) const;
@@ -232,14 +265,31 @@ public:
   /**
    * Find `peer_id` in the DHT when no address is known for it, and register what its record holds as
    * RegisterPeerListenMultiaddrs does (v11.3): a product's prefetch before an invite, now the mesh's. A mesh port's
-   * open and Warm do it themselves (`MeshHopPolicy::dht_peer_lookup`); this is the same step for a caller with no port
+   * open and Warm do it themselves (`MeshHopPolicy::dht_lookup`); this is the same step for a caller with no port
    * (it does not read that policy). `done(known)` once, on the io lane (on the caller when unwired): true when the peer
    * is connected or dialable already, or has an address now; false when no address was learned — the DHT is not
-   * running or found nothing, the mesh is not wired, or the wiring was invalidated or the mesh stopped before the
-   * lookup ended (v11.4.1: never dropped; `InvalidateAsyncOps`, `ResetAfterMeshStop`, `Clear` and a rewire answer
-   * those still pending, inside their edge). Any thread.
+   * running, found nothing, or refused the lookup here at its cap (`ConcurrencyLimit`), the mesh is not wired, or the
+   * wiring was invalidated or the mesh stopped before the lookup ended (v11.4.1: never dropped; `InvalidateAsyncOps`,
+   * `ResetAfterMeshStop`, `Clear` and a rewire answer those still pending, inside their edge). Any thread.
    */
   void LookUpPeer(const std::string& peer_id, std::function<void(bool known)> done = {});
+  /** What LookUpPeerFound answers. */
+  struct PeerLookUp {
+    /** As LookUpPeer's `known`. */
+    bool known = false;
+    /**
+     * No lookup ran: the DHT refused it here, its lookups in flight at their cap (`ConcurrencyLimit`). No word on the
+     * peer and no miss: nothing is kept against it, and the next reach asks again.
+     */
+    bool not_looked = false;
+    /**
+     * The helper whose answer carried the record (DhtFindPeerResult::helper) by the PeerId of the link its dial key
+     * reaches, as a relay is keyed (the key itself when no link is known for it); empty if none.
+     */
+    std::string helper;
+  };
+  /** LookUpPeer, answering what it learned beside `known`. */
+  void LookUpPeerFound(const std::string& peer_id, std::function<void(PeerLookUp)> done);
   /**
    * Remember the relays `peer_id` names (a directory row's endpoint, a node's link: mesh-types RelayNames.h), kept as
    * NamedRelays keeps them; none forgets them. A mesh port's open to the peer tries them after the peer's addresses,
@@ -366,7 +416,7 @@ private:
    * The callbacks Post()ed work answers, not answered yet: a wiring's edge (InvalidateAsyncOps, ResetAfterMeshStop,
    * Clear, a rewire) answers each still pending (AnswerPending), so none is dropped with its post (v12.0.1).
    */
-  PendingDones<std::function<void(bool)>> lookups_;                     // false: no address learned
+  PendingDones<std::function<void(PeerLookUp)>> lookups_;               // not known: no address learned
   PendingDones<std::function<void(Roe<void>)>> punches_;                // an error: the mesh stopped
   PendingDones<std::function<void(const std::string&)>> registrations_; // "": nothing dialable registered
   PendingDones<CircuitReachDone> reaches_;                              // Unavailable: the mesh stopped

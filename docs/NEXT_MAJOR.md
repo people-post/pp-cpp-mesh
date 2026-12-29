@@ -17,3 +17,4 @@ Waiting now:
 | Change | Replaces | Waiting since |
 |--------|----------|---------------|
 | `MeshIdentityConfig::device_ml_dsa_private_key` and `AmpDhtProtocolConfig::device_signing_secret` go | `MeshIdentityConfig::device_signer` (`FromSecretKey`), which the host gives amp and the DHT both | v16.1.0 (deprecated by doc comment; after v16.0.0, whose consumers were already built) |
+| `MeshHopPolicy::dht_peer_lookup` goes | `MeshHopPolicy::dht_lookup` (`Off`, `AfterMiss`, `Early`; DHT.md § 8.4); until then `false` is `Off` whatever `dht_lookup` says (`DhtLookupInForce`) | v16.9.0 (a consumer that sets `dht_peer_lookup = false` would build and look up again if it went in a minor) |

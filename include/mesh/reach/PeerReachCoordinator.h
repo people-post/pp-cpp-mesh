@@ -77,6 +77,12 @@ struct PeerReachRequest {
    */
   std::vector<std::string> advertised_relays;
   /**
+   * Reach: a relay the circuit tries after the other relays of its band (the advertised ones, then the rest), as the
+   * walk orders them; empty: none. The last move of the walk's order: it never drops the relay (docs/DHT.md § 8.4 —
+   * the DHT helper that found the peer, under MeshHelperAsCarrier::Lower).
+   */
+  std::string relay_last_in_band;
+  /**
    * Await: keep waiting for the peer's circuit at least this long from the start (a call's answerer
    * waits for the caller, whose call accept may still be crossing a slow inbox — H013). The waiter
    * ends it sooner by cancelling. 0: the usual dial-overlap budget.
