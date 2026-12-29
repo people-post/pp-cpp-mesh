@@ -201,6 +201,37 @@ std::optional<DhtCandidate> DhtRoutingTable::TakeCandidateToPing(const int64_t n
   return picked;
 }
 
+std::optional<DhtContact> DhtRoutingTable::TakeQuietBehindCandidates(
+    const int64_t now_ms, const int64_t quiet_ms, const uint64_t random,
+    const std::function<bool(const std::string&)>& pinging) {
+  std::lock_guard lock(mutex_);
+  if (now_ms - ping_minute_start_ms_ >= 60'000) {
+    ping_minute_start_ms_ = now_ms;
+    pings_this_minute_ = 0;
+  }
+  if (pings_this_minute_ >= kCandidatePingsPerMinute) {
+    return std::nullopt;
+  }
+  std::vector<const DhtContact*> due;
+  for (Bucket& bucket : buckets_) {
+    AgeCandidatesLocked(bucket, now_ms);
+    if (bucket.candidates.empty() || bucket.contacts.size() < k_) {
+      continue;
+    }
+    const DhtContact& oldest = bucket.contacts.front(); // oldest heard first
+    if (now_ms - oldest.last_heard_ms >= quiet_ms && !(pinging && pinging(oldest.peer_id))) {
+      due.push_back(&oldest);
+    }
+  }
+  if (due.empty()) {
+    return std::nullopt;
+  }
+  if (pings_this_minute_++ == 0) {
+    ping_minute_start_ms_ = now_ms;
+  }
+  return *due[random % due.size()];
+}
+
 void DhtRoutingTable::CandidatePinged(const std::string& peer_id, const bool keep) {
   std::lock_guard lock(mutex_);
   Bucket* found = BucketOfLocked(peer_id);

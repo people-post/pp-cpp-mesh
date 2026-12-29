@@ -316,6 +316,16 @@ void DhtClient::PingCandidatesIfDue() {
   while (std::optional<DhtCandidate> candidate = table_.TakeCandidateToPing(now_ms, candidate_random_())) {
     PingCandidate(*candidate);
   }
+  // A full bucket holding a candidate: its oldest quiet entry is pinged as a newcomer heard from would make it, so an
+  // entry that is gone makes room even when nobody new answers from that side (docs/DHT.md § 4.2a).
+  const auto pinging = [this](const std::string& peer_id) {
+    std::lock_guard lock(ping_mutex_);
+    return pinging_.contains(peer_id);
+  };
+  while (std::optional<DhtContact> oldest =
+             table_.TakeQuietBehindCandidates(now_ms, kQuietBeforePingMs, candidate_random_(), pinging)) {
+    PingContact(*oldest);
+  }
 }
 
 void DhtClient::PingCandidate(const DhtCandidate& candidate) {

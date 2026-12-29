@@ -331,6 +331,58 @@ TEST(DhtRoutingTableTest, OnePingInFlightABucketUntilItEndsOrAgesOut) {
             Noted::Added);
 }
 
+// A full bucket takes no candidate, but one there makes room as a newcomer heard from would (docs/DHT.md § 4.2a): its
+// oldest entry is handed out for its quiet ping once quiet long enough, not while that ping is out, not for a bucket
+// with room (its candidate is pinged instead) nor one with no candidate; within the candidates' pace a minute.
+TEST(DhtRoutingTableTest, AFullBucketHoldingACandidateHandsOutItsOldestQuietEntry) {
+  constexpr int64_t kQuiet = 15 * 60 * 1000;
+  DhtRoutingTable table("QmSeAfNode", 2);
+  const auto peers = InTopBucket(table, 3);
+  ASSERT_EQ(table.NoteHeard(peers[0], Ma(10, 0, 0, 1), 0).heard, DhtRoutingTable::Heard::Added);
+  ASSERT_EQ(table.NoteCandidate(peers[2], Ma(10, 2, 0, 1), Hinter(0), 0), Noted::Added);
+  const auto none = [](const std::string&) { return false; };
+  EXPECT_FALSE(table.TakeQuietBehindCandidates(kQuiet, kQuiet, 0, none).has_value()) << "room: the candidate's turn";
+  ASSERT_EQ(table.NoteHeard(peers[1], Ma(10, 1, 0, 1), 1000).heard, DhtRoutingTable::Heard::Added);
+
+  EXPECT_FALSE(table.TakeQuietBehindCandidates(kQuiet - 1, kQuiet, 0, none).has_value()) << "not quiet long enough";
+  const auto oldest = table.TakeQuietBehindCandidates(kQuiet, kQuiet, 0, none);
+  ASSERT_TRUE(oldest.has_value());
+  EXPECT_EQ(oldest->peer_id, peers[0]) << "the oldest heard";
+  EXPECT_FALSE(table.TakeQuietBehindCandidates(kQuiet, kQuiet, 0, [&](const std::string& id) { return id == peers[0]; })
+                   .has_value())
+      << "its ping is out";
+  EXPECT_FALSE(table.TakeCandidateToPing(kQuiet, 0).has_value()) << "a full bucket's candidate is not pinged";
+
+  table.Remove(peers[0]); // its ping went unanswered: room
+  const auto candidate = table.TakeCandidateToPing(kQuiet, 0);
+  ASSERT_TRUE(candidate.has_value()) << "now its turn";
+  EXPECT_EQ(candidate->peer_id, peers[2]);
+
+  DhtRoutingTable no_candidate("QmSeAfNode", 2);
+  ASSERT_EQ(no_candidate.NoteHeard(peers[0], Ma(10, 0, 0, 1), 0).heard, DhtRoutingTable::Heard::Added);
+  ASSERT_EQ(no_candidate.NoteHeard(peers[1], Ma(10, 1, 0, 1), 0).heard, DhtRoutingTable::Heard::Added);
+  EXPECT_FALSE(no_candidate.TakeQuietBehindCandidates(kQuiet, kQuiet, 0, none).has_value()) << "nothing waits";
+}
+
+TEST(DhtRoutingTableTest, QuietPingsBehindCandidatesShareTheCandidatesPace) {
+  constexpr int64_t kQuiet = 15 * 60 * 1000;
+  DhtRoutingTable table("QmSeAfNode", 1);
+  std::vector<std::string> entries;
+  for (int index = 255; index > 255 - 6; --index) { // six full buckets of one, each holding a candidate
+    const auto two = PeersInBucket(table, index, 2);
+    ASSERT_EQ(table.NoteHeard(two[0], Ma(10, 255 - index, 0, 1), 0).heard, DhtRoutingTable::Heard::Added);
+    ASSERT_EQ(table.NoteCandidate(two[1], Ma(11, 255 - index, 0, 1), Hinter(255 - index), 0), Noted::Added);
+    entries.push_back(two[0]);
+  }
+  std::set<std::string> out;
+  const auto pinging = [&](const std::string& id) { return out.contains(id); };
+  while (const auto next = table.TakeQuietBehindCandidates(kQuiet, kQuiet, out.size(), pinging)) {
+    out.insert(next->peer_id);
+  }
+  EXPECT_EQ(out.size(), DhtRoutingTable::kCandidatePingsPerMinute) << "the minute's pace";
+  EXPECT_TRUE(table.TakeQuietBehindCandidates(kQuiet + 60'000, kQuiet, 0, pinging).has_value()) << "the next minute";
+}
+
 // A ping this host did not send (its own caps refused it) says nothing of the peer: the candidate waits for its next
 // turn, under the minute's cap and its age.
 TEST(DhtRoutingTableTest, ACandidateWhosePingWasNotSentWaitsForAnotherTurn) {

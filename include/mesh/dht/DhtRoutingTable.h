@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -51,7 +52,9 @@ struct DhtCandidate {
  *   `kCandidateAddrMaxBytes`; up to `kCandidates` a bucket, at most one from each hinting server and `kMaxPerSubnet`
  *   from one subnet; a full list refuses newcomers; each ages out after `kCandidateAgeMs`, pinged or not.
  *   `TakeCandidateToPing` hands one out, at random, for a bucket with room, one a bucket at a time and at most
- *   `kCandidatePingsPerMinute` in all; only the caller's authenticated pong admits it (`NoteHeard`).
+ *   `kCandidatePingsPerMinute` in all; only the caller's authenticated pong admits it (`NoteHeard`). A full bucket
+ *   that holds one makes room as a newcomer would: `TakeQuietBehindCandidates` hands out its oldest entry for the
+ *   caller's quiet ping once it has been quiet long enough, within the same pace.
  *
  * Thread-safe: the server's workers and the client's callbacks share one table.
  */
@@ -131,6 +134,13 @@ public:
    * send the ping), waits for another turn.
    */
   void CandidatePinged(const std::string& peer_id, bool keep);
+  /**
+   * The oldest entry of a full bucket holding a live candidate, not heard from for `quiet_ms`: due for the caller's
+   * quiet ping, as a newcomer heard from would make it (docs/DHT.md § 4.2a). Not one `pinging` names (its ping is
+   * out); picked by `random` among those buckets; counted in `kCandidatePingsPerMinute` with the candidates' pings.
+   */
+  std::optional<DhtContact> TakeQuietBehindCandidates(int64_t now_ms, int64_t quiet_ms, uint64_t random,
+                                                      const std::function<bool(const std::string&)>& pinging);
   /** The candidates of bucket `index` (0–255), aged ones left out. */
   std::vector<DhtCandidate> CandidatesInBucket(int index, int64_t now_ms) const;
   /** All candidates, in every bucket. */
