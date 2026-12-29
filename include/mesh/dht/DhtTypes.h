@@ -16,11 +16,17 @@ inline constexpr const char* kDhtProtocolId = "/pp-mesh/dht/1.0.0";
 inline constexpr int kDhtWireVersion = 1;
 /**
  * The `version` a `PeerRoutingRecord` carries, outside (JSON `version`, read first) and inside (the byte after the
- * domain in its signed bytes): 2 since the release-1 cutover (docs/DHT.md § 4.5b), the floor and
- * the only version this build reads. A newer one is "update needed", an older one (or none) "made by an older build";
- * neither is ever counted as misbehaviour (`PeerRoutingRecordSupportOf`). The DHT wire's own `version` stays 1.
+ * domain in its signed bytes): 2 since the release-1 cutover (docs/DHT.md § 4.5b), the floor, and what a record with
+ * an address carries. A newer one is "update needed", an older one (or none) "made by an older build"; neither is
+ * ever counted as misbehaviour (`PeerRoutingRecordSupportOf`). The DHT wire's own `version` stays 1.
  */
 inline constexpr int kPeerRoutingRecordVersion = 2;
+/**
+ * A record with no address, naming its relays (docs/DHT.md § 8.5): v2's form, `multiaddrs` empty, at least one relay
+ * named. Only such a record is version 3: one labelled 3 that carries addresses is a form this build does not read
+ * (update needed). The version a record carries follows from its form (`PeerRoutingRecordVersionOf`).
+ */
+inline constexpr int kPeerRoutingRecordRelaysOnlyVersion = 3;
 
 /** Relay caps in DHT records (n2-caps); same vocabulary as directory mesh_node. */
 struct PeerRoutingCapabilities {
@@ -81,7 +87,13 @@ struct DhtFindPeerResult {
 struct DhtOpsStats {
   bool started = false;
   bool participate = false;
+  /**
+   * Records held: those in the store (STOREd here by their subjects, and the host's own) and `found_records`. A PeerId
+   * the host holds in both counts once, as the status's `records` lists it.
+   */
   size_t cached_records = 0;
+  /** The records lookups found, kept for whom they were found and served to nobody else (DHT.md § 8.6). */
+  size_t found_records = 0;
   /** Routing-table contacts (docs/DHT.md § 4.2). */
   size_t routing_contacts = 0;
   uint64_t inbound_find_peer = 0;

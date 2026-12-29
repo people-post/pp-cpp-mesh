@@ -135,7 +135,8 @@ public:
   static int64_t NextNotServedHoldMs(int64_t previous_ms);
 
   /** `clocks`: wall for its self record's issue time and records' expiry; steady for its schedules (DhtClocks). */
-  DhtClient(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, DhtRoutingTable& table, DhtClocks clocks = {});
+  DhtClient(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, DhtFoundRecords& found, DhtRoutingTable& table,
+            DhtClocks clocks = {});
 
   DhtClient(const DhtClient&) = delete;
   DhtClient& operator=(const DhtClient&) = delete;
@@ -165,6 +166,11 @@ public:
   /** Contacts the reach record holds down (and not linked) leave the routing table (D5). */
   void SweepHeldDown();
   void FindPeer(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
+  /**
+   * The live record this host holds for `peer_id`, STOREd here (or its own) or found by its own lookups (docs/DHT.md
+   * § 8.6): the higher seq when both hold one, the stored one on a tie.
+   */
+  std::optional<PeerRoutingRecord> Held(const std::string& peer_id) const;
   /** A DHT participant was heard from over an authenticated exchange: admit or refresh it. */
   void NoteHeard(const std::string& peer_id, const std::string& dial_addr);
   /** The peer's row changed what it offers: a NotServed hold on it ends now. */
@@ -207,6 +213,8 @@ private:
 
   pp::amp::AmpRuntime& runtime_;
   DhtRecordStore& store_;
+  /** What this host's own lookups found (DhtFoundRecords::kSelf): never served to others. */
+  DhtFoundRecords& found_;
   DhtRoutingTable& table_;
   AmpDhtProtocolConfig config_;
   MeshDeviceSigner device_signer_;

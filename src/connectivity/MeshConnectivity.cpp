@@ -729,14 +729,22 @@ void MeshConnectivity::LookUpPeer(const std::string& peer_id, std::function<void
     }
     // On the lane: the lookup starts at once, and answers where it finishes (the lane, or here when it cannot start).
     dht->FindPeer(peer_id, deferred_.Bind([this, peer_id, tell](const AmpDhtProtocol::FindPeerRoe& found) {
-      if (!found || found.value().record.multiaddrs.empty()) {
+      // The relays it names (HR005): a home node nothing dials directly is known by them.
+      const std::vector<std::string> relays =
+          found ? PeerRoutingRecordRelays(found.value().record) : std::vector<std::string>{};
+      if (!found || (found.value().record.multiaddrs.empty() && relays.empty())) {
         log().info << "DHT lookup found no address peer=" << logging::LogId(peer_id)
                    << (found ? std::string() : " error=" + found.error().message);
         Post([tell]() { tell(false); });
         return;
       }
-      // The relays it names (HR005): a home node nothing dials directly is known by them.
-      const std::vector<std::string> relays = PeerRoutingRecordRelays(found.value().record);
+      if (found.value().record.multiaddrs.empty()) { // a record with relays alone (docs/DHT.md § 8.5)
+        Post([this, peer_id, relays, tell]() {
+          RegisterPeerRelaysOnLane(peer_id, relays);
+          tell(true);
+        });
+        return;
+      }
       Post([this, peer_id, relays]() { RegisterPeerRelaysOnLane(peer_id, relays); });
       RegisterPeerListenMultiaddrs(peer_id, found.value().record.multiaddrs,
                                    [this, tell, named = !relays.empty()](const std::string& registered) {

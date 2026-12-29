@@ -98,15 +98,18 @@ public:
   /** The peer's row changed what it offers: a "serves no DHT" hold on it ends (DhtClient::ForgetNotServed). */
   void ForgetNotServed(const std::string& peer_id) { client_.ForgetNotServed(peer_id); }
 
-  std::optional<PeerRoutingRecord> LocalRecord(const std::string& peer_id) const { return store_.Get(peer_id); }
+  /** A record held for this host's use, STOREd here (or its own) or found by its own lookups: DhtClient::Held. */
+  std::optional<PeerRoutingRecord> LocalRecord(const std::string& peer_id) const { return client_.Held(peer_id); }
   const DhtRoutingTable& RoutingTable() const { return table_; }
-  std::vector<PeerRoutingRecord> SnapshotRecords() const { return store_.Snapshot(); }
+  /** The records LocalRecord answers, one per peer_id. */
+  std::vector<PeerRoutingRecord> SnapshotRecords() const;
   DhtOpsStats Stats() const;
   std::string FormatOpsStatusJson() const;
 
 private:
   DhtClocks clocks_;
   DhtRecordStore store_;
+  DhtFoundRecords found_;
   DhtRoutingTable table_;
   AmpDhtProtocolConfig config_;
   bool configured_ = false;

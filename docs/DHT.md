@@ -18,7 +18,8 @@ per `MeshHost` while Amp is up, its client on every host, its server only on one
 |------|-------|------|
 | Keys | `DhtKey.h` | `Key256(PeerId)`, XOR distance, bucket index (§ 4.1) |
 | Routing table | `DhtRoutingTable` | 256 buckets of k; admission, eviction, the subnet cap (§ 4.2) |
-| Record store | `DhtRecordStore` | records by PeerId, the highest seq kept, bounded (§ 4.8) |
+| Record store | `DhtRecordStore` | the records their subjects STOREd, and the host's own: by PeerId, the highest seq kept, bounded (§ 4.8) |
+| Found records | `DhtFoundRecords` | the records lookups found, kept for whom they were found and served to nobody else (§ 4.8, § 8.6) |
 | Record codec | `DhtRecordCodec.h` | the v2 record, its signed bytes, the receiver's order (§ 4.5a, § 4.5b) |
 | Server | `serve/DhtServer` | `ping`; `find_peer` from the store with `closer_peers` from the table; self `store` (§ 4.3) |
 | Lookup | `client/DhtLookup` | iterative, α = 3 in flight, bounded (§ 4.4) |
@@ -210,7 +211,8 @@ all k it must store at.)
 - **Stop:** no new asks once a valid record arrived, the k closest seen have all answered or failed, 30 asks were
   sent, or 8 s (`kLookupBudgetMs`) passed; it finishes when the asks in flight settle. The best record wins: a self
   answer (the subject answering for itself) over any other at any `seq`, else the highest `seq`.
-- **Result:** a record is stored locally and answered. A lookup that someone answered and nobody had a record for is
+- **Result:** a record is kept with the records this host found (§ 4.8: answered to its own lookups, never served
+  to others) and answered. A lookup that someone answered and nobody had a record for is
   `NotFound`, and asking for that PeerId again answers `NotFound` at once for 60 s (`kNotFoundCacheMs`, the negative
   cache). One where nobody answered is not cached (that is our link, not the network): it answers the last ask's
   failure.
@@ -275,7 +277,7 @@ its own), each refusal a `PeerRoutingRecordErr`:
 
 | Step | Refusal | Answered record (client) | `store` (server) |
 |------|---------|--------------------------|------------------|
-| 1 version | `version` above 2 or not a number: `NewerVersion` | skipped, `records_update_needed` | `bad_version` |
+| 1 version | `version` above 3, 3 with addresses (§ 8.5), or not a number: `NewerVersion` | skipped, `records_update_needed` | `bad_version` |
 | 1 version | `version` below 2 or none (every v9 record): `Older` | skipped, `records_older` | `bad_version` |
 | 2 parse | type, peer_id, multiaddrs, `ext_b64`, a missing signature, a typed blob of id 0 or the wrong size: `Malformed` | soft reputation | `invalid_record` |
 | 3 algorithms | the signature's or key's id is not one this build knows: `UnknownAlgorithm` | skipped, `records_update_needed` | `bad_version` |
@@ -309,8 +311,8 @@ record type.
 ```
 
 - `version` is read first, before any parse or signature check.
-- `multiaddrs`: at least one, and each names the record's `peer_id` (`/p2p/<peer_id>`); otherwise the record is
-  malformed. A publisher puts in only ADP addresses (§ 4.5). A reader registers them ranked for dialling, skipping
+- `multiaddrs`: at least one (none only in version 3, § 8.5), and each names the record's `peer_id`
+  (`/p2p/<peer_id>`); otherwise the record is malformed. A publisher puts in only ADP addresses (§ 4.5). A reader registers them ranked for dialling, skipping
   likely undialable LAN ones (`MeshConnectivity::RegisterPeerListenMultiaddrs`).
 - `seq`, `ttl_seconds`, `issued_at` (Unix seconds): a record is expired once now > `issued_at` + `ttl_seconds` +
   60 s of clock grace, and at once when `ttl_seconds` or `issued_at` is not positive (`PeerRoutingRecordExpired`).
@@ -384,9 +386,9 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   on the io lane, or at once on the caller while the DHT (or the wiring) is down.
 - **Hop candidates**: `MeshHost::DhtNodes` (the records held) through `MeshDirectoryNodesFromDhtRecords`, with the
   `DhtDiscovered` affinity, scoped Public (§ 2).
-- **Status**: `MeshHost::DhtOpsStatusJson` / `DhtOpsStats` — started, participate, cached records, routing contacts,
-  inbound and outbound counts, soft-reputation skips, `records_update_needed`, `records_older`,
-  `publish_backoff_seconds`, `publish_settle_seconds`.
+- **Status**: `MeshHost::DhtOpsStatusJson` / `DhtOpsStats` — started, participate, cached records (a PeerId once; `found_records`
+  of them found by its lookups), routing contacts, inbound and outbound counts, soft-reputation skips,
+  `records_update_needed`, `records_older`, `publish_backoff_seconds`, `publish_settle_seconds`.
 
 `MeshDhtConfig` (pp-cpp-mesh-types `MeshConfigTypes.h`):
 
@@ -406,7 +408,8 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
 | Control | Behaviour |
 |---------|-----------|
 | Inbound rate | per remote PeerId, a sliding window over `find_peer` and `store` (`DhtRateLimiter`): over it, `rate_limited` |
-| Store | one record per PeerId, the highest `seq`; at most 4096 records (full of live ones: `store_failed`); held at most 24 h whatever the TTL |
+| Store | the records their subjects STOREd, and the host's own; one record per PeerId, the highest `seq`; at most 4096 records (full of live ones: `store_failed`); held at most 24 h whatever the TTL. `find_peer` answers from it alone |
+| Found records | the records the host's lookups found, kept for whom they were found (§ 8.6); the highest `seq` per PeerId; at most 2048, the least recently used evicted; held at most 24 h. Answered to the host's own lookups, served to nobody else (v16.4.0; servers before it serve them to anyone) |
 | Soft reputation | an answer with a malformed record (step 2), a record for another PeerId, one with no key from someone not its subject, or one that does not verify (step 4) counts against the peer that answered; 3 such and it is skipped for 300 s. Expired records and version refusals do not count |
 | Concurrency | at most `max_concurrent_lookups` lookups in flight; more answer `ConcurrencyLimit` (a store hit does not count) |
 | One lookup | α = 3 in flight, 30 asks (a walk to publish or refresh: 3k), 8 s of asking |
@@ -628,50 +631,63 @@ address. § 4.5b requires at least one address, and a reader before this change 
 (step 2), skips it, and counts it against the soft reputation of the server that served it: three such and that
 server is skipped for 300 s. Every host that looks up runs such a reader today.
 
-A record with no address is **version 3**, and only such a record is.
+A record with no address is **version 3**, and only such a record is (built in v16.5.0:
+`kPeerRoutingRecordRelaysOnlyVersion`, `PeerRoutingRecordVersionOf`).
 
-- v3 is v2's form, field for field, and one rule changed: `multiaddrs` may be empty when the relays entry (`0x0009`)
-  names at least one relay. A record that names neither is malformed, as in v2.
-- The signed bytes carry the record's own version. Today `BuildPeerRoutingSignBytes` writes the build's constant
-  (`kPeerRoutingRecordVersion`, 2) whatever the record says, and the device signer checks for that byte; from this
-  change the header's version byte is the record's `version`, so a v3 record relabelled 2 no longer verifies.
+- v3 is v2's form, field for field, and one rule changed: `multiaddrs` may be empty (or absent) when the relays entry
+  (`0x0009`) names at least one relay. A record that names neither is malformed, as in v2.
+- A record labelled 3 that carries addresses is a form this build does not read: update needed (`NewerVersion` at
+  step 1), not held against the server, as any newer version. Version 3 means the relays-only form and nothing
+  else, which leaves the rest of 3 to no one. It is also what the frozen vectors require: the published case
+  `version_plus_one` is v2's JSON with its addresses labelled 3, verdict update needed at step 1, and a published
+  case never changes its verdict (pp-specs vectors/README); `version_3_with_addresses` is the rule's own case.
+- The signed bytes carry the record's own version, which its form gives: 3 with no address, else 2. Before v16.5.0
+  `BuildPeerRoutingSignBytes` wrote the build's constant (`kPeerRoutingRecordVersion`, 2), and the device signer
+  took that byte alone; it takes 2 and 3 now. A v3 record relabelled 2 is malformed (v2 carries an address) and
+  would not verify either.
 - A writer writes v2 whenever it has an address, so every reader reads it; v3 only when it has none.
 - A reader before this change refuses v3 at step 1, `NewerVersion`: skipped as `records_update_needed`, not held
   against the server. A `store` server before it answers `bad_version` (the publisher backs off, § 4.5).
 - A reader from this change reads 2 and 3, and a v3 record gives relays only: no table entry (§ 4.2 needs a dial
-  address), no hop candidate (`MeshDirectoryNodeFromDhtRecord` gives none for a record with no address), its
-  relays registered as today's relayed records' are (§ 4.5).
+  address), no hop candidate (`MeshDirectoryNodesFromDhtRecords` gives none for a record with no address), its
+  relays registered as today's relayed records' are (§ 4.5; `MeshConnectivity::LookUpPeer` answers such a peer
+  known by its relays). A `store` server from this change takes a v3 record.
 - A record's `bad_version` names `record_versions` `[2, 3]` from this change.
 
 The alternative, v2 with the rule relaxed, would have every older reader count such records against the servers that
-hold them. Step 1 ships the v3 reader and frozen vectors for it; it publishes no v3 record (who is findable that way
-is § 8.9's).
+hold them. Step 1 ships the v3 reader and frozen vectors for it (pp-specs `dht_record_vectors.json`, the cases after
+the first ones, each naming its version byte); it publishes no v3 record: the publish gate (§ 4.5) still needs an
+address, and who is findable without one is § 8.9's.
 
 ### 8.6 The store and the found-record cache
 
-Today the store (§ 4.8) holds the records subjects STOREd and the records lookups found, and `find_peer` serves both
-to anyone. That has two faults once hosts help. Askers choose what a helper looks up, so found records could fill
-the store and refuse publishers (`store_failed`). And a record (or a miss) answered at once tells the asker that the
-server held it: for a target not near the server's key, that someone looked it up there lately; a negative-cache
-answer says so outright. A host's own lookups show this today; helping would add every asker's. Step 1 splits it:
+Before v16.4.0 the store (§ 4.8) held the records subjects STOREd and the records lookups found, and `find_peer`
+served both to anyone. That has two faults once hosts help. Askers choose what a helper looks up, so found records
+could fill the store and refuse publishers (`store_failed`). And a record (or a miss) answered at once tells the
+asker that the server held it: for a target not near the server's key, that someone looked it up there lately; a
+negative-cache answer says so outright. A host's own lookups showed this; helping would add every asker's. Step 1
+splits it (v16.4.0 for the host's own lookups; the parts for askers come with helping, § 8.2):
 
 | Part | Holds | Answers | Bound | When full |
 |------|-------|---------|-------|-----------|
-| Store (`DhtRecordStore`) | records their subjects STOREd (§ 4.3) | anyone's `find_peer`, and `FindPeer` | 4096 | refuses, as today |
-| Found-record cache | records lookups found, each with whom it was found for: the host itself, or the asker a helped walk was for | `FindPeer` for the host's own; a helped asker's `find_peer` for its own | 2048 | evicts the least recently used |
+| Store (`DhtRecordStore`) | records their subjects STOREd (§ 4.3), and the host's own | anyone's `find_peer`, and `FindPeer` | 4096 | refuses, as today |
+| Found-record cache (`DhtFoundRecords`) | records lookups found, each with whom it was found for: the host itself, or the asker a helped walk was for | `FindPeer` for the host's own; a helped asker's `find_peer` for its own | 2048 | evicts the least recently used |
 
 The negative cache (§ 4.4) is keyed the same way: a miss walked for one asker answers only that asker. So what a
 server answers at once tells an asker nothing about anyone else's lookups; another asker after the same target gets
-a walk of its own. Both parts keep the highest `seq` per PeerId and a record at most its TTL (at most 24 h); a STOREd
-record wins over a found one. The status counts each.
+a walk of its own. Both parts keep the highest `seq` per PeerId and a record at most its TTL (at most 24 h). Where
+both hold a record for one PeerId, the higher `seq` is the one used, as one store kept it: both are signed by the
+subject, and the newer is its later word; on a tie, the STOREd one. The status counts each, and `cached_records` a
+PeerId held in both once.
 
-This changes what every server serves, helping or not: records it found for itself are no longer served to others.
-Records are served where their subjects STOREd them (the k closest and the query peers, § 4.5), which is what
-lookups find.
+This changes what every server serves, helping or not: from v16.4.0, records it found for itself are no longer
+served to others; servers before it still serve them to anyone. Records are served where their subjects STOREd
+them (the k closest and the query peers, § 4.5), which is what lookups find.
 
 ### 8.7 Step 1, in order
 
-1. The store split, found records and misses kept for whom they were found (§ 8.6).
+1. The store split, found records and misses kept for whom they were found (§ 8.6). Built in v16.4.0 for the
+   host's own lookups.
 2. The v3 record reader, the record's version in its signed bytes, and the vectors (§ 8.5).
 3. The wire fields (§ 8.1); the server's help with its deadline, its channels' read timeout, its limits and
    `help_priority` (§ 8.2, § 8.3).

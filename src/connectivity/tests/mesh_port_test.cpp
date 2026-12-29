@@ -7,8 +7,10 @@
 #include "amp/link/AmpRuntime.h"
 #include "common/metrics/MetricsRegistry.h"
 #include "crypto/MlDsa.h"
+#include "common/ValueJson.h"
 #include "mesh/dht/DhtRecordCodec.h"
 #include "mesh/host/MeshHost.h"
+#include "mesh/testing/raw_json_exchange.h"
 
 #include <gtest/gtest.h>
 #include <sodium.h>
@@ -18,6 +20,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <functional>
 #include <future>
 #include <memory>
@@ -894,6 +897,69 @@ TEST_F(MeshPortTest, WarmAndLookUpPeerRegisterAnAddressFromTheDht) {
   ASSERT_EQ(none.wait_for(20s), std::future_status::ready);
   EXPECT_FALSE(none.get());
   port->ClearWarm(b.host.LocalPeerId());
+}
+
+// A record with relays and no address (docs/DHT.md § 8.5, version 3), held by a server: LookUpPeer answers the peer
+// known by the relays it names, and registers them. C stores such a record of its own at S by hand (nothing publishes
+// one yet); A, whose query peer is S, looks C up.
+TEST_F(MeshPortTest, LookUpPeerKnowsAPeerByTheRelaysItsRecordNamesAlone) {
+  Node s;
+  Node a;
+  Node c;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(c.Start());
+  const auto dht_config = [](Node& node, std::vector<std::string> query, bool participate) {
+    AmpDhtProtocolConfig config;
+    config.local_peer_id = node.host.LocalPeerId();
+    config.listen_multiaddrs = {node.LoopbackMultiaddr()};
+    config.current_listen_multiaddrs = [ma = node.LoopbackMultiaddr()]() { return std::vector<std::string>{ma}; };
+    config.device_signing_secret = node.secret_key;
+    config.device_signing_public = node.public_key;
+    config.query_peer_keys = std::move(query);
+    config.participate = participate;
+    node.host.ConfigureAmpDht(std::move(config));
+  };
+  dht_config(s, {}, true);
+  ASSERT_TRUE(c.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  dht_config(a, {s.host.LocalPeerId()}, false);
+
+  PeerRoutingRecord record;
+  record.peer_id = c.host.LocalPeerId();
+  record.seq = 1;
+  record.ttl_seconds = 3600;
+  record.issued_at = static_cast<int64_t>(std::time(nullptr));
+  SetPeerRoutingRecordRelays(record, {s.host.LocalPeerId()});
+  auto signed_record = SignPeerRoutingRecord(record, c.secret_key);
+  ASSERT_TRUE(static_cast<bool>(signed_record)) << signed_record.error().message;
+  common::Object store;
+  store.set("op", "store");
+  store.set("req_id", "v3");
+  store.set("version", int64_t{1});
+  store.set("record", PeerRoutingRecordToObject(*signed_record));
+  pp::amp::AmpStack* c_amp = MeshHostInternal::Amp(c.host);
+  ASSERT_NE(c_amp, nullptr);
+  const test::RawJsonReplies replies =
+      test::RawJsonExchange(c_amp->Runtime(), [] { std::this_thread::sleep_for(5ms); }, s.host.LocalPeerId(),
+                            kDhtProtocolId, {common::DumpJson(store)});
+  ASSERT_EQ(replies.frames.size(), 1u) << "opened=" << replies.opened;
+  EXPECT_NE(replies.frames[0].find("store_result"), std::string::npos) << replies.frames[0];
+
+  auto found = std::make_shared<std::promise<bool>>();
+  a.connectivity.LookUpPeer(c.host.LocalPeerId(), [found](bool known) { found->set_value(known); });
+  auto known = found->get_future();
+  ASSERT_EQ(known.wait_for(10s), std::future_status::ready);
+  EXPECT_TRUE(known.get()) << "known by its relays";
+  EXPECT_FALSE(a.connectivity.Dial()->IsDialable(c.host.LocalPeerId())) << "no address registered";
+  std::vector<std::string> named;
+  for (int i = 0; i < 50 && named.empty(); ++i) {
+    a.host.RunOnLane([&]() { named = a.connectivity.PeerRelaysOnLane(c.host.LocalPeerId()); });
+    if (named.empty()) {
+      std::this_thread::sleep_for(20ms);
+    }
+  }
+  EXPECT_EQ(named, std::vector<std::string>{s.host.LocalPeerId()});
 }
 
 // Every callback the mesh takes is answered exactly once (v11.4.1): a lookup still in flight when the wiring is

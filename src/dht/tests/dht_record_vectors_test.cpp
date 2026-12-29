@@ -10,6 +10,10 @@
 //    update needed), an unknown algorithm id in the signature or the key (update needed), id 0 and a bad area
 //    (malformed), a changed field and a key that is not the subject's (forgery).
 //
+//  - version 3, the record with no address (docs/DHT.md § 8.5), appended after them: its signed bytes (version byte
+//    3), a v3 record that verifies, one labelled 2 and one naming no relay (malformed), one signed at version byte 3
+//    with addresses (update needed, as `version_plus_one`: 3 is the relays-only form alone), and version 4.
+//
 // ML-DSA signing is hedged, so signatures are frozen whole: the test rebuilds everything else (the signer, the input,
 // the signed bytes, every record without its signature) and requires it to equal the file, then reads every record.
 // PP_WRITE_DHT_RECORD_VECTORS=<path> writes a fresh file (new signatures, everything else the same): only with a new
@@ -20,6 +24,7 @@
 #include "amp/link/PeerId.h"
 #include "common/ExtArea.h"
 #include "common/ValueJson.h"
+#include "crypto/AlgId.h"
 #include "crypto/MlDsa.h"
 #include "crypto/SodiumUtil.h"
 
@@ -152,6 +157,35 @@ Object SignedObject(PeerRoutingRecord record, const crypto::MlDsaKeyPair& keys) 
   return PeerRoutingRecordToObject(*signed_record);
 }
 
+/**
+ * `record` signed over its signed bytes with the version byte replaced, written as JSON labelled `json_version`: the
+ * forms no writer makes (SignPeerRoutingRecord writes the version the record's form gives).
+ */
+Object SignedObjectAtVersion(const PeerRoutingRecord& record, const crypto::MlDsaKeyPair& keys,
+                             const uint8_t version_byte, const int64_t json_version) {
+  std::vector<uint8_t> bytes = BuildPeerRoutingSignBytes(record);
+  bytes[kPeerRoutingRecordDomain.size() + 1] = version_byte;
+  auto signature = crypto::MlDsa::Sign(keys.secret_key, bytes);
+  EXPECT_TRUE(static_cast<bool>(signature));
+  auto typed = crypto::EncodeTypedBlob(crypto::BlobKind::kSignature, crypto::kSignatureAlgMlDsa65,
+                                       signature ? *signature : crypto::ByteVector{});
+  EXPECT_TRUE(static_cast<bool>(typed));
+  PeerRoutingRecord signed_record = record;
+  signed_record.signature_b64 = typed ? crypto::Base64Encode(*typed) : std::string();
+  signed_record.public_key_b64 = PeerRoutingPublicKeyB64(keys.public_key).valueOr("");
+  Object object = PeerRoutingRecordToObject(signed_record);
+  object.set("version", json_version);
+  return object;
+}
+
+/** The input with no address, naming one relay (`relay`): a version 3 record (docs/DHT.md § 8.5). */
+PeerRoutingRecord RelaysOnlyInput(const std::string& relay) {
+  PeerRoutingRecord record = FixedInput();
+  record.multiaddrs.clear();
+  SetPeerRoutingRecordRelays(record, {relay});
+  return record;
+}
+
 Value Case(const std::string& name, const std::string& about, const Object& record, const std::string& result,
            const std::string& refusal = "", const int64_t step = 0) {
   Object row;
@@ -177,9 +211,25 @@ Value SignedBytesRow(const std::string& name, const std::string& about, const Ex
   return common::ObjectValue(std::move(row));
 }
 
+/** A row whose record is not the input's addresses: `multiaddrs` says what it carries instead (none, for v3). */
+Value SignedBytesRowOf(const std::string& name, const std::string& about, const PeerRoutingRecord& record) {
+  Object row;
+  row.set("name", name);
+  row.set("about", about);
+  std::vector<Value> mas;
+  for (const std::string& ma : record.multiaddrs) {
+    mas.emplace_back(ma);
+  }
+  row.set("multiaddrs", common::makeArray(std::move(mas)));
+  row.set("ext_b64", crypto::Base64Encode(record.ext.EncodeEntries()));
+  row.set("signed_bytes_hex", crypto::BytesToHex(BuildPeerRoutingSignBytes(record)));
+  return common::ObjectValue(std::move(row));
+}
+
 Object BuildVectors() {
   const crypto::MlDsaKeyPair keys = KeysFromSeed(kSignerSeedHex);
   const crypto::MlDsaKeyPair other = KeysFromSeed(kOtherSeedHex);
+  const std::string other_peer_id = pp::amp::PeerIdFromIdentityKey(other.public_key); // a relay a v3 record names
 
   Object root;
   root.set("format", "pp-cpp-mesh dht record vectors v1");
@@ -215,6 +265,9 @@ Object BuildVectors() {
                          NonCriticalArea()),
           SignedBytesRow("unknown_non_critical", "the input with one non-critical entry no reader knows, type 0x0042",
                          UnknownNonCriticalArea()),
+          SignedBytesRowOf("relays_only",
+                           "version byte 3: the input with no address and the relays entry (0x0009) naming one relay",
+                           RelaysOnlyInput(other_peer_id)),
       }));
 
   PeerRoutingRecord with_entry = input;
@@ -243,6 +296,17 @@ Object BuildVectors() {
   changed.set("seq", int64_t{8});
   Object wrong_key = signed_obj;
   wrong_key.set("public_key_b64", PeerRoutingPublicKeyB64(other.public_key).valueOr(""));
+
+  const PeerRoutingRecord relays_only = RelaysOnlyInput(other_peer_id);
+  const Object relays_only_obj = SignedObject(relays_only, keys);
+  Object relays_only_as_2 = relays_only_obj;
+  relays_only_as_2.set("version", int64_t{kPeerRoutingRecordVersion});
+  PeerRoutingRecord no_relay = FixedInput();
+  no_relay.multiaddrs.clear();
+  PeerRoutingRecord three_with_addresses = input;
+  SetPeerRoutingRecordRelays(three_with_addresses, {other_peer_id});
+  Object four = signed_obj;
+  four.set("version", int64_t{kPeerRoutingRecordRelaysOnlyVersion + 1});
 
   root.set(
       "records",
@@ -274,6 +338,27 @@ Object BuildVectors() {
                "the input with the entry no reader knows (0x0042), signed: verifies, the entry kept (ext_b64 "
                "unchanged)",
                SignedObject(with_unknown, keys), "ok"),
+          Case("relays_only",
+               "version byte 3: the input with no address, naming one relay, signed: verifies (a record with relays "
+               "and no address is version 3, and only such a record is)",
+               relays_only_obj, "ok"),
+          Case("relays_only_labelled_2",
+               "relays_only's JSON with version 2: malformed (a version 2 record carries an address)", relays_only_as_2,
+               "malformed", "malformed", 2),
+          Case("relays_only_no_relay",
+               "version byte 3: the input with no address and no relay named, signed: malformed",
+               SignedObjectAtVersion(no_relay, keys, kPeerRoutingRecordRelaysOnlyVersion,
+                                     kPeerRoutingRecordRelaysOnlyVersion),
+               "malformed", "malformed", 2),
+          Case("version_3_with_addresses",
+               "version byte 3: the input with its addresses and a relay named, signed, labelled 3: update needed, "
+               "nothing verified (version 3 is the relays-only form alone; anything else labelled 3 is a form this "
+               "build does not read)",
+               SignedObjectAtVersion(three_with_addresses, keys, kPeerRoutingRecordRelaysOnlyVersion,
+                                     kPeerRoutingRecordRelaysOnlyVersion),
+               "update_needed", "newer_version", 1),
+          Case("version_4", "signed's JSON with version 4: update needed, nothing verified", four, "update_needed",
+               "newer_version", 1),
       }));
   return root;
 }
@@ -342,7 +427,7 @@ TEST(DhtRecordVectorsTest, TheSignedBytesAreFrozen) {
   const Object root = ReadVectors();
   const common::Array* rows = root.getArray("signed_bytes");
   ASSERT_NE(rows, nullptr);
-  ASSERT_EQ(rows->elements.size(), 3u);
+  ASSERT_EQ(rows->elements.size(), 4u);
   for (const Value& item : rows->elements) {
     const Object* row = common::asObject(item);
     ASSERT_NE(row, nullptr);
@@ -355,6 +440,12 @@ TEST(DhtRecordVectorsTest, TheSignedBytesAreFrozen) {
     ASSERT_TRUE(static_cast<bool>(ext)) << name;
     PeerRoutingRecord record = FixedInput();
     record.ext = *ext;
+    if (const common::Array* mas = row->getArray("multiaddrs")) { // the rows after the first three (v3)
+      record.multiaddrs.clear();
+      for (const Value& ma : mas->elements) {
+        record.multiaddrs.push_back(common::asString(ma).value_or(""));
+      }
+    }
     const crypto::ByteVector bytes = BuildPeerRoutingSignBytes(record);
     EXPECT_EQ(crypto::BytesToHex(bytes), row->getString("signed_bytes_hex").value_or("")) << name;
     // The header (§ 1.4): the domain without -vN, 00, the version byte; the area last.
@@ -362,7 +453,9 @@ TEST(DhtRecordVectorsTest, TheSignedBytesAreFrozen) {
     ASSERT_GT(bytes.size(), domain.size() + 2);
     EXPECT_EQ(std::string(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(domain.size())), domain);
     EXPECT_EQ(bytes[domain.size()], 0x00);
-    EXPECT_EQ(bytes[domain.size() + 1], kPeerRoutingRecordVersion);
+    EXPECT_EQ(bytes[domain.size() + 1],
+              record.multiaddrs.empty() ? kPeerRoutingRecordRelaysOnlyVersion : kPeerRoutingRecordVersion)
+        << name;
     const crypto::ByteVector area = ext->Encode();
     ASSERT_GE(bytes.size(), area.size());
     EXPECT_TRUE(std::equal(area.begin(), area.end(), bytes.end() - static_cast<std::ptrdiff_t>(area.size()))) << name;
@@ -376,7 +469,7 @@ TEST(DhtRecordVectorsTest, EveryRecordReadsAsFrozen) {
   const common::Array* signed_bytes = root.getArray("signed_bytes");
   ASSERT_NE(rows, nullptr);
   ASSERT_NE(signed_bytes, nullptr);
-  ASSERT_EQ(rows->elements.size(), 13u);
+  ASSERT_EQ(rows->elements.size(), 18u);
   const crypto::MlDsaKeyPair keys = KeysFromSeed(kSignerSeedHex);
   for (const Value& item : rows->elements) {
     const Object* row = common::asObject(item);
@@ -462,6 +555,28 @@ TEST(DhtRecordVectorsTest, TheRefusalsComeInTheReceiversOrder) {
   EXPECT_NE(old_type->ext.entries()[0].type, kPeerRoutingExtRelays);
   EXPECT_FALSE(PeerRoutingRecordHasUnknownCritical(*old_type));
   EXPECT_TRUE(PeerRoutingRecordRelays(*old_type).empty());
+
+  // Version 3 (docs/DHT.md § 8.5): relays and no address. It gives relays only: no hop candidate.
+  auto relays_only = ReadPeerRoutingRecord(record_of("relays_only"));
+  ASSERT_TRUE(static_cast<bool>(relays_only)) << relays_only.error().message;
+  EXPECT_TRUE(relays_only->multiaddrs.empty());
+  EXPECT_EQ(PeerRoutingRecordVersionOf(*relays_only), kPeerRoutingRecordRelaysOnlyVersion);
+  EXPECT_EQ(PeerRoutingRecordRelays(*relays_only).size(), 1u);
+  EXPECT_TRUE(PeerRoutingRecordDialAddr(*relays_only).empty());
+  EXPECT_TRUE(MeshDirectoryNodesFromDhtRecords({*relays_only}).empty());
+  // Its signature is over version byte 3: one read as 2 (were a reader to skip the address rule) does not hold.
+  std::vector<uint8_t> as_two = BuildPeerRoutingSignBytes(*relays_only);
+  as_two[kPeerRoutingRecordDomain.size() + 1] = static_cast<uint8_t>(kPeerRoutingRecordVersion);
+  auto signature = crypto::Base64Decode(relays_only->signature_b64);
+  ASSERT_TRUE(static_cast<bool>(signature));
+  const crypto::ByteVector body(signature->begin() + 1, signature->end());
+  const crypto::MlDsaKeyPair keys = KeysFromSeed(kSignerSeedHex);
+  auto holds = crypto::MlDsa::Verify(keys.public_key, as_two, body);
+  EXPECT_FALSE(holds && *holds);
+  // A writer does not make a record with neither.
+  PeerRoutingRecord neither = FixedInput();
+  neither.multiaddrs.clear();
+  EXPECT_FALSE(static_cast<bool>(SignPeerRoutingRecord(neither, keys.secret_key)));
 }
 
 } // namespace

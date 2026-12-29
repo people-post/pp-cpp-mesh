@@ -67,23 +67,34 @@ enum class PeerRoutingRecordSupport : int32_t {
 };
 
 /**
- * The record's `version`: 2 is supported. Neither other answer is misbehaviour: a record that is not supported is
+ * The record's `version`: 2 is supported, and 3 when the record carries no address (a `multiaddrs` absent or empty);
+ * 3 with addresses is not a form this build reads (`UnsupportedVersion`). Neither other answer is misbehaviour: a record that is not supported is
  * skipped (counted as update needed, or older) and never held against the peer that served it; a STORE of one is
  * refused `bad_version`.
  */
 PeerRoutingRecordSupport PeerRoutingRecordSupportOf(const common::Object& object);
 
-/** v2 JSON: `version` 2, `ext_b64` only when the area is not empty, typed `signature_b64` and `public_key_b64`. */
+/** The version `record` is written and signed at: 3 with no address, else 2 (docs/DHT.md § 8.5). */
+int PeerRoutingRecordVersionOf(const PeerRoutingRecord& record);
+
+/**
+ * The record's JSON: its version (`PeerRoutingRecordVersionOf`), `ext_b64` only when the area is not empty, typed
+ * `signature_b64` and `public_key_b64`.
+ */
 common::Object PeerRoutingRecordToObject(const PeerRoutingRecord& record);
 
 /**
  * Steps 1–3 of the receiver's order: the version (`Older`, `NewerVersion`), the fields (`Malformed`: also an `ext_b64`
- * that is not base64 of a valid area, a missing signature, a typed blob with id 0 or the wrong size), then the
+ * that is not base64 of a valid area, a missing signature, a typed blob with id 0 or the wrong size, a v2 record with
+ * no address, a v3 record that names no relay), then the
  * algorithms of the signature and of the key when present (`UnknownAlgorithm`). Nothing is verified here.
  */
 PeerRoutingRecordRoe<PeerRoutingRecord> PeerRoutingRecordFromObject(const common::Object& object);
 
-/** `record` signed with a raw ML-DSA-65 secret key: `signature_b64` becomes the typed signature (id 1). */
+/**
+ * `record` signed with a raw ML-DSA-65 secret key: `signature_b64` becomes the typed signature (id 1). A record with
+ * no address and no relay named is refused: no reader would take it.
+ */
 Roe<PeerRoutingRecord> SignPeerRoutingRecord(PeerRoutingRecord record, std::span<const uint8_t> device_signing_secret);
 
 /** A raw ML-DSA-65 public key as the record's `public_key_b64` (the typed blob, id 1, in base64). */

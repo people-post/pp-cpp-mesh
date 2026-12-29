@@ -227,7 +227,8 @@ struct DhtServer::Impl {
                 if (!ok && !reject_code.empty()) {
                   response = MakeErrorResponse(req_id, reject_code, reject_text.empty() ? reject_code : reject_text);
                   if (reject_code == kBadVersionCode) {
-                    SetSupportedVersions(response, {kPeerRoutingRecordVersion}, "record_versions");
+                    SetSupportedVersions(response, {kPeerRoutingRecordVersion, kPeerRoutingRecordRelaysOnlyVersion},
+                                         "record_versions");
                     response.set("signature_algs", SignatureAlgNames());
                   }
                 } else {

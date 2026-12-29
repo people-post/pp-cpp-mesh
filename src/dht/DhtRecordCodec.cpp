@@ -62,11 +62,15 @@ PeerRoutingRecordRoe<crypto::TypedBlob> DecodeTypedB64(const crypto::BlobKind ki
 
 } // namespace
 
+int PeerRoutingRecordVersionOf(const PeerRoutingRecord& record) {
+  return record.multiaddrs.empty() ? kPeerRoutingRecordRelaysOnlyVersion : kPeerRoutingRecordVersion;
+}
+
 std::vector<uint8_t> BuildPeerRoutingSignBytes(const PeerRoutingRecord& record) {
   std::vector<uint8_t> out;
   out.insert(out.end(), kPeerRoutingRecordDomain.begin(), kPeerRoutingRecordDomain.end());
   out.push_back(0x00);
-  out.push_back(static_cast<uint8_t>(kPeerRoutingRecordVersion));
+  out.push_back(static_cast<uint8_t>(PeerRoutingRecordVersionOf(record))); // the record's own: 2 cannot pass as 3
   AppendLenPrefixedUtf8(out, "type=peer_routing");
   AppendLenPrefixedUtf8(out, record.peer_id);
   AppendLenPrefixedUtf8(out, "seq=" + std::to_string(record.seq));
@@ -120,6 +124,12 @@ PeerRoutingRecordSupport PeerRoutingRecordSupportOf(const common::Object& object
   if (*version < kPeerRoutingRecordVersion) {
     return PeerRoutingRecordSupport::OlderVersion;
   }
+  if (*version == kPeerRoutingRecordRelaysOnlyVersion) {
+    // Only a record with no address is 3 (docs/DHT.md § 8.5); 3 with addresses is a form a later build may define.
+    const common::Array* mas = object.getArray("multiaddrs");
+    const bool no_address = !object.contains("multiaddrs") || (mas && mas->elements.empty());
+    return no_address ? PeerRoutingRecordSupport::Supported : PeerRoutingRecordSupport::UnsupportedVersion;
+  }
   if (*version > kPeerRoutingRecordVersion) {
     return PeerRoutingRecordSupport::UnsupportedVersion;
   }
@@ -129,7 +139,7 @@ PeerRoutingRecordSupport PeerRoutingRecordSupportOf(const common::Object& object
 common::Object PeerRoutingRecordToObject(const PeerRoutingRecord& record) {
   common::Object object;
   object.set("type", "peer_routing");
-  object.set("version", int64_t{kPeerRoutingRecordVersion});
+  object.set("version", int64_t{PeerRoutingRecordVersionOf(record)});
   object.set("peer_id", record.peer_id);
   object.set("seq", record.seq);
   object.set("ttl_seconds", record.ttl_seconds);
@@ -160,7 +170,7 @@ PeerRoutingRecordRoe<PeerRoutingRecord> PeerRoutingRecordFromObject(const common
   // 1. The version, before anything else.
   switch (PeerRoutingRecordSupportOf(object)) {
     case PeerRoutingRecordSupport::UnsupportedVersion:
-      return Fail(PeerRoutingRecordErr::NewerVersion, "unsupported dht record version (update needed)");
+      return Fail(PeerRoutingRecordErr::NewerVersion, "unsupported dht record version or form (update needed)");
     case PeerRoutingRecordSupport::OlderVersion:
       return Fail(PeerRoutingRecordErr::Older, "dht record version below 2 (made by an older build)");
     case PeerRoutingRecordSupport::Supported:
@@ -185,7 +195,8 @@ PeerRoutingRecordRoe<PeerRoutingRecord> PeerRoutingRecordFromObject(const common
       }
     }
   }
-  if (record.multiaddrs.empty()) {
+  const bool relays_only = object.getIf<int64_t>("version") == kPeerRoutingRecordRelaysOnlyVersion; // step 1: none
+  if (record.multiaddrs.empty() && !relays_only) {
     return Fail(PeerRoutingRecordErr::Malformed, "missing multiaddrs");
   }
   for (const std::string& ma : record.multiaddrs) {
@@ -215,6 +226,9 @@ PeerRoutingRecordRoe<PeerRoutingRecord> PeerRoutingRecordFromObject(const common
     }
     record.ext = std::move(*area);
   }
+  if (relays_only && PeerRoutingRecordRelays(record).empty()) {
+    return Fail(PeerRoutingRecordErr::Malformed, "no multiaddrs and no relay named");
+  }
   record.signature_b64 = object.getString("signature_b64").value_or("");
   if (record.signature_b64.empty()) {
     return Fail(PeerRoutingRecordErr::Malformed, "missing signature_b64");
@@ -237,6 +251,9 @@ PeerRoutingRecordRoe<PeerRoutingRecord> PeerRoutingRecordFromObject(const common
 Roe<PeerRoutingRecord> SignPeerRoutingRecord(PeerRoutingRecord record, std::span<const uint8_t> device_signing_secret) {
   if (device_signing_secret.size() != crypto::kMlDsa65SecretKeyBytes) {
     return Error("invalid signing secret size");
+  }
+  if (record.multiaddrs.empty() && PeerRoutingRecordRelays(record).empty()) {
+    return Error("a dht record with no multiaddrs names at least one relay");
   }
   const auto sign_bytes = BuildPeerRoutingSignBytes(record);
   auto signature =
