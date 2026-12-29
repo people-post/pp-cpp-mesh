@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -42,9 +43,10 @@ public:
   void EnsureAssociation(const std::string& peer_key, IChatPeerLinks::LinkCb on_done) override {
     ++dials;
     ++dials_out;
+    dial_starts.push_back(lane_.Now().count());
     (void)lane_.PostAfter(Ms(dial_ms), [this, peer_key, on_done = std::move(on_done)]() {
       --dials_out;
-      if (dial_connects) {
+      if (dial_connects || (connects_from_ms >= 0 && lane_.Now().count() >= connects_from_ms)) {
         connected.insert(peer_key);
         carrier_only.erase(peer_key); // the direct link is the peer's link now
         on_done({});
@@ -78,10 +80,13 @@ public:
   std::unordered_set<std::string> hops;
   int64_t dial_ms = 300;
   bool dial_connects = false;
+  /** A dial that ends at or after this time connects (the direct way opens then); -1: never. */
+  int64_t connects_from_ms = -1;
   /** A miss's code: a handshake timeout, unless a test says otherwise. */
   IChatPeerLinks::Err miss_code = IChatPeerLinks::Err::DialTimeout;
   int dials = 0;
   int dials_out = 0;
+  std::vector<int64_t> dial_starts;
 
 private:
   ManualExecutor& lane_;
@@ -265,7 +270,8 @@ TEST_F(PeerReachRaceTest, ARacedCircuitSlowerThanTheDialBudgetStillLands) {
 }
 
 // The raced circuit misses: the dial keeps redialing within its budget, and the punch (the last resort) waits
-// until the dial is done — never beside it. The failure is the circuit's.
+// until the dial is done — never beside it. After the punch the dial redials until the deadline; the failure is still
+// the circuit's.
 TEST_F(PeerReachRaceTest, ThePunchWaitsUntilTheDialIsDone) {
   UndialablePeer();
   dial_->dial_ms = 500;
@@ -338,6 +344,56 @@ TEST_F(PeerReachRaceTest, AVersionMismatchIsTheReachsCodeWhenTheDialRanLast) {
   ASSERT_TRUE(out.result);
   ASSERT_FALSE(*out.result);
   EXPECT_EQ(out.result->error().GetCode(), PeerReachCoordinator::Err::VersionMismatch) << out.result->error().message;
+  EXPECT_EQ(dial_->dials, 1) << "not re-dialed";
+}
+
+// The raced circuit is refused and the direct way opens only after the dial budget and the punch: the dial goes on
+// redialing after the punch, until the deadline, and lands there — as a reach that does not race does.
+TEST_F(PeerReachRaceTest, ARacedReachRedialsAfterItsPunchUntilItsDeadline) {
+  UndialablePeer();
+  dial_->dial_ms = 500;
+  dial_->connects_from_ms = 20'000;
+  circuit_->circuit_ms = 1000;
+  circuit_->circuit_connects = false;
+  Outcome out = Run(Request(/*race=*/true));
+  ASSERT_TRUE(out.result && *out.result) << (out.result ? out.result->error().message : "no answer");
+  EXPECT_EQ((*out.result)->kind, PeerLinkKind::Direct);
+  EXPECT_GE(out.at_ms, 20'000);
+  EXPECT_LT(out.at_ms, 20'000 + 1500 + 500 + 250) << "within one redial of the way opening";
+  EXPECT_EQ(circuit_->punches, 1);
+  EXPECT_GE(circuit_->punch_at, 10'500) << "the dial's budget first";
+}
+
+// No redial while the punch is out: the punch and a dial would share the peer's path.
+TEST_F(PeerReachRaceTest, NoRedialWhileThePunchIsOut) {
+  UndialablePeer();
+  dial_->dial_ms = 500;
+  circuit_->circuit_ms = 1000;
+  circuit_->circuit_connects = false;
+  circuit_->punch_ms = 5000;
+  Outcome out = Run(Request(/*race=*/true));
+  ASSERT_TRUE(out.result);
+  ASSERT_GE(circuit_->punch_at, 0);
+  EXPECT_EQ(circuit_->dials_out_at_punch, 0);
+  for (const int64_t at : dial_->dial_starts) {
+    EXPECT_FALSE(at >= circuit_->punch_at && at < circuit_->punch_at + circuit_->punch_ms) << "a dial at " << at;
+  }
+  EXPECT_TRUE(std::any_of(dial_->dial_starts.begin(), dial_->dial_starts.end(), [&](const int64_t at) {
+    return at >= circuit_->punch_at + circuit_->punch_ms;
+  })) << "redials after the punch";
+}
+
+// A version mismatch is not redialed after the punch either: the peer would answer the same.
+TEST_F(PeerReachRaceTest, AVersionMismatchIsNotRedialedAfterThePunch) {
+  dial_->endpoints[kPeer] = kPublicMa;
+  dial_->dial_ms = 50;
+  dial_->miss_code = IChatPeerLinks::Err::VersionMismatch;
+  circuit_->circuit_ms = 1000;
+  circuit_->circuit_connects = false;
+  Outcome out = Run(Request(/*race=*/true));
+  ASSERT_TRUE(out.result);
+  EXPECT_FALSE(*out.result);
+  EXPECT_EQ(circuit_->punches, 1);
   EXPECT_EQ(dial_->dials, 1) << "not re-dialed";
 }
 
