@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <ctime>
 #include <mutex>
@@ -207,6 +208,17 @@ TEST(AmpDhtProtocolTest, ParticipantsEnterTheRoutingTable) {
   EXPECT_EQ(node_a.RoutingTable().Find(h->peer_id_r)->multiaddr, h->ma_r) << "from R's own record";
   EXPECT_FALSE(node_a.RoutingTable().Contains(h->peer_id_b)) << "never heard from B";
   EXPECT_EQ(node_r.Stats().routing_contacts, 2u);
+  // The status lists the table: whom it holds and where it dials them.
+  const auto status = common::TryParseObject(node_a.FormatOpsStatusJson());
+  ASSERT_TRUE(status.has_value());
+  const common::Array* contacts = status->getArray("contacts");
+  ASSERT_NE(contacts, nullptr);
+  ASSERT_EQ(contacts->elements.size(), 1u);
+  const common::Object* row = common::asObject(contacts->elements.front());
+  ASSERT_NE(row, nullptr);
+  EXPECT_EQ(row->getString("peer_id").value_or(""), h->peer_id_r);
+  EXPECT_EQ(row->getString("multiaddr").value_or(""), h->ma_r);
+  EXPECT_GE(row->getIf<int64_t>("heard_ms_ago").value_or(-1), 0);
 
   node_a.Stop();
   node_b.Stop();
@@ -723,6 +735,75 @@ TEST(AmpDhtProtocolTest, WrapLinkFailureMapsCodes) {
       AmpDhtProtocol::WrapLinkFailure(pp::amp::LinkFailure::Of(pp::amp::LinkErr::AssociationNotReady, "not ready"));
   EXPECT_EQ(wrapped.GetCode(), AmpDhtProtocol::Err::LinkFailed);
   EXPECT_NE(wrapped.message.find("[link:"), std::string::npos);
+}
+
+// A lab's trace (AmpDhtProtocolConfig::ask_trace, walk_trace): each ask, where it dialled and what came back, and the
+// walk's end.
+TEST(AmpDhtProtocolTest, EachAskOfAWalkAndItsEndAreTracedWhenAsked) {
+  auto created = pp::mesh::test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto harness = std::move(*created);
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("seed", harness->ma_b)));
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("client", harness->ma_a)));
+
+  AmpDhtProtocol seed(*harness->runtime_b);
+  AmpDhtProtocol client(*harness->runtime_a);
+  AmpDhtProtocolConfig seed_cfg;
+  seed_cfg.local_peer_id = harness->peer_id_b;
+  seed_cfg.listen_multiaddrs = {harness->ma_b};
+  seed_cfg.device_signing_secret = harness->bob.ml_dsa_secret_key;
+  seed_cfg.device_signing_public = harness->bob.ml_dsa_public_key;
+  seed_cfg.participate = true;
+  seed.Configure(seed_cfg);
+
+  std::mutex mu;
+  std::vector<DhtAskTrace> asks;
+  std::vector<DhtWalkTrace> walks;
+  AmpDhtProtocolConfig client_cfg;
+  client_cfg.local_peer_id = harness->peer_id_a;
+  client_cfg.listen_multiaddrs = {harness->ma_a};
+  client_cfg.device_signing_secret = harness->alice.ml_dsa_secret_key;
+  client_cfg.device_signing_public = harness->alice.ml_dsa_public_key;
+  client_cfg.query_peer_keys = {"seed"};
+  client_cfg.participate = false;
+  client_cfg.ask_trace = [&](const DhtAskTrace& ask) {
+    std::lock_guard lock(mu);
+    asks.push_back(ask);
+  };
+  client_cfg.walk_trace = [&](const DhtWalkTrace& walk) {
+    std::lock_guard lock(mu);
+    walks.push_back(walk);
+  };
+  client.Configure(client_cfg);
+  seed.Start();
+  client.Start();
+  seed.Tick();
+
+  SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+  client.FindPeer(harness->peer_id_b, [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
+  harness->PumpUntil([&]() { return wait.IsSettled(); }, 1000);
+  auto found = wait.Wait(std::chrono::seconds(5),
+                         AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::Timeout, "find_peer timed out"));
+  ASSERT_TRUE(static_cast<bool>(found)) << found.error().message;
+  {
+    std::lock_guard lock(mu);
+    const auto ask =
+        std::find_if(asks.begin(), asks.end(), [&](const DhtAskTrace& a) { return a.target == harness->peer_id_b; });
+    ASSERT_NE(ask, asks.end());
+    EXPECT_EQ(ask->peer, "seed");
+    EXPECT_EQ(ask->dialled, harness->ma_b);
+    EXPECT_TRUE(ask->answered);
+    EXPECT_TRUE(ask->record);
+    EXPECT_TRUE(ask->error.empty());
+    const auto walk =
+        std::find_if(walks.begin(), walks.end(), [&](const DhtWalkTrace& w) { return w.target == harness->peer_id_b; });
+    ASSERT_NE(walk, walks.end());
+    EXPECT_TRUE(walk->found);
+    EXPECT_GE(walk->asked, 1u);
+    EXPECT_GE(walk->answered, 1u);
+  }
+  client.Stop();
+  seed.Stop();
 }
 
 } // namespace

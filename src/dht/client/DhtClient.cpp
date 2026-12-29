@@ -732,7 +732,11 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
       [this](const std::string& peer_id) {
         return peer_id == config_.local_peer_id || !SoftReputationAllows(peer_id) || HeldDown(peer_id);
       },
-      [last_failure, refused, done = std::move(done)](DhtLookup::Outcome outcome) {
+      [target_peer_id, walk_trace = config_.walk_trace, last_failure, refused,
+       done = std::move(done)](DhtLookup::Outcome outcome) {
+        if (walk_trace) {
+          walk_trace(DhtWalkTrace{target_peer_id, outcome.asked, outcome.answered, outcome.record.has_value()});
+        }
         WalkOutcome out;
         static_cast<DhtLookup::Outcome&>(out) = std::move(outcome);
         {
@@ -749,6 +753,21 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
   const std::string& peer_key = candidate.peer_key;
   if (!candidate.hint_addr.empty() && !runtime_.GetLinkSnapshot(peer_key).has_endpoint) {
     (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr); // dialling it proves the PeerId
+  }
+  if (config_.ask_trace) {
+    DhtAskTrace trace{target_peer_id, peer_key, runtime_.GetLinkSnapshot(peer_key).multiaddr};
+    done = [trace = std::move(trace), ask_trace = config_.ask_trace,
+            done = std::move(done)](CodedRoe<DhtLookupAnswer, Err> asked) mutable {
+      trace.answered = static_cast<bool>(asked);
+      if (asked) {
+        trace.record = asked->record.has_value();
+        trace.hints = asked->closer;
+      } else {
+        trace.error = asked.error().message;
+      }
+      ask_trace(trace);
+      done(std::move(asked));
+    };
   }
   common::Object request;
   request.set("op", "find_peer");

@@ -174,6 +174,15 @@ std::vector<DhtContact> DhtRoutingTable::InBucket(const int index) const {
   return buckets_[static_cast<size_t>(index)].contacts;
 }
 
+std::vector<DhtContact> DhtRoutingTable::Contacts() const {
+  std::lock_guard lock(mutex_);
+  std::vector<DhtContact> out;
+  for (const Bucket& bucket : buckets_) {
+    out.insert(out.end(), bucket.contacts.begin(), bucket.contacts.end());
+  }
+  return out;
+}
+
 std::vector<int> DhtRoutingTable::StaleBuckets(const int64_t older_than_ms) const {
   std::lock_guard lock(mutex_);
   std::vector<int> stale;

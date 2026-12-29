@@ -376,9 +376,15 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   on the io lane, or at once on the caller while the DHT (or the wiring) is down.
 - **Hop candidates**: `MeshHost::DhtNodes` (the records held) through `MeshDirectoryNodesFromDhtRecords`, with the
   `DhtDiscovered` affinity, scoped Public (§ 2).
-- **Status**: `MeshHost::DhtOpsStatusJson` / `DhtOpsStats` — started, participate, cached records (a PeerId once; `found_records`
-  of them found by its lookups), routing contacts, inbound and outbound counts, soft-reputation skips,
-  `records_update_needed`, `records_older`, `publish_backoff_seconds`, `publish_settle_seconds`.
+- **Status**: `MeshHost::DhtOpsStatusJson` / `DhtOpsStats` — started, participate, cached records (a PeerId once;
+  `found_records` of them found by its lookups), routing contacts, inbound and outbound counts, soft-reputation
+  skips, `records_update_needed`, `records_older`, `publish_backoff_seconds`, `publish_settle_seconds`. The JSON also
+  lists the `records` held, and the routing table as `contacts`, each with its `peer_id`, the `multiaddr` it is
+  dialled at, and `heard_ms_ago`.
+- **Trace** (for a lab or a debug view): `AmpDhtProtocolConfig::ask_trace` is called for each ask of each walk (the
+  host's own lookups, publishing, refresh) with the target, the one asked, the address the runtime dials it at, and
+  what came back (answered or why not, a record or not, its hints); `walk_trace` at each walk's end. They name whom
+  the host looks up, so mesh never logs them. Unset by default.
 
 `MeshDhtConfig` (pp-cpp-mesh-types `MeshConfigTypes.h`):
 

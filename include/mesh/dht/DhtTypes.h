@@ -120,6 +120,31 @@ struct DhtOpsStats {
   int64_t publish_settle_seconds = 0;
 };
 
+/** One ask of a DHT walk (AmpDhtProtocolConfig::ask_trace). */
+struct DhtAskTrace {
+  /** The PeerId the walk is toward (the host's own for publishing; a refresh's random one). */
+  std::string target;
+  /** The one asked (its dial key). */
+  std::string peer;
+  /** Where the runtime dials it as it is asked (its first dial address), empty if it had none. */
+  std::string dialled;
+  bool answered = false;
+  /** Why not, when it did not answer. */
+  std::string error;
+  /** It answered with a record for the target that checked. */
+  bool record = false;
+  /** The `closer_peers` it gave that read well: whom it hinted, and at which address. */
+  std::vector<DhtCloserPeer> hints;
+};
+
+/** The end of one DHT walk (AmpDhtProtocolConfig::walk_trace). */
+struct DhtWalkTrace {
+  std::string target;
+  size_t asked = 0;
+  size_t answered = 0;
+  bool found = false;
+};
+
 struct AmpDhtProtocolConfig {
   std::string local_peer_id;
   std::vector<std::string> listen_multiaddrs;
@@ -156,6 +181,13 @@ struct AmpDhtProtocolConfig {
   /** Published in signed record when participate (from Node mesh capabilities). */
   bool publish_circuit_relay = false;
   bool publish_media_relay = false;
+  /**
+   * Called for each ask of each walk (the host's own lookups, publishing, refresh) and at each walk's end: for a lab
+   * or a debug view. They name whom the host looks up, so mesh never logs them; whoever sets them keeps that private.
+   * They run on the ask's thread and must not block. Unset: none.
+   */
+  std::function<void(const DhtAskTrace&)> ask_trace;
+  std::function<void(const DhtWalkTrace&)> walk_trace;
 };
 
 } // namespace pp::mesh

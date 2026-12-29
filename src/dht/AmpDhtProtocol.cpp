@@ -127,7 +127,9 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   for (const std::string& peer_id : found_.PeerIds(DhtFoundRecords::kSelf)) {
     held_twice += store_.Contains(peer_id) ? 1 : 0;
   }
-  stats.cached_records = store_.Size() + stats.found_records - held_twice;
+  // Each read under its own lock: the parts can change between them, so the count is held at 0.
+  const size_t held = store_.Size() + stats.found_records;
+  stats.cached_records = held > held_twice ? held - held_twice : 0;
   stats.routing_contacts = table_.Size();
   DhtServer::Stats inbound;
   {
@@ -193,6 +195,17 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
     record_rows.emplace_back(std::make_shared<common::Object>(std::move(row)));
   }
   object.set("records", common::makeArray(std::move(record_rows)));
+  // The routing table: whom this host asks and hints, and where it dials them.
+  std::vector<common::Value> contact_rows;
+  const int64_t now_ms = clocks_.SteadyMs();
+  for (const DhtContact& contact : table_.Contacts()) {
+    common::Object row;
+    row.set("peer_id", contact.peer_id);
+    row.set("multiaddr", contact.multiaddr);
+    row.set("heard_ms_ago", now_ms - contact.last_heard_ms);
+    contact_rows.emplace_back(std::make_shared<common::Object>(std::move(row)));
+  }
+  object.set("contacts", common::makeArray(std::move(contact_rows)));
   return common::DumpJson(object);
 }
 

@@ -83,6 +83,8 @@ public:
   std::optional<DhtContact> Find(const std::string& peer_id) const;
   /** The contacts in bucket `index` (0–255). */
   std::vector<DhtContact> InBucket(int index) const;
+  /** Every contact, bucket by bucket (replacements not among them). */
+  std::vector<DhtContact> Contacts() const;
   /** Buckets with contacts, none heard from since `older_than_ms` (refresh candidates). */
   std::vector<int> StaleBuckets(int64_t older_than_ms) const;
   size_t Size() const;
