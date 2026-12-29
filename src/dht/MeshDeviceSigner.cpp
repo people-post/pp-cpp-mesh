@@ -14,12 +14,16 @@ bool IsMeshDeviceSignMessage(const std::span<const uint8_t> message) {
   if (pp::amp::IsMshIdentitySignMessage(message)) {
     return true;
   }
-  // The record's domain, its zero byte, then its version byte (BuildPeerRoutingSignBytes).
+  // The record's domain, its zero byte, then its version byte (BuildPeerRoutingSignBytes): 2, or 3 with no address.
   const size_t head = kPeerRoutingRecordDomain.size() + 2;
-  return message.size() > head &&
-         std::equal(kPeerRoutingRecordDomain.begin(), kPeerRoutingRecordDomain.end(), message.begin()) &&
-         message[kPeerRoutingRecordDomain.size()] == 0x00 &&
-         message[kPeerRoutingRecordDomain.size() + 1] == static_cast<uint8_t>(kPeerRoutingRecordVersion);
+  if (message.size() <= head ||
+      !std::equal(kPeerRoutingRecordDomain.begin(), kPeerRoutingRecordDomain.end(), message.begin()) ||
+      message[kPeerRoutingRecordDomain.size()] != 0x00) {
+    return false;
+  }
+  const uint8_t version = message[kPeerRoutingRecordDomain.size() + 1];
+  return version == static_cast<uint8_t>(kPeerRoutingRecordVersion) ||
+         version == static_cast<uint8_t>(kPeerRoutingRecordRelaysOnlyVersion);
 }
 
 Roe<MeshDeviceSigner> MeshDeviceSignerFromSecretKey(crypto::SecretBytes secret_key) {

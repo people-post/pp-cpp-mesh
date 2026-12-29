@@ -47,8 +47,15 @@ TEST(MeshDeviceSignerTest, SignsAmpsIdentityMessageAndDhtRecordsOnly) {
   short_amp.pop_back();
   EXPECT_FALSE(IsMeshDeviceSignMessage(short_amp)) << "amp's message is exactly its prefix and one KEM key";
 
+  PeerRoutingRecord relays_only = SomeRecord("QmSeCALxg91P6cB5CT6Tx19gYZSyeP5q6QHHRMhy7AAYsT");
+  relays_only.multiaddrs.clear();
+  SetPeerRoutingRecordRelays(relays_only, {"QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP"});
+  const std::vector<uint8_t> v3 = BuildPeerRoutingSignBytes(relays_only);
+  ASSERT_EQ(v3[kPeerRoutingRecordDomain.size() + 1], kPeerRoutingRecordRelaysOnlyVersion);
+  EXPECT_TRUE(IsMeshDeviceSignMessage(v3)) << "version 3: the record with no address (docs/DHT.md § 8.5)";
+
   std::vector<uint8_t> record = BuildPeerRoutingSignBytes(SomeRecord("12D3KooWPeer"));
-  for (const uint8_t version : {uint8_t{1}, uint8_t{3}}) {
+  for (const uint8_t version : {uint8_t{1}, uint8_t{4}}) {
     std::vector<uint8_t> other = record;
     other[kPeerRoutingRecordDomain.size() + 1] = version;
     EXPECT_FALSE(IsMeshDeviceSignMessage(other)) << "record version " << int{version};

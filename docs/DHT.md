@@ -267,7 +267,7 @@ its own), each refusal a `PeerRoutingRecordErr`:
 
 | Step | Refusal | Answered record (client) | `store` (server) |
 |------|---------|--------------------------|------------------|
-| 1 version | `version` above 2 or not a number: `NewerVersion` | skipped, `records_update_needed` | `bad_version` |
+| 1 version | `version` above 3, 3 with addresses (§ 8.5), or not a number: `NewerVersion` | skipped, `records_update_needed` | `bad_version` |
 | 1 version | `version` below 2 or none (every v9 record): `Older` | skipped, `records_older` | `bad_version` |
 | 2 parse | type, peer_id, multiaddrs, `ext_b64`, a missing signature, a typed blob of id 0 or the wrong size: `Malformed` | soft reputation | `invalid_record` |
 | 3 algorithms | the signature's or key's id is not one this build knows: `UnknownAlgorithm` | skipped, `records_update_needed` | `bad_version` |
@@ -301,8 +301,8 @@ record type.
 ```
 
 - `version` is read first, before any parse or signature check.
-- `multiaddrs`: at least one, and each names the record's `peer_id` (`/p2p/<peer_id>`); otherwise the record is
-  malformed. A publisher puts in only ADP addresses (§ 4.5). A reader registers them ranked for dialling, skipping
+- `multiaddrs`: at least one (none only in version 3, § 8.5), and each names the record's `peer_id`
+  (`/p2p/<peer_id>`); otherwise the record is malformed. A publisher puts in only ADP addresses (§ 4.5). A reader registers them ranked for dialling, skipping
   likely undialable LAN ones (`MeshConnectivity::RegisterPeerListenMultiaddrs`).
 - `seq`, `ttl_seconds`, `issued_at` (Unix seconds): a record is expired once now > `issued_at` + `ttl_seconds` +
   60 s of clock grace, and at once when `ttl_seconds` or `issued_at` is not positive (`PeerRoutingRecordExpired`).
@@ -621,24 +621,33 @@ address. § 4.5b requires at least one address, and a reader before this change 
 (step 2), skips it, and counts it against the soft reputation of the server that served it: three such and that
 server is skipped for 300 s. Every host that looks up runs such a reader today.
 
-A record with no address is **version 3**, and only such a record is.
+A record with no address is **version 3**, and only such a record is (built in v16.5.0:
+`kPeerRoutingRecordRelaysOnlyVersion`, `PeerRoutingRecordVersionOf`).
 
-- v3 is v2's form, field for field, and one rule changed: `multiaddrs` may be empty when the relays entry (`0x0009`)
-  names at least one relay. A record that names neither is malformed, as in v2.
-- The signed bytes carry the record's own version. Today `BuildPeerRoutingSignBytes` writes the build's constant
-  (`kPeerRoutingRecordVersion`, 2) whatever the record says, and the device signer checks for that byte; from this
-  change the header's version byte is the record's `version`, so a v3 record relabelled 2 no longer verifies.
+- v3 is v2's form, field for field, and one rule changed: `multiaddrs` may be empty (or absent) when the relays entry
+  (`0x0009`) names at least one relay. A record that names neither is malformed, as in v2.
+- A record labelled 3 that carries addresses is a form this build does not read: update needed (`NewerVersion` at
+  step 1), not held against the server, as any newer version. Version 3 means the relays-only form and nothing
+  else, which leaves the rest of 3 to no one. It is also what the frozen vectors require: the published case
+  `version_plus_one` is v2's JSON with its addresses labelled 3, verdict update needed at step 1, and a published
+  case never changes its verdict (pp-specs vectors/README); `version_3_with_addresses` is the rule's own case.
+- The signed bytes carry the record's own version, which its form gives: 3 with no address, else 2. Before v16.5.0
+  `BuildPeerRoutingSignBytes` wrote the build's constant (`kPeerRoutingRecordVersion`, 2), and the device signer
+  took that byte alone; it takes 2 and 3 now. A v3 record relabelled 2 is malformed (v2 carries an address) and
+  would not verify either.
 - A writer writes v2 whenever it has an address, so every reader reads it; v3 only when it has none.
 - A reader before this change refuses v3 at step 1, `NewerVersion`: skipped as `records_update_needed`, not held
   against the server. A `store` server before it answers `bad_version` (the publisher backs off, § 4.5).
 - A reader from this change reads 2 and 3, and a v3 record gives relays only: no table entry (§ 4.2 needs a dial
-  address), no hop candidate (`MeshDirectoryNodeFromDhtRecord` gives none for a record with no address), its
-  relays registered as today's relayed records' are (§ 4.5).
+  address), no hop candidate (`MeshDirectoryNodesFromDhtRecords` gives none for a record with no address), its
+  relays registered as today's relayed records' are (§ 4.5; `MeshConnectivity::LookUpPeer` answers such a peer
+  known by its relays). A `store` server from this change takes a v3 record.
 - A record's `bad_version` names `record_versions` `[2, 3]` from this change.
 
 The alternative, v2 with the rule relaxed, would have every older reader count such records against the servers that
-hold them. Step 1 ships the v3 reader and frozen vectors for it; it publishes no v3 record (who is findable that way
-is § 8.9's).
+hold them. Step 1 ships the v3 reader and frozen vectors for it (pp-specs `dht_record_vectors.json`, the cases after
+the first ones, each naming its version byte); it publishes no v3 record: the publish gate (§ 4.5) still needs an
+address, and who is findable without one is § 8.9's.
 
 ### 8.6 The store and the found-record cache
 
