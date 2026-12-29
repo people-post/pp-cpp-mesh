@@ -656,8 +656,10 @@ splits it (v16.4.0 for the host's own lookups; the parts for askers come with he
 
 The negative cache (§ 4.4) is keyed the same way: a miss walked for one asker answers only that asker. So what a
 server answers at once tells an asker nothing about anyone else's lookups; another asker after the same target gets
-a walk of its own. Both parts keep the highest `seq` per PeerId and a record at most its TTL (at most 24 h); a STOREd
-record wins over a found one. The status counts each.
+a walk of its own. Both parts keep the highest `seq` per PeerId and a record at most its TTL (at most 24 h). Where
+both hold a record for one PeerId, the higher `seq` is the one used, as one store kept it: both are signed by the
+subject, and the newer is its later word; on a tie, the STOREd one. The status counts each, and `cached_records` a
+PeerId held in both once.
 
 This changes what every server serves, helping or not: from v16.4.0, records it found for itself are no longer
 served to others; servers before it still serve them to anyone. Records are served where their subjects STOREd
