@@ -425,7 +425,8 @@ bool MeshPort::LookUpAfterMiss(const AttemptPtr& attempt, const PeerReachCoordin
   }
   attempt->looked_up = true;
   attempt->reach_id = 0;
-  connectivity->LookUpPeerFound(
+  // What the peer was dialable at just failed: the lookup looks past it (docs/DHT.md § 4.4).
+  connectivity->LookUpPeerAfterMiss(
       attempt->peer_id, [weak = weak_from_this(), attempt, failure](const MeshConnectivity::PeerLookUp& found) {
         auto self = weak.lock();
         if (!self) {
@@ -437,12 +438,14 @@ bool MeshPort::LookUpAfterMiss(const AttemptPtr& attempt, const PeerReachCoordin
           self->OpenOnLane(attempt);
           return;
         }
-        // Not found, or not looked at (the DHT refused it here): the reach's own failure. Nothing is kept against the
-        // peer either way, so the next open asks again.
+        // Not found, nothing newer than what failed, or not looked at (the DHT refused it here): the reach's own
+        // failure. Nothing is kept against the peer either way, so the next open asks again.
         self->Forget(attempt);
         (void)attempt->Answer(Fail(PortOpenErrOf(failure.GetCode()),
                                    failure.message + " [" + PeerReachErrName(failure.GetCode()) + "]" +
-                                       (found.not_looked ? " (the DHT did not look: its lookups at their cap)" : "")));
+                                       (found.not_looked      ? " (the DHT did not look: its lookups at their cap)"
+                                        : found.nothing_newer ? " (the DHT holds nothing newer)"
+                                                              : "")));
       });
   return true;
 }

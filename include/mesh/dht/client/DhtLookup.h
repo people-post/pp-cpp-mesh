@@ -96,6 +96,11 @@ public:
     bool follow_hints = true;
     /** Off: a record does not end the walk (publishing, refresh). */
     bool stop_at_record = true;
+    /**
+     * Set: a record at or below this `seq` counts as none found (it neither ends the walk nor is its outcome), so the
+     * walk goes on to the closest for a newer one (a lookup after a miss, docs/DHT.md § 4.4).
+     */
+    std::optional<int64_t> seq_floor;
 
     /** A lookup with k closest (`mesh.dht.k_bucket_size`). */
     static Limits ForK(const size_t k) {

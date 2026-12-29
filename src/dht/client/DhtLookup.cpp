@@ -198,7 +198,7 @@ void DhtLookup::OnAnswer(const std::string& peer_key, DhtLookupReply reply) {
     }
     if (answer) {
       ++answered_;
-      if (answer->record) {
+      if (answer->record && (!limits_.seq_floor || answer->record->seq > *limits_.seq_floor)) {
         std::optional<PeerRoutingRecord>& slot = answer->self_answer ? best_self_ : best_other_;
         if (!slot || answer->record->seq > slot->seq) {
           slot = std::move(answer->record);

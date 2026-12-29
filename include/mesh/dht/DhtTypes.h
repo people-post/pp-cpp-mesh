@@ -82,6 +82,11 @@ struct DhtFindPeerResult {
   PeerRoutingRecord record;
   bool from_cache = false;
   /**
+   * A lookup after a miss (`FindPeerAfterMiss`) found nothing newer than the record it held: `record` is that one, the
+   * one a dial already failed at (docs/DHT.md § 4.4).
+   */
+  bool nothing_newer = false;
+  /**
    * The helper whose answer carried the record, as `AmpDhtProtocolConfig::helpers` names it (docs/DHT.md § 8.4); empty
    * when the record was held or not found through a helper.
    */
@@ -147,6 +152,12 @@ struct DhtOpsStats {
   uint64_t inbound_rate_limited = 0;
   uint64_t store_rejected = 0;
   uint64_t find_peer_issued = 0;
+  /**
+   * Lookups after a miss (DHT.md § 4.4), past what was held; of those, answered `nothing_newer` (a walk found nothing
+   * newer, or one ran for the target within the minute).
+   */
+  uint64_t after_miss_lookups = 0;
+  uint64_t after_miss_nothing_newer = 0;
   uint64_t self_publishes = 0;
   size_t last_publish_targets = 0;
   uint64_t soft_reputation_skips = 0;

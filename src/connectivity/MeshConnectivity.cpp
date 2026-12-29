@@ -713,6 +713,15 @@ void MeshConnectivity::LookUpPeer(const std::string& peer_id, std::function<void
 }
 
 void MeshConnectivity::LookUpPeerFound(const std::string& peer_id, std::function<void(PeerLookUp)> done) {
+  LookUpPeerIn(peer_id, false, std::move(done));
+}
+
+void MeshConnectivity::LookUpPeerAfterMiss(const std::string& peer_id, std::function<void(PeerLookUp)> done) {
+  LookUpPeerIn(peer_id, true, std::move(done));
+}
+
+void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after_miss,
+                                    std::function<void(PeerLookUp)> done) {
   // Held until answered (v11.4.1): an edge that invalidates the wiring answers what is still pending not known.
   auto pending = lookups_.Hold(std::move(done), AnswerNotKnown);
   if (!pending) {
@@ -725,14 +734,15 @@ void MeshConnectivity::LookUpPeerFound(const std::string& peer_id, std::function
     found.helper = std::move(helper);
     return found;
   };
-  Post([this, peer_id, tell, known]() {
+  Post([this, peer_id, after_miss, tell, known]() {
     IDialRegistry* dial = Dial();
     MeshHost* m = wired_ ? mesh() : nullptr;
     if (peer_id.empty() || !dial || !m) {
       tell(known(false));
       return;
     }
-    if (dial->IsConnected(peer_id) || dial->IsDialable(peer_id)) {
+    // After a miss, what it was dialable at just failed: it is looked up all the same (docs/DHT.md § 4.4).
+    if (dial->IsConnected(peer_id) || (!after_miss && dial->IsDialable(peer_id))) {
       tell(known(true));
       return;
     }
@@ -742,13 +752,21 @@ void MeshConnectivity::LookUpPeerFound(const std::string& peer_id, std::function
       return;
     }
     // On the lane: the lookup starts at once, and answers where it finishes (the lane, or here when it cannot start).
-    dht->FindPeer(peer_id, deferred_.Bind([this, peer_id, tell, known](const AmpDhtProtocol::FindPeerRoe& found) {
+    auto looked = deferred_.Bind([this, peer_id, tell, known](const AmpDhtProtocol::FindPeerRoe& found) {
       if (!found && found.error().GetCode() == AmpDhtProtocol::Err::ConcurrencyLimit) {
         // Refused here (the lookups in flight at their cap): not looked at, no word on the peer (docs/DHT.md § 8.4).
         log().info << "DHT lookup not looked at peer=" << logging::LogId(peer_id) << " error=" << found.error().message;
         PeerLookUp refused;
         refused.not_looked = true;
         Post([tell, refused]() { tell(refused); });
+        return;
+      }
+      if (found && found.value().nothing_newer) {
+        // Nothing newer than what failed: nothing to register, and the address that failed is not dialled again.
+        log().info << "DHT lookup after a miss found nothing newer peer=" << logging::LogId(peer_id);
+        PeerLookUp nothing;
+        nothing.nothing_newer = true;
+        Post([tell, nothing]() { tell(nothing); });
         return;
       }
       // The relays it names (HR005): a home node nothing dials directly is known by them.
@@ -787,7 +805,12 @@ void MeshConnectivity::LookUpPeerFound(const std::string& peer_id, std::function
                                        tell(known(is_known, is_known ? helper : std::string()));
                                      });
                                    });
-    }));
+    });
+    if (after_miss) {
+      dht->FindPeerAfterMiss(peer_id, std::move(looked));
+    } else {
+      dht->FindPeer(peer_id, std::move(looked));
+    }
   });
 }
 

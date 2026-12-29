@@ -93,6 +93,11 @@ public:
    * flight then.
    */
   void FindPeer(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
+  /**
+   * As FindPeer, for a lookup after a dial to what this host holds for the peer failed (docs/DHT.md § 4.4): the held
+   * record does not answer it; a newer one does, else the held one with `nothing_newer` (DhtClient::FindPeerAfterMiss).
+   */
+  void FindPeerAfterMiss(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
 
   /**
    * How FindPeer looks up now, and which helper a helped lookup asks first (docs/DHT.md § 8.4): what is in force, which
@@ -115,6 +120,8 @@ public:
   std::string FormatOpsStatusJson() const;
 
 private:
+  /** FindPeer and FindPeerAfterMiss: held for Stop, run on the io lane. */
+  void FindPeerOnLane(const std::string& target_peer_id, bool after_miss, std::function<void(FindPeerRoe)> on_done);
   DhtClocks clocks_;
   DhtRecordStore store_;
   DhtFoundRecords found_;
