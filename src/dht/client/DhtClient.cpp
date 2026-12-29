@@ -798,8 +798,21 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
 void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::string& target_peer_id,
                            const bool note_table, std::function<void(CodedRoe<DhtLookupAnswer, Err>)> done) {
   const std::string& peer_key = candidate.peer_key;
+  // A helped walk's asker chose its target, so it chose which hints are dialled: an address registered for one is
+  // forgotten when the ask ends, answered or not (a link it made stays, as Amp's rule is), so the dial book is left as
+  // the walk found it (docs/DHT.md § 8.2).
+  bool registered_for_asker = false;
   if (!candidate.hint_addr.empty() && !runtime_.GetLinkSnapshot(peer_key).has_endpoint) {
     (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr); // dialling it proves the PeerId
+    registered_for_asker = !note_table;
+  }
+  if (registered_for_asker) {
+    done = [this, peer_key, hint = candidate.hint_addr, done = std::move(done)](CodedRoe<DhtLookupAnswer, Err> asked) {
+      if (runtime_.PreferredMultiaddr(peer_key) == hint) { // nobody registered another for it meanwhile
+        runtime_.UnregisterEndpoint(peer_key);
+      }
+      done(std::move(asked));
+    };
   }
   common::Object request;
   request.set("op", "find_peer");

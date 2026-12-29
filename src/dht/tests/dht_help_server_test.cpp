@@ -1,4 +1,5 @@
 #include "mesh/dht/AmpDhtProtocol.h"
+#include "mesh/dht/DhtRecordCodec.h"
 
 #include "common/SettledWait.h"
 #include "common/ValueJson.h"
@@ -346,6 +347,58 @@ TEST(DhtHelpServerTest, ARefusedAskHoldsNoLink) {
   EXPECT_EQ(refused.getString("code").value_or(""), "rate_limited");
   EXPECT_TRUE(cold);
   EXPECT_TRUE(helper.StaysCold(100));
+}
+
+// What an asker can make a helper dial it cannot make the helper keep (§ 8.2): R answers B's ask with a hint naming a
+// peer B has no address for. B's helped walk dials it there and, when that ask ends, forgets the address; B's own
+// lookup, given the same hint, keeps it as it always has.
+TEST(DhtHelpServerTest, AHelpedWalkLeavesTheDialBookAsItFoundIt) {
+  Helper helper = Helper::Make(true);
+  test::AmpMeshTripleHarness& h = *helper.h;
+  pp::adp::IpEndpoint nowhere = h.addr_r;
+  nowhere.port = static_cast<uint16_t>(nowhere.port + 7);
+  const auto hinted = pp::amp::FormatAdpMultiaddr(nowhere, kNobodyElse);
+  ASSERT_TRUE(static_cast<bool>(hinted));
+  std::vector<std::shared_ptr<pp::amp::ChannelSession>> sessions;
+  h.runtime_r->SetProtocolHandler(kDhtProtocolId, [&](pp::amp::LinkHandle, const std::string& remote_peer_id,
+                                                      const uint32_t channel_id) {
+    auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
+    *holder = h.runtime_r->BindChannel(
+        remote_peer_id, channel_id, pp::amp::ControlJsonChannelPolicy(), [&, holder](Roe<std::vector<uint8_t>> frame) {
+          if (!frame || !*holder) {
+            return false;
+          }
+          const auto request = common::TryParseObject(std::string(frame->begin(), frame->end()));
+          common::Object answer;
+          answer.set("op", "find_peer_result");
+          answer.set("req_id", request ? request->getString("req_id").value_or("") : "");
+          answer.set("version", int64_t{kDhtWireVersion});
+          answer.set("peer_id", request ? request->getString("peer_id").value_or("") : "");
+          answer.set("records", common::makeArray({}));
+          answer.set("closer_peers", DhtCloserPeersToArray({{kNobodyElse, *hinted}}));
+          answer.set("participant", true);
+          const std::string body = common::DumpJson(answer);
+          (void)(*holder)->Send(std::vector<uint8_t>(body.begin(), body.end()));
+          return true;
+        });
+    sessions.push_back(*holder);
+  });
+  helper.silent = sessions; // the handler is cleared at the end
+
+  bool dialled = false; // B did take the hint: the test would pass with no dial at all otherwise
+  const common::Object walked = helper.Ask(Helper::FindPeerRequest(kNobody, common::Value(true)), 20'000, [&](size_t) {
+    dialled = dialled || h.runtime_b->GetLinkSnapshot(kNobodyElse).has_endpoint;
+  });
+  EXPECT_EQ(walked.getString("op").value_or(""), "find_peer_result") << common::DumpJson(walked);
+  EXPECT_TRUE(dialled);
+  helper.h->PumpUntil([&] { return !h.runtime_b->GetLinkSnapshot(kNobodyElse).has_endpoint; }, 20'000);
+  EXPECT_FALSE(h.runtime_b->GetLinkSnapshot(kNobodyElse).has_endpoint) << "the hint's address was taken back";
+
+  SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+  helper.b->FindPeer(kNobody, [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
+  helper.h->PumpUntil([&] { return wait.IsSettled(); }, 20'000);
+  ASSERT_TRUE(wait.IsSettled());
+  EXPECT_TRUE(h.runtime_b->GetLinkSnapshot(kNobodyElse).has_endpoint) << "the host's own lookup keeps what it dialled";
 }
 
 } // namespace

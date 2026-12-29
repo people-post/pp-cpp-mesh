@@ -23,6 +23,8 @@ namespace pp::mesh {
 class DhtHelpLimiter {
 public:
   enum class Limit { Helper, Strangers, Network, Asker };
+  /** A limit the operator set to 0 refuses with the longest wait an asker takes (docs/DHT.md § 8.4's 300 s). */
+  static constexpr int64_t kClosedLimitRetryMs = 300 * 1000;
   struct Ask {
     std::string asker;
     /** Its network: `NetworkOfLink`'s key. Empty (none known): every such stranger shares one network. */

@@ -156,7 +156,10 @@ struct DhtHelpLimits {
   /** Strangers together (`help_priority` says Stranger): known askers always keep the rest. */
   size_t strangers_in_flight = 6;
   size_t strangers_per_minute = 90;
-  /** Strangers from one network (an IPv4 /24, an IPv6 /48, or one relay), in flight: half the strangers' pool. */
+  /**
+   * Strangers from one network (an IPv4 /24 or IPv6 /48, for a carried asker that of the direct link under its carrier),
+   * in flight: half the strangers' pool. 0 closes the pool to strangers.
+   */
   size_t network_in_flight = 3;
   /** One asker (PeerId), whatever kind of host it is. */
   size_t asker_in_flight = 1;

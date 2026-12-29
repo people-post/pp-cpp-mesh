@@ -178,6 +178,24 @@ TEST(DhtHelpLimiterTest, EachLimitIsHeldWithinTheOneAboveIt) {
   EXPECT_EQ(held.asker_per_minute, 10u);
 }
 
+// A pool the operator closed is not busy: nothing frees it, so the asker is told the longest wait it takes.
+TEST(DhtHelpLimiterTest, AClosedPoolSaysTheLongestWait) {
+  Clock clock;
+  DhtHelpLimits limits;
+  limits.strangers_in_flight = 0;
+  DhtHelpLimiter limiter(limits, clock.Clocks());
+  const auto refused = limiter.Admit(Stranger("QmS", "ip4:203.0.113"));
+  EXPECT_FALSE(refused.admitted);
+  EXPECT_EQ(refused.refused_by, Limit::Strangers);
+  EXPECT_EQ(refused.retry_after_ms, DhtHelpLimiter::kClosedLimitRetryMs);
+  EXPECT_TRUE(limiter.Admit(Known("QmK")).admitted) << "known askers are not held to it";
+
+  limits = {};
+  limits.strangers_per_minute = 0;
+  limiter.Configure(limits);
+  EXPECT_EQ(limiter.Admit(Stranger("QmS2", "ip4:192.0.2")).retry_after_ms, DhtHelpLimiter::kClosedLimitRetryMs);
+}
+
 TEST(DhtHelpLimiterTest, OnlyAdmittedWalksLeaveAnEntryAndIdleOnesGo) {
   Clock clock;
   DhtHelpLimits limits;

@@ -80,6 +80,10 @@ DhtHelpLimiter::Admission DhtHelpLimiter::Admit(const Ask& ask) {
   };
   const auto check = [&](const Limit limit, const size_t in_flight, const size_t max_in_flight,
                          const int64_t until_one_ends, const std::deque<int64_t>* begun, const size_t per_minute) {
+    if (max_in_flight == 0 || (begun && per_minute == 0)) {
+      refuse(limit, kClosedLimitRetryMs); // closed, not busy: nothing frees it
+      return;
+    }
     if (in_flight >= max_in_flight) {
       refuse(limit, until_one_ends);
     }
