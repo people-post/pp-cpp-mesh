@@ -268,9 +268,9 @@ public:
    * open and Warm do it themselves (`MeshHopPolicy::dht_lookup`); this is the same step for a caller with no port
    * (it does not read that policy). `done(known)` once, on the io lane (on the caller when unwired): true when the peer
    * is connected or dialable already, or has an address now; false when no address was learned — the DHT is not
-   * running or found nothing, the mesh is not wired, or the wiring was invalidated or the mesh stopped before the
-   * lookup ended (v11.4.1: never dropped; `InvalidateAsyncOps`, `ResetAfterMeshStop`, `Clear` and a rewire answer
-   * those still pending, inside their edge). Any thread.
+   * running, found nothing, or refused the lookup here at its cap (`ConcurrencyLimit`), the mesh is not wired, or the
+   * wiring was invalidated or the mesh stopped before the lookup ended (v11.4.1: never dropped; `InvalidateAsyncOps`,
+   * `ResetAfterMeshStop`, `Clear` and a rewire answer those still pending, inside their edge). Any thread.
    */
   void LookUpPeer(const std::string& peer_id, std::function<void(bool known)> done = {});
   /** What LookUpPeerFound answers. */

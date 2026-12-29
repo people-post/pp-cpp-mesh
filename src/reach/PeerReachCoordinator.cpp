@@ -47,14 +47,15 @@ using Lane = std::shared_ptr<pp::SerialExecutor>;
  * lane they were started on: when the lane changes (mesh stop) every attempt was failed already,
  * so a late step on the old one finds its attempt settled.
  */
-CircuitReachHints CircuitHintsOf(const PeerReachRequest& req) {
-  return CircuitReachHints{req.advertised_relays, req.relay_last_in_band};
-}
-
 void PostOn(const Lane& lane, std::function<void()> step) {
   if (lane) {
     lane->Post(std::move(step));
   }
+}
+
+/** The circuit hints a reach request carries (its port's relays first, the lookup's helper last in its band). */
+CircuitReachHints CircuitHintsOf(const PeerReachRequest& req) {
+  return CircuitReachHints{req.advertised_relays, req.relay_last_in_band};
 }
 
 void ScheduleOn(const Lane& lane, const std::chrono::milliseconds delay, std::function<void()> step) {
