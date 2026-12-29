@@ -499,8 +499,9 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   registered unproven (`AddressProof::Unproven`): a hint's, a candidate's or a table contact's address it pings or
   asks at, one it puts back after a walk, and a found or held signed record's addresses. Only the host's own completed
   dial or configuration proves an address. A dial that tried only unproven addresses and failed proves nothing of the
-  peer, and the peer reach record does not count it (PEER_REACH.md § 4.2a). An answer from the address tried (a
-  refusal, another version) counts; silence counts only if a peer outside the host's own networks was heard during
+  peer, and the peer reach record does not count it (PEER_REACH.md § 4.2a). An answer counts only from an address
+  proved for the peer (Amp's `proved_answer`), at that address; an unproven address's answer counts for nothing, even
+  when a proved one was tried too. Silence counts only if a peer outside the host's own networks was heard during
   the dial or since the lost link last heard its peer, so when every peer is on the host's local networks nobody is
   marked for silence; a carried link's loss proves nothing. The host's networks are those
   of its last interface listing; when the interfaces cannot be read, Amp's fixed local ranges judge alone.

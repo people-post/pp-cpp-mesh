@@ -28,38 +28,33 @@ std::string FailedPeer(const pp::amp::LinkEvent& event) {
   return event.dial_key.find(':') == std::string::npos ? event.dial_key : std::string();
 }
 
-/** The peer's Close refused the association: its link table was full, or its admission policy said no. */
-bool RefusedByItsClose(const pp::amp::LinkEvent& event) {
-  return event.peer_close_reason == pp::adp::CloseReason::TableFull ||
-         event.peer_close_reason == pp::adp::CloseReason::Admission;
+/**
+ * The peer's word from an address proved for it, and the hold it sets (docs/PEER_REACH.md § 4.2a): another version
+ * holds until a node could have changed its version; every other answer is the short hold, the peer being there.
+ */
+PeerReachFailure FailureOfAnswer(const pp::amp::DialAnswer& answer) {
+  switch (answer.kind) {
+    case pp::amp::DialAnswerKind::VersionReply:
+      return PeerReachFailure::VersionMismatch;
+    case pp::amp::DialAnswerKind::Close:
+      // A Close naming the MSH versions it speaks is a version matter; every other Close (a full table, an admission
+      // refusal, a handshake failed on its side, a shutdown, no reason or one this release does not know) a refusal.
+      return answer.peer_close_reason == pp::adp::CloseReason::UnsupportedMshVersion ? PeerReachFailure::VersionMismatch
+                                                                                     : PeerReachFailure::Refused;
+    case pp::amp::DialAnswerKind::HandshakeMessage:
+    case pp::amp::DialAnswerKind::OtherIdentity:
+      return PeerReachFailure::Refused;
+  }
+  return PeerReachFailure::Refused;
 }
 
 /**
- * The dial's last attempt ended on an answer from the address it went to, not on silence or an error of this host's:
- * another version (its version reply, hello or Close), a handshake that failed (its Close, its hello, another
- * identity), or a Close giving a reason. An empty Close (a v6.0.0 peer's) reads as a transport failure, as an
- * unreachable network does: taken for silence.
+ * A failed dial no proved address answered: silence, or an error of this host's. Its last attempt's reason names it
+ * (whatever an unproven address said is not the peer's word); both hold as long.
  */
-bool AnAnswer(const pp::amp::LinkEvent& event) {
-  return event.reason == pp::amp::LinkDropReason::VersionMismatch ||
-         event.reason == pp::amp::LinkDropReason::HandshakeFailed ||
-         event.peer_close_reason != pp::adp::CloseReason::Unspecified;
-}
-
-PeerReachFailure FailureOfDial(const pp::amp::LinkEvent& event) {
-  switch (event.reason) {
-    case pp::amp::LinkDropReason::HandshakeFailed:
-      return PeerReachFailure::Refused;
-    case pp::amp::LinkDropReason::TransportFailed:
-      // A full table or an admission refusal comes as a transport failure; its Close says which.
-      return RefusedByItsClose(event) ? PeerReachFailure::Refused : PeerReachFailure::Unreachable;
-    case pp::amp::LinkDropReason::DualDialLost:
-      return PeerReachFailure::None; // the peer answered on the other dial
-    case pp::amp::LinkDropReason::VersionMismatch:
-      return PeerReachFailure::VersionMismatch;
-    default:
-      return PeerReachFailure::NoAnswer;
-  }
+PeerReachFailure FailureOfSilence(const pp::amp::LinkEvent& event) {
+  return event.reason == pp::amp::LinkDropReason::TransportFailed ? PeerReachFailure::Unreachable
+                                                                  : PeerReachFailure::NoAnswer;
 }
 
 /** A connected link's drop that says the peer is gone; most drops (closed, idle, ours) say nothing. */
@@ -153,11 +148,19 @@ void PeerReachRecord::NoteConnected(const std::string& peer_id, const PeerLinkKi
 
 void PeerReachRecord::NoteFailed(const std::string& peer_id, const PeerReachFailure failure, const int64_t now_ms,
                                  const uint64_t network_gen, std::vector<std::string> failed_at) {
+  Take(peer_id, failure, now_ms, network_gen, std::move(failed_at), false);
+}
+
+void PeerReachRecord::Take(const std::string& peer_id, const PeerReachFailure failure, const int64_t now_ms,
+                           const uint64_t network_gen, std::vector<std::string> failed_at, const bool answer) {
   if (peer_id.empty() || failure == PeerReachFailure::None) {
     return;
   }
   std::lock_guard lock(mu_);
   ++stats_.failures_taken;
+  if (answer) {
+    ++stats_.failures_taken_answers;
+  }
   Entry& entry = Touch(peer_id, now_ms);
   PeerReachFacts& f = entry.facts;
   if (f.state != PeerReachState::Down || entry.down_network_gen != network_gen) {
@@ -186,15 +189,24 @@ void PeerReachRecord::OnLinkEvent(const pp::amp::LinkEvent& event, const int64_t
       NoteConnected(event.peer_id, PathOf(event.path_kind), now_ms);
       return;
     case pp::amp::LinkEvent::Kind::DialFailed: {
-      if (event.yielding) {
-        return; // work done for others (a helped walk): its short dial and its target say nothing the host acts on
-      }
-      const std::string peer = FailedPeer(event);
-      const PeerReachFailure failure = FailureOfDial(event);
-      if (peer.empty() || failure == PeerReachFailure::None || !Says(event)) {
+      if (event.yielding || event.reason == pp::amp::LinkDropReason::DualDialLost) {
+        // A yielding dial is work done for others (a helped walk): its short dial and its target say nothing the host
+        // acts on. A dial that lost a dual dial: the peer answered on the other one.
         return;
       }
-      NoteFailed(peer, failure, now_ms, network_gen, event.proved_addresses_tried);
+      const std::string peer = FailedPeer(event);
+      if (peer.empty()) {
+        return;
+      }
+      if (event.proved_answer) {
+        // The peer's word from an address proved for it: the network worked, and the answer is taken at that address.
+        Take(peer, FailureOfAnswer(*event.proved_answer), now_ms, network_gen, {event.proved_answer->address}, true);
+        return;
+      }
+      if (!Says(event)) {
+        return;
+      }
+      NoteFailed(peer, FailureOfSilence(event), now_ms, network_gen, event.proved_addresses_tried);
       return;
     }
     case pp::amp::LinkEvent::Kind::Dropped: {
@@ -225,10 +237,6 @@ bool PeerReachRecord::Says(const pp::amp::LinkEvent& event) {
     std::lock_guard lock(mu_);
     ++stats_.failures_not_taken_carried;
     return false;
-  }
-  // A dial the address answered (a refusal, another version) proves the network worked: the answer is taken.
-  if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && AnAnswer(event)) {
-    return true;
   }
   // Silence, or an error of this host's, while it heard nobody outside its own networks: its own way out may be what
   // failed.

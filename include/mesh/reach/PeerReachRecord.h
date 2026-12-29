@@ -27,13 +27,19 @@ enum class PeerReachFailure : uint8_t {
   None,
   /** A dial got no answer (every candidate timed out). */
   NoAnswer,
-  /** It answered and refused (link table full, handshake refused): up but busy — short retry. */
+  /**
+   * An address proved for it answered, not on versions (a Close, a handshake message that failed, another identity):
+   * something is there — short retry.
+   */
   Refused,
   /** A kept-alive link to it went silent (its echoes unanswered). */
   KeepaliveLost,
   /** The OS has no route to it. */
   Unreachable,
-  /** It answered in another wire version (its version negotiation reply): no dial works until it changes. */
+  /**
+   * An address proved for it named versions we do not speak (a version reply, a Close naming its MSH versions): no
+   * dial works until one side changes.
+   */
   VersionMismatch,
 };
 
@@ -50,8 +56,9 @@ struct PeerReachFacts {
   int64_t retry_at_ms = 0;
   int fails_in_row = 0;
   /**
-   * Where the last failure taken was: a failed dial's proved addresses tried, in order (LinkEvent::
-   * proved_addresses_tried); a lost link's address when this host had dialled it; empty when not known.
+   * Where the last failure taken was: the address of a proved answer (LinkEvent::proved_answer); else a failed dial's
+   * proved addresses tried, in order (LinkEvent::proved_addresses_tried); a lost link's address when this host had
+   * dialled it; empty when not known.
    */
   std::vector<std::string> failed_at;
 };
@@ -60,11 +67,13 @@ struct PeerReachFacts {
 struct PeerReachRecordStats {
   /** Failures taken (a dial that failed, a link lost): each marked its peer Down. */
   uint64_t failures_taken = 0;
+  /** Of failures_taken: a failed dial a proved address answered (LinkEvent::proved_answer). */
+  uint64_t failures_taken_answers = 0;
   /** A failed dial that tried no address proved for the peer (only another peer's word named them). */
   uint64_t failures_not_taken_unproven = 0;
   /**
-   * A failure by silence or an error of this host's (not an answer) while it heard nobody outside its own networks
-   * (its own network may be what failed).
+   * A failure by silence or an error of this host's (no answer from a proved address) while it heard nobody outside
+   * its own networks (its own network may be what failed).
    */
   uint64_t failures_not_taken_nobody_heard = 0;
   /** A carried link's loss (the carrier, or its link, may be what went). */
@@ -76,10 +85,10 @@ struct PeerReachRecordStats {
  * DialFailed, a kept-alive link going silent), nothing a peer reports. One record per mesh
  * (MeshConnectivity), bounded (oldest dropped past kMaxPeers), in memory. A Down mark belongs to
  * the network it was made on: after a local network change it reads Unknown. A failure is taken
- * only when it says something about the peer: a dial that tried an address proved for it, and
- * either got an answer (a refusal, another version) or failed while this host heard someone outside
- * its own networks; a lost link that was not carried, when someone outside was heard after the link
- * last heard its peer (docs/PEER_REACH.md § 4.2a). Thread-safe.
+ * only when it says something about the peer: a dial that an address proved for it answered
+ * (LinkEvent::proved_answer), or that tried a proved address and failed while this host heard someone
+ * outside its own networks; a lost link that was not carried, when someone outside was heard after
+ * the link last heard its peer (docs/PEER_REACH.md § 4.2a). Thread-safe.
  */
 class PeerReachRecord {
 public:
@@ -112,6 +121,9 @@ private:
   };
 
   Entry& Touch(const std::string& peer_id, int64_t now_ms);
+  /** NoteFailed; `answer`: the failure is a proved address's answer (counted in failures_taken_answers). */
+  void Take(const std::string& peer_id, PeerReachFailure failure, int64_t now_ms, uint64_t network_gen,
+            std::vector<std::string> failed_at, bool answer);
   /** Whether a failure event says anything of its peer; counts the reason when not. */
   bool Says(const pp::amp::LinkEvent& event);
   static PeerReachFacts AsOf(const Entry& entry, uint64_t network_gen);

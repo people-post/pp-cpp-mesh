@@ -376,9 +376,10 @@ TEST(MeshHostAmpTest, TheReachRecordFollowsAPeerUpAndGone) {
 }
 
 // An answer from a proved address (an admission refusal, a full table, another identity, another version) ends the dial
-// in one round trip, so on a quiet host nobody outside is heard in that time. The address answered: the network
-// worked, and the record takes it (docs/PEER_REACH.md § 4.2a). Silence from a proved address on the same quiet host is
-// not taken.
+// in one round trip, so on a quiet host nobody outside is heard in that time. Amp names it (LinkEvent::proved_answer):
+// the network worked, and the record takes it at that address (docs/PEER_REACH.md § 4.2a). Silence from a proved
+// address on the same quiet host is not taken; nor is an unproven address's answer before it. A proved answer before a
+// silent unproven address is.
 TEST(MeshHostAmpTest, AnAnswerFromAProvedAddressIsTakenOnAQuietHost) {
   ASSERT_GE(sodium_init(), 0);
   SilentPeerFixture f;
@@ -426,32 +427,97 @@ TEST(MeshHostAmpTest, AnAnswerFromAProvedAddressIsTakenOnAQuietHost) {
   ASSERT_TRUE(silent_keys);
   const std::string peer_silent = *crypto::PeerIdFromMlDsaPublicKey(silent_keys->public_key);
 
+  auto mixed_keys = crypto::MlDsa::GenerateKeyPair();
+  ASSERT_TRUE(mixed_keys);
+  const std::string peer_mixed = *crypto::PeerIdFromMlDsaPublicKey(mixed_keys->public_key);
+  auto refused_keys = crypto::MlDsa::GenerateKeyPair();
+  ASSERT_TRUE(refused_keys);
+  const std::string peer_refused = *crypto::PeerIdFromMlDsaPublicKey(refused_keys->public_key);
+  const auto nobody_at = [](uint8_t host) { return pp::adp::IpEndpoint::V4(198, 51, 100, host, 7000); };
+
+  using Kind = pp::amp::DialAnswerKind;
   struct Case {
     std::string name;
     std::string peer;
-    pp::adp::IpEndpoint at;
+    pp::adp::IpEndpoint at;                    // proved: the host's own word
+    std::optional<pp::adp::IpEndpoint> before; // unproven, registered after it: tried before it
+    std::optional<pp::adp::IpEndpoint> after;  // unproven, registered before it: tried after it
+    std::optional<Kind> answer;
     PeerReachState state;
     PeerReachFailure failure;
   };
   const std::vector<Case> cases = {
-      {"admission", peer_admission, pp::adp::IpEndpoint::V4(198, 51, 100, 4, 4000), PeerReachState::Down,
+      {"admission",
+       peer_admission,
+       pp::adp::IpEndpoint::V4(198, 51, 100, 4, 4000),
+       {},
+       {},
+       Kind::Close,
+       PeerReachState::Down,
        PeerReachFailure::Refused},
-      {"table-full", peer_full, pp::adp::IpEndpoint::V4(198, 51, 100, 5, 5000), PeerReachState::Down,
+      {"table-full",
+       peer_full,
+       pp::adp::IpEndpoint::V4(198, 51, 100, 5, 5000),
+       {},
+       {},
+       Kind::Close,
+       PeerReachState::Down,
        PeerReachFailure::Refused},
-      {"another-identity", peer_other, pp::adp::IpEndpoint::V4(198, 51, 100, 3, 3000), PeerReachState::Down,
+      {"another-identity",
+       peer_other,
+       pp::adp::IpEndpoint::V4(198, 51, 100, 3, 3000),
+       {},
+       {},
+       Kind::OtherIdentity,
+       PeerReachState::Down,
        PeerReachFailure::Refused}, // C answers there
-      {"another-version", peer_old, addr_old, PeerReachState::Down, PeerReachFailure::VersionMismatch},
-      {"silence", peer_silent, pp::adp::IpEndpoint::V4(198, 51, 100, 7, 7000), PeerReachState::Unknown,
-       PeerReachFailure::None}, // nobody there
+      {"another-version",
+       peer_old,
+       addr_old,
+       {},
+       {},
+       Kind::VersionReply,
+       PeerReachState::Down,
+       PeerReachFailure::VersionMismatch},
+      {"silence", peer_silent, nobody_at(7), {}, {}, {}, PeerReachState::Unknown, PeerReachFailure::None},
+      // Another version at an unproven address, then silence at the proved one: no proved answer, silence.
+      {"unproven-answer-then-silence",
+       peer_mixed,
+       nobody_at(8),
+       addr_old,
+       {},
+       {},
+       PeerReachState::Unknown,
+       PeerReachFailure::None},
+      // A refusal at the proved address (the admission stack refuses every PeerId), then silence at an unproven one.
+      {"answer-then-unproven-silence",
+       peer_refused,
+       pp::adp::IpEndpoint::V4(198, 51, 100, 4, 4000),
+       {},
+       nobody_at(9),
+       Kind::Close,
+       PeerReachState::Down,
+       PeerReachFailure::Refused},
   };
   auto& links = MeshHostInternal::Amp(f.host)->Runtime();
   const PeerReachRecord& record = connectivity.ReachRecord();
   for (const Case& c : cases) {
     const auto ma = pp::amp::FormatAdpMultiaddr(c.at, c.peer);
     ASSERT_TRUE(ma);
+    if (c.after) {
+      const auto named = pp::amp::FormatAdpMultiaddr(*c.after, c.peer);
+      ASSERT_TRUE(named);
+      ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint(c.peer, *named, pp::amp::AddressProof::Unproven)));
+    }
     ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint(c.peer, *ma))) << "proved: the host's own word";
+    if (c.before) {
+      const auto named = pp::amp::FormatAdpMultiaddr(*c.before, c.peer);
+      ASSERT_TRUE(named);
+      ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint(c.peer, *named, pp::amp::AddressProof::Unproven)));
+    }
     std::optional<bool> ok;
     const size_t seen = f.events.size();
+    size_t old_answered = 0;
     links.EnsureAssociation(c.peer, [&](pp::amp::LinkRoe r) { ok = static_cast<bool>(r); });
     for (int i = 0; i < 1500 && !ok; ++i) {
       while (auto got = old_node.RecvFrom()) {
@@ -459,6 +525,7 @@ TEST(MeshHostAmpTest, AnAnswerFromAProvedAddressIsTakenOnAQuietHost) {
           break;
         }
         (void)old_node.SendTo((*got)->first, pp::amp::testing::EncodeVersionNegotiation((*got)->second, kOtherVersion));
+        ++old_answered;
       }
       f.Run(1, 10);
       stack_admission->Runtime().Drive();
@@ -467,6 +534,7 @@ TEST(MeshHostAmpTest, AnAnswerFromAProvedAddressIsTakenOnAQuietHost) {
     f.Run(3, 10);
     ASSERT_TRUE(ok.has_value()) << c.name;
     EXPECT_FALSE(*ok) << c.name;
+    EXPECT_EQ(old_answered > 0, c.at == addr_old || c.before == addr_old) << c.name << ": the old node answered";
     bool failed_event = false;
     for (size_t i = seen; i < f.events.size(); ++i) {
       const pp::amp::LinkEvent& e = f.events[i];
@@ -474,16 +542,26 @@ TEST(MeshHostAmpTest, AnAnswerFromAProvedAddressIsTakenOnAQuietHost) {
         failed_event = true;
         EXPECT_FALSE(e.heard_outside) << c.name << ": quiet, nobody outside heard during the dial";
         EXPECT_EQ(e.proved_addresses_tried, std::vector<std::string>{*ma}) << c.name;
+        EXPECT_EQ(e.proved_answer.has_value(), c.answer.has_value()) << c.name;
+        if (e.proved_answer && c.answer) {
+          EXPECT_EQ(e.proved_answer->kind, *c.answer) << c.name;
+          EXPECT_EQ(e.proved_answer->address, *ma) << c.name;
+        }
       }
     }
     EXPECT_TRUE(failed_event) << c.name;
     const PeerReachFacts facts = record.Facts(c.peer, connectivity.NetworkGeneration());
     EXPECT_EQ(facts.state, c.state) << c.name;
     EXPECT_EQ(facts.last_failure, c.failure) << c.name;
+    if (c.state == PeerReachState::Down) {
+      EXPECT_EQ(facts.failed_at, std::vector<std::string>{*ma}) << c.name;
+    }
   }
   const PeerReachRecordStats stats = record.Stats();
-  EXPECT_EQ(stats.failures_taken, 4u);
-  EXPECT_EQ(stats.failures_not_taken_nobody_heard, 1u) << "the silence";
+  // Failures taken: the five answers, and B's link when its liveness window ran out meanwhile (silent since SetUp).
+  EXPECT_EQ(stats.failures_taken_answers, 5u);
+  EXPECT_LE(stats.failures_taken - stats.failures_taken_answers, 1u);
+  EXPECT_EQ(stats.failures_not_taken_nobody_heard, 2u) << "the silences";
   EXPECT_EQ(stats.failures_not_taken_unproven, 0u);
   connectivity.Clear();
   f.host.Stop();

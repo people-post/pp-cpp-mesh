@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
+
 namespace pp::mesh {
 namespace {
 
@@ -34,6 +36,21 @@ LinkEvent DialFailed(const std::string& key, LinkDropReason reason, const std::s
   e.reason = reason;
   e.proved_addresses_tried = {kProved};
   e.heard_outside = true;
+  return e;
+}
+
+// A failed dial an address proved for the peer answered (LinkEvent::proved_answer), heard nobody outside; its last
+// attempt's reason is the event's `reason`, which may be another attempt's.
+LinkEvent Answered(const std::string& peer, amp::DialAnswerKind kind,
+                   adp::CloseReason close = adp::CloseReason::Unspecified,
+                   LinkDropReason reason = LinkDropReason::HandshakeTimeout) {
+  LinkEvent e = DialFailed(peer, reason);
+  e.heard_outside = false;
+  amp::DialAnswer answer;
+  answer.address = kProved;
+  answer.kind = kind;
+  answer.peer_close_reason = close;
+  e.proved_answer = answer;
   return e;
 }
 
@@ -83,7 +100,7 @@ TEST(PeerReachRecordTest, ADialThatGotNoAnswerIsDownAndBacksOff) {
 
 TEST(PeerReachRecordTest, ARefusalIsAShortRetry) {
   PeerReachRecord record;
-  record.OnLinkEvent(DialFailed("QmBusy", LinkDropReason::HandshakeFailed), 0, kNet);
+  record.OnLinkEvent(Answered("QmBusy", amp::DialAnswerKind::Close, adp::CloseReason::TableFull), 0, kNet);
   EXPECT_EQ(record.Facts("QmBusy", kNet).last_failure, PeerReachFailure::Refused);
   EXPECT_TRUE(record.MayDial("QmBusy", PeerReachRecord::kRetryRefusedMs, kNet));
 }
@@ -91,7 +108,7 @@ TEST(PeerReachRecordTest, ARefusalIsAShortRetry) {
 // A node that answered in another wire version stays out of dials for the longest retry, from the first time.
 TEST(PeerReachRecordTest, AVersionMismatchIsTheLongestHoldDown) {
   PeerReachRecord record;
-  record.OnLinkEvent(DialFailed("QmOld", LinkDropReason::VersionMismatch), 0, kNet);
+  record.OnLinkEvent(Answered("QmOld", amp::DialAnswerKind::VersionReply), 0, kNet);
   const auto facts = record.Facts("QmOld", kNet);
   EXPECT_EQ(facts.state, PeerReachState::Down);
   EXPECT_EQ(facts.last_failure, PeerReachFailure::VersionMismatch);
@@ -194,50 +211,162 @@ TEST(PeerReachRecordTest, ASilenceWhileNobodyOutsideWasHeardMarksNothing) {
   EXPECT_EQ(record.Stats().failures_taken, 1u);
 }
 
-// An answer from the address a dial tried (a refusal by its Close, a failed handshake, another version) proves the
-// network worked: it is taken though nobody outside was heard during the dial. An empty Close reads as silence.
-TEST(PeerReachRecordTest, AnAnswerIsTakenThoughNobodyOutsideWasHeard) {
-  struct Answer {
+// What a proved address answered sets the hold, by its kind and its Close's reason together, never by the event's
+// reason (another attempt's, maybe): another version holds longest, every other answer is the short hold (the peer is
+// there). Each is taken though nobody outside was heard, at the answer's address (docs/PEER_REACH.md § 4.2a).
+TEST(PeerReachRecordTest, AProvedAnswerSetsTheHoldByWhatItSaid) {
+  using Kind = amp::DialAnswerKind;
+  using Close = adp::CloseReason;
+  struct Row {
+    std::string peer;
+    Kind kind;
+    Close close;
+    std::optional<uint8_t> unknown_close;
+    LinkDropReason reason; // the event's: the last attempt's
+    PeerReachFailure failure;
+    int64_t hold_ms;
+  };
+  constexpr int64_t kShort = PeerReachRecord::kRetryRefusedMs;
+  constexpr int64_t kVersion = PeerReachRecord::kRetryMaxMs;
+  const std::vector<Row> rows = {
+      {"QmVersion",
+       Kind::VersionReply,
+       Close::Unspecified,
+       {},
+       LinkDropReason::VersionMismatch,
+       PeerReachFailure::VersionMismatch,
+       kVersion},
+      {"QmMsh",
+       Kind::Close,
+       Close::UnsupportedMshVersion,
+       {},
+       LinkDropReason::VersionMismatch,
+       PeerReachFailure::VersionMismatch,
+       kVersion},
+      {"QmFull", Kind::Close, Close::TableFull, {}, LinkDropReason::TransportFailed, PeerReachFailure::Refused, kShort},
+      {"QmAdmits",
+       Kind::Close,
+       Close::Admission,
+       {},
+       LinkDropReason::TransportFailed,
+       PeerReachFailure::Refused,
+       kShort},
+      {"QmGoing", Kind::Close, Close::Shutdown, {}, LinkDropReason::TransportFailed, PeerReachFailure::Refused, kShort},
+      {"QmEmpty",
+       Kind::Close,
+       Close::Unspecified,
+       {},
+       LinkDropReason::TransportFailed,
+       PeerReachFailure::Refused,
+       kShort},
+      {"QmNewer", Kind::Close, Close::Unspecified, uint8_t{0x7f}, LinkDropReason::TransportFailed,
+       PeerReachFailure::Refused, kShort},
+      {"QmItsSide",
+       Kind::Close,
+       Close::HandshakeFailed,
+       {},
+       LinkDropReason::HandshakeFailed,
+       PeerReachFailure::Refused,
+       kShort},
+      {"QmGarbled",
+       Kind::HandshakeMessage,
+       Close::Unspecified,
+       {},
+       LinkDropReason::HandshakeFailed,
+       PeerReachFailure::Refused,
+       kShort},
+      {"QmSomeoneElse",
+       Kind::OtherIdentity,
+       Close::Unspecified,
+       {},
+       LinkDropReason::HandshakeFailed,
+       PeerReachFailure::Refused,
+       kShort},
+      // The event's reason is a later attempt's (an unproven address's answer, a silence): the answer still decides.
+      {"QmFullThenOld",
+       Kind::Close,
+       Close::TableFull,
+       {},
+       LinkDropReason::VersionMismatch,
+       PeerReachFailure::Refused,
+       kShort},
+      {"QmOldThenSilent",
+       Kind::VersionReply,
+       Close::Unspecified,
+       {},
+       LinkDropReason::HandshakeTimeout,
+       PeerReachFailure::VersionMismatch,
+       kVersion},
+  };
+  PeerReachRecord record;
+  for (const Row& row : rows) {
+    LinkEvent failed = Answered(row.peer, row.kind, row.close, row.reason);
+    failed.proved_answer->unknown_close_reason = row.unknown_close;
+    record.OnLinkEvent(failed, 0, kNet);
+    const PeerReachFacts facts = record.Facts(row.peer, kNet);
+    EXPECT_EQ(facts.state, PeerReachState::Down) << row.peer;
+    EXPECT_EQ(facts.last_failure, row.failure) << row.peer;
+    EXPECT_EQ(facts.retry_at_ms, row.hold_ms) << row.peer;
+    EXPECT_EQ(facts.failed_at, std::vector<std::string>{kProved}) << row.peer;
+  }
+  EXPECT_EQ(record.Stats().failures_taken, rows.size());
+  EXPECT_EQ(record.Stats().failures_taken_answers, rows.size());
+  EXPECT_EQ(record.Stats().failures_not_taken_nobody_heard, 0u);
+}
+
+// No proved address answered: what the event's reason and Close say came from an unproven address, or from this host,
+// and is judged as silence. An answer at an unproven address, then a proved one silent, marks nothing while nobody
+// outside was heard, and is a silence's hold when someone was.
+TEST(PeerReachRecordTest, AnAnswerAtAnUnprovenAddressIsJudgedAsSilence) {
+  struct Case {
     std::string peer;
     LinkDropReason reason;
     adp::CloseReason close;
-    PeerReachFailure failure;
   };
-  const std::vector<Answer> answers = {
-      {"QmFull", LinkDropReason::TransportFailed, adp::CloseReason::TableFull, PeerReachFailure::Refused},
-      {"QmAdmits", LinkDropReason::TransportFailed, adp::CloseReason::Admission, PeerReachFailure::Refused},
-      {"QmGoing", LinkDropReason::TransportFailed, adp::CloseReason::Shutdown, PeerReachFailure::Unreachable},
-      {"QmFailed", LinkDropReason::HandshakeFailed, adp::CloseReason::Unspecified, PeerReachFailure::Refused},
-      {"QmOther", LinkDropReason::HandshakeFailed, adp::CloseReason::HandshakeFailed, PeerReachFailure::Refused},
-      {"QmOld", LinkDropReason::VersionMismatch, adp::CloseReason::Unspecified, PeerReachFailure::VersionMismatch},
-      {"QmOldMsh", LinkDropReason::VersionMismatch, adp::CloseReason::UnsupportedMshVersion,
-       PeerReachFailure::VersionMismatch},
+  const std::vector<Case> cases = {
+      {"QmOld", LinkDropReason::VersionMismatch, adp::CloseReason::Unspecified},
+      {"QmOldMsh", LinkDropReason::VersionMismatch, adp::CloseReason::UnsupportedMshVersion},
+      {"QmFull", LinkDropReason::TransportFailed, adp::CloseReason::TableFull},
+      {"QmFailed", LinkDropReason::HandshakeFailed, adp::CloseReason::HandshakeFailed},
+      {"QmThenSilent", LinkDropReason::HandshakeTimeout, adp::CloseReason::Unspecified},
   };
   PeerReachRecord record;
-  for (const Answer& answer : answers) {
-    LinkEvent failed = DialFailed(answer.peer, answer.reason);
-    failed.peer_close_reason = answer.close;
+  for (const Case& c : cases) {
+    LinkEvent failed = DialFailed(c.peer, c.reason);
+    failed.peer_close_reason = c.close;
     failed.heard_outside = false;
     record.OnLinkEvent(failed, 0, kNet);
-    const PeerReachFacts facts = record.Facts(answer.peer, kNet);
-    EXPECT_EQ(facts.state, PeerReachState::Down) << answer.peer;
-    EXPECT_EQ(facts.last_failure, answer.failure) << answer.peer;
-    EXPECT_EQ(facts.failed_at, failed.proved_addresses_tried) << answer.peer;
+    EXPECT_EQ(record.Facts(c.peer, kNet).state, PeerReachState::Unknown) << c.peer;
   }
-  EXPECT_EQ(record.Facts("QmFull", kNet).retry_at_ms, PeerReachRecord::kRetryRefusedMs) << "a full table: a short hold";
-  EXPECT_EQ(record.Stats().failures_taken, answers.size());
-  EXPECT_EQ(record.Stats().failures_not_taken_nobody_heard, 0u);
+  EXPECT_EQ(record.Stats().failures_not_taken_nobody_heard, cases.size());
+  EXPECT_EQ(record.Stats().failures_taken, 0u);
 
-  LinkEvent empty_close = DialFailed("QmEmpty", LinkDropReason::TransportFailed); // a v6.0.0 peer's Close
-  empty_close.heard_outside = false;
-  record.OnLinkEvent(empty_close, 0, kNet);
-  EXPECT_EQ(record.Facts("QmEmpty", kNet).state, PeerReachState::Unknown);
+  for (const Case& c : cases) {
+    LinkEvent failed = DialFailed(c.peer, c.reason);
+    failed.peer_close_reason = c.close;
+    record.OnLinkEvent(failed, 0, kNet);
+    const PeerReachFacts facts = record.Facts(c.peer, kNet);
+    EXPECT_EQ(facts.state, PeerReachState::Down) << c.peer;
+    EXPECT_NE(facts.last_failure, PeerReachFailure::Refused) << c.peer;
+    EXPECT_NE(facts.last_failure, PeerReachFailure::VersionMismatch) << c.peer;
+    EXPECT_EQ(facts.retry_at_ms, PeerReachRecord::kRetryFirstMs) << c.peer << ": a silence's hold";
+  }
+  EXPECT_EQ(record.Stats().failures_taken_answers, 0u);
+}
 
-  LinkEvent unproven = DialFailed("QmNamed", LinkDropReason::VersionMismatch); // an answer at no proved address
-  unproven.proved_addresses_tried.clear();
-  record.OnLinkEvent(unproven, 0, kNet);
-  EXPECT_EQ(record.Facts("QmNamed", kNet).state, PeerReachState::Unknown);
-  EXPECT_EQ(record.Stats().failures_not_taken_unproven, 1u);
+// A proved address answered, then the dial went on to others that stayed silent (a proved one, an unproven candidate):
+// the answer is taken at its own address alone, not at every address the dial tried.
+TEST(PeerReachRecordTest, AProvedAnswerIsTakenAtItsAddressAlone) {
+  constexpr const char* kAnswering = "/ip4/203.0.113.10/udp/4001/adp/2";
+  PeerReachRecord record;
+  LinkEvent failed = Answered("QmSeed", amp::DialAnswerKind::Close, adp::CloseReason::TableFull);
+  failed.proved_addresses_tried = {kProved, kAnswering};
+  failed.proved_answer->address = kAnswering;
+  record.OnLinkEvent(failed, 0, kNet);
+  const PeerReachFacts facts = record.Facts("QmSeed", kNet);
+  EXPECT_EQ(facts.state, PeerReachState::Down);
+  EXPECT_EQ(facts.last_failure, PeerReachFailure::Refused);
+  EXPECT_EQ(facts.failed_at, std::vector<std::string>{kAnswering});
 }
 
 // A carried link's loss proves nothing of the peer (Amp never says someone outside was heard for one; even if it did).
