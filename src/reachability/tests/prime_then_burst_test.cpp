@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 
@@ -38,6 +39,41 @@ TEST(PrimeThenBurstTest, PrimersGoAtOnceAndTheBurstAfterTheHoldMakesAPunchedLink
   ASSERT_TRUE(result->has_value());
   EXPECT_TRUE((*result)->ok) << (*result)->error;
   EXPECT_EQ(h.runtime_a->SnapshotByPeerId(h.peer_id_b).path_kind, pp::amp::LinkPathKind::Punched);
+}
+
+TEST(PrimeThenBurstTest, ABurstsWindowIsAtMostTenSeconds) {
+  using std::chrono::milliseconds;
+  EXPECT_EQ(PunchBurstWindow(milliseconds(0)), kPunchBurstDefaultWindow);
+  EXPECT_EQ(PunchBurstWindow(milliseconds(-1)), kPunchBurstDefaultWindow);
+  EXPECT_EQ(PunchBurstWindow(milliseconds::min()), kPunchBurstDefaultWindow);
+  EXPECT_EQ(PunchBurstWindow(milliseconds(1)), milliseconds(1));
+  EXPECT_EQ(PunchBurstWindow(milliseconds(2000)), milliseconds(2000));
+  EXPECT_EQ(PunchBurstWindow(milliseconds(10'000)), milliseconds(10'000));
+  EXPECT_EQ(PunchBurstWindow(milliseconds(10'001)), milliseconds(10'000));
+  EXPECT_EQ(PunchBurstWindow(std::chrono::hours(1)), milliseconds(10'000));
+  EXPECT_EQ(PunchBurstWindow(milliseconds::max()), milliseconds(10'000));
+  EXPECT_EQ(kPunchBurstMostWindow.count(), static_cast<int64_t>(kPunchMaxWindowMs)) << "a message's cap is the same";
+}
+
+// A burst asked to run for an hour toward a peer that never answers gives up at 10 s (and the hold before it).
+TEST(PrimeThenBurstTest, ABurstAskedForAnHourEndsAtTenSeconds) {
+  auto created = test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto& h = **created;
+  const std::string nobody = "/ip4/192.0.2.1/udp/1/adp/2/p2p/" + h.peer_id_b; // TEST-NET-1: nothing answers
+  auto result = std::make_shared<std::optional<pp::amp::BurstDialResult>>();
+  const int64_t start = h.clock->NowMs();
+  PrimeThenBurst(*h.runtime_a, {nobody}, std::chrono::hours(1),
+                 [result](pp::amp::BurstDialResult r) { *result = std::move(r); });
+  for (int i = 0; i < 2000 && !result->has_value(); ++i) {
+    h.PumpBoth();
+    h.clock->Advance(10);
+  }
+  ASSERT_TRUE(result->has_value()) << "still bursting after 20 s";
+  EXPECT_FALSE((*result)->ok);
+  const int64_t took = h.clock->NowMs() - start;
+  EXPECT_GE(took, kPunchBurstMostWindow.count());
+  EXPECT_LE(took, (kPunchBurstMostWindow + kPunchPrimerHold).count() + 100);
 }
 
 } // namespace

@@ -1,5 +1,6 @@
 #include "mesh/reachability/punch/PunchBurst.h"
 
+#include <algorithm>
 #include <iterator>
 #include <utility>
 
@@ -13,12 +14,20 @@ bool PeerAlreadyConnectedDirect(const pp::amp::AmpRuntime& runtime, const std::s
   return runtime.IsConnectedToPeerId(peer_id);
 }
 
+std::chrono::milliseconds PunchBurstWindow(const std::chrono::milliseconds asked) {
+  if (asked <= std::chrono::milliseconds::zero()) {
+    return kPunchBurstDefaultWindow;
+  }
+  return std::min(asked, kPunchBurstMostWindow);
+}
+
 void PrimeThenBurst(pp::amp::AmpRuntime& runtime, std::vector<std::string> multiaddrs,
                     const std::chrono::milliseconds window, pp::amp::AmpRuntime::BurstDialCb on_done) {
   pp::amp::BurstDialOptions options;
   options.primer_ttls.assign(std::begin(kPunchPrimerTtls), std::end(kPunchPrimerTtls));
   options.hold = kPunchPrimerHold;
-  runtime.BurstDial(multiaddrs, window, std::move(on_done), std::move(options));
+  // Bounded here, the one way every burst goes: a window a caller passes on from a peer cannot make it run for hours.
+  runtime.BurstDial(multiaddrs, PunchBurstWindow(window), std::move(on_done), std::move(options));
 }
 
 } // namespace pp::mesh
