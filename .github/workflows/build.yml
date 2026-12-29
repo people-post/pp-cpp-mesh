@@ -292,7 +292,8 @@ jobs:
 
   # GCC 12, as Debian 12 has it, with warnings as errors: the oldest compiler the mesh is built with. Its standard
   # library differs (an erase_if predicate gets the element as const), and its warnings at -O2 and up have false ones the
-  # newer compilers do not (silenced at their sites, named there).
+  # newer compilers do not (avoided or silenced at their sites, named there).
+  # Informational for now: not among the jobs `required` waits for, so a red run here does not gate a merge.
   gcc12:
     needs: changes
     if: needs.changes.outputs.code == 'true'
