@@ -126,6 +126,37 @@ struct DhtOpsStats {
   int64_t publish_settle_seconds = 0;
 };
 
+/** What `help_priority` says of an asker (docs/DHT.md § 8.3): one the consumer knows, or a stranger. */
+enum class DhtHelpPriority { Known, Stranger };
+
+/**
+ * A helper's limits on the walks it runs for askers (docs/DHT.md § 8.3), each held within the one above it: the
+ * strangers' pool is a share of the helper's, and the network limit a share of the strangers' pool. Starting values.
+ */
+struct DhtHelpLimits {
+  /** The helper's: walks in flight, and walks begun in a minute. */
+  size_t in_flight = 8;
+  size_t per_minute = 120;
+  /** Strangers together (`help_priority` says Stranger): known askers always keep the rest. */
+  size_t strangers_in_flight = 6;
+  size_t strangers_per_minute = 90;
+  /** Strangers from one network (an IPv4 /24, an IPv6 /48, or one relay), in flight: half the strangers' pool. */
+  size_t network_in_flight = 3;
+  /** One asker (PeerId), whatever kind of host it is. */
+  size_t asker_in_flight = 1;
+  size_t asker_per_minute = 6;
+};
+
+/** A helped walk's hard deadline, from the ask's arrival (docs/DHT.md § 8.2). */
+inline constexpr int64_t kHelpWalkDeadlineMs = 8000;
+/**
+ * The read timeout a server binds its DHT channels with: a helped walk's answer leaves by its 8 s deadline, before the
+ * channel would reset (docs/DHT.md § 8.2).
+ */
+inline constexpr int64_t kDhtServeReadTimeoutMs = 12000;
+/** An asker's wait for a helper's answer to a `walk` ask, before the channel's open (docs/DHT.md § 8.2). */
+inline constexpr int64_t kHelpedAskTimeoutMs = 10000;
+
 struct AmpDhtProtocolConfig {
   std::string local_peer_id;
   std::vector<std::string> listen_multiaddrs;
@@ -159,6 +190,19 @@ struct AmpDhtProtocolConfig {
    */
   std::optional<std::vector<std::string>> query_peer_keys;
   bool participate = false;
+  /**
+   * Walk for askers that set `walk` (docs/DHT.md § 8.2), within `help_limits`. Only a host that takes part helps:
+   * without `participate` this is ignored.
+   */
+  bool help = false;
+  /** The operator's limits on helped walks (§ 8.3). */
+  DhtHelpLimits help_limits{};
+  /**
+   * Which askers the consumer knows (§ 8.3): known askers use the whole of the helper's limits, strangers share the
+   * strangers' pool. Given the asker only, never the target. Called on the server's worker for each helped ask that
+   * would start a walk: must not block. Unset: every asker is a stranger.
+   */
+  std::function<DhtHelpPriority(const std::string& asker)> help_priority;
   /** Published in signed record when participate (from Node mesh capabilities). */
   bool publish_circuit_relay = false;
   bool publish_media_relay = false;
