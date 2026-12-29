@@ -93,6 +93,13 @@ public:
    */
   void FindPeer(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
 
+  /**
+   * How FindPeer looks up now, and which helper a helped lookup asks first (docs/DHT.md § 8.4): what is in force, which
+   * may differ from what Configure asked (`Walk` without `participate`, `ByTarget` with a short secret). Any thread.
+   */
+  DhtLookupMode Lookup() const { return client_.Lookup(); }
+  DhtHelperOrder HelperOrder() const { return client_.HelperOrder(); }
+
   /** Drop routing contacts the reach record holds down now (Tick does it every 30 s). */
   void SweepHeldDown() { client_.SweepHeldDown(); }
   /** The peer's row changed what it offers: a "serves no DHT" hold on it ends (DhtClient::ForgetNotServed). */
