@@ -94,9 +94,9 @@ struct PeerReachRequest {
    * (a call with a mobile end): a peer the dial cannot reach then costs the circuit's time, not 12 s and then the
    * circuit. The dial goes on (redials within its budget) while the circuit builds; a direct link that lands first
    * settles the reach Direct, as without the race. The racing circuit does not punch: the punch, the last resort, waits
-   * until the dial is done. Only a dial to a public Preferred is raced — a private one is still parked for first and
-   * skipped once parked (H010; the circuit then starts at once anyway). Ignored by Await and exclude_direct (no direct
-   * dial to race). docs/PEER_REACH.md § 5.
+   * until the dial is done; once the punch has ended, the dial redials until the reach's deadline. Only a dial to a
+   * public Preferred is raced — a private one is still parked for first and skipped once parked (H010; the circuit
+   * then starts at once anyway). Ignored by Await and exclude_direct (no direct dial to race). docs/PEER_REACH.md § 5.
    */
   bool race_circuit = false;
 };
@@ -286,8 +286,17 @@ private:
   /** While a raced circuit or dial is out: redial within the dial budget, or punch once both missed. */
   bool MaybeRaceStep(const AttemptPtr& a);
   bool MaybePunchAfterRace(const AttemptPtr& a);
-  /** The dial's own redials stop here: the dial budget (a race), else the reach deadline. */
+  /** A raced circuit's punch waits for the dial until here: the dial budget's end. */
+  static int64_t PunchMayStartMs(const Attempt& a);
+  /** A raced circuit's punch has run and ended. */
+  static bool RacePunchDone(const Attempt& a);
+  /**
+   * The dial's own redials stop here: the reach deadline, except for a raced circuit until its punch is done (the
+   * dial budget's end, so the punch never shares the peer's path with a redial).
+   */
   static int64_t RedialUntilMs(const Attempt& a);
+  /** The dial's next attempt, after the redial backoff (kAssocRedialBackoffMs). */
+  void ScheduleRedial(const AttemptPtr& a);
   int64_t NowMs() const;
   void OnCircuitDone(const AttemptPtr& a, CircuitReachRoe via, bool connected_now, bool relayed_now);
 

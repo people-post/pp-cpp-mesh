@@ -397,7 +397,9 @@ Rules built on it:
   and the dial's state is Amp's (`FinishDial`): a late relayed link stays as a standby, a late
   direct link is Amp's to prefer. The racing circuit does not punch (`TryEnsureCircuitOnlyAsync`);
   the dial keeps redialing within its budget, and the punch — the last resort — runs only once the
-  dial is done or past its budget, so it never shares the peer's path with our own dial. Only a
+  dial is done or past its budget, so it never shares the peer's path with our own dial. Once the
+  punch has ended, the dial redials again (the same backoff, not after a version mismatch) until the
+  reach's deadline, as a reach that does not race does; the reach's failure stays the circuit's. Only a
   dial to a public Preferred is raced: a private one is still parked for first, and once parked it
   is skipped and the circuit starts at once anyway (H010). Await and `exclude_direct` ignore it.
   The reach deadline covers the circuit from its start (16 s), the dial overlap after a miss

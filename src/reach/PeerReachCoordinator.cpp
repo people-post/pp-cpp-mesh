@@ -171,6 +171,8 @@ struct PeerReachCoordinator::Attempt {
   /** race_circuit: the circuit was started beside the dial; then its punch, once the dial was done. */
   bool raced = false;
   bool race_punch_started = false;
+  /** A dial's miss was a version mismatch: the peer would answer a redial the same. */
+  bool dial_version_mismatch = false;
 };
 
 PeerReachCoordinator::PeerReachCoordinator(PeerReachPorts ports)
@@ -807,16 +809,6 @@ void PeerReachCoordinator::OnAssociationDone(const AttemptPtr& a, DialRoe assoc,
   if (a->settled.load(std::memory_order_acquire)) {
     return;
   }
-  const auto rearm = [this, a]() {
-    ScheduleOn(Lane(), std::chrono::milliseconds(kAssocRedialBackoffMs), [this, alive = alive_, a]() {
-      if (!alive->load(std::memory_order_acquire)) {
-        return;
-      }
-      a->assoc_started = false;
-      a->assoc_done = false;
-      Tick(a);
-    });
-  };
   if (assoc) {
     a->assoc_done = true;
     if (connected_now) {
@@ -834,12 +826,16 @@ void PeerReachCoordinator::OnAssociationDone(const AttemptPtr& a, DialRoe assoc,
     ClearBackoff(*a);
     if (NowMs() + kAssocRedialBackoffMs < RedialUntilMs(*a)) {
       a->assoc_done = false;
-      rearm();
+      ScheduleRedial(a);
       return;
     }
   } else {
-    a->last_error = WrapLinkFailure(assoc.error());
-    log().info << "EnsureAssociation miss peer=" << a->Primary() << " err=" << a->last_error.message
+    const Failure miss = WrapLinkFailure(assoc.error());
+    // After the punch of a raced circuit, the circuit's miss stays the reach's answer: a redial's says less.
+    if (!(a->race_punch_started && a->last_error.GetCode() == Err::CircuitFailed)) {
+      a->last_error = miss;
+    }
+    log().info << "EnsureAssociation miss peer=" << a->Primary() << " err=" << miss.message
                << " attempt=" << a->assoc_attempts;
     // The dial already finished (this callback): ClearDialBackoff only. AbortInflightDial on a
     // Backoff link schedules a second drop racing FinishDial (dogfooding).
@@ -847,14 +843,25 @@ void PeerReachCoordinator::OnAssociationDone(const AttemptPtr& a, DialRoe assoc,
     // Re-dial within budget. assoc_done stays false so circuit / punch waits for the next attempt (otherwise a 250 ms
     // poll pivots before the peer opens its hole). Not after a version mismatch: the peer answered, in another version,
     // and would answer a re-dial the same.
-    const bool redial = a->last_error.GetCode() != Err::VersionMismatch;
-    if (redial && NowMs() + kAssocRedialBackoffMs < RedialUntilMs(*a)) {
-      rearm();
+    a->dial_version_mismatch = a->dial_version_mismatch || miss.GetCode() == Err::VersionMismatch;
+    if (!a->dial_version_mismatch && NowMs() + kAssocRedialBackoffMs < RedialUntilMs(*a)) {
+      ScheduleRedial(a);
       return;
     }
     a->assoc_done = true; // budget spent (or a version mismatch) — allow circuit / punch
   }
   ScheduleTick(a, kPollMs);
+}
+
+void PeerReachCoordinator::ScheduleRedial(const AttemptPtr& a) {
+  ScheduleOn(Lane(), std::chrono::milliseconds(kAssocRedialBackoffMs), [this, alive = alive_, a]() {
+    if (!alive->load(std::memory_order_acquire)) {
+      return;
+    }
+    a->assoc_started = false;
+    a->assoc_done = false;
+    Tick(a);
+  });
 }
 
 bool PeerReachCoordinator::MaybeStartCircuit(const AttemptPtr& a) {
@@ -944,10 +951,10 @@ bool PeerReachCoordinator::MaybePunchAfterRace(const AttemptPtr& a) {
   // The punch shares the peer's ADP path with our dial: it waits until the dial is done (missed with
   // its budget spent, or still out past the budget — the pivot's rule).
   const bool dial_out = a->assoc_started && !a->assoc_done;
-  if (dial_out && NowMs() < RedialUntilMs(*a)) {
+  if (dial_out && NowMs() < PunchMayStartMs(*a)) {
     return false;
   }
-  if (!a->assoc_done && !dial_out && AnyDialable(*a) && NowMs() < RedialUntilMs(*a)) {
+  if (!a->assoc_done && !dial_out && AnyDialable(*a) && NowMs() < PunchMayStartMs(*a)) {
     return false; // a redial is due first
   }
   a->race_punch_started = true;
@@ -959,8 +966,16 @@ bool PeerReachCoordinator::MaybePunchAfterRace(const AttemptPtr& a) {
   return true;
 }
 
+int64_t PeerReachCoordinator::PunchMayStartMs(const Attempt& a) {
+  return a.started_ms + a.dial_budget_ms;
+}
+
+bool PeerReachCoordinator::RacePunchDone(const Attempt& a) {
+  return a.race_punch_started && !a.circuit_inflight;
+}
+
 int64_t PeerReachCoordinator::RedialUntilMs(const Attempt& a) {
-  return a.raced ? a.started_ms + a.dial_budget_ms : a.deadline_ms;
+  return a.raced && !RacePunchDone(a) ? PunchMayStartMs(a) : a.deadline_ms;
 }
 
 void PeerReachCoordinator::KickCircuit(const AttemptPtr& a, const CircuitStep step) {
@@ -1048,6 +1063,15 @@ void PeerReachCoordinator::OnCircuitDone(const AttemptPtr& a, CircuitReachRoe vi
   // up). The hard watchdog still caps the whole reach.
   const int64_t peer_window_ms = a->dial_budget_ms >= kDialBudgetMs ? kPeerDialOverlapMs : a->dial_budget_ms;
   a->deadline_ms = std::max(a->deadline_ms, NowMs() + peer_window_ms);
+  // The punch of a raced circuit is done: the dial goes on redialing until the deadline, as a reach that does not race
+  // does (a dial still out redials from its own miss).
+  const bool dial_out = a->assoc_started && !a->assoc_done;
+  if (a->race_punch_started && !dial_out && !a->dial_version_mismatch && AnyDialable(*a) &&
+      NowMs() + kAssocRedialBackoffMs < RedialUntilMs(*a)) {
+    log().info << "redial after the raced circuit's punch peer=" << a->Primary();
+    ScheduleRedial(a);
+    return;
+  }
   ScheduleTick(a, kPollMs);
 }
 
