@@ -42,6 +42,8 @@ public:
    * one lists once more when it ends: it may have read the interfaces before the change.
    */
   static void RefreshSoon();
+  /** A listing posted to a host's worker has not ended (one never run counts until it is given up, after 30 s). */
+  static bool ListingUnderWay();
 
   /** Registered while it lives: refreshes go through `post`. Dropping it waits out a post under way. */
   class Registration {

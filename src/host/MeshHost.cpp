@@ -1314,13 +1314,19 @@ void MeshHost::ReprobeAfterNetworkChange(const uint64_t gen, const int attempts_
   if (gen != network_change_gen_.load(std::memory_order_acquire) || !amp_) {
     return; // superseded by a newer change (it schedules its own)
   }
-  if (reachability_->IsProbing()) {
-    // A probe from the old network is still out; its answer would be stale — probe again after it.
+  const bool probing = reachability_->IsProbing();
+  if (probing || reachability_netif::NetIfSnapshot::ListingUnderWay()) {
+    // A probe from the old network is still out (its answer would be stale), or the interfaces are still being listed
+    // since the change (a probe now would read the old ones): probe after it.
     if (attempts_left > 0) {
       MakeL4IoAfter()(std::chrono::seconds(1),
                       [this, gen, attempts_left]() { ReprobeAfterNetworkChange(gen, attempts_left - 1); });
+      return;
     }
-    return;
+    if (probing) {
+      return;
+    }
+    // Still listing after the waits: probe with the reading there is rather than not at all.
   }
   StartReachabilityProbe(false);
 }

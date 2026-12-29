@@ -138,12 +138,14 @@ TEST_F(NetIfSnapshotTest, AChangeWhileAListingIsUnderWayListsOnceMore) {
   SetIp("203.0.113.5");
   NetIfSnapshot::RefreshSoon(); // a second change, while the listing under way has the old addresses
   EXPECT_EQ(posts_.load(), 1) << "one listing at a time";
+  EXPECT_TRUE(NetIfSnapshot::ListingUnderWay()) << "a reprobe waits for it";
   hold_ = false;
   JoinWorkers();
   EXPECT_EQ(NetIfSnapshot::Current()->public_ipv4, std::vector<std::string>{"203.0.113.5"})
       << "the change during the listing is listed, with no wait for the reading to go stale";
   EXPECT_EQ(listings_.load(), 3);
   EXPECT_EQ(posts_.load(), 1);
+  EXPECT_FALSE(NetIfSnapshot::ListingUnderWay()) << "both listings ended";
 }
 
 TEST_F(NetIfSnapshotTest, WithNoHostAStaleReadingIsListedOnTheCaller) {

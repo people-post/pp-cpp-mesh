@@ -135,6 +135,11 @@ void NetIfSnapshot::Prime() {
   Keep(ListNow());
 }
 
+bool NetIfSnapshot::ListingUnderWay() {
+  const Clock::rep posted = S().refresh_posted_at.load();
+  return posted != 0 && Clock::duration(NowTicks() - posted) < kGiveUpAfter;
+}
+
 void NetIfSnapshot::RefreshSoon() {
   (void)PostRefresh(/*after_change=*/true);
 }
