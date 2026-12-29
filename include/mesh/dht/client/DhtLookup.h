@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace pp::mesh {
@@ -55,6 +56,12 @@ public:
    * `max_asks`, and asked only with the slots the peers never asked leave free, so they never take those peers' turn.
    */
   static constexpr size_t kRetriesPerLookup = 3;
+  /**
+   * The addresses kept for one peer from hints, not yet asked: in order of arrival, at most one from each server
+   * that answered (so one server cannot fill them), later ones dropped. A lookup keeps at most this many per peer in
+   * its shortlist, and asks again at most kRetriesPerLookup of all it keeps.
+   */
+  static constexpr size_t kHintedPerPeer = 3;
   struct Limits {
     size_t alpha = 3;
     size_t k = 20;
@@ -106,11 +113,12 @@ private:
     State state = State::Fresh;
     /** The addresses it was asked at or is to be: its first, then those hints gave after a failure. */
     std::vector<std::string> addresses;
-    /** Other addresses hints named it at, not yet asked: one is tried if its ask fails (at most kRetriesPerLookup). */
-    std::vector<std::string> hinted;
+    /** Other addresses hints named it at, not yet asked, with the server that named each (kHintedPerPeer). */
+    std::vector<std::pair<std::string, std::string>> hinted; // {from, address}
   };
 
-  void AddLocked(DhtLookupCandidate candidate);
+  /** `from`: the server whose answer hinted it (empty for a seed). */
+  void AddLocked(DhtLookupCandidate candidate, const std::string& from = {});
   /** A peer that failed, with an address a hint named it at and a retry left: due to be asked there. */
   void RetryIfDueLocked(Entry& entry);
   void Pump();

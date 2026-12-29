@@ -28,7 +28,7 @@ DhtLookup::DhtLookup(const std::string& target_peer_id, const Limits limits, Ask
   limits_.k = std::max<size_t>(limits_.k, 1);
 }
 
-void DhtLookup::AddLocked(DhtLookupCandidate candidate) {
+void DhtLookup::AddLocked(DhtLookupCandidate candidate, const std::string& from) {
   if (candidate.peer_key.empty()) {
     return;
   }
@@ -38,14 +38,15 @@ void DhtLookup::AddLocked(DhtLookupCandidate candidate) {
     // the ask at the old address is still waiting on its dial.
     const auto it = std::find_if(shortlist_.begin(), shortlist_.end(),
                                  [&](const Entry& e) { return e.candidate.peer_key == candidate.peer_key; });
-    const auto named = [&](const std::vector<std::string>& addrs) {
-      return std::find(addrs.begin(), addrs.end(), candidate.hint_addr) != addrs.end();
-    };
     if (it == shortlist_.end() || it->state == State::Answered || candidate.hint_addr.empty() ||
-        it->hinted.size() >= kRetriesPerLookup || named(it->addresses) || named(it->hinted)) {
+        it->hinted.size() >= kHintedPerPeer ||
+        std::find(it->addresses.begin(), it->addresses.end(), candidate.hint_addr) != it->addresses.end() ||
+        std::any_of(it->hinted.begin(), it->hinted.end(), [&](const auto& kept) {
+          return kept.second == candidate.hint_addr || (!from.empty() && kept.first == from);
+        })) {
       return;
     }
-    it->hinted.push_back(std::move(candidate.hint_addr));
+    it->hinted.emplace_back(from, std::move(candidate.hint_addr));
     RetryIfDueLocked(*it);
     return;
   }
@@ -73,7 +74,7 @@ void DhtLookup::RetryIfDueLocked(Entry& entry) {
     return;
   }
   ++retries_;
-  entry.candidate.hint_addr = entry.hinted.front();
+  entry.candidate.hint_addr = entry.hinted.front().second;
   entry.hinted.erase(entry.hinted.begin());
   entry.addresses.push_back(entry.candidate.hint_addr);
   entry.candidate.after_failure = true;
@@ -182,7 +183,7 @@ void DhtLookup::OnAnswer(const std::string& peer_key, std::optional<DhtLookupAns
           if (skip_ && skip_(hint.peer_id)) {
             continue;
           }
-          AddLocked(DhtLookupCandidate{hint.peer_id, std::nullopt, std::move(hint.multiaddr)});
+          AddLocked(DhtLookupCandidate{hint.peer_id, std::nullopt, std::move(hint.multiaddr)}, peer_key);
         }
       }
     }

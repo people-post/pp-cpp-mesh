@@ -195,15 +195,16 @@ all k it must store at.)
 - **Seeds:** the query peers, plus — taking part — the table's k closest to the key. Peers held down or in soft
   reputation cooldown are skipped.
 - **Walk:** a shortlist ordered by XOR distance to the key; α = 3 asks in flight to the closest not yet asked;
-  `closer_peers` hints join the shortlist (once each; not ourselves, not held down, not in cooldown). A host that
-  does not take part follows no hints (D2). A peer whose ask fails is asked again at an address a hint named it at
-  and it was not asked at, whether the hint came before or after the failure (it may have moved; the table and older
-  hints still name where it was). At most 3 such asks a lookup (`DhtLookup::kRetriesPerLookup`), counted apart from
-  the 30 and sent only with the slots the peers never asked leave free, so they take no one's turn. Such an ask
-  dials the hint's address first unless the peer is connected; if nobody answers there, the address dialled first
-  before is again. A hint is not signed, so a lying server chooses those addresses: it can make a host dial at most
-  3 addresses of its choosing a lookup, each for a PeerId the lookup already asked, and the session proves the
-  PeerId, so a wrong address yields no answer.
+  `closer_peers` hints join the shortlist (once each; not ourselves, not held down, not in cooldown). A host that does
+  not take part follows no hints (D2). A peer whose ask fails is asked again at an address a hint named it at and it was
+  not asked at, whether the hint came before or after the failure (it may have moved; the table and older hints still
+  name where it was). A lookup keeps at most 3 such addresses a peer (`kHintedPerPeer`), in order of arrival and at most
+  one from each server that answered, so one server cannot fill them; later ones are dropped. At most 3 such asks a
+  lookup (`DhtLookup::kRetriesPerLookup`), counted apart from the 30 and sent only with the slots the peers never asked
+  leave free, so they take no one's turn. Such an ask dials the hint's address first unless the peer is connected; if
+  nobody answers there, the address dialled first before is again. A hint is not signed, so a lying server chooses those
+  addresses: it can make a host dial at most 3 addresses of its choosing a lookup, each for a PeerId the lookup already
+  asked, and the session proves the PeerId, so a wrong address yields no answer.
 - **Stop:** no new asks once a valid record arrived, the k closest seen have all answered or failed, 30 asks were
   sent, or 8 s (`kLookupBudgetMs`) passed; it finishes when the asks in flight settle. The best record wins: a self
   answer (the subject answering for itself) over any other at any `seq`, else the highest `seq`.
