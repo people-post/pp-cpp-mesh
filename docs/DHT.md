@@ -823,8 +823,11 @@ echo), but the answer ended it: the answer closed the channel, the link's cadenc
 fell back at once to Amp's cold 5 s, against a last packet heard 6–8 s before (the echo, just after the ask came). So
 the helper dropped the link (`connection-dead`) at its next walk, 5 ms after the answer, which under load was still
 queued. An answer sent within 5 s of the asker's last packet, as most are with 1 s dials, is not met. The cause is
-Amp's: a link let go after a quiet hold is judged against the cold window at once, where a link just warmed announces
-its cadence first. Proposed: Amp judges a link let go against the cold window from the moment it was let go.
+Amp's: a link let go after a quiet hold was judged against the cold window at once, where a link just warmed announces
+its cadence first. Amp v9.20 judges a link let go against the cold window from the moment it was let go, and a full
+table counts a link idle only 1 s after it was let go, so a newcomer does not take the link with the answer still
+queued. On it the same lab lost no answer and dropped no asker's link in any of its 12 settings. Test:
+`DhtHelpServerTest.AnAnswerAfterAQuietWaitReachesTheAskerWhenItMustBeSentAgain`.
 
 The strangers' pool is the next number to measure. In step 1 most askers are strangers to the helper they ask (a
 helper knows few of the hosts that list it), so that pool, not the known askers' share, decides whether looking up

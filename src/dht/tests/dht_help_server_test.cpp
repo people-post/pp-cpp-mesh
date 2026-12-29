@@ -7,6 +7,7 @@
 #include "mesh/testing/raw_json_exchange.h"
 
 #include "amp/link/InboundReply.h"
+#include "amp/link/LinkEvents.h"
 #include "amp/link/PeerId.h"
 
 #include <gtest/gtest.h>
@@ -336,6 +337,38 @@ TEST(DhtHelpServerTest, AHelpedWalkIsAnsweredAtItsDeadline) {
   EXPECT_EQ(while_waiting, pp::amp::KeepaliveTier::Warm) << "the waiting ask held its link";
   helper.h->PumpUntil([&] { return helper.TierToAsker() == pp::amp::KeepaliveTier::None; }, 200);
   EXPECT_EQ(helper.TierToAsker(), pp::amp::KeepaliveTier::None) << "the answer let it go";
+}
+
+// The deadline answer comes 8 s into the ask, after the link has been quiet for longer than Amp's cold window: the
+// asker said nothing after its ask, and the held link's keepalive was echoed at its start. The answer ends the hold.
+// Here the helper's first sends around the answer are lost (a busy uplink, a lost datagram), so it has to be sent
+// again after the hold ended: the link let go keeps the cold window from the let-go (Amp v9.20), and the answer
+// arrives. Before, the link was judged from its last packet heard, dropped at the next sweep, and the answer lost.
+TEST(DhtHelpServerTest, AnAnswerAfterAQuietWaitReachesTheAskerWhenItMustBeSentAgain) {
+  Helper helper = Helper::Make(true, [](AmpDhtProtocolConfig& cfg) { cfg.tunables.find_peer_timeout_ms = 20'000; });
+  helper.SilenceR();
+  test::AmpMeshTripleHarness& h = *helper.h;
+  std::optional<pp::amp::LinkDropReason> dropped;
+  h.runtime_b->AddLinkEventListener([&](const pp::amp::LinkEvent& event) {
+    if (event.kind == pp::amp::LinkEvent::Kind::Dropped && event.peer_id == h.peer_id_a) {
+      dropped = event.reason;
+    }
+  });
+  const int64_t asked_at = h.clock->NowMs();
+  bool lossy = false;
+  const common::Object answer = helper.Ask(Helper::FindPeerRequest(kNobody, common::Value(true)), 20'000, [&](size_t) {
+    const int64_t into = h.clock->NowMs() - asked_at;
+    const bool lose = into >= kHelpWalkDeadlineMs - 100 && into < kHelpWalkDeadlineMs + 400;
+    if (lose != lossy) {
+      lossy = lose;
+      h.io_b->SetDropRate(lose ? 1.0 : 0.0);
+    }
+  });
+  EXPECT_EQ(answer.getString("op").value_or(""), "find_peer_result") << common::DumpJson(answer);
+  EXPECT_TRUE(answer.getIf<bool>("unfinished").value_or(false));
+  EXPECT_FALSE(dropped.has_value()) << "the helper kept the asker's link: "
+                                    << (dropped ? pp::amp::LinkDropReasonName(*dropped) : "");
+  EXPECT_EQ(helper.b->Stats().help_deadline_answers, 1u);
 }
 
 // An asker steers which networks a helped walk dials, so those dials are paced per network (§ 6): R names twenty
