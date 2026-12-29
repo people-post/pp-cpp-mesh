@@ -261,6 +261,9 @@ Breaking changes kept for the next major, each with why it waits: [docs/NEXT_MAJ
   To have the mesh's own, leave `query_peer_keys` unset (assign nothing, or `std::nullopt`). A set list, empty or
   not, is exactly that list. `derive_query_peers_when_empty` is gone, so a line that set it fails to build.
 
+**Moving the Amp pin to v9.19.0 or later:** move the mesh pin to v16.6.0 or later with it. Amp v9.19.0 added
+`LinkErr::Yielded`, and mesh before v16.6.0 has no case for it, so the pair does not build under `-Werror`.
+
 ## Formatting
 
 Every first-party C/C++ source is formatted with [`.clang-format`](.clang-format) by exactly clang-format 23.1.5 (`pip install clang-format==23.1.5`; other versions format differently). Run `./scripts/check_format.sh --fix` before committing; CI fails on an unformatted file. Vendored code is left as it came.
