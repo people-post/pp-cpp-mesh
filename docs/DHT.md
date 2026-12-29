@@ -448,13 +448,16 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
 - **Load from helping:** a helper answers strangers' walks with its own links and CPU, bounded by § 8.3.
 - **Dials from helping:** an asker chooses a helped walk's target, so the servers near that target choose, by their
   hints, which addresses the helper dials, and a hostile one can name any address. A dial to an address that never
-  answers sends 7 handshake packets over about 6.3 s (Amp's `kPreAuthDialMaxRtx`); one that answers costs a
-  handshake. At the starting limits, helped walks dial as yielding work, at most 4 at once (Amp's
-  `max_concurrent_dials` of 6, less 2): about 38 dials (about 270 packets) a minute toward addresses that never
-  answer, and up to 120 walks of 30 asks a minute toward ones that answer at once. Toward any one network (a /24 or
-  /48; every hostname counts as one), a helper's helped walks dial at most 12 a minute
-  (`kHelpDialsPerNetworkPerMinute`, about 84 packets toward addresses that never answer). An ask past that fails at
-  once and sends nothing. The host's own lookups are not paced.
+  answers sends 7 handshake packets over about 6.3 s (Amp's `kPreAuthDialMaxRtx`); one that answers costs a handshake.
+  At the starting limits, helped walks dial as yielding work, at most 4 at once (Amp's `max_concurrent_dials` of 6, less
+  2): about 38 dials (about 270 packets) a minute toward addresses that never answer, and up to 120 walks of 30 asks a
+  minute toward ones that answer at once. Toward any one network (a /24 or /48; every hostname counts as one), a
+  helper's helped walks dial at most 12 a minute (`kHelpDialsPerNetworkPerMinute`, about 84 packets toward addresses
+  that never answer). An ask past that fails at once and sends nothing. The pace counts the address dialled first, the
+  peer's preferred one (a hint's, while the ask lasts). When Amp's dial book holds further addresses for the peer (from
+  its signed record, or kept by the host's own lookups), a dial that moves on to them is not paced again: they were in
+  the book before the helped walk, and a helped walk's hint adds only the one address it dials first and takes it back
+  (§ 8.2), so the pace bounds what hints choose. The host's own lookups are not paced.
 
 ## 7. Build order
 
@@ -618,16 +621,16 @@ helper.
 The limits are keyed by the asker's PeerId and network, whatever kind of host it is: an asker that also takes part
 counts the same.
 
-**An asker's network** is the IPv4 /24 or IPv6 /48 of its link's remote address when the link is direct or punched
-(an IPv4 address in IPv6 is its IPv4 /24). An asker whose link runs over a carrier (Amp `LinkPathKind::Carrier`) has
-no address of its own there: its network is that of the far side of the direct link the carrier rides on
+**An asker's network** is the IPv4 /24 or IPv6 /48 of its link's remote address when the link is direct or punched (an
+IPv4 address in IPv6 is its IPv4 /24). An asker whose link runs over a carrier (Amp `LinkPathKind::Carrier`) has no
+address of its own there: its network is that of the far side of the direct link the carrier rides on
 (`LinkSnapshotEx::carrier_remote`, followed down through carriers on carrier links, Amp v9.18.0). Never a PeerId: any
 peer with a link to the helper may open carriers on it and nest askers of any PeerId, and those askers, with its own
-direct asks, are one network. So strangers behind one relay share half the strangers' pool, and so do strangers
-behind one carrier's NAT on one /24. That is meant: many strangers from one place is what the limit is for. When the
-link under a carrier is gone, the asker's network is not known; every such stranger shares one network, under the
-same limit, never none. Known askers are not held to it, so the devices of one household behind one relay or one NAT do not share it;
-each is still held to its own 1 in flight.
+direct asks, are one network. So strangers behind one relay share half the strangers' pool, and so do strangers behind
+one carrier's NAT on one /24. That is meant: many strangers from one place is what the limit is for. When the link under
+a carrier is gone, the asker's network is not known; every such stranger shares one network, under the same limit, never
+none. Known askers are not held to it, so the devices of one household behind one relay or one NAT do not share it; each
+is still held to its own 1 in flight.
 
 **`help_priority(asker)`** (`AmpDhtProtocolConfig::help_priority`) → `Known` or `Stranger`: the consumer says which
 askers it knows. Known askers use the whole of the helper's limits; strangers share the strangers' pool. With no hook,
@@ -812,10 +815,16 @@ Asks refused here are not what costs: the walk skips them and asks the next. Wha
 never answers: it holds one of the walk's α asks and one of the 4 yielding dials for as long as a walk's deadline (Amp's
 `dial_timeout`, 8 s; § 6). Fewer walks in flight do not help (4 does as 8 does; 2 does worse), nor do more dials (a dial
 cap of 26 refuses almost nothing here, and finds 18–21 and 1–13 of 48). The helper's dials given up after 1 s, at the
-dial cap of 6: 46–47, 48 and 39–46 of 48, with 50–76 % of asks still refused here. Proposed before release, the walk
-limits kept: a yielding dial gives up an address that has not answered sooner than the host's own dial does (an Amp
-minor; one that answers keeps `dial_timeout`). At 8 s, 7–16 asks a minute also had no answer at all: the asker's link to
-the helper dropped while its walk ran, at 6.8–7.6 s (with 1 s dials, none did); its cause is checked in item 5.
+dial cap of 6: 46–47, 48 and 39–46 of 48, with 50–76 % of asks still refused here. So the walk limits stay, and before
+release a yielding dial gives up an address that has not answered sooner than the host's own dial does (an Amp minor,
+its own pull request; one that answers keeps `dial_timeout`, and the host's own dials are unchanged). At 8 s, 7–16 asks
+a minute also had no answer at all. The hold held while they waited (each held link sent its keepalive and heard the
+echo), but the answer ended it: the answer closed the channel, the link's cadence fell to none, and its liveness window
+fell back at once to Amp's cold 5 s, against a last packet heard 6–8 s before (the echo, just after the ask came). So
+the helper dropped the link (`connection-dead`) at its next walk, 5 ms after the answer, which under load was still
+queued. An answer sent within 5 s of the asker's last packet, as most are with 1 s dials, is not met. The cause is
+Amp's: a link let go after a quiet hold is judged against the cold window at once, where a link just warmed announces
+its cadence first. Proposed: Amp judges a link let go against the cold window from the moment it was let go.
 
 The strangers' pool is the next number to measure. In step 1 most askers are strangers to the helper they ask (a
 helper knows few of the hosts that list it), so that pool, not the known askers' share, decides whether looking up

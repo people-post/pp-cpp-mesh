@@ -9,6 +9,7 @@
 #include "amp/L3/ChannelSession.h"
 #include "amp/link/AdpMultiaddr.h"
 #include "amp/link/AmpStack.h"
+#include "amp/link/LinkEvents.h"
 #include "common/ValueJson.h"
 #include "crypto/MlDsa.h"
 #include "crypto/PeerId.h"
@@ -22,6 +23,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <optional>
 #include <random>
@@ -57,6 +59,7 @@ struct LabAsker {
   bool waiting = false;
   uint64_t ask_id = 0;
   int64_t next_ask_ms = 0;
+  int64_t asked_ms = 0;
 };
 
 struct Ended {
@@ -219,6 +222,36 @@ void RunLab(const double gone_share, const size_t in_flight, const LabTune tune,
         lab.MakeNode(lab.askers[a].node, pp::adp::IpEndpoint::V4(10, static_cast<uint8_t>(10 + a), 0, 1, 1000)));
     ASSERT_TRUE(static_cast<bool>(lab.askers[a].node.Runtime().RegisterEndpoint(helper.peer_id, helper.ma)));
   }
+  // An asker's link to the helper that drops while its ask waits, as either end saw it, with Amp's reason.
+  std::map<std::string, size_t> drops;
+  const auto on_drop = [&](const char* end, const pp::amp::LinkEvent& event, LabAsker& asker) {
+    if (event.kind != pp::amp::LinkEvent::Kind::Dropped || !asker.waiting) {
+      return;
+    }
+    const std::string key = std::string(end) + ":" + pp::amp::LinkDropReasonName(event.reason);
+    ++drops[key];
+    std::fprintf(stderr,
+                 "LAB drop %s at %lld ms into the ask: link %llu/%u %s, was_connected=%d, last_rx %lld ms ago, "
+                 "keepalive %u ms\n",
+                 key.c_str(), static_cast<long long>(lab.clock->NowMs() - asker.asked_ms),
+                 static_cast<unsigned long long>(event.handle.id.value), event.handle.generation,
+                 event.outbound ? "outbound" : "inbound", static_cast<int>(event.was_connected),
+                 static_cast<long long>(event.last_rx_age_ms), event.keepalive_interval_ms);
+  };
+  helper.Runtime().AddLinkEventListener([&](const pp::amp::LinkEvent& event) {
+    for (LabAsker& asker : lab.askers) {
+      if (event.peer_id == asker.node.peer_id) {
+        on_drop("helper", event, asker);
+      }
+    }
+  });
+  for (LabAsker& asker : lab.askers) {
+    asker.node.Runtime().AddLinkEventListener([&](const pp::amp::LinkEvent& event) {
+      if (event.peer_id == helper.peer_id) {
+        on_drop("asker", event, asker);
+      }
+    });
+  }
   const DhtOpsStats before = helper.dht->Stats();
   const pp::amp::PeerLinkCapStats caps_before = helper.Runtime().CapStats();
   Ended ended;
@@ -259,6 +292,7 @@ void RunLab(const double gone_share, const size_t in_flight, const LabTune tune,
     pp::amp::AmpRuntime& rt = asker.node.Runtime();
     const uint64_t id = ++asker.ask_id;
     asker.waiting = true;
+    asker.asked_ms = lab.clock->NowMs();
     const std::string target = targets[next_target++ % targets.size()];
     ++sent;
     pp::amp::ChannelPolicy policy = pp::amp::ControlJsonChannelPolicy(std::chrono::milliseconds(kHelpedAskTimeoutMs));
