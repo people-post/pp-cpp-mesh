@@ -79,6 +79,13 @@ public:
     }
     return last;
   }
+  /**
+   * As RegisterEndpoints, for addresses nobody proved for the peer (another peer's word: Amp's AddressProof::Unproven,
+   * which never takes a proof back). Default: as RegisterEndpoints (a stand-in that keeps no proofs).
+   */
+  virtual Roe<void> RegisterUnprovenEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) {
+    return RegisterEndpoints(peer_key, multiaddrs);
+  }
 
   virtual void EnsureAssociation(const std::string& peer_key, LinkCb on_complete) = 0;
   virtual void OpenChannel(const std::string& peer_key, const std::string& protocol_id, pp::amp::ChannelPolicy policy,

@@ -134,6 +134,20 @@ struct MeshHostConfig {
   uint16_t amp_udp_port = 0;
 };
 
+/**
+ * The networks this host gave Amp as the ones it is attached to (AmpRuntime::SetAttachedNetworks): its interfaces'
+ * prefixes, as last listed. A peer at an address inside one is on a local network: its packets never count as heard
+ * from outside (docs/PEER_REACH.md § 4).
+ */
+struct MeshAttachedNetworks {
+  /** The list Amp holds now; empty when none was set (Amp's fixed local ranges judge alone). */
+  std::vector<std::string> networks;
+  /** Lists Amp took, since this host started. */
+  uint64_t sets_applied = 0;
+  /** Lists Amp refused (the one held stays). */
+  uint64_t sets_refused = 0;
+};
+
 class MeshHost {
 public:
   /**
@@ -332,6 +346,8 @@ public:
    * in order, the first is the Preferred). An error while Amp is down, or for an empty or unusable list.
    */
   Roe<void> RegisterEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs);
+  /** The networks given Amp as this host's own, and how often a list was taken or refused. Any thread. */
+  MeshAttachedNetworks AttachedNetworks() const;
   /**
    * Publish Amp's link state from now on (v12; AmpRuntime::PublishLinkState): the link-state reads off the io lane —
    * MeshPort's and the guest's IsConnected, GetLinkSnapshot, IsReachable … — answer as the lane last published and
@@ -585,6 +601,14 @@ private:
   const void* blocked_listener_amp_ = nullptr;
   /** Apply the gate to Amp's ch0 capability (listen multiaddrs per peer); after every Amp (re)build. */
   void ApplyAddressDisclosureToAmp();
+  /**
+   * Give Amp the networks the interfaces are attached to (at most Amp's 64; the rest left out, logged): after every Amp
+   * (re)build from the snapshot's reading, and on the io lane after each listing that changed them. Unchanged: nothing.
+   */
+  void ApplyAttachedNetworks(std::vector<std::string> networks);
+  mutable std::mutex attached_mu_;
+  MeshAttachedNetworks attached_;
+  const void* attached_amp_ = nullptr; // the Amp stack that holds attached_.networks
   std::unique_ptr<AmpDhtProtocol> amp_dht_;
   /** The device's signer and public key (MeshIdentityConfig) from Start, for amp and the DHT; empty after Stop. */
   MeshDeviceSigner device_signer_;

@@ -22,6 +22,11 @@
 namespace pp::mesh {
 namespace {
 
+// Every address the DHT registers comes from another peer's word (a hint, a record, a table entry learned from an
+// answer), or puts back one the dial book held: none proves an address. Only this host's own completed dial, or
+// configuration, does (docs/DHT.md § 6; Amp's AddressProof). An Unproven registration keeps a proof already held.
+constexpr pp::amp::AddressProof kNotProved = pp::amp::AddressProof::Unproven;
+
 logging::Logger& DhtLog() {
   static logging::Logger logger = logging::getLogger("MeshDht");
   return logger;
@@ -261,7 +266,7 @@ void DhtClient::PingContact(const DhtContact& contact) {
     }
   }
   if (!runtime_.GetLinkSnapshot(contact.peer_id).has_endpoint) {
-    (void)runtime_.RegisterEndpoint(contact.peer_id, contact.multiaddr);
+    (void)runtime_.RegisterEndpoint(contact.peer_id, contact.multiaddr, kNotProved);
   }
   common::Object request;
   request.set("op", "ping");
@@ -327,7 +332,7 @@ void DhtClient::PingCandidate(const DhtCandidate& candidate) {
   // A hint's address, by the walk's rule for one: dialled when none is known for the peer, never in place of one.
   const bool registered = !runtime_.GetLinkSnapshot(peer_id).has_endpoint;
   if (registered) {
-    (void)runtime_.RegisterEndpoint(peer_id, candidate.multiaddr);
+    (void)runtime_.RegisterEndpoint(peer_id, candidate.multiaddr, kNotProved);
   }
   common::Object request;
   request.set("op", "ping");
@@ -1364,14 +1369,14 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
   if (!candidate.hint_addr.empty()) {
     const pp::amp::PeerLinkSnapshot link = runtime_.GetLinkSnapshot(peer_key);
     if (!link.has_endpoint) {
-      (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr);
+      (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr, kNotProved);
       registered = true;
     } else if (candidate.after_failure && link.phase != pp::amp::PeerLinkPhase::Connected &&
                link.multiaddr != candidate.hint_addr) {
       // Asked again after a failure (it may have moved): the hint's address is dialled first. A hint is not signed,
       // so if nobody answers there, the address dialled first before is again (the hint's stays a later candidate).
       preferred_before = link.multiaddr;
-      (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr);
+      (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr, kNotProved);
     }
   }
   if (!note_table && (registered || !preferred_before.empty())) {
@@ -1384,7 +1389,7 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
         if (preferred_before.empty()) {
           runtime_.UnregisterEndpoint(peer_key);
         } else {
-          (void)runtime_.RegisterEndpoint(peer_key, preferred_before);
+          (void)runtime_.RegisterEndpoint(peer_key, preferred_before, kNotProved);
         }
       }
       done(std::move(asked));
@@ -1409,7 +1414,7 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
           // Only while the hint's address is still first: an address registered since (a record found) stays.
           if (!preferred_before.empty() && !runtime_.IsConnected(peer_key) &&
               runtime_.GetLinkSnapshot(peer_key).multiaddr == reached_at) {
-            (void)runtime_.RegisterEndpoint(peer_key, preferred_before);
+            (void)runtime_.RegisterEndpoint(peer_key, preferred_before, kNotProved);
           }
           done(CodedRoe<DhtLookupAnswer, Err>::error(resp.error()));
           return;

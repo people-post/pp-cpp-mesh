@@ -17,6 +17,8 @@ struct NetIfLists {
   std::vector<std::string> global_ipv6;
   std::vector<std::string> public_ipv4;
   std::vector<LanIpv4If> lan_ipv4;
+  /** The networks the interfaces are attached to (AttachedNetworks). */
+  std::vector<std::string> attached_networks;
 };
 
 /**
@@ -31,6 +33,8 @@ struct NetIfLists {
 class NetIfSnapshot {
 public:
   using Post = std::function<void(std::function<void()>)>;
+  /** A listing whose attached networks differ from the reading it replaced: the new ones. */
+  using OnNetworks = std::function<void(const std::vector<std::string>& attached_networks)>;
   static constexpr std::chrono::milliseconds kRefreshAfter{5000};
 
   /** The last listing (listed here first when there is none, or none registered to refresh it). Any thread. */
@@ -45,7 +49,10 @@ public:
   /** A listing posted to a host's worker has not ended (one never run counts until it is given up, after 30 s). */
   static bool ListingUnderWay();
 
-  /** Registered while it lives: refreshes go through `post`. Dropping it waits out a post under way. */
+  /**
+   * Registered while it lives: refreshes go through `post`, and `on_networks` hears each listing whose attached
+   * networks changed, on the thread that listed. Dropping it waits out a post, and a call of `on_networks`, under way.
+   */
   class Registration {
   public:
     Registration() = default;
@@ -60,7 +67,7 @@ public:
     explicit Registration(uint64_t id) : id_(id) {}
     uint64_t id_ = 0;
   };
-  [[nodiscard]] static Registration Register(Post post);
+  [[nodiscard]] static Registration Register(Post post, OnNetworks on_networks = {});
 
   /** Tests: the listing to run (empty: the system's), and no reading kept. */
   static void ResetForTest(std::function<NetIfLists()> list = {});

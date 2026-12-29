@@ -183,8 +183,10 @@ One record per PeerId, owned by `MeshConnectivity`, living on the mesh I/O lane,
 | `last_fail_at`, `last_fail_kind` | dial timeout, refused / link table full, keepalive lost, OS unreachable, version mismatch (it answered in another wire version) |
 | `down_since`, `retry_at` | when it went Down and when it may be tried again |
 | `fails_in_row` | for the retry backoff |
+| `failed_at` | where the last counted failure was: the proved addresses tried, or the lost link's (§ 4.2a) |
 
-Facts only: no addresses (the dial book has them), nothing a peer reports about itself or others.
+Facts only: no addresses to dial (the dial book has them; `failed_at` says only where a failure was), nothing a peer
+reports about itself or others.
 Bounded (LRU, ~512 peers); in memory — a restart starts Unknown (a Down mark from a previous run
 says little about the network now).
 
@@ -212,6 +214,40 @@ reached now (dial timeout, OS unreachable, keepalive lost on a link we used); "r
 full" → Down with a short retry (the peer is up but busy); a version mismatch → Down for the longest
 hold at once (no dial works until the peer changes version). A network change marks every Down peer
 **Unknown** (the old verdict was about the old network).
+
+### 4.2a What a failure proves
+
+A failure counts toward Down only when it says something about the peer (Amp v9.22 gives the facts):
+
+- **Only the host's own completed dial or configuration proves an address.** A `DialFailed` counts only when the dial
+  tried at least one address proved for the peer (`proved_addresses_tried` not empty). An address is proved when a dial
+  of this host's to it completed, or when the host registered it as its own word: its configuration and its user
+  (configured seeds, directory rows, `RegisterPeerListenMultiaddrs`). Every address the DHT registers is another peer's
+  word and is registered unproven (DHT.md § 6). A dial that tried only unproven addresses counts for nothing.
+- **A failure counts only if an outside peer was heard** during the dial, or since the lost link last heard its peer
+  (`heard_outside`): an authenticated packet from a peer at an address outside the host's own networks. Otherwise the
+  failure may be the host's own network's, and it counts for nothing, for a `DialFailed` and for a connected link's
+  `Dropped` alike. So when every peer the host hears is on its local networks, no failure counts and nobody is marked
+  Down.
+- **A carried link's loss proves nothing.** A link through a carrier (`path_kind` Carrier) never has `heard_outside`
+  set, and its loss is not counted.
+- The rules hold for every failure kind, a refusal and a version mismatch included.
+
+The host's own networks are Amp's fixed local ranges (private, loopback, link-local, shared and unique-local ranges)
+and the networks its interfaces are attached to. The host lists its interfaces' prefixes (each interface that is up,
+from its netmask on POSIX and its `OnLinkPrefixLength` on Windows; loopback interfaces, IPv6 link-local addresses and a
+prefix of 0 left out) and gives them to Amp (`SetAttachedNetworks`) at Start and after each listing that changed them,
+at most 64 (the rest are left out, and the log line says how many were listed). After a prefix change the networks are
+those of the last listing. When the interfaces cannot be read the list is empty, and the fixed ranges judge alone. A
+list Amp refuses is logged, and Amp keeps the one it held. `MeshHost::AttachedNetworks()` gives the list Amp holds and
+counts the lists taken (`sets_applied`) and refused (`sets_refused`). The log lines are
+`attached networks set count=<n> networks=<list>` (with ` listed=<n>` when more were listed) and
+`attached networks refused count=<n> error=<message>`.
+
+A counted failure keeps `failed_at`: the proved addresses the failed dial tried, or the lost link's address when this
+host dialled it (none for a link the peer dialled). `PeerReachRecord::Stats()` counts the failures taken
+(`failures_taken`) and those not taken: no proved address tried (`failures_not_taken_unproven`), and no outside peer
+heard or a carried link (`failures_not_taken_nobody_heard`).
 
 ### 4.3 Retry
 

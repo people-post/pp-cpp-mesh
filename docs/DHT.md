@@ -495,6 +495,14 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
 
 - **Privacy:** a lookup reveals its target to the nodes asked (D2 keeps hosts that do not take part out of walks).
   Records publish a node's addresses to anyone — that is what taking part means (opt-in, default off).
+- **Addresses from other peers:** every address the DHT registers in Amp's dial book is another peer's word, and is
+  registered unproven (`AddressProof::Unproven`): a hint's, a candidate's or a table contact's address it pings or
+  asks at, one it puts back after a walk, and a found or held signed record's addresses. Only the host's own completed
+  dial or configuration proves an address. A dial that tried only unproven addresses and failed proves nothing of the
+  peer, and the peer reach record does not count it (PEER_REACH.md § 4.2a). A failure counts only if a peer outside
+  the host's own networks was heard during the dial or since the lost link last heard its peer, so when every peer is
+  on the host's local networks nobody is marked; a carried link's loss proves nothing. The host's networks are those
+  of its last interface listing; when the interfaces cannot be read, Amp's fixed local ranges judge alone.
 - **Load:** nodes answer strangers' `find_peer`; the inbound rate limits stay, plus the per-lookup
   RPC bound.
 - **Eclipse:** v1 mitigations above; the lab measures how many hostile nodes it takes. Candidates (§ 4.2a) take

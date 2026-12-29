@@ -16,6 +16,7 @@
 #include "mesh/connectivity/MeshConnectivity.h"
 #include "mesh/reach/PeerReachRecord.h"
 #include "mesh/host/MeshHost.h"
+#include "mesh/reachability/NetIfSnapshot.h"
 #include "common/metrics/MetricsRegistry.h"
 #include "mesh/connectivity/MeshMediaRelay.h"
 #include "crypto/PeerId.h"
@@ -24,6 +25,10 @@
 #include <optional>
 
 #include <algorithm>
+#include <chrono>
+#include <functional>
+#include <thread>
+#include <mutex>
 #include <sodium.h>
 namespace pp::mesh {
 namespace {
@@ -190,26 +195,48 @@ struct SilentPeerFixture {
   std::shared_ptr<pp::adp::MemoryDatagramHub> hub = pp::adp::MemoryDatagramIo::MakeHub();
   std::shared_ptr<pp::adp::LossyDatagramIo> io_b;
   std::unique_ptr<pp::amp::AmpStack> stack_b;
+  std::unique_ptr<pp::amp::AmpStack> stack_c;
   MetricsRegistry metrics;                 // this host's own: only its link shows
   MeshHost host{MeshExecutors{}, metrics}; // manual drive: L4 work inline
   std::vector<pp::amp::LinkEvent> events;
   /** Runs once the host has its Amp stack, before the link to B comes up. */
   std::function<void()> after_attach;
+  /**
+   * B, and a peer C that keeps answering, sit outside the host's own networks (documentation ranges; the host on
+   * 10.0.1.0/24): what the host hears from C counts as heard from outside. Otherwise all three share 10.0.1.0/24.
+   */
+  bool outside = false;
   std::string peer_b;
+  std::string peer_c;
+  std::string multiaddr_b;
 
   void SetUp() {
+    // The host's interfaces as the snapshot lists them: the one network it is on.
+    reachability_netif::NetIfSnapshot::ResetForTest([] {
+      reachability_netif::NetIfLists lists;
+      lists.attached_networks = {"10.0.1.0/24"};
+      return lists;
+    });
     const auto addr_a = pp::adp::IpEndpoint::V4(10, 0, 1, 1, 1000);
-    const auto addr_b = pp::adp::IpEndpoint::V4(10, 0, 1, 2, 2000);
+    const auto addr_b =
+        outside ? pp::adp::IpEndpoint::V4(203, 0, 113, 2, 2000) : pp::adp::IpEndpoint::V4(10, 0, 1, 2, 2000);
+    const auto addr_c =
+        outside ? pp::adp::IpEndpoint::V4(198, 51, 100, 3, 3000) : pp::adp::IpEndpoint::V4(10, 0, 1, 3, 3000);
     io_b = std::make_shared<pp::adp::LossyDatagramIo>(std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_b));
     std::string peer_a;
     auto stack_a = MakeTestAmpStack(clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_a), &peer_a);
     stack_b = MakeTestAmpStack(clock, io_b, &peer_b);
-    ASSERT_TRUE(stack_a && stack_b);
+    stack_c = MakeTestAmpStack(clock, std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr_c), &peer_c);
+    ASSERT_TRUE(stack_a && stack_b && stack_c);
     stack_b->Runtime().SetAcceptInbound(true);
     stack_b->Start();
+    stack_c->Runtime().SetAcceptInbound(true);
+    stack_c->Start();
     auto ma_a = pp::amp::FormatAdpMultiaddr(addr_a, peer_a);
     auto ma_b = pp::amp::FormatAdpMultiaddr(addr_b, peer_b);
-    ASSERT_TRUE(ma_a && ma_b);
+    auto ma_c = pp::amp::FormatAdpMultiaddr(addr_c, peer_c);
+    ASSERT_TRUE(ma_a && ma_b && ma_c);
+    multiaddr_b = *ma_b;
     ASSERT_TRUE(static_cast<bool>(MeshHostInternal::AttachAmpStack(host, std::move(stack_a), *ma_a)));
     if (after_attach) {
       after_attach();
@@ -217,21 +244,40 @@ struct SilentPeerFixture {
     auto& links = MeshHostInternal::Amp(host)->Runtime();
     links.AddLinkEventListener([this](const pp::amp::LinkEvent& event) { events.push_back(event); });
     ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint("b", *ma_b)));
+    ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint("c", *ma_c)));
     bool connected = false;
+    bool connected_c = false;
     links.EnsureAssociation("b", [&](pp::amp::LinkRoe r) { connected = static_cast<bool>(r); });
+    links.EnsureAssociation("c", [&](pp::amp::LinkRoe r) { connected_c = static_cast<bool>(r); });
     Run(200, 10);
-    ASSERT_TRUE(connected);
+    ASSERT_TRUE(connected && connected_c);
     links.MarkHot("b"); // hot: its liveness window is far longer than the test
+    links.MarkHot("c");
     Run(10, 100);
     io_b->SetDropRate(1.0);
   }
+
+  ~SilentPeerFixture() { reachability_netif::NetIfSnapshot::ResetForTest(); }
 
   void Run(const int rounds, const int64_t step_ms) {
     for (int i = 0; i < rounds; ++i) {
       clock->Advance(step_ms);
       host.Tick();
       stack_b->Runtime().Drive();
+      stack_c->Runtime().Drive();
     }
+  }
+
+  /** C answers a probe: the host hears from it now. */
+  void HearFromC() {
+    auto chat = MeshHostInternal::ChatDeps(host);
+    ASSERT_TRUE(chat.has_value());
+    std::optional<bool> alive;
+    chat->links.VerifyLink(peer_c, std::chrono::milliseconds(0), [&](bool ok) { alive = ok; });
+    for (int i = 0; i < 20 && !alive; ++i) {
+      Run(1, 10);
+    }
+    ASSERT_TRUE(alive.value_or(false)) << "C answers";
   }
 
   bool Dropped(const pp::amp::LinkDropReason reason) const {
@@ -273,10 +319,12 @@ TEST(MeshHostAmpTest, NetworkChangeEvictsADeadLinkFast) {
 }
 
 // docs/PEER_REACH.md § 4: the connectivity's record follows the peer — Live when the link comes up,
-// Down (keepalive lost) when a kept-alive link goes silent, Unknown again on another network.
+// Down (keepalive lost) when a kept-alive link goes silent while the host hears another peer outside its own
+// network, Unknown again on another network. The host gave Amp its network from the interface listing.
 TEST(MeshHostAmpTest, TheReachRecordFollowsAPeerUpAndGone) {
   ASSERT_GE(sodium_init(), 0);
   SilentPeerFixture f;
+  f.outside = true;
   MeshConnectivity connectivity;
   f.after_attach = [&]() {
     MeshConnectivityDeps deps;
@@ -289,11 +337,17 @@ TEST(MeshHostAmpTest, TheReachRecordFollowsAPeerUpAndGone) {
     return;
   }
   f.Run(5, 10); // link events are posted
+  const MeshAttachedNetworks attached = f.host.AttachedNetworks();
+  EXPECT_EQ(attached.networks, std::vector<std::string>{"10.0.1.0/24"});
+  EXPECT_EQ(attached.sets_applied, 1u);
+  EXPECT_EQ(attached.sets_refused, 0u);
   const PeerReachRecord& record = connectivity.ReachRecord();
   EXPECT_EQ(record.Facts(f.peer_b, connectivity.NetworkGeneration()).state, PeerReachState::Live);
   EXPECT_EQ(record.Facts(f.peer_b, connectivity.NetworkGeneration()).last_ok_path, PeerLinkKind::Direct);
 
-  // B went silent in SetUp: the hot link's liveness window runs out.
+  // B went silent in SetUp; C, outside the host's network, is heard after that. The hot link's liveness window
+  // runs out.
+  f.HearFromC();
   for (int i = 0; i < 1200 && !f.Dropped(pp::amp::LinkDropReason::ConnectionDead); ++i) {
     f.Run(1, 100);
   }
@@ -302,6 +356,8 @@ TEST(MeshHostAmpTest, TheReachRecordFollowsAPeerUpAndGone) {
   const PeerReachFacts gone = record.Facts(f.peer_b, connectivity.NetworkGeneration());
   EXPECT_EQ(gone.state, PeerReachState::Down);
   EXPECT_EQ(gone.last_failure, PeerReachFailure::KeepaliveLost);
+  EXPECT_EQ(gone.failed_at, std::vector<std::string>{f.multiaddr_b}) << "the address this host dialled it at";
+  EXPECT_EQ(record.Stats().failures_taken, 1u);
   EXPECT_FALSE(record.MayDial(f.peer_b, PeerReachRecord::NowMs(), connectivity.NetworkGeneration()));
 
   f.host.OnLocalNetworkChanged(LocalNetworkChange{true, true, true});
@@ -311,11 +367,43 @@ TEST(MeshHostAmpTest, TheReachRecordFollowsAPeerUpAndGone) {
   f.host.Stop();
 }
 
+// A link lost while the host heard nobody outside its own network (every peer on it) says nothing of the peer: this
+// host's own way out may be what failed. The record keeps what it had, and counts why (docs/PEER_REACH.md § 4.2a).
+TEST(MeshHostAmpTest, ALinkLostWhileNobodyOutsideWasHeardMarksNothing) {
+  ASSERT_GE(sodium_init(), 0);
+  SilentPeerFixture f; // B and C on the host's own network
+  MeshConnectivity connectivity;
+  f.after_attach = [&]() {
+    MeshConnectivityDeps deps;
+    deps.mesh = [&f]() { return &f.host; };
+    connectivity.SetDeps(std::move(deps));
+    connectivity.Wire();
+  };
+  f.SetUp();
+  if (::testing::Test::HasFatalFailure()) {
+    return;
+  }
+  f.HearFromC();
+  for (int i = 0; i < 1200 && !f.Dropped(pp::amp::LinkDropReason::ConnectionDead); ++i) {
+    f.Run(1, 100);
+  }
+  ASSERT_TRUE(f.Dropped(pp::amp::LinkDropReason::ConnectionDead));
+  f.Run(5, 10);
+  const PeerReachRecord& record = connectivity.ReachRecord();
+  EXPECT_EQ(record.Facts(f.peer_b, connectivity.NetworkGeneration()).state, PeerReachState::Live) << "not taken";
+  EXPECT_EQ(record.Stats().failures_taken, 0u);
+  EXPECT_EQ(record.Stats().failures_not_taken_nobody_heard, 1u);
+  connectivity.Clear();
+  f.host.Stop();
+}
+
 // docs/PEER_REACH.md § 8: a link that still reads Connected to a peer that is gone, asked to prove it
-// is alive, is evicted within the grace — and the record holds the peer down before the caller hears.
+// is alive, is evicted within the grace — and the record holds the peer down before the caller hears (the host heard
+// another peer outside its own network meanwhile).
 TEST(MeshHostAmpTest, VerifyingASilentLinkMarksThePeerDownFirst) {
   ASSERT_GE(sodium_init(), 0);
   SilentPeerFixture f;
+  f.outside = true;
   MeshConnectivity connectivity;
   f.after_attach = [&]() {
     MeshConnectivityDeps deps;
@@ -331,6 +419,7 @@ TEST(MeshHostAmpTest, VerifyingASilentLinkMarksThePeerDownFirst) {
   auto chat = MeshHostInternal::ChatDeps(f.host);
   ASSERT_TRUE(chat.has_value());
   ASSERT_TRUE(chat->links.IsConnected(f.peer_b)) << "B went silent, but its hot link still reads Connected";
+  f.HearFromC();
 
   std::optional<bool> alive;
   std::optional<PeerReachState> state_when_answered;
@@ -347,6 +436,68 @@ TEST(MeshHostAmpTest, VerifyingASilentLinkMarksThePeerDownFirst) {
   EXPECT_EQ(state_when_answered, PeerReachState::Down);
   connectivity.Clear();
   f.host.Stop();
+}
+
+// A started host gives Amp the networks its interfaces are on: at Start, then after each listing that changed them.
+// A list Amp refuses leaves the one it holds; a list past Amp's 64 is cut to 64.
+TEST(MeshHostAmpTest, TheHostGivesAmpItsNetworksAtStartAndOnEachChange) {
+  std::mutex mu;
+  std::vector<std::string> listed = {"10.0.1.0/24"};
+  reachability_netif::NetIfSnapshot::ResetForTest([&] {
+    reachability_netif::NetIfLists lists;
+    std::lock_guard lock(mu);
+    lists.attached_networks = listed;
+    return lists;
+  });
+  const auto list = [&](std::vector<std::string> networks) {
+    {
+      std::lock_guard lock(mu);
+      listed = std::move(networks);
+    }
+    reachability_netif::NetIfSnapshot::RefreshSoon();
+  };
+  const auto wait_for = [](const std::function<bool()>& done) {
+    for (int i = 0; i < 300 && !done(); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return done();
+  };
+  auto keys = crypto::MlDsa::GenerateKeyPair();
+  ASSERT_TRUE(keys);
+  MetricsRegistry metrics;
+  MeshHost host{MeshExecutors{}, metrics};
+  MeshHostConfig config;
+  config.mesh_enabled = true;
+  config.host.device_ml_dsa_private_key = std::move(keys->secret_key);
+  config.host.device_ml_dsa_public_key = std::move(keys->public_key);
+  ASSERT_TRUE(host.Start(config).isOk());
+  MeshAttachedNetworks attached = host.AttachedNetworks();
+  EXPECT_EQ(attached.networks, std::vector<std::string>{"10.0.1.0/24"}) << "at Start";
+  EXPECT_EQ(attached.sets_applied, 1u);
+
+  const std::vector<std::string> moved = {"10.0.2.0/24", "2001:db8::/64"};
+  list(moved);
+  EXPECT_TRUE(wait_for([&] { return host.AttachedNetworks().networks == moved; })) << "on the change";
+  EXPECT_EQ(host.AttachedNetworks().sets_applied, 2u);
+
+  list({"10.0.3.0/24", "not a network"});
+  EXPECT_TRUE(wait_for([&] { return host.AttachedNetworks().sets_refused == 1; }));
+  attached = host.AttachedNetworks();
+  EXPECT_EQ(attached.networks, moved) << "refused: the list held stays";
+  EXPECT_EQ(attached.sets_applied, 2u);
+
+  std::vector<std::string> many;
+  for (int i = 0; i < 70; ++i) {
+    many.push_back("10." + std::to_string(i) + ".0.0/16");
+  }
+  list(many);
+  EXPECT_TRUE(wait_for([&] { return host.AttachedNetworks().sets_applied == 3; }));
+  attached = host.AttachedNetworks();
+  ASSERT_EQ(attached.networks.size(), 64u) << "Amp's most";
+  EXPECT_EQ(attached.networks.back(), "10.63.0.0/16");
+
+  host.Stop();
+  reachability_netif::NetIfSnapshot::ResetForTest();
 }
 
 // A host whose audience leaves a peer out does not hand it our listen addresses in the ch0 capability when a link comes

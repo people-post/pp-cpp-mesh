@@ -349,7 +349,11 @@ Roe<void> MeshHost::Start(const MeshHostConfig& config) {
   }
   // The interfaces are listed here, before any lane of this host runs, and from now on on its blocking worker.
   reachability_netif::NetIfSnapshot::Prime();
-  HostNetIfHolds().Hold(this, reachability_netif::NetIfSnapshot::Register(MakeL4WorkerPost(executors_.blocking)));
+  HostNetIfHolds().Hold(this,
+                        reachability_netif::NetIfSnapshot::Register(
+                            MakeL4WorkerPost(executors_.blocking), [this](const std::vector<std::string>& networks) {
+                              MakeL4IoPost()([this, networks]() { ApplyAttachedNetworks(networks); });
+                            }));
 
   if (auto amp_started = StartAmpFromConfig(config); !amp_started) {
     amp_last_error_ = amp_started.error().message;
@@ -548,6 +552,7 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   ApplyLinkStatePublishing();
   WatchSocketChecks();
   ApplyAddressDisclosureToAmp();
+  ApplyAttachedNetworks(reachability_netif::NetIfSnapshot::Current()->attached_networks);
   InstallMeshLinkEventLog(amp_->Runtime(), [this](const pp::adp::IpEndpoint& endpoint) {
     std::lock_guard lock(published_mu_);
     return published_ && published_(endpoint);
@@ -970,6 +975,7 @@ Roe<void> MeshHost::AttachAmpStack(std::unique_ptr<pp::amp::AmpStack> stack, std
   ApplyLinkStatePublishing();
   WatchSocketChecks();
   ApplyAddressDisclosureToAmp();
+  ApplyAttachedNetworks(reachability_netif::NetIfSnapshot::Current()->attached_networks);
   amp_->Start();
   amp_listen_multiaddr_ = std::move(listen_multiaddr);
   if (!amp_listen_multiaddr_.empty()) {
@@ -1125,6 +1131,41 @@ void MeshHost::SetAddressDisclosure(const AddressDisclosureGate* gate) {
     amp_punch_->SetAddressDisclosure(gate);
   }
   ApplyAddressDisclosureToAmp();
+}
+
+void MeshHost::ApplyAttachedNetworks(std::vector<std::string> networks) {
+  if (!amp_) {
+    return;
+  }
+  constexpr size_t kMaxNetworks = 64; // Amp refuses a longer list whole
+  const size_t listed = networks.size();
+  if (listed > kMaxNetworks) {
+    networks.resize(kMaxNetworks);
+  }
+  std::lock_guard lock(attached_mu_);
+  if (attached_amp_ == amp_.get() && networks == attached_.networks) {
+    return; // this stack holds them already
+  }
+  std::string joined;
+  for (const std::string& network : networks) {
+    joined += (joined.empty() ? "" : ",") + network;
+  }
+  if (auto set = amp_->Runtime().SetAttachedNetworks(networks); !set) {
+    ++attached_.sets_refused;
+    MeshHostLog().warning << "attached networks refused count=" << networks.size() << " error=" << set.error().message;
+    return;
+  }
+  ++attached_.sets_applied;
+  attached_.networks = std::move(networks);
+  attached_amp_ = amp_.get();
+  // The host's own networks (no peer's address): what decides whether a peer was heard from outside.
+  MeshHostLog().info << "attached networks set count=" << attached_.networks.size() << " networks=" << joined
+                     << (listed > kMaxNetworks ? " listed=" + std::to_string(listed) : std::string());
+}
+
+MeshAttachedNetworks MeshHost::AttachedNetworks() const {
+  std::lock_guard lock(attached_mu_);
+  return attached_;
 }
 
 void MeshHost::ApplyAddressDisclosureToAmp() {

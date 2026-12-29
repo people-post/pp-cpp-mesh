@@ -604,12 +604,24 @@ void MeshConnectivity::Clear() {
 
 void MeshConnectivity::RegisterPeerListenMultiaddrs(const std::string& key, const std::vector<std::string>& multiaddrs,
                                                     std::function<void(const std::string& peer_id)> on_registered) {
+  RegisterListenMultiaddrs(key, multiaddrs, pp::amp::AddressProof::Proved, std::move(on_registered)); // its user's word
+}
+
+void MeshConnectivity::RegisterFoundListenMultiaddrs(const std::string& peer_id,
+                                                     const std::vector<std::string>& multiaddrs,
+                                                     std::function<void(const std::string& peer_id)> on_registered) {
+  RegisterListenMultiaddrs(peer_id, multiaddrs, pp::amp::AddressProof::Unproven, std::move(on_registered));
+}
+
+void MeshConnectivity::RegisterListenMultiaddrs(const std::string& key, const std::vector<std::string>& multiaddrs,
+                                                const pp::amp::AddressProof proof,
+                                                std::function<void(const std::string& peer_id)> on_registered) {
   auto pending = registrations_.Hold(std::move(on_registered), AnswerNotRegistered);
   if (!pending) {
     return; // the registry never closes; answered at once if it did
   }
-  Post([this, key, multiaddrs, pending]() {
-    const std::string peer_id = RegisterPeerListenMultiaddrsOnLane(key, multiaddrs);
+  Post([this, key, multiaddrs, proof, pending]() {
+    const std::string peer_id = RegisterPeerListenMultiaddrsOnLane(key, multiaddrs, proof);
     PublishListenBook();
     (void)pending->Answer(peer_id);
   });
@@ -627,7 +639,8 @@ void MeshConnectivity::PublishListenBook() {
 }
 
 std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::string& key,
-                                                                 const std::vector<std::string>& multiaddrs) {
+                                                                 const std::vector<std::string>& multiaddrs,
+                                                                 const pp::amp::AddressProof proof) {
   assert(OnStateLane());
   if (key.empty() || multiaddrs.empty()) {
     return {};
@@ -655,7 +668,8 @@ std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::stri
   if (dial_registry_) {
     // Best-first through RegisterEndpoints (atomic DialBook replace). Single RegisterEndpoint
     // writes post async and out-of-order posts scramble Preferred / candidate order.
-    (void)dial_registry_->RegisterEndpoints(key, dialable);
+    (void)(proof == pp::amp::AddressProof::Unproven ? dial_registry_->RegisterUnprovenEndpoints(key, dialable)
+                                                    : dial_registry_->RegisterEndpoints(key, dialable));
     dial_registry_->ClearDialBackoff(key);
     if (!peer_id.empty()) {
       dial_registry_->ClearDialBackoff(peer_id);
@@ -765,7 +779,7 @@ void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after
             tell(known(true));
             return;
           }
-          RegisterPeerListenMultiaddrs(
+          RegisterFoundListenMultiaddrs(
               peer_id, held->multiaddrs, [this, tell, known, named = !relays.empty()](const std::string& registered) {
                 Post([tell, known, is_known = !registered.empty() || named]() { tell(known(is_known)); });
               });
@@ -829,13 +843,14 @@ void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after
         RegisterPeerRelaysOnLane(peer_id, relays);
         NoteDhtRegisteredOnLane(peer_id, seq);
       });
-      RegisterPeerListenMultiaddrs(peer_id, found.value().record.multiaddrs,
-                                   [this, tell, known, helper, named = !relays.empty()](const std::string& registered) {
-                                     // The dial registry posts its write to the lane: told after it, so the peer reads dialable by then.
-                                     Post([tell, known, helper, is_known = !registered.empty() || named]() {
-                                       tell(known(is_known, is_known ? helper : std::string()));
-                                     });
-                                   });
+      RegisterFoundListenMultiaddrs(
+          peer_id, found.value().record.multiaddrs,
+          [this, tell, known, helper, named = !relays.empty()](const std::string& registered) {
+            // The dial registry posts its write to the lane: told after it, so the peer reads dialable by then.
+            Post([tell, known, helper, is_known = !registered.empty() || named]() {
+              tell(known(is_known, is_known ? helper : std::string()));
+            });
+          });
     });
     if (after_miss) {
       dht->FindPeerAfterMiss(peer_id, std::move(looked));

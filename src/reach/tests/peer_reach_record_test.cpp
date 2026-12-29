@@ -1,6 +1,8 @@
 // What the mesh remembers about reaching each peer, from Amp's link events (docs/PEER_REACH.md § 4).
 #include "mesh/reach/PeerReachRecord.h"
 
+#include "amp/link/AdpMultiaddr.h"
+
 #include <gtest/gtest.h>
 
 namespace pp::mesh {
@@ -20,12 +22,18 @@ LinkEvent Connected(const std::string& peer, amp::LinkPathKind path = amp::LinkP
   return e;
 }
 
+constexpr const char* kProved = "/ip4/203.0.113.9/udp/4001/adp/2";
+
+// A failed dial that says something of its peer: it tried an address proved for it, and the host heard someone
+// outside its own networks while it ran (each case below that says less sets it so).
 LinkEvent DialFailed(const std::string& key, LinkDropReason reason, const std::string& peer_id = {}) {
   LinkEvent e;
   e.kind = LinkEvent::Kind::DialFailed;
   e.dial_key = key;
   e.peer_id = peer_id;
   e.reason = reason;
+  e.proved_addresses_tried = {kProved};
+  e.heard_outside = true;
   return e;
 }
 
@@ -36,6 +44,7 @@ LinkEvent Lost(const std::string& peer, LinkDropReason reason, uint32_t keepaliv
   e.reason = reason;
   e.was_connected = true;
   e.keepalive_interval_ms = keepalive_ms;
+  e.heard_outside = true;
   return e;
 }
 
@@ -142,6 +151,83 @@ TEST(PeerReachRecordTest, ADownMarkBelongsToItsNetwork) {
   EXPECT_TRUE(record.MayDial("QmSeed", 0, kNet + 1));
   record.OnLinkEvent(DialFailed("QmSeed", LinkDropReason::HandshakeTimeout), 5, kNet + 1);
   EXPECT_EQ(record.Facts("QmSeed", kNet + 1).fails_in_row, 1) << "a fresh count on the new network";
+}
+
+// Only this host's own completed dial, or its configuration, proves an address: a dial that tried only addresses
+// another peer named may have gone to someone else, and says nothing of the peer (docs/PEER_REACH.md § 4.2a).
+TEST(PeerReachRecordTest, ADialAtNoProvedAddressMarksNothing) {
+  PeerReachRecord record;
+  LinkEvent failed = DialFailed("QmNamed", LinkDropReason::HandshakeTimeout);
+  failed.proved_addresses_tried.clear();
+  record.OnLinkEvent(failed, 0, kNet);
+  EXPECT_EQ(record.Facts("QmNamed", kNet).state, PeerReachState::Unknown);
+  EXPECT_EQ(record.Size(), 0u) << "not even touched";
+  record.OnLinkEvent(Connected("QmNamed"), 10, kNet);
+  record.OnLinkEvent(failed, 20, kNet);
+  EXPECT_EQ(record.Facts("QmNamed", kNet).state, PeerReachState::Live) << "what it had stays";
+  EXPECT_EQ(record.Stats().failures_not_taken_unproven, 2u);
+  EXPECT_EQ(record.Stats().failures_taken, 0u);
+}
+
+// A failure while the host heard nobody outside its own networks says nothing of the peer: this host's own way out may
+// be what failed. So for a failed dial (a refusal and a version reply too), and for a lost link.
+TEST(PeerReachRecordTest, AFailureWhileNobodyOutsideWasHeardMarksNothing) {
+  PeerReachRecord record;
+  for (const LinkDropReason reason :
+       {LinkDropReason::HandshakeTimeout, LinkDropReason::HandshakeFailed, LinkDropReason::VersionMismatch}) {
+    LinkEvent failed = DialFailed("QmSeed", reason);
+    failed.heard_outside = false;
+    record.OnLinkEvent(failed, 0, kNet);
+  }
+  EXPECT_EQ(record.Facts("QmSeed", kNet).state, PeerReachState::Unknown);
+  record.OnLinkEvent(Connected("QmLinked"), 0, kNet);
+  LinkEvent lost = Lost("QmLinked", LinkDropReason::ConnectionDead, 10000);
+  lost.heard_outside = false;
+  record.OnLinkEvent(lost, 10, kNet);
+  EXPECT_EQ(record.Facts("QmLinked", kNet).state, PeerReachState::Live);
+  EXPECT_EQ(record.Stats().failures_not_taken_nobody_heard, 4u);
+  EXPECT_EQ(record.Stats().failures_taken, 0u);
+
+  record.OnLinkEvent(DialFailed("QmSeed", LinkDropReason::HandshakeTimeout), 20, kNet);
+  EXPECT_EQ(record.Facts("QmSeed", kNet).state, PeerReachState::Down) << "someone outside heard: taken";
+  EXPECT_EQ(record.Facts("QmSeed", kNet).fails_in_row, 1) << "the ones not taken counted nothing";
+  EXPECT_EQ(record.Stats().failures_taken, 1u);
+}
+
+// A carried link's loss proves nothing of the peer (Amp never says someone outside was heard for one; even if it did).
+TEST(PeerReachRecordTest, ACarriedLinksLossMarksNothing) {
+  PeerReachRecord record;
+  record.OnLinkEvent(Connected("QmFar", amp::LinkPathKind::Carrier), 0, kNet);
+  LinkEvent lost = Lost("QmFar", LinkDropReason::ConnectionDead, 10000);
+  lost.path_kind = amp::LinkPathKind::Carrier;
+  record.OnLinkEvent(lost, 10, kNet);
+  EXPECT_EQ(record.Facts("QmFar", kNet).state, PeerReachState::Live);
+  EXPECT_EQ(record.Stats().failures_not_taken_nobody_heard, 1u);
+}
+
+// What a failure taken was at: a failed dial's proved addresses tried, in order; a lost link's address when this host
+// dialled it; nothing for a link the peer made (its source is not where it listens).
+TEST(PeerReachRecordTest, AFailureKeepsWhereItFailed) {
+  PeerReachRecord record;
+  LinkEvent failed = DialFailed("QmTwo", LinkDropReason::HandshakeTimeout);
+  failed.proved_addresses_tried = {"/ip4/203.0.113.1/udp/1/adp/2", "/ip4/203.0.113.2/udp/2/adp/2"};
+  record.OnLinkEvent(failed, 0, kNet);
+  EXPECT_EQ(record.Facts("QmTwo", kNet).failed_at, failed.proved_addresses_tried);
+
+  const auto remote = pp::adp::IpEndpoint::V4(203, 0, 113, 7, 4001);
+  LinkEvent ours = Lost("QmDialled", LinkDropReason::ConnectionDead, 10000);
+  ours.outbound = true;
+  ours.remote = remote;
+  record.OnLinkEvent(ours, 0, kNet);
+  const auto expected = amp::FormatAdpMultiaddr(remote, "QmDialled");
+  ASSERT_TRUE(expected);
+  EXPECT_EQ(record.Facts("QmDialled", kNet).failed_at, std::vector<std::string>{expected.value()});
+
+  LinkEvent theirs = Lost("QmCalledIn", LinkDropReason::ConnectionDead, 10000);
+  theirs.remote = remote;
+  record.OnLinkEvent(theirs, 0, kNet);
+  EXPECT_EQ(record.Facts("QmCalledIn", kNet).state, PeerReachState::Down);
+  EXPECT_TRUE(record.Facts("QmCalledIn", kNet).failed_at.empty());
 }
 
 TEST(PeerReachRecordTest, ItStaysBounded) {

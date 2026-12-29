@@ -1,5 +1,7 @@
 #include "mesh/reach/PeerReachRecord.h"
 
+#include "amp/link/AdpMultiaddr.h"
+
 #include <algorithm>
 #include <chrono>
 
@@ -53,6 +55,15 @@ PeerReachFailure LossFailure(const pp::amp::LinkEvent& event) {
     return PeerReachFailure::NoAnswer; // asked to prove it is alive, it did not answer
   }
   return PeerReachFailure::None;
+}
+
+/** A lost link's address, when this host dialled it (an inbound link's source is not where the peer listens). */
+std::vector<std::string> LostAt(const pp::amp::LinkEvent& event) {
+  if (!event.outbound || !event.remote || event.path_kind == pp::amp::LinkPathKind::Carrier) {
+    return {};
+  }
+  auto formatted = pp::amp::FormatAdpMultiaddr(*event.remote, event.peer_id);
+  return formatted ? std::vector<std::string>{std::move(formatted.value())} : std::vector<std::string>{};
 }
 
 } // namespace
@@ -122,11 +133,12 @@ void PeerReachRecord::NoteConnected(const std::string& peer_id, const PeerLinkKi
 }
 
 void PeerReachRecord::NoteFailed(const std::string& peer_id, const PeerReachFailure failure, const int64_t now_ms,
-                                 const uint64_t network_gen) {
+                                 const uint64_t network_gen, std::vector<std::string> failed_at) {
   if (peer_id.empty() || failure == PeerReachFailure::None) {
     return;
   }
   std::lock_guard lock(mu_);
+  ++stats_.failures_taken;
   Entry& entry = Touch(peer_id, now_ms);
   PeerReachFacts& f = entry.facts;
   if (f.state != PeerReachState::Down || entry.down_network_gen != network_gen) {
@@ -137,6 +149,7 @@ void PeerReachRecord::NoteFailed(const std::string& peer_id, const PeerReachFail
   f.state = PeerReachState::Down;
   f.last_fail_ms = now_ms;
   f.last_failure = failure;
+  f.failed_at = std::move(failed_at);
   entry.down_network_gen = network_gen;
   if (failure == PeerReachFailure::Refused) {
     f.retry_at_ms = now_ms + kRetryRefusedMs;
@@ -153,20 +166,49 @@ void PeerReachRecord::OnLinkEvent(const pp::amp::LinkEvent& event, const int64_t
     case pp::amp::LinkEvent::Kind::Connected:
       NoteConnected(event.peer_id, PathOf(event.path_kind), now_ms);
       return;
-    case pp::amp::LinkEvent::Kind::DialFailed:
+    case pp::amp::LinkEvent::Kind::DialFailed: {
       if (event.yielding) {
         return; // work done for others (a helped walk): its short dial and its target say nothing the host acts on
       }
-      NoteFailed(FailedPeer(event), FailureOfDial(event.reason), now_ms, network_gen);
-      return;
-    case pp::amp::LinkEvent::Kind::Dropped:
-      if (event.was_connected && !event.yielding) {
-        NoteFailed(event.peer_id, LossFailure(event), now_ms, network_gen);
+      const std::string peer = FailedPeer(event);
+      const PeerReachFailure failure = FailureOfDial(event.reason);
+      if (peer.empty() || failure == PeerReachFailure::None || !Says(event)) {
+        return;
       }
+      NoteFailed(peer, failure, now_ms, network_gen, event.proved_addresses_tried);
       return;
+    }
+    case pp::amp::LinkEvent::Kind::Dropped: {
+      if (!event.was_connected || event.yielding) {
+        return;
+      }
+      const PeerReachFailure failure = LossFailure(event);
+      if (event.peer_id.empty() || failure == PeerReachFailure::None || !Says(event)) {
+        return;
+      }
+      NoteFailed(event.peer_id, failure, now_ms, network_gen, LostAt(event));
+      return;
+    }
     case pp::amp::LinkEvent::Kind::PathChanged:
       return;
   }
+}
+
+bool PeerReachRecord::Says(const pp::amp::LinkEvent& event) {
+  // A dial at addresses nobody proved for the peer may have gone to the wrong host: it says nothing of the peer.
+  if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && event.proved_addresses_tried.empty()) {
+    std::lock_guard lock(mu_);
+    ++stats_.failures_not_taken_unproven;
+    return false;
+  }
+  // Nobody outside this host's own networks heard while it failed (a carried link's loss included: Amp never says so
+  // for one): this host's own way out may be what failed.
+  if (!event.heard_outside || event.path_kind == pp::amp::LinkPathKind::Carrier) {
+    std::lock_guard lock(mu_);
+    ++stats_.failures_not_taken_nobody_heard;
+    return false;
+  }
+  return true;
 }
 
 PeerReachFacts PeerReachRecord::AsOf(const Entry& entry, const uint64_t network_gen) {
@@ -192,6 +234,11 @@ bool PeerReachRecord::MayDial(const std::string& peer_id, const int64_t now_ms, 
 size_t PeerReachRecord::Size() const {
   std::lock_guard lock(mu_);
   return entries_.size();
+}
+
+PeerReachRecordStats PeerReachRecord::Stats() const {
+  std::lock_guard lock(mu_);
+  return stats_;
 }
 
 } // namespace pp::mesh
