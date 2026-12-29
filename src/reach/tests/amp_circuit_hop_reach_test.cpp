@@ -382,6 +382,34 @@ TEST_F(AmpCircuitHopReachPolicyTest, ARelayThePeerNamesIsWalkedOffOurOwnSurface)
   EXPECT_TRUE(recording_->IsConnectedRelayed(harness_->peer_id_b));
 }
 
+// docs/DHT.md § 8.4, Lower: the relay a reach ranks last in its band (the DHT helper that found the peer) is walked
+// after the other relays of that band: here R under two keys, both connected, which the walk would try in turn.
+TEST_F(AmpCircuitHopReachPolicyTest, ARelayRankedLastInItsBandIsWalkedAfterTheOthers) {
+  WarmAnswererAndOfferer("relay");
+  ASSERT_NO_FATAL_FAILURE(Associate(*harness_->runtime_a, harness_->peer_id_r));
+  auto reach = MakeReach(*recording_, Relays({"relay", harness_->peer_id_r}), PunchMisses("no punch here"));
+
+  ReachWait lower;
+  reach->TryEnsurePeerReachableWithAsync(harness_->peer_id_b, lower.Fn(), true, CircuitReachHints{{}, "relay"});
+  lower.PumpUntilDone(*harness_);
+  ASSERT_TRUE(lower.Ok()) << lower.Message();
+  ASSERT_FALSE(recording_->backoff_cleared.empty());
+  EXPECT_EQ(recording_->backoff_cleared.front(), harness_->peer_id_r) << "the other relay first";
+}
+
+// ... and only moved: the only relay there is stays in the walk, and the peer is reached through it.
+TEST_F(AmpCircuitHopReachPolicyTest, ARelayRankedLastIsStillWalkedWhenItIsTheOnlyOne) {
+  WarmAnswererAndOfferer("relay");
+  auto reach = MakeReach(*recording_, Relays({"relay"}), PunchMisses("no punch here"));
+
+  ReachWait lower;
+  reach->TryEnsureCircuitOnlyWithAsync(harness_->peer_id_b, lower.Fn(), CircuitReachHints{{}, "relay"});
+  lower.PumpUntilDone(*harness_);
+  ASSERT_TRUE(lower.Ok()) << lower.Message();
+  EXPECT_TRUE(recording_->IsConnectedRelayed(harness_->peer_id_b));
+  EXPECT_EQ(recording_->backoff_cleared, std::vector<std::string>{"relay"});
+}
+
 // Only a circuit's dialer records its hop. On the target's side (B, dialed through R) an upgrade asks the relays B is
 // parked on — the peer could only have come through one of them — and moves on while one may help; with none it has
 // nothing to upgrade (seen on two devices on one LAN: the answerer's upgrade failed before any punch left it).

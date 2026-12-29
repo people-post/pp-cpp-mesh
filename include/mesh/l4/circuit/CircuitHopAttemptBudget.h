@@ -96,6 +96,27 @@ inline bool IsAdvertisedRelay(const std::vector<std::string>& advertised, const 
 }
 
 /**
+ * `last` moved after the other relays of its band in a walk ordered by PutAdvertisedRelaysFirst: the advertised ones
+ * are one band, the rest the other. Only that move: every relay stays, the others keep their order, and a `last`
+ * that is not in `ordered` (or empty) changes nothing. docs/DHT.md § 8.4: a DHT helper as its carrier, under Lower.
+ */
+inline std::vector<std::string> PutRelayLastInBand(std::vector<std::string> ordered,
+                                                   const std::vector<std::string>& advertised,
+                                                   const std::string& last) {
+  auto it = last.empty() ? ordered.end() : std::find(ordered.begin(), ordered.end(), last);
+  if (it == ordered.end()) {
+    return ordered;
+  }
+  const bool in_first = IsAdvertisedRelay(advertised, last);
+  auto band_end = it + 1;
+  while (band_end != ordered.end() && IsAdvertisedRelay(advertised, *band_end) == in_first) {
+    ++band_end;
+  }
+  std::rotate(it, it + 1, band_end);
+  return ordered;
+}
+
+/**
  * StartBridge timeout_ms for this attempt.
  * `remaining_ms` is wall time left in the EnsureViaCircuit envelope.
  * Nested call-media reserves nest slack so ack+Establish can finish inside the envelope.

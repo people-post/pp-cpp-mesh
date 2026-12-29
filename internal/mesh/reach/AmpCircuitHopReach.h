@@ -54,6 +54,10 @@ public:
                                    bool allow_circuit = true) override;
   void TryEnsureCircuitOnlyAsync(const std::string& peer_key, CircuitReachDone on_done,
                                  std::vector<std::string> advertised_relays) override;
+  void TryEnsurePeerReachableWithAsync(const std::string& peer_key, CircuitReachDone on_done, bool allow_circuit,
+                                       CircuitReachHints hints) override;
+  void TryEnsureCircuitOnlyWithAsync(const std::string& peer_key, CircuitReachDone on_done,
+                                     CircuitReachHints hints) override;
   void TryUpgradeToDirectAsync(const std::string& peer_key, CircuitReachDone on_done) override;
   void TryEnsureRelayedAsync(const std::string& peer_key, CircuitReachDone on_done,
                              CircuitStandbyPriority standby_priority = CircuitStandbyPriority::None) override;
@@ -90,7 +94,7 @@ private:
   /** A link to `target_peer_id` nested through a circuit relay's carrier (A024): a peer's, or a hop's. */
   void EnsureViaCircuitAsync(const std::string& target_peer_id, CircuitReachDone on_done,
                              CircuitStandbyPriority standby_priority = CircuitStandbyPriority::None,
-                             std::vector<std::string> advertised_relays = {});
+                             CircuitReachHints hints = {});
 
   /** One EnsureViaCircuit's relays and bridges, and one bridge of it (in the .cpp). */
   struct BridgeWalk;

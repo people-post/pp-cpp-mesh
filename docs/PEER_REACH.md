@@ -120,7 +120,7 @@ Built to docs/DHT.md (its § 7 has the steps):
   off). A participant publishes its record at the k closest a walk to its own key finds and at its
   query peers, behind the publish gate (a dialable address; not Blocked, unless relayed).
   A Client runs lookups too, asking its query peers only (DHT.md D2): a mesh port's open and
-  `Warm` look a peer with no address up (`MeshHopPolicy::dht_peer_lookup`, on by default).
+  `Warm` look a peer with no address up (`MeshHopPolicy::dht_lookup`, `Early` by default; DHT.md § 8.4).
 - Liveness is the reach record's (`reach_held_down`, wired by the host): a peer it holds down is
   not asked and leaves the table. The soft reputation counts only malformed or wrongly signed
   answers.

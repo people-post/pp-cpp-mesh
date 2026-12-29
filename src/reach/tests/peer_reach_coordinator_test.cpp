@@ -158,6 +158,14 @@ public:
   std::atomic<bool> last_allow_circuit{false};
   bool connects = true;
   std::vector<std::string> last_advertised; // read after the reach settles
+  std::string last_in_band;                 // likewise
+
+  void TryEnsurePeerReachableWithAsync(const std::string& peer_key, CircuitReachDone on_done, const bool allow_circuit,
+                                       CircuitReachHints hints) override {
+    last_in_band = hints.last_in_band;
+    // The interface's own forward: what a reach that does not override this gets.
+    ICircuitHopReach::TryEnsurePeerReachableWithAsync(peer_key, std::move(on_done), allow_circuit, std::move(hints));
+  }
 
   void TryEnsurePeerReachableViaAsync(const std::string& peer_key, CircuitReachDone on_done, const bool allow_circuit,
                                       std::vector<std::string> advertised_relays) override {
@@ -582,6 +590,21 @@ TEST_F(PeerReachCoordinatorTest, AdvertisedRelaysReachTheCircuit) {
   auto out = Run(req);
   ASSERT_TRUE(WaitDone(out, std::chrono::seconds(10)));
   ASSERT_TRUE(*out->result) << out->result->error().message;
+  EXPECT_EQ(circuit_->last_advertised, (std::vector<std::string>{"QmRelayB", "QmRelayA"}));
+  EXPECT_TRUE(circuit_->last_in_band.empty());
+}
+
+// docs/DHT.md § 8.4: the relay a reach ranks last in its band reaches the circuit beside the advertised ones; a circuit
+// reach that knows only the older call still gets those.
+TEST_F(PeerReachCoordinatorTest, ARelayLastInItsBandReachesTheCircuit) {
+  dial_->endpoints[kPeer] = kPrivateMa;
+  auto req = Request(PeerReachMode::Reach);
+  req.advertised_relays = {"QmRelayB", "QmRelayA"};
+  req.relay_last_in_band = "QmRelayB";
+  auto out = Run(req);
+  ASSERT_TRUE(WaitDone(out, std::chrono::seconds(10)));
+  ASSERT_TRUE(*out->result) << out->result->error().message;
+  EXPECT_EQ(circuit_->last_in_band, "QmRelayB");
   EXPECT_EQ(circuit_->last_advertised, (std::vector<std::string>{"QmRelayB", "QmRelayA"}));
 }
 

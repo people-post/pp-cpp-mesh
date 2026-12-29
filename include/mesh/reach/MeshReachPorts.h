@@ -111,6 +111,17 @@ using CircuitReachFailure = CodedFailure<CircuitReachErr>;
 using CircuitReachRoe = CodedRoe<void, CircuitReachErr>;
 using CircuitReachDone = std::function<void(CircuitReachRoe)>;
 
+/** What a reach knows about how to reach the peer, for its circuit step (PeerReachRequest carries them). */
+struct CircuitReachHints {
+  /** The relays the peer says it holds reservations on, best first (PeerReachRequest::advertised_relays). */
+  std::vector<std::string> advertised_relays;
+  /**
+   * A relay to try after the others of its band (PeerReachRequest::relay_last_in_band); empty: none. It only moves
+   * that relay within the walk's order; it never drops it.
+   */
+  std::string last_in_band;
+};
+
 /** L3: circuit bridge fallback when hop PeerId is not directly dialable. */
 class ICircuitHopReach {
 public:
@@ -152,6 +163,20 @@ public:
   virtual void TryEnsureCircuitOnlyAsync(const std::string& peer_key, CircuitReachDone on_done,
                                          std::vector<std::string> advertised_relays) {
     TryEnsurePeerReachableViaAsync(peer_key, std::move(on_done), /*allow_circuit=*/true, std::move(advertised_relays));
+  }
+  /**
+   * TryEnsurePeerReachableViaAsync with every hint a reach carries (CircuitReachHints). The reach coordinator calls
+   * this one; by default it drops what the older call has no room for, so a reach that does not override it works
+   * as before.
+   */
+  virtual void TryEnsurePeerReachableWithAsync(const std::string& peer_key, CircuitReachDone on_done,
+                                               bool allow_circuit, CircuitReachHints hints) {
+    TryEnsurePeerReachableViaAsync(peer_key, std::move(on_done), allow_circuit, std::move(hints.advertised_relays));
+  }
+  /** TryEnsureCircuitOnlyAsync with every hint a reach carries (as TryEnsurePeerReachableWithAsync). */
+  virtual void TryEnsureCircuitOnlyWithAsync(const std::string& peer_key, CircuitReachDone on_done,
+                                             CircuitReachHints hints) {
+    TryEnsureCircuitOnlyAsync(peer_key, std::move(on_done), std::move(hints.advertised_relays));
   }
   /**
    * A relayed link to the peer even when a direct one is up (TX-only escalation, a call's relay

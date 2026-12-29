@@ -54,8 +54,13 @@ using MeshPortOpenCb = std::function<void(MeshPortOpenRoe)>;
  * without the first.
  *
  * Before reaching a peer it has no address for, an open (and Warm) looks the peer up in the DHT and registers what
- * its record holds (`MeshConnectivity::LookUpPeer`), while the app's policy allows it (`MeshHopPolicy::
- * dht_peer_lookup`): what a product did itself before an invite.
+ * its record holds (`MeshConnectivity::LookUpPeerFound`), as the app's policy says (`MeshHopPolicy::dht_lookup`,
+ * docs/DHT.md § 8.4): `Early` before the reach and after a miss, `AfterMiss` only after a miss (a peer with nothing to
+ * try is one at once), `Off` never; one lookup an open. A lookup the DHT refuses here (its lookups in flight at their
+ * cap, `ConcurrencyLimit`) is not looked at, never a miss of the peer: it does not count as the open's lookup, nothing
+ * is kept against the peer, and the next reach asks again. Under `MeshHopPolicy::helper_as_carrier` Lower, the reach
+ * after the open's own lookup walks the helper that found the peer after the other relays of its band
+ * (`PeerReachRequest::relay_last_in_band`).
  *
  * Made by `MeshConnectivity::Port` (null when the mesh is not wired). A port belongs to one wiring: a rewire or a
  * stop (`Wire`, `ResetDialRegistry`, `InvalidateAsyncOps`, `ResetAfterMeshStop`, `Clear`) detaches it — its opens
@@ -190,6 +195,8 @@ private:
    * when that is not due (the caller answers the failure).
    */
   bool LookUpAfterMiss(const AttemptPtr& attempt, const PeerReachCoordinator::Failure& failure);
+  /** The reach after this open's own lookup: `helper` after the other relays of its band, when the policy is Lower. */
+  void RankHelperAsCarrier(const AttemptPtr& attempt, const std::string& helper) const;
   /** On the lane: the peer has no address and the app's policy allows a DHT lookup (MeshHopPolicy). */
   bool ShouldLookUp(const std::string& peer_id) const;
   /** On the lane: the kind of `link` to `peer_id` now (Unknown: it went). */

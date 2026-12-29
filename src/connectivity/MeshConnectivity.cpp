@@ -50,8 +50,8 @@ constexpr std::chrono::milliseconds kLocalViewRefresh{5000};
 constexpr std::chrono::milliseconds kHomeParkEvery{10000};
 
 /** A lookup its wiring outlived: no address learned. */
-void AnswerNotKnown(std::function<void(bool)>& done) {
-  done(false);
+void AnswerNotKnown(std::function<void(MeshConnectivity::PeerLookUp)>& done) {
+  done(MeshConnectivity::PeerLookUp{});
 }
 
 /** A punch, registration or reach its wiring outlived. */
@@ -705,51 +705,85 @@ std::vector<std::string> MeshConnectivity::PeerRelaysOnLane(const std::string& p
 }
 
 void MeshConnectivity::LookUpPeer(const std::string& peer_id, std::function<void(bool known)> done) {
-  // Held until answered (v11.4.1): an edge that invalidates the wiring answers what is still pending false.
+  LookUpPeerFound(peer_id, [done = std::move(done)](const PeerLookUp& found) {
+    if (done) {
+      done(found.known);
+    }
+  });
+}
+
+void MeshConnectivity::LookUpPeerFound(const std::string& peer_id, std::function<void(PeerLookUp)> done) {
+  // Held until answered (v11.4.1): an edge that invalidates the wiring answers what is still pending not known.
   auto pending = lookups_.Hold(std::move(done), AnswerNotKnown);
   if (!pending) {
     return; // the registry never closes; answered at once if it did
   }
-  const auto tell = [pending](const bool known) { (void)pending->Answer(known); };
-  Post([this, peer_id, tell]() {
+  const auto tell = [pending](PeerLookUp found) { (void)pending->Answer(std::move(found)); };
+  const auto known = [](const bool is_known, std::string helper = {}) {
+    PeerLookUp found;
+    found.known = is_known;
+    found.helper = std::move(helper);
+    return found;
+  };
+  Post([this, peer_id, tell, known]() {
     IDialRegistry* dial = Dial();
     MeshHost* m = wired_ ? mesh() : nullptr;
     if (peer_id.empty() || !dial || !m) {
-      tell(false);
+      tell(known(false));
       return;
     }
     if (dial->IsConnected(peer_id) || dial->IsDialable(peer_id)) {
-      tell(true);
+      tell(known(true));
       return;
     }
     AmpDhtProtocol* dht = MeshHostInternal::AmpDht(*m);
     if (!dht || !dht->IsStarted()) {
-      tell(false);
+      tell(known(false));
       return;
     }
     // On the lane: the lookup starts at once, and answers where it finishes (the lane, or here when it cannot start).
-    dht->FindPeer(peer_id, deferred_.Bind([this, peer_id, tell](const AmpDhtProtocol::FindPeerRoe& found) {
+    dht->FindPeer(peer_id, deferred_.Bind([this, peer_id, tell, known](const AmpDhtProtocol::FindPeerRoe& found) {
+      if (!found && found.error().GetCode() == AmpDhtProtocol::Err::ConcurrencyLimit) {
+        // Refused here (the lookups in flight at their cap): not looked at, no word on the peer (docs/DHT.md § 8.4).
+        log().info << "DHT lookup not looked at peer=" << logging::LogId(peer_id) << " error=" << found.error().message;
+        PeerLookUp refused;
+        refused.not_looked = true;
+        Post([tell, refused]() { tell(refused); });
+        return;
+      }
       // The relays it names (HR005): a home node nothing dials directly is known by them.
       const std::vector<std::string> relays =
           found ? PeerRoutingRecordRelays(found.value().record) : std::vector<std::string>{};
       if (!found || (found.value().record.multiaddrs.empty() && relays.empty())) {
         log().info << "DHT lookup found no address peer=" << logging::LogId(peer_id)
                    << (found ? std::string() : " error=" + found.error().message);
-        Post([tell]() { tell(false); });
+        Post([tell, known]() { tell(known(false)); });
         return;
       }
+      // The helper as a relay is keyed: by the PeerId of the link its dial key reaches (an alias or an address names
+      // none), else by the key itself.
+      std::string helper = found.value().helper;
+      if (MeshHost* host = helper.empty() ? nullptr : mesh()) {
+        if (pp::amp::AmpStack* amp = MeshHostInternal::Amp(*host)) {
+          if (std::string linked = amp->Runtime().SnapshotByDialKey(helper).peer_id; !linked.empty()) {
+            helper = std::move(linked);
+          }
+        }
+      }
       if (found.value().record.multiaddrs.empty()) { // a record with relays alone (docs/DHT.md § 8.5)
-        Post([this, peer_id, relays, tell]() {
+        Post([this, peer_id, relays, tell, known, helper]() {
           RegisterPeerRelaysOnLane(peer_id, relays);
-          tell(true);
+          tell(known(true, helper));
         });
         return;
       }
       Post([this, peer_id, relays]() { RegisterPeerRelaysOnLane(peer_id, relays); });
       RegisterPeerListenMultiaddrs(peer_id, found.value().record.multiaddrs,
-                                   [this, tell, named = !relays.empty()](const std::string& registered) {
+                                   [this, tell, known, helper, named = !relays.empty()](const std::string& registered) {
                                      // The dial registry posts its write to the lane: told after it, so the peer reads dialable by then.
-                                     Post([tell, known = !registered.empty() || named]() { tell(known); });
+                                     Post([tell, known, helper, is_known = !registered.empty() || named]() {
+                                       tell(known(is_known, is_known ? helper : std::string()));
+                                     });
                                    });
     }));
   });
