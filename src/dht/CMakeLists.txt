@@ -13,6 +13,7 @@ pp_mesh_add_folder_library(dht
     serve/DhtHelpLimiter.cpp
     client/DhtClient.cpp
     client/DhtLookup.cpp
+    client/DhtHelpers.cpp
   DEPS shared)
 
 if(PP_MESH_BUILD_TESTS)

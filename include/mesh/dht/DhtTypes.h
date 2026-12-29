@@ -81,7 +81,46 @@ struct DhtFindPeerResult {
   std::string peer_id;
   PeerRoutingRecord record;
   bool from_cache = false;
+  /**
+   * The helper whose answer carried the record, as `AmpDhtProtocolConfig::helpers` names it (docs/DHT.md § 8.4); empty
+   * when the record was held or not found through a helper.
+   */
+  std::string helper;
 };
+
+/** How `FindPeer` looks up a record it does not hold (docs/DHT.md § 8.4). */
+enum class DhtLookupMode {
+  /** Its query peers only, no hints followed: a host that does not take part (§ 4.4). */
+  QueryPeers,
+  /** Only `helpers`, one at a time, asking each to walk (`walk`). */
+  Helped,
+  /** The query peers and the table's closest, hints followed (§ 4.4): needs `participate`. */
+  Walk,
+};
+
+/** Which helper a helped lookup asks first (docs/DHT.md § 8.4). */
+enum class DhtHelperOrder {
+  /** Each lookup starts at the next helper in turn. */
+  InTurn,
+  /** Each target has its own order of the helpers, ranked under `helper_order_secret`. */
+  ByTarget,
+};
+
+/** The status's names: "query_peers", "helped", "walk"; "in_turn", "by_target". */
+inline const char* DhtLookupModeName(const DhtLookupMode mode) {
+  switch (mode) {
+    case DhtLookupMode::QueryPeers:
+      return "query_peers";
+    case DhtLookupMode::Helped:
+      return "helped";
+    case DhtLookupMode::Walk:
+      return "walk";
+  }
+  return "query_peers";
+}
+inline const char* DhtHelperOrderName(const DhtHelperOrder order) {
+  return order == DhtHelperOrder::ByTarget ? "by_target" : "in_turn";
+}
 
 /** Ops snapshot for an operator's status or an app's network debug view. */
 struct DhtOpsStats {
@@ -96,6 +135,13 @@ struct DhtOpsStats {
   size_t found_records = 0;
   /** Routing-table contacts (docs/DHT.md § 4.2). */
   size_t routing_contacts = 0;
+  /**
+   * Peers hints named, waiting to be pinged into the routing table (DHT.md § 4.2a); pings sent that ended (answered
+   * or not; one this host's caps refused is not counted); admitted by one.
+   */
+  size_t routing_candidates = 0;
+  uint64_t candidate_pings = 0;
+  uint64_t candidates_admitted = 0;
   uint64_t inbound_find_peer = 0;
   uint64_t inbound_store = 0;
   uint64_t inbound_rate_limited = 0;
@@ -159,6 +205,16 @@ struct DhtOpsStats {
   uint64_t help_refused_asker = 0;
   /** Helped walks in flight now. */
   size_t help_in_flight = 0;
+  /** How `FindPeer` looks up now, and which helper it asks first (docs/DHT.md § 8.4): what is in force. */
+  DhtLookupMode lookup = DhtLookupMode::QueryPeers;
+  DhtHelperOrder helper_order = DhtHelperOrder::InTurn;
+  /**
+   * Helped lookups (`Helped`): asks that left this host for a helper (one refused here, or to a helper with no address
+   * known, is not one; one let go at the budget is), lookups that ended at their budget, and helpers held.
+   */
+  uint64_t helped_asks = 0;
+  uint64_t helped_lookups_out_of_time = 0;
+  size_t helpers_held = 0;
 };
 
 /** What `help_priority` says of an asker (docs/DHT.md § 8.3): one the consumer knows, or a stranger. */
@@ -200,6 +256,35 @@ inline constexpr int64_t kHelpedAskTimeoutMs = 10000;
  * over a link the helper already has is not a dial.
  */
 inline constexpr size_t kHelpDialsPerNetworkPerMinute = 12;
+
+/** A helped lookup asks at most this many helpers (docs/DHT.md § 8.4); a helper skipped unasked does not count. */
+inline constexpr size_t kHelpersAskedPerLookup = 3;
+/**
+ * A helped lookup looks at most this far down its order of the helpers, asked or skipped (held, or refused here): the
+ * list is the consumer's, and this bounds the skipping.
+ */
+inline constexpr size_t kHelpersLookedAtPerLookup = 8;
+/**
+ * A helped lookup's whole time (docs/DHT.md § 8.4): the first helper and its one ask again, then one more. At it the
+ * lookup fails `Timeout`, which is no miss, and lets go of the ask still in flight.
+ */
+inline constexpr int64_t kHelpedLookupBudgetMs = 24000;
+/**
+ * A helper's `retry_after_ms` is taken within these bounds (docs/DHT.md § 8.4): below the least is the least, above the
+ * most (the soft reputation's cooldown) is the most, and absent (or not a whole number) is kRetryAfterAbsentMs.
+ */
+inline constexpr int64_t kRetryAfterLeastMs = 1000;
+inline constexpr int64_t kRetryAfterMostMs = 300000;
+inline constexpr int64_t kRetryAfterAbsentMs = 10000;
+/**
+ * `ByTarget`: a helped `NotFound` moves the target's next lookup one further in its order, kept this long after the
+ * miss, for at most kHelperShiftTargets targets (the oldest goes first). Each such miss shows the target to one more
+ * helper (docs/DHT.md § 8.4).
+ */
+inline constexpr int64_t kHelperShiftMs = 30 * 60 * 1000;
+inline constexpr size_t kHelperShiftTargets = 1024;
+/** The least `helper_order_secret` taken for `ByTarget`; a shorter one leaves the order `InTurn`. */
+inline constexpr size_t kHelperOrderSecretLeastBytes = 16;
 
 struct AmpDhtProtocolConfig {
   std::string local_peer_id;
@@ -247,6 +332,27 @@ struct AmpDhtProtocolConfig {
    * would start a walk: must not block. Unset: every asker is a stranger.
    */
   std::function<DhtHelpPriority(const std::string& asker)> help_priority;
+  /**
+   * How `FindPeer` looks up a record it does not hold (docs/DHT.md § 8.4). Unset: `Walk` for a host that takes part,
+   * `QueryPeers` for one that does not (the behaviour before v16.7.0). `Walk` needs `participate`: without it the mode
+   * stays `QueryPeers` and an error is logged. The mode in force: `AmpDhtProtocol::Lookup()`, the status's `lookup`.
+   */
+  std::optional<DhtLookupMode> lookup;
+  /**
+   * The helpers a `Helped` lookup asks, as Amp dial keys (as `query_peer_keys`), apart from the query peers: those stay
+   * what the host publishes to and bootstraps from. Empty: a helped lookup fails `NoHelpers` at once. A Configure with a
+   * new list changes it for the lookups after.
+   */
+  std::vector<std::string> helpers;
+  /** Which helper a helped lookup asks first (§ 8.4). */
+  DhtHelperOrder helper_order = DhtHelperOrder::InTurn;
+  /**
+   * `ByTarget`'s key: the consumer keeps it across restarts so each target keeps its helper. Empty: one is drawn when
+   * the protocol is first configured and lasts the process, so the helper a target goes to changes at each restart.
+   * Shorter than kHelperOrderSecretLeastBytes: `ByTarget` is refused, the order in force is `InTurn` and an error is
+   * logged.
+   */
+  std::vector<uint8_t> helper_order_secret;
   /** Published in signed record when participate (from Node mesh capabilities). */
   bool publish_circuit_relay = false;
   bool publish_media_relay = false;

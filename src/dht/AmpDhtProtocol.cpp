@@ -148,6 +148,7 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   }
   stats.cached_records = store_.Size() + stats.found_records - held_twice;
   stats.routing_contacts = table_.Size();
+  stats.routing_candidates = table_.CandidateCount();
   DhtServer::Stats inbound;
   {
     std::lock_guard lock(server_mu_);
@@ -186,6 +187,13 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.records_older = outbound.records_older;
   stats.publish_backoff_seconds = outbound.publish_backoff_seconds;
   stats.publish_settle_seconds = outbound.publish_settle_seconds;
+  stats.lookup = outbound.lookup;
+  stats.helper_order = outbound.helper_order;
+  stats.helped_asks = outbound.helped_asks;
+  stats.helped_lookups_out_of_time = outbound.helped_lookups_out_of_time;
+  stats.helpers_held = outbound.helpers_held;
+  stats.candidate_pings = outbound.candidate_pings;
+  stats.candidates_admitted = outbound.candidates_admitted;
   return stats;
 }
 
@@ -197,6 +205,9 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
   object.set("cached_records", static_cast<int64_t>(stats.cached_records));
   object.set("found_records", static_cast<int64_t>(stats.found_records));
   object.set("routing_contacts", static_cast<int64_t>(stats.routing_contacts));
+  object.set("routing_candidates", static_cast<int64_t>(stats.routing_candidates)); // counts only, never a peer
+  object.set("candidate_pings", static_cast<int64_t>(stats.candidate_pings));
+  object.set("candidates_admitted", static_cast<int64_t>(stats.candidates_admitted));
   object.set("inbound_find_peer", static_cast<int64_t>(stats.inbound_find_peer));
   object.set("inbound_store", static_cast<int64_t>(stats.inbound_store));
   object.set("inbound_rate_limited", static_cast<int64_t>(stats.inbound_rate_limited));
@@ -211,6 +222,15 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
   object.set("records_older", static_cast<int64_t>(stats.records_older));
   object.set("publish_backoff_seconds", stats.publish_backoff_seconds);
   object.set("publish_settle_seconds", stats.publish_settle_seconds);
+  object.set("lookup", DhtLookupModeName(stats.lookup)); // in force (docs/DHT.md § 8.4)
+  if (stats.lookup == DhtLookupMode::Helped) {           // counts only, never a helper or a target
+    common::Object helped;
+    helped.set("helper_order", DhtHelperOrderName(stats.helper_order));
+    helped.set("asks", static_cast<int64_t>(stats.helped_asks));
+    helped.set("out_of_time", static_cast<int64_t>(stats.helped_lookups_out_of_time));
+    helped.set("helpers_held", static_cast<int64_t>(stats.helpers_held));
+    object.set("helped", std::move(helped));
+  }
   if (stats.help) { // counts only, never an asker or a target (docs/DHT.md § 8.3)
     common::Object help;
     help.set("walks_known", static_cast<int64_t>(stats.help_walks_known));

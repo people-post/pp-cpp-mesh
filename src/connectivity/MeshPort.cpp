@@ -118,10 +118,14 @@ struct MeshPort::Attempt {
   std::optional<pp::amp::ChannelClass> cls;
   pp::amp::PortHandlers handlers;
 
-  /** The lane's: the reach in flight (0: none), whether it reached the peer, whether the DHT was asked. */
+  /**
+   * The lane's: the reach in flight (0: none), whether it reached the peer, whether the DHT looked the peer up for this
+   * open (one lookup an open: one the DHT refused here is none), and whether the lookup before the reach was asked.
+   */
   PeerReachId reach_id = 0;
   bool reached = false;
   bool looked_up = false;
+  bool asked_early = false;
   /** The lane's: `request.advertised_relays` came from the relays the mesh knows for the peer (refreshed on a retry). */
   bool relays_from_book = false;
 
@@ -416,26 +420,42 @@ bool MeshPort::LookUpAfterMiss(const AttemptPtr& attempt, const PeerReachCoordin
     std::lock_guard lock(mu_);
     connectivity = connectivity_;
   }
-  if (!connectivity || !connectivity->HopPolicy()->dht_peer_lookup) {
+  if (!connectivity || connectivity->HopPolicy()->DhtLookupInForce() == MeshDhtLookup::Off) {
     return false;
   }
   attempt->looked_up = true;
   attempt->reach_id = 0;
-  connectivity->LookUpPeer(attempt->peer_id, [weak = weak_from_this(), attempt, failure](const bool known) {
-    auto self = weak.lock();
-    if (!self) {
-      (void)attempt->Answer(Gone());
-      return;
-    }
-    if (known) {
-      self->OpenOnLane(attempt);
-      return;
-    }
-    self->Forget(attempt);
-    (void)attempt->Answer(
-        Fail(PortOpenErrOf(failure.GetCode()), failure.message + " [" + PeerReachErrName(failure.GetCode()) + "]"));
-  });
+  connectivity->LookUpPeerFound(
+      attempt->peer_id, [weak = weak_from_this(), attempt, failure](const MeshConnectivity::PeerLookUp& found) {
+        auto self = weak.lock();
+        if (!self) {
+          (void)attempt->Answer(Gone());
+          return;
+        }
+        if (found.known) {
+          self->RankHelperAsCarrier(attempt, found.helper);
+          self->OpenOnLane(attempt);
+          return;
+        }
+        // Not found, or not looked at (the DHT refused it here): the reach's own failure. Nothing is kept against the
+        // peer either way, so the next open asks again.
+        self->Forget(attempt);
+        (void)attempt->Answer(Fail(PortOpenErrOf(failure.GetCode()),
+                                   failure.message + " [" + PeerReachErrName(failure.GetCode()) + "]" +
+                                       (found.not_looked ? " (the DHT did not look: its lookups at their cap)" : "")));
+      });
   return true;
+}
+
+void MeshPort::RankHelperAsCarrier(const AttemptPtr& attempt, const std::string& helper) const {
+  MeshConnectivity* connectivity = nullptr;
+  {
+    std::lock_guard lock(mu_);
+    connectivity = connectivity_;
+  }
+  if (!helper.empty() && connectivity && connectivity->HopPolicy()->helper_as_carrier == MeshHelperAsCarrier::Lower) {
+    attempt->request.relay_last_in_band = helper;
+  }
 }
 
 bool MeshPort::ShouldLookUp(const std::string& peer_id) const {
@@ -444,7 +464,7 @@ bool MeshPort::ShouldLookUp(const std::string& peer_id) const {
     std::lock_guard lock(mu_);
     connectivity = connectivity_;
   }
-  if (!connectivity || !connectivity->HopPolicy()->dht_peer_lookup) {
+  if (!connectivity || connectivity->HopPolicy()->DhtLookupInForce() != MeshDhtLookup::Early) {
     return false;
   }
   IDialRegistry* dial = connectivity->Dial();
@@ -481,22 +501,36 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
   const bool relays_named = !attempt->request.advertised_relays.empty();
   // ExistingLinkOnly finds no address of its own: a lookup would register one for a peer it may not reach. Named
   // relays come before a lookup (HR005): the lookup is for when they and the addresses fail.
-  if (!attempt->looked_up && !ExistingLinkOnly(attempt->request) && !relays_named && ShouldLookUp(peer_id)) {
+  if (!attempt->looked_up && !attempt->asked_early && !ExistingLinkOnly(attempt->request) && !relays_named &&
+      ShouldLookUp(peer_id)) {
     // No address for the peer: ask the DHT first (what a product did before an invite), then go on either way.
     attempt->looked_up = true;
+    attempt->asked_early = true;
     MeshConnectivity* connectivity = nullptr;
     {
       std::lock_guard lock(mu_);
       connectivity = connectivity_;
     }
-    connectivity->LookUpPeer(peer_id, [weak = weak_from_this(), attempt](bool /*known*/) {
+    auto looked = [weak = weak_from_this(), attempt](const MeshConnectivity::PeerLookUp& found) {
       if (auto self = weak.lock()) {
+        // Not looked at (refused here): no lookup for this open yet, so a miss may still ask (docs/DHT.md § 8.4).
+        attempt->looked_up = !found.not_looked;
+        if (found.known) {
+          self->RankHelperAsCarrier(attempt, found.helper);
+        }
         self->OpenOnLane(attempt);
       }
-    });
+    };
+    connectivity->LookUpPeerFound(peer_id, std::move(looked));
     return;
   }
   if (attempt->request.mode == PeerReachMode::Reach && !relays_named && NothingToTry(peer_id)) {
+    // Nothing to try is a miss already: AfterMiss looks the peer up now (as does Early, when its lookup was refused).
+    if (LookUpAfterMiss(attempt, PeerReachCoordinator::Failure::Of(PeerReachCoordinator::Err::NoEndpoint,
+                                                                   "mesh port: no address for the peer, and no relay "
+                                                                   "or introducer to find it through"))) {
+      return;
+    }
     // The reach would try its circuit and punch, miss both at once, then wait out its budget for the peer to call.
     Forget(attempt);
     (void)attempt->Answer(Fail(PortOpenErr::NoAddress,
@@ -658,7 +692,7 @@ void MeshPort::Warm(const std::string& peer_id) {
       connectivity = self->connectivity_;
     }
     if (connectivity && self->ShouldLookUp(peer_id)) {
-      // No address yet: the DHT's first, so the warm link has somewhere to go (a product's prefetch before an invite).
+      // No address yet: the DHT's first (Early alone), so the warm link has somewhere to go (a product's prefetch).
       connectivity->LookUpPeer(peer_id, [warm](bool /*known*/) { warm(); });
       return;
     }

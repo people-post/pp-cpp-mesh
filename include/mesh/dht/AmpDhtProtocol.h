@@ -67,11 +67,12 @@ public:
   /** A server is built and this host serves the DHT. Any thread. */
   bool IsServing() const { return serving_.load(std::memory_order_acquire); }
 
-  /** Periodic, on the io lane: publish the self record when due, refresh stale buckets, and drop
-   * contacts the reach record holds down. */
+  /** Periodic, on the io lane: publish the self record when due, refresh stale buckets, ping the routing table's
+   * candidates (docs/DHT.md § 4.2a), and drop contacts the reach record holds down. */
   void Tick() {
     client_.PublishSelfIfDue();
     client_.RefreshIfDue();
+    client_.PingCandidatesIfDue();
     client_.SweepIfDue();
   }
   /**
@@ -92,6 +93,13 @@ public:
    * flight then.
    */
   void FindPeer(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
+
+  /**
+   * How FindPeer looks up now, and which helper a helped lookup asks first (docs/DHT.md § 8.4): what is in force, which
+   * may differ from what Configure asked (`Walk` without `participate`, `ByTarget` with a short secret). Any thread.
+   */
+  DhtLookupMode Lookup() const { return client_.Lookup(); }
+  DhtHelperOrder HelperOrder() const { return client_.HelperOrder(); }
 
   /** Drop routing contacts the reach record holds down now (Tick does it every 30 s). */
   void SweepHeldDown() { client_.SweepHeldDown(); }

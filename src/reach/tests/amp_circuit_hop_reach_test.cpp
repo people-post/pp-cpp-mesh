@@ -6,6 +6,7 @@
 #include "mesh/host/MeshPorts.h"
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"
+#include "mesh/l4/circuit/CircuitHopAttemptBudget.h"
 #include "mesh/l4/circuit/serve/CircuitRelayServer.h"
 #include "mesh/l4/shared/L4ProtocolIds.h"
 #include "mesh/testing/mesh_triple_harness.h"
@@ -15,6 +16,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -379,6 +381,69 @@ TEST_F(AmpCircuitHopReachPolicyTest, ARelayThePeerNamesIsWalkedOffOurOwnSurface)
   reach->TryEnsurePeerReachableViaAsync(harness_->peer_id_b, named.Fn(), true, {"relay"});
   named.PumpUntilDone(*harness_);
   ASSERT_TRUE(named.Ok()) << named.Message();
+  EXPECT_TRUE(recording_->IsConnectedRelayed(harness_->peer_id_b));
+}
+
+// docs/DHT.md § 8.4, Lower: the relay a reach ranks last in its band (the DHT helper that found the peer) is walked
+// after the other relays of that band: here R under two keys, both connected, which the walk would try in turn.
+TEST_F(AmpCircuitHopReachPolicyTest, ARelayRankedLastInItsBandIsWalkedAfterTheOthers) {
+  WarmAnswererAndOfferer("relay");
+  ASSERT_NO_FATAL_FAILURE(Associate(*harness_->runtime_a, harness_->peer_id_r));
+  auto reach = MakeReach(*recording_, Relays({"relay", harness_->peer_id_r}), PunchMisses("no punch here"));
+
+  ReachWait lower;
+  reach->TryEnsurePeerReachableWithAsync(harness_->peer_id_b, lower.Fn(), true, CircuitReachHints{{}, "relay"});
+  lower.PumpUntilDone(*harness_);
+  ASSERT_TRUE(lower.Ok()) << lower.Message();
+  ASSERT_FALSE(recording_->backoff_cleared.empty());
+  EXPECT_EQ(recording_->backoff_cleared.front(), harness_->peer_id_r) << "the other relay first";
+}
+
+// ... and only moved: the only relay there is stays in the walk, and the peer is reached through it.
+TEST_F(AmpCircuitHopReachPolicyTest, ARelayRankedLastIsStillWalkedWhenItIsTheOnlyOne) {
+  WarmAnswererAndOfferer("relay");
+  auto reach = MakeReach(*recording_, Relays({"relay"}), PunchMisses("no punch here"));
+
+  ReachWait lower;
+  reach->TryEnsureCircuitOnlyWithAsync(harness_->peer_id_b, lower.Fn(), CircuitReachHints{{}, "relay"});
+  lower.PumpUntilDone(*harness_);
+  ASSERT_TRUE(lower.Ok()) << lower.Message();
+  EXPECT_TRUE(recording_->IsConnectedRelayed(harness_->peer_id_b));
+  EXPECT_EQ(recording_->backoff_cleared, std::vector<std::string>{"relay"});
+}
+
+// ... but the walk still stops at its bridges (4) and its time (docs/DHT.md § 8.4): with four relays of its band
+// before it, the relay ranked last gets no bridge in this reach, and if it was the one that would carry, the reach
+// fails. Nothing is kept against it: the next reach, ranking nothing, bridges through it in its usual place.
+TEST_F(AmpCircuitHopReachPolicyTest, ARelayRankedLastBehindTheWalksBridgesIsNotTriedButTheNextReachTriesIt) {
+  WarmAnswererAndOfferer("relay");
+  std::vector<std::string> relays{"relay"};
+  for (int i = 1; i <= 4; ++i) { // relays nobody answers at: each costs a bridge, which times out
+    const std::string key = "silent-relay-" + std::to_string(i);
+    ASSERT_TRUE(static_cast<bool>(harness_->runtime_a->RegisterEndpoint(
+        key, "/ip4/10.9.9." + std::to_string(i) + "/udp/1/adp/2/p2p/QmSilentRelay" + std::to_string(i))));
+    relays.push_back(key);
+  }
+  auto reach = MakeReach(*recording_, Relays(relays), PunchMisses("no punch here"));
+
+  ReachWait lower;
+  reach->TryEnsureCircuitOnlyWithAsync(harness_->peer_id_b, lower.Fn(), CircuitReachHints{{}, "relay"});
+  lower.PumpUntilDone(*harness_, 40'000); // two rounds of bridges that time out (4 s each, virtual)
+  EXPECT_FALSE(lower.Ok()) << "the four silent relays spent the walk's bridges";
+  EXPECT_EQ(recording_->backoff_cleared.size(), kCircuitMaxStartBridgeAttempts);
+  EXPECT_EQ(std::count(recording_->backoff_cleared.begin(), recording_->backoff_cleared.end(), "relay"), 0)
+      << "the relay ranked last got no bridge";
+  EXPECT_FALSE(recording_->IsConnectedRelayed(harness_->peer_id_b));
+
+  recording_->backoff_cleared.clear();
+  // The bench's links idle out over that walk's 14 s: B parks at the relay again, A dials it again.
+  ASSERT_NO_FATAL_FAILURE(WarmAnswererAndOfferer("relay"));
+  ReachWait next;
+  reach->TryEnsureCircuitOnlyWithAsync(harness_->peer_id_b, next.Fn(), CircuitReachHints{});
+  next.PumpUntilDone(*harness_);
+  ASSERT_TRUE(next.Ok()) << next.Message();
+  ASSERT_FALSE(recording_->backoff_cleared.empty());
+  EXPECT_EQ(recording_->backoff_cleared.front(), "relay") << "first again, as the walk ranks it";
   EXPECT_TRUE(recording_->IsConnectedRelayed(harness_->peer_id_b));
 }
 

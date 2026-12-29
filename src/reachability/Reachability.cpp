@@ -1,6 +1,7 @@
 #include "mesh/reachability/Reachability.h"
 
 #include "mesh/types/RelayNames.h"
+#include "mesh/reachability/NetIfSnapshot.h"
 #include "mesh/reachability/ReachabilityNetIf.h"
 #include "amp/link/AdpMultiaddr.h"
 
@@ -405,13 +406,14 @@ std::vector<std::string> BuildAmpReachabilityProbeTargets(const std::string& amp
                                              local_peer_id));
   };
 
-  for (const std::string& ip : reachability_netif::GlobalIpv6Addresses()) {
+  const auto netif = reachability_netif::NetIfSnapshot::Current(); // held: the loops read into it
+  for (const std::string& ip : netif->global_ipv6) {
     append_adp_ip6(ip);
   }
   if (!upnp_external_ip.empty() && IsPublicIpv4(upnp_external_ip)) {
     append_adp_ip4(upnp_external_ip);
   }
-  for (const std::string& ip : reachability_netif::PublicIpv4Addresses()) {
+  for (const std::string& ip : netif->public_ipv4) {
     if (IsPublicIpv4(ip)) {
       append_adp_ip4(ip);
     }
@@ -479,7 +481,8 @@ std::string BuildObservedHostProbeTarget(const std::string& observed_multiaddr, 
 
 std::vector<std::string> EnumerateDialableLanIpv4Hosts() {
   std::vector<std::string> out;
-  for (const auto& iface : reachability_netif::LanIpv4Interfaces()) {
+  const auto netif = reachability_netif::NetIfSnapshot::Current(); // held: the loop reads into it
+  for (const auto& iface : netif->lan_ipv4) {
     if (!iface.up_running_non_loopback) {
       continue;
     }
@@ -542,7 +545,8 @@ std::vector<std::string> BuildAmpGlobalIpv6AdvertisedAddrs(const std::string& am
   if (!port || *port <= 0) {
     return out;
   }
-  const std::vector<std::string> ipv6_hosts = hosts.empty() ? reachability_netif::GlobalIpv6Addresses() : hosts;
+  const std::vector<std::string> ipv6_hosts =
+      hosts.empty() ? reachability_netif::NetIfSnapshot::Current()->global_ipv6 : hosts;
   for (const std::string& ip : ipv6_hosts) {
     if (!IsGlobalIpv6(ip)) {
       continue;
@@ -594,7 +598,7 @@ std::vector<std::string> RankAmpDialMultiaddrs(std::vector<std::string> multiadd
 AmpDialLocalContext CollectAmpDialLocalContext() {
   AmpDialLocalContext ctx;
   ctx.lan_ipv4_hosts = EnumerateDialableLanIpv4Hosts();
-  ctx.has_global_ipv6 = !reachability_netif::GlobalIpv6Addresses().empty();
+  ctx.has_global_ipv6 = !reachability_netif::NetIfSnapshot::Current()->global_ipv6.empty();
   return ctx;
 }
 

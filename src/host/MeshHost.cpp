@@ -1,4 +1,4 @@
-#include "mesh/reachability/ReachabilityNetIf.h"
+#include "mesh/reachability/NetIfSnapshot.h"
 #include "mesh/host/ChatPeerLinks.h"
 #include "mesh/reachability/AmpObservedAddrs.h"
 #include "mesh/reachability/Reachability.h"
@@ -41,6 +41,40 @@ namespace {
 logging::Logger& MeshHostLog() {
   static logging::Logger logger = logging::getLogger("MeshHost");
   return logger;
+}
+
+/**
+ * Each started host's hold on the interface snapshot (reachability_netif::NetIfSnapshot): its blocking worker lists
+ * the interfaces, so no lane of its waits on the system for them. Kept here, by host, from Start to Stop.
+ */
+class NetIfHolds {
+public:
+  void Hold(const MeshHost* host, reachability_netif::NetIfSnapshot::Registration registration) {
+    std::lock_guard lock(mu_);
+    holds_[host] = std::move(registration);
+  }
+  /** Waits out a listing being posted through `host`'s worker. */
+  void Drop(const MeshHost* host) {
+    reachability_netif::NetIfSnapshot::Registration gone;
+    {
+      std::lock_guard lock(mu_);
+      const auto it = holds_.find(host);
+      if (it == holds_.end()) {
+        return;
+      }
+      gone = std::move(it->second);
+      holds_.erase(it);
+    }
+  }
+
+private:
+  std::mutex mu_;
+  std::map<const MeshHost*, reachability_netif::NetIfSnapshot::Registration> holds_;
+};
+
+NetIfHolds& HostNetIfHolds() {
+  static NetIfHolds* holds = new NetIfHolds; // never destroyed: a host may stop at exit
+  return *holds;
 }
 
 } // namespace
@@ -313,6 +347,9 @@ Roe<void> MeshHost::Start(const MeshHostConfig& config) {
     last_error_ = "mesh host: mesh_enabled required (TCP Host underlay retired)";
     return Error(last_error_);
   }
+  // The interfaces are listed here, before any lane of this host runs, and from now on on its blocking worker.
+  reachability_netif::NetIfSnapshot::Prime();
+  HostNetIfHolds().Hold(this, reachability_netif::NetIfSnapshot::Register(MakeL4WorkerPost(executors_.blocking)));
 
   if (auto amp_started = StartAmpFromConfig(config); !amp_started) {
     amp_last_error_ = amp_started.error().message;
@@ -985,6 +1022,7 @@ void MeshHost::ApplyAmpAdvertisement(const MeshHostConfig& config) {
 }
 
 void MeshHost::Stop() {
+  HostNetIfHolds().Drop(this); // no listing posted through this host's worker from here on
   // The scrape-time metrics read what goes below: removed first (waiting out a scrape under way), the stopped mesh's
   // written once, and the collector back at Start.
   operator_metrics_.Reset();
@@ -1259,6 +1297,7 @@ void MeshHost::OnLocalNetworkChanged(const LocalNetworkChange& change) {
   MeshHostLog().info << "local network changed online=" << (change.was_online ? 1 : 0) << "->"
                      << (change.online ? 1 : 0) << " attachment_changed=" << (change.attachment_changed ? 1 : 0)
                      << " probe_links=" << (reaction.probe_links ? 1 : 0);
+  reachability_netif::NetIfSnapshot::RefreshSoon(); // listed again before the reprobe reads it
   if (!amp_) {
     return;
   }
@@ -1275,13 +1314,19 @@ void MeshHost::ReprobeAfterNetworkChange(const uint64_t gen, const int attempts_
   if (gen != network_change_gen_.load(std::memory_order_acquire) || !amp_) {
     return; // superseded by a newer change (it schedules its own)
   }
-  if (reachability_->IsProbing()) {
-    // A probe from the old network is still out; its answer would be stale — probe again after it.
+  const bool probing = reachability_->IsProbing();
+  if (probing || reachability_netif::NetIfSnapshot::ListingUnderWay()) {
+    // A probe from the old network is still out (its answer would be stale), or the interfaces are still being listed
+    // since the change (a probe now would read the old ones): probe after it.
     if (attempts_left > 0) {
       MakeL4IoAfter()(std::chrono::seconds(1),
                       [this, gen, attempts_left]() { ReprobeAfterNetworkChange(gen, attempts_left - 1); });
+      return;
     }
-    return;
+    if (probing) {
+      return;
+    }
+    // Still listing after the waits: probe with the reading there is rather than not at all.
   }
   StartReachabilityProbe(false);
 }

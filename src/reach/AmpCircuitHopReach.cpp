@@ -195,6 +195,12 @@ void AmpCircuitHopReach::TryEnsurePeerReachableAsync(const std::string& peer_key
 void AmpCircuitHopReach::TryEnsurePeerReachableViaAsync(const std::string& peer_key, CircuitReachDone on_done,
                                                         const bool allow_circuit,
                                                         std::vector<std::string> advertised_relays) {
+  TryEnsurePeerReachableWithAsync(peer_key, std::move(on_done), allow_circuit,
+                                  CircuitReachHints{std::move(advertised_relays), {}});
+}
+
+void AmpCircuitHopReach::TryEnsurePeerReachableWithAsync(const std::string& peer_key, CircuitReachDone on_done,
+                                                         const bool allow_circuit, CircuitReachHints hints) {
   if (!on_done) {
     return;
   }
@@ -202,8 +208,7 @@ void AmpCircuitHopReach::TryEnsurePeerReachableViaAsync(const std::string& peer_
     on_done(Failure::Of(Err::BadRequest, "missing peer"));
     return;
   }
-  auto run = [this, peer_key, allow_circuit, advertised_relays = std::move(advertised_relays),
-              on_done = std::move(on_done)]() mutable {
+  auto run = [this, peer_key, allow_circuit, hints = std::move(hints), on_done = std::move(on_done)]() mutable {
     if (links_.IsConnected(peer_key)) {
       on_done(CircuitReachRoe());
       return;
@@ -303,7 +308,7 @@ void AmpCircuitHopReach::TryEnsurePeerReachableViaAsync(const std::string& peer_
               !via ? via.error() : Failure::Of(Err::NotConnected, "peer not connected after circuit"));
           run_punch(std::move(last_err));
         },
-        CircuitStandbyPriority::None, std::move(advertised_relays));
+        CircuitStandbyPriority::None, std::move(hints));
   };
   if (post_io_) {
     post_io_(std::move(run));
@@ -314,6 +319,11 @@ void AmpCircuitHopReach::TryEnsurePeerReachableViaAsync(const std::string& peer_
 
 void AmpCircuitHopReach::TryEnsureCircuitOnlyAsync(const std::string& peer_key, CircuitReachDone on_done,
                                                    std::vector<std::string> advertised_relays) {
+  TryEnsureCircuitOnlyWithAsync(peer_key, std::move(on_done), CircuitReachHints{std::move(advertised_relays), {}});
+}
+
+void AmpCircuitHopReach::TryEnsureCircuitOnlyWithAsync(const std::string& peer_key, CircuitReachDone on_done,
+                                                       CircuitReachHints hints) {
   if (!on_done) {
     return;
   }
@@ -321,8 +331,7 @@ void AmpCircuitHopReach::TryEnsureCircuitOnlyAsync(const std::string& peer_key, 
     on_done(Failure::Of(Err::BadRequest, "missing peer"));
     return;
   }
-  auto run = [this, peer_key, advertised_relays = std::move(advertised_relays),
-              on_done = std::move(on_done)]() mutable {
+  auto run = [this, peer_key, hints = std::move(hints), on_done = std::move(on_done)]() mutable {
     if (links_.IsConnected(peer_key)) {
       on_done(CircuitReachRoe());
       return;
@@ -337,7 +346,7 @@ void AmpCircuitHopReach::TryEnsureCircuitOnlyAsync(const std::string& peer_key, 
           }
           on_done(via ? CircuitReachRoe(Failure::Of(Err::NotConnected, "peer not connected after circuit")) : via);
         },
-        CircuitStandbyPriority::None, std::move(advertised_relays));
+        CircuitStandbyPriority::None, std::move(hints));
   };
   if (post_io_) {
     post_io_(std::move(run));
@@ -380,15 +389,14 @@ void AmpCircuitHopReach::TryEnsureRelayedAsync(const std::string& peer_key, Circ
 }
 
 void AmpCircuitHopReach::EnsureViaCircuitAsync(const std::string& target_peer_id, CircuitReachDone on_done,
-                                               const CircuitStandbyPriority standby_priority,
-                                               std::vector<std::string> advertised_relays) {
+                                               const CircuitStandbyPriority standby_priority, CircuitReachHints hints) {
   if (!on_done) {
     return;
   }
   // PeerLinkManager is Amp-IO only. A call's connect ticks on its coordinator while MeshPump
   // Ticks on IO — ClearDialBackoff / snapshot / OpenChannel off-strand AVs around dial
   // timeout (dogfooding: ~8s after StartBridge).
-  auto run = [this, target_peer_id, standby_priority, advertised_relays = std::move(advertised_relays),
+  auto run = [this, target_peer_id, standby_priority, hints = std::move(hints),
               on_done = std::move(on_done)]() mutable {
     if (!circuit_.IsStarted()) {
       on_done(Failure::Of(Err::Unavailable, "amp circuit-relay not available"));
@@ -415,7 +423,7 @@ void AmpCircuitHopReach::EnsureViaCircuitAsync(const std::string& target_peer_id
     auto collected = collect_relays_(target_peer_id);
     // HR005: a relay the target names is tried though it is not on our own surface, when we can dial it (a directory
     // row gave its address): a home node parks where it can, not where each dialer looks.
-    for (const std::string& named : advertised_relays) {
+    for (const std::string& named : hints.advertised_relays) {
       if (named != target_peer_id && std::find(collected.begin(), collected.end(), named) == collected.end() &&
           (links_.IsConnected(named) || links_.GetLinkSnapshot(named).has_endpoint)) {
         collected.push_back(named);
@@ -438,7 +446,7 @@ void AmpCircuitHopReach::EnsureViaCircuitAsync(const std::string& target_peer_id
     auto walk = std::make_shared<BridgeWalk>();
     // H013: the relays the target says it is parked on go first, whatever our own ranking or a recent
     // refusal says; only they earn a same-relay retry on `not registered`.
-    walk->advertised = std::move(advertised_relays);
+    walk->advertised = std::move(hints.advertised_relays);
     std::vector<std::string> ordered =
         refusals_.Demote(OrderCircuitRelayAttempts(std::move(collected), sticky,
                                                    [this](const std::string& key) { return links_.IsConnected(key); }),
@@ -449,6 +457,9 @@ void AmpCircuitHopReach::EnsureViaCircuitAsync(const std::string& target_peer_id
       peer_loads_->OrderBest(ordered, MeshService::Relay, PeerLoadBook::NowMs());
     }
     walk->relays = PutAdvertisedRelaysFirst(std::move(ordered), walk->advertised);
+    // docs/DHT.md § 8.4, Lower: the DHT helper that found the target goes after the other relays of its band. The
+    // last move of the order, and only a move: the helper stays in the walk.
+    walk->relays = PutRelayLastInBand(std::move(walk->relays), walk->advertised, hints.last_in_band);
     walk->target_peer_id = target_peer_id;
     walk->sticky = sticky;
     walk->bridge_target.target_peer_id = target_peer_id;

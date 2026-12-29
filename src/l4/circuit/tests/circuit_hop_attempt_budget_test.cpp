@@ -39,6 +39,24 @@ TEST(CircuitHopAttemptBudgetTest, AdvertisedRelaysGoFirstInTheTargetsOrder) {
   EXPECT_FALSE(pp::mesh::IsAdvertisedRelay({"c", "a"}, "b"));
 }
 
+// docs/DHT.md § 8.4, Lower: the DHT helper that found the target goes after the other relays of its band (the
+// advertised ones, then the rest), and that is all: every relay stays, the others keep their order.
+TEST(CircuitHopAttemptBudgetTest, ARelayLastInItsBandMovesWithinItAndIsNeverDropped) {
+  // As PutAdvertisedRelaysFirst left it: the target named c and a; b and d are the dialer's own.
+  const std::vector<std::string> walk{"c", "a", "b", "d"};
+  const std::vector<std::string> advertised{"c", "a"};
+  EXPECT_EQ(pp::mesh::PutRelayLastInBand(walk, advertised, "c"), (std::vector<std::string>{"a", "c", "b", "d"}))
+      << "an advertised one: last of the advertised, still before the rest";
+  EXPECT_EQ(pp::mesh::PutRelayLastInBand(walk, advertised, "b"), (std::vector<std::string>{"c", "a", "d", "b"}))
+      << "one of the rest: last of all";
+  EXPECT_EQ(pp::mesh::PutRelayLastInBand(walk, advertised, "d"), walk) << "already last of its band";
+  EXPECT_EQ(pp::mesh::PutRelayLastInBand(walk, advertised, "x"), walk) << "not in the walk: nothing added";
+  EXPECT_EQ(pp::mesh::PutRelayLastInBand(walk, advertised, ""), walk);
+  EXPECT_EQ(pp::mesh::PutRelayLastInBand({"b", "d"}, {}, "b"), (std::vector<std::string>{"d", "b"}))
+      << "nothing advertised: one band";
+  EXPECT_EQ(pp::mesh::PutRelayLastInBand({"b"}, {}, "b"), (std::vector<std::string>{"b"})) << "the only relay stays";
+}
+
 TEST(CircuitHopAttemptBudgetTest, StartBridgeTimeoutClampsToEnvelope) {
   EXPECT_EQ(pp::mesh::CircuitStartBridgeTimeoutMs(10000, /*nested=*/false), pp::mesh::kCircuitStartBridgeBaseMs);
   EXPECT_EQ(pp::mesh::CircuitStartBridgeTimeoutMs(10000, /*nested=*/true), pp::mesh::kCircuitStartBridgeBaseMs);

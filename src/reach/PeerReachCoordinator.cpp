@@ -53,6 +53,11 @@ void PostOn(const Lane& lane, std::function<void()> step) {
   }
 }
 
+/** The circuit hints a reach request carries (its port's relays first, the lookup's helper last in its band). */
+CircuitReachHints CircuitHintsOf(const PeerReachRequest& req) {
+  return CircuitReachHints{req.advertised_relays, req.relay_last_in_band};
+}
+
 void ScheduleOn(const Lane& lane, const std::chrono::milliseconds delay, std::function<void()> step) {
   if (lane) {
     (void)lane->PostAfter(delay, std::move(step));
@@ -993,17 +998,17 @@ void PeerReachCoordinator::KickCircuit(const AttemptPtr& a, const CircuitStep st
         // A relayed link is the point (TX-only escalation, relay standby): a direct link does not count.
         circuit->TryEnsureRelayedAsync(a->Primary(), std::move(on_via), a->req.circuit_standby_priority);
       } else {
-        circuit->TryEnsurePeerReachableViaAsync(a->Primary(), std::move(on_via), /*allow_circuit=*/true,
-                                                a->req.advertised_relays);
+        circuit->TryEnsurePeerReachableWithAsync(a->Primary(), std::move(on_via), /*allow_circuit=*/true,
+                                                 CircuitHintsOf(a->req));
       }
       return;
     case CircuitStep::PunchOnly:
     case CircuitStep::PunchAfterRace:
-      circuit->TryEnsurePeerReachableViaAsync(a->Primary(), std::move(on_via), /*allow_circuit=*/false,
-                                              a->req.advertised_relays);
+      circuit->TryEnsurePeerReachableWithAsync(a->Primary(), std::move(on_via), /*allow_circuit=*/false,
+                                               CircuitHintsOf(a->req));
       return;
     case CircuitStep::RaceCircuit:
-      circuit->TryEnsureCircuitOnlyAsync(a->Primary(), std::move(on_via), a->req.advertised_relays);
+      circuit->TryEnsureCircuitOnlyWithAsync(a->Primary(), std::move(on_via), CircuitHintsOf(a->req));
       return;
   }
 }

@@ -1,8 +1,9 @@
 # The mesh DHT
 
 Status: built — design agreed 2026-10-21 (decisions D1–D5, § 3), build order § 7, steps 1–6 done (step 6 of
-docs/PEER_REACH.md § 7). Agreed 2026-12-28, not built yet: helping (D6, § 8), the first step toward hosts that
-take part by default; the code does none of § 8 yet.
+docs/PEER_REACH.md § 7). Agreed 2026-12-28 and being built in minors: helping (D6, § 8), the first step toward hosts
+that take part by default; § 8.7 says which parts are built (the helper's side since v16.6.0, the asker's lookup since
+v16.7.0).
 
 This is the DHT's one document: the contract a consumer builds against — the transport and messages (§ 4.3), the
 record (§ 4.5a, § 4.5b), keys, lookups, publishing and limits (§ 4.1–4.8) — and the design and decisions behind it. A
@@ -99,21 +100,63 @@ preference make costly to use.
 the query peers at start). Thread-safe: the server and the client share one table.
 
 - **Admission:** only a peer we have exchanged an authenticated DHT RPC with (the Amp session proves its PeerId) and
-  that takes part: it answered `find_peer` with `participant: true`, or its `store` was accepted. A `closer_peers`
-  entry is a *hint* to ask, never a table entry by itself. The entry's dial address comes from the peer's own signed
-  record (its first ADP multiaddr, `PeerRoutingRecordDialAddr`), or is the hinted address an authenticated dial to
-  it just reached. A query peer whose record we do not hold yet is admitted once it is cached: while taking part, the
-  client looks those records up (checked every 15 s; one nobody has is asked about after 1 min, then twice as long
-  each time, at most 30 min; `kWarmSeconds`, `kWarmMissFirstMs`, `kWarmMissMaxMs`).
+  that takes part: it answered `find_peer` with `participant: true`, or its `store` was accepted, or, as a candidate
+  (§ 4.2a), its `pong` said so. A `closer_peers` entry is a *hint* to ask, never a table entry by itself. The entry's
+  dial address comes from the peer's own signed record (its first ADP multiaddr, `PeerRoutingRecordDialAddr`), or is
+  the hinted address an authenticated dial to it just reached. A query peer whose record we do not hold yet is
+  admitted once it is cached: while taking part, the client looks those records up (checked every 15 s; one nobody
+  has is asked about after 1 min, then twice as long each time, at most 30 min; `kWarmSeconds`, `kWarmMissFirstMs`,
+  `kWarmMissMaxMs`).
 - **Full bucket:** the oldest entry stays; the newcomer waits in a replacement list (8, newest kept). When the oldest
   has not been heard from for 15 min (`kQuietBeforePingMs`) it gets a `ping`: it stays if it answers `pong` with its
-  PeerId, else it leaves and the newest replacement moves in.
+  PeerId, else it leaves and the newest replacement moves in. A ping this host did not send (refused here: its own
+  link caps, `ConcurrencyLimit`; or the client stopped) is no word on the entry, which stays.
 - **Liveness (D5):** a peer the reach record holds down (`reach_held_down`, wired by the host) and with no link up is
   not dialled, not stored at, and leaves the table (swept every 30 s, `SweepHeldDown`).
-- **Diversity:** at most 2 entries per IPv4 /24 (or IPv6 /48) per bucket (`kMaxPerSubnet`).
+- **Diversity:** at most 2 entries per IPv4 /24 (or IPv6 /48) per bucket (`kMaxPerSubnet`), read from the parsed
+  address (another spelling of one network is that network).
 - **Bootstrap:** the query peers (`MeshHost::QueryPeerKeys`: a host's own first ones, the directory rows the host
   pushed that offer `dht`, the configured `bootstrap_peers`, and a host's last ones; docs/PEER_REACH.md § 1.1,
   § 1.1a) are the first contacts; the walk to our own key at each publish fills the table around us.
+
+### 4.2a Candidates
+
+A host whose only entries toward one side of the space are gone (moved, stopped) never gains new ones by § 4.2 alone:
+only peers that answered are admitted, and the walks it runs ask its own entries, so they never reach that side. The
+hints those walks are given still name live peers there. So, taking part only, a hint can make its peer a
+*candidate*: not an entry, but pinged when its bucket has room, and admitted if it answers.
+
+- **Sources:** the `closer_peers` of answers to the host's own walks (its lookups, publish, refresh, the query peers'
+  records), from a server whose answer was not bad. Never a helped walk's (§ 8.2), never a peer that asks us.
+- **Never a candidate:** ourselves, an entry or a replacement already, a peer the reach record holds down, one in its
+  soft-reputation cooldown, a hint whose address does not end in its own `/p2p/`, or one whose address is not a
+  direct ADP address (`/ip4` or `/ip6`, no hostname, no relay the server chose) of at most `kCandidateAddrMaxBytes`
+  (256). A hint never changes a candidate's or an entry's address.
+- **Per bucket**, `kCandidates` 8, and not steerable by the newest hint:
+  - at most one candidate from each hinting server (by the PeerId its session proved), across walks;
+  - at most `kMaxPerSubnet` (2) from one IPv4 /24 (IPv6 /48), read from the parsed address, so another spelling of
+    one network (`1.2.03.4`) is that network;
+  - a full list refuses newcomers, until one is admitted, dropped, or ages out (`kCandidateAgeMs`, 1 h, pinged or
+    not: a ping whose end never came frees its bucket's turn then).
+- **Pings:** on the tick, a candidate is picked at random among the buckets with room (fewer than `k` entries) and
+  then among that bucket's candidates; one ping in flight a bucket, at most `kCandidatePingsPerMinute` (4) a minute
+  in all, however many lists are full. Its address is dialled by the rule for a hint: only when none is known for the
+  peer, never in place of one; when it is not taken in, the dial book is put back as the ping found it (a link it
+  made stays), as a helped ask's is, so an unsigned hint is left as nobody's address. A ping is upkeep, so yielding
+  work as a helped walk's ask is (§ 8.2): its dial and link give way to the host's own, and a dial that fails holds
+  nobody down in the reach record.
+- **Admission:** a `pong` as itself (the session proves the PeerId) with `participant: true` admits it as § 4.2 does
+  (its bucket's subnet share still holds), at an address something proved: the one its link dialled if that names
+  it, unless its own record held lists that one, whose dial address then stays first; its held record's when the
+  dialled one does not name it; else it is admitted once its record is cached, as any participant. A held record
+  that does not list the dialled address only states one, and may be an old one: the session proved the other. A
+  bucket that filled since its ping went out holds it as a replacement, and pings its oldest, as for any newcomer.
+  Any other answer, or none, drops it: it is not pinged again unless a later hint names it anew. A ping this host did
+  not send (its own caps refused it) says nothing of the peer: the candidate waits for another turn.
+- **What a party gains.** A place in the list frees when its candidate is admitted or dropped, so over time one server
+  brings in many peers, as its answers could already make a walk ask them. What holds is: candidates fill only room
+  (a full bucket takes none, and no entry is ever pushed out for one), the subnet share holds for candidates and
+  entries alike, and at most 4 are pinged a minute.
 
 ### 4.3 Wire
 
@@ -367,9 +410,10 @@ file (new hedged signatures, everything else equal).
 ### 4.6 Refresh
 
 Taking part only. A bucket not heard from for an hour gets one walk toward one of its own contacts' PeerId (a key in
-its range, so no new wire op is needed — `find_peer` takes a PeerId); looked for every 10 min, at
-most 3 refreshes an hour in total. No other background traffic but the publish (§ 4.5) and the query peers' records
-(§ 4.2).
+its range, so no new wire op is needed — `find_peer` takes a PeerId); looked for every 10 min, at most 3 refreshes an
+hour in total. An empty bucket gets none: its candidates' pings (§ 4.2a) fill it, and a walk toward one would let
+the server that named it choose the walk's target. No other background traffic but the publish (§ 4.5), the query
+peers' records (§ 4.2) and the candidates' pings (§ 4.2a: one a bucket at a time, at most 4 a minute).
 
 ### 4.7 What a consumer does
 
@@ -382,7 +426,7 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   current as the seeds and the directory change), the published addresses and relays, and the gate.
 - **Serve** (`MeshHostConfig::services.dht`, a ServingNode; `MeshHost::RefreshAmpDhtHosting` changes it live).
 - **Look up**: a mesh port's open and `Warm` look a peer with no known address up themselves
-  (`MeshHopPolicy::dht_peer_lookup`, on by default; a consumer turns it off where it wants no lookups);
+  (`MeshHopPolicy::dht_lookup`, `Early` by default; a consumer turns it to `AfterMiss` or `Off`, § 8.4);
   `MeshConnectivity::LookUpPeer` is the same step for a caller with no port, and registers the record's addresses and
   relays; `MeshHost::FindPeerRecord` hands back the record and registers nothing. Each answers once, never dropped:
   on the io lane, or at once on the caller while the DHT (or the wiring) is down.
@@ -438,7 +482,10 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   Records publish a node's addresses to anyone — that is what taking part means (opt-in, default off).
 - **Load:** nodes answer strangers' `find_peer`; the inbound rate limits stay, plus the per-lookup
   RPC bound.
-- **Eclipse:** v1 mitigations above; the lab measures how many hostile nodes it takes.
+- **Eclipse:** v1 mitigations above; the lab measures how many hostile nodes it takes. Candidates (§ 4.2a) take
+  hints from the host's own walks only, at most one a bucket from each server at a time and 2 from one subnet, picked
+  at random, and admit only a peer whose own pong says it takes part. They fill only a bucket's room: a full bucket
+  takes none and no entry is pushed out for one, the subnet share holds, and at most 4 are pinged a minute.
 - **Helping (§ 8):** a helper sees whom each asker looks for. The cover that many askers give one another grows with
   a helper's volume and is promised nowhere. `ByTarget` limits each helper to a share of an asker's targets; `InTurn`
   spreads load and lets each learn all of them in time (§ 8.4). Neither hides a target from the helper asked. Step 1
@@ -485,7 +532,7 @@ expired record is skipped, not held against its server).
    query-peer records are looked up every 15 s; the reachability probe no longer opens a second
    link to its seed).
 
-## 8. Helping (agreed, not built)
+## 8. Helping (agreed, being built)
 
 The first step toward hosts that take part by default: hosts that take part walk for others (helpers), and a host
 that does not walk looks peers up through helpers its consumer lists. Agreed 2026-12-28 as step 1; when built, these
@@ -546,8 +593,9 @@ bounded by the walks the limits let start.
 
 **A helped walk and the table.** An asker chooses a helped walk's target, so it would choose which peers the helper
 asks and hears from. So a helped walk never touches the routing table (§ 4.2): its answers admit nobody, move no
-address and refresh nobody's last heard, its hints are no entry, and an ask of it that fails takes
-nobody out. The table changes only through the host's own walks (its lookups, publish, refresh) and what it serves.
+address and refresh nobody's last heard, its hints are no entry and no candidate (§ 4.2a), and an ask of it that
+fails takes nobody out. The table changes only through the host's own walks (its lookups, publish, refresh) and what
+it serves.
 The reach record (PEER_REACH.md § 4) is apart from the table. It takes no failure and no drop from a helped walk:
 Amp names a yielding dial's failure and a yielding link's drop (`LinkEvent::yielding`, v9.21), and the record leaves
 them out, so a helped walk holds nobody down and takes nobody out of the table through the record's sweep. It takes a
@@ -652,7 +700,8 @@ them while the host helps. No log line names an asker and a target together.
 
 ### 8.4 Looking up through helpers
 
-`AmpDhtProtocolConfig::lookup` chooses how `FindPeer` looks up when the record is not held:
+`AmpDhtProtocolConfig::lookup` chooses how `FindPeer` looks up when the record is not held (built in v16.7.0; the
+port's side below is the next minor):
 
 | Mode | Who it asks | Hints | Default for |
 |------|-------------|-------|-------------|
@@ -660,37 +709,69 @@ them while the host helps. No log line names an asker and a target together.
 | `Helped` | only `helpers`, with `walk` | none | none: a consumer sets it |
 | `Walk` | the query peers and the table's closest, as § 4.4 | followed | a host that takes part |
 
-- **`helpers`** (`AmpDhtProtocolConfig::helpers`, kept current like the query peers) is a list of its own, apart
-  from the query peers: the query peers remain what the host publishes to and bootstraps from (§ 4.2, § 4.5).
+- **The mode in force** is readable: `AmpDhtProtocol::Lookup()` and `HelperOrder()`, and the status's `lookup`
+  (`query_peers`, `helped`, `walk`) with a `helped` object (`helper_order`, and counts: `asks`, `out_of_time`,
+  `helpers_held`) while it is `Helped`. `lookup` unset is `Walk` for a host that takes part and `QueryPeers` for one
+  that does not. `Walk` needs `participate` (today's policy, D2, a setting a later step may lift): asked for without
+  it, the mode in force stays `QueryPeers` and an error is logged; Configure returns nothing, so a consumer that must
+  know reads the mode in force.
+- **`helpers`** (`AmpDhtProtocolConfig::helpers`, Amp dial keys as the query peers are; a Configure with a new list
+  changes it for the lookups after) is a list of its own, apart from the query peers: the query peers remain what the
+  host publishes to and bootstraps from (§ 4.2, § 4.5).
 - **Helped**: one helper asked at a time. A helper that answers a record ends the lookup. One that answers no record
   with `walked: true` ends it as `NotFound`. One that answers `unfinished` is asked once more, at once, before the
   next helper: its walk is still settling and the second ask waits for it (§ 8.2), while the next helper would be one
   more that learns the target (what `ByTarget` keeps small). A second `unfinished` passes the lookup on, and an
-  `unfinished` answer never enters the negative cache. One that did not walk, failed, is held (`NotServed`) or answered
-  `rate_limited` passes the lookup to the next in the order, at most 3 helpers a lookup. With `helpers` empty a
-  lookup fails `NoHelpers` at once (a new `DhtClient::Err`): it never falls back to the query peers, since the
-  consumer chose whom its lookups go to. Its ask's channel holds its link warm until answered, as the helper's does
-  (§ 8.2), and lets it go on any way out.
+  `unfinished` answer never enters the negative cache. One that did not walk (an older server, or `walked` absent or
+  of another type), answered a bad record, failed, or answered `rate_limited` passes the lookup on to the next in the
+  order. A bad record counts against the helper's soft reputation (§ 4.4) and is no word on the target.
+- **How many**: at most 3 helpers asked a lookup (`kHelpersAskedPerLookup`). A helper held (by `retry_after_ms`, or
+  after it said it serves no DHT), refused here (the host's own link caps, § 8.2) or with no address known is skipped
+  and not counted, since nothing reached it; the list is the consumer's, so a lookup looks at most 8 places down its
+  order, asked or skipped (`kHelpersLookedAtPerLookup`). The status's `asks` counts the asks that left this host, one
+  let go at the budget included.
+- **The lookups in flight**: a helped lookup holds one of the `max_concurrent_lookups` (4, § 4.8) as any lookup does,
+  for up to its 24 s. While helped lookups hold all of them, another `FindPeer` fails `ConcurrencyLimit` at once, and
+  the look for a query peer's own record (§ 4.2) waits for its next turn, 15 s on; that refusal is no miss, so it
+  does not back the look off.
+- **`NoHelpers`** (a new `DhtClient::Err`, after `Generic`): `helpers` is empty, or no helper it looked at could be
+  asked now. It fails at once and never falls back to the query peers, since the consumer chose whom its lookups go
+  to. It is no miss: nothing is negative-cached for the target.
+- **A whole lookup's time** is at most 24 s (`kHelpedLookupBudgetMs`): the first helper and its one ask again, then
+  one more. At it the lookup fails `Timeout`, which is no miss either (nothing is negative-cached), and the ask still
+  in flight is let go: its channel closes, which ends the ask at the helper too and frees its slot there. A walk still
+  settling at that helper keeps what it finds for this asker (§ 8.6), so the next lookup of the target is answered
+  from it.
+- **The asker's link.** Its ask waits up to 10 s (`kHelpedAskTimeoutMs`) and its channel holds the link warm until
+  answered, as the helper's does (§ 8.2), and lets it go on any way out.
 - **Which helper first** (`AmpDhtProtocolConfig::helper_order`, the consumer's choice):
   - `InTurn` (the default): each lookup starts at the next helper in turn. Load spreads, and a lookup a wrong helper
     missed goes to another next time; but a target looked up again and again reaches every helper in time, so each
     learns every target.
-  - `ByTarget`: each target has its own order of the helpers, ranked by a keyed hash of the target and the helper
-    under a secret of the host (`helper_order_secret`; the consumer keeps it across restarts, and with none a new one
-    is drawn at each start, so the orders change and each helper learns more). Each helper learns its share of the
-    targets and no more. A `NotFound` moves that target's next lookup one further in its order (kept in memory,
-    bounded like the negative cache), so one wrong helper does not hide a target from it for good; a helper that
-    fails passes the lookup on as above, which tells the next one the target.
+  - `ByTarget`: each target has its own order of the helpers, ranked by HMAC-SHA256 of the target and the helper under
+    a secret of the host (`helper_order_secret`). Each helper learns its share of the targets and no more.
+    - The secret: the consumer keeps it across restarts so each target keeps its helper. With none, one is drawn when
+      the protocol is first configured; it lasts the process, so the helper a target goes to changes at each restart,
+      and each helper learns more. One shorter than 16 bytes (`kHelperOrderSecretLeastBytes`) is refused: the order in
+      force is `InTurn`, and an error is logged.
+    - A `NotFound` moves that target's next lookup one further in its order, so one wrong helper does not hide a
+      target from it for good, but at most 2 places (`kHelpersAskedPerLookup` − 1), then back to its first: most
+      helped lookups are of a peer that is simply not there, and each such miss is honest, so the move must not carry
+      the target round the whole list. A wrong helper then hides it for one lookup in three. The move is kept 30 min
+      from the last miss (`kHelperShiftMs`), for at most 1024 targets (`kHelperShiftTargets`, the oldest going first);
+      then the target's order is as before.
+    - What it costs: by misses alone a target is learned by its first three helpers, however often it is looked up. A
+      helper that fails passes the lookup on as above, which tells the next one the target too and can add to that.
 - **A helped `NotFound`** is one helper's word, and the asker cannot check it. It enters the asker's negative cache
   for 60 s as any `NotFound` does (§ 4.4): one wrong or hostile helper hides a peer from that asker for at most that
   long, and then the next lookup goes to another helper (`InTurn`) or the next in the target's order (`ByTarget`).
-- **`retry_after_ms`** is taken within 1 s and 300 s (the soft reputation's cooldown); one below is 1 s, one above
-  is 300 s, an absent one is 10 s. The helper is asked nothing for that long, and lookups pass to the next.
-- **Walk** needs `participate` (configure refuses it otherwise): today's policy (D2), a setting a later step may lift.
+- **`retry_after_ms`** is taken within 1 s and 300 s (the soft reputation's cooldown; `kRetryAfterLeastMs`,
+  `kRetryAfterMostMs`): one below is 1 s, one above is 300 s, and an absent one, or one that is not a whole number,
+  is 10 s (`kRetryAfterAbsentMs`). The helper is asked nothing for that long, and lookups pass to the next.
 - The walks a host that takes part runs for itself (publish § 4.5, refresh § 4.6, the query peers' records § 4.2)
   are walks in any mode.
-- The result names the helper whose answer carried the record (`DhtFindPeerResult::helper`; empty when held or not
-  helped).
+- The result names the helper whose answer carried the record (`DhtFindPeerResult::helper`, as `helpers` names it;
+  empty when held or not helped), and so does `MeshHost::FindPeerRecord`, which hands the result on.
 
 **When a port looks up** (`MeshHopPolicy::dht_lookup`, replacing the `dht_peer_lookup` switch; that field stays and
 `false` still means `Off` until the next major):
@@ -702,15 +783,45 @@ them while the host helps. No log line names an asker and a target together.
 | `Early` (default, today's) | before the open, in `Warm`, and after a miss |
 
 `AfterMiss` asks a helper only when the peer's known addresses and relays did not answer, so a helper learns fewer
-targets.
+targets. A peer the port has nothing to try for (no address, no relay named) is a miss at once, so `AfterMiss` looks
+it up then. One lookup an open, in either mode; a refused one (below) is not one, and an open asks at most twice: once
+before the reach, if that was refused, and once after a miss.
+
+**A lookup refused here is not looked at.** The port's lookups share the DHT's one cap on lookups in flight
+(`max_concurrent_lookups`) with the host's own. A lookup refused at it (`ConcurrencyLimit`) learned nothing of the
+peer, so it is never read as a miss: `MeshConnectivity::LookUpPeerFound` answers `not_looked` (and `LookUpPeer` not
+known), nothing is kept against the peer, the refused lookup is not the open's one lookup (an open whose lookup before
+the reach was refused still asks after a miss), and the next reach asks again. A refusal after the miss ends the open:
+it fails, and says the DHT did not look.
 
 **The helper as carrier.** A consumer may rank the helper that found a peer lower as a relay for the connection that
 follows, so the same node does not see both the lookup and the connection. What mesh gives for it: the result names
 the helper (above), for the lookups the consumer starts (`MeshHost::FindPeerRecord`, and `MeshConnectivity::LookUpPeer`
 answering the helper beside `known`). One more thing is needed for a port's own lookups, which look up and reach in
 one step, too soon for the consumer to push a new hop order: `MeshHopPolicy::helper_as_carrier` (`Same`, the default,
-or `Lower`), which the port applies to the reach after its own lookup, moving the helper after the other relays of
-its band. The consumer chooses; mesh only applies it.
+or `Lower`). The consumer chooses; mesh only applies it, and exactly here:
+
+- Only to the reach that follows the port's own lookup in the same open (before the reach or after a miss), when a
+  helper found the peer. Not to later opens, nor to the lookups and reaches the consumer starts itself.
+- Only in the circuit's relay walk (`AmpCircuitHopReach`'s), as its last step: after the walk's own ranking (the
+  relay that worked last and connected relays first, recent refusals later, the relays' load) and after the relays
+  the peer names are put first. The helper then goes after the other relays of its band: the relays the peer names
+  are one band, the rest the other (`PutRelayLastInBand`). A direct dial and a punch are not touched.
+- It only reorders: the helper stays in the walk, and is tried when the relays before it miss; when it is the only
+  relay, it is walked as before. Nothing is dropped from the order.
+- But the walk still stops at its bridges and its time (at most 4 bridges, `kCircuitMaxStartBridgeAttempts`, within
+  14 s, `kCircuitReachEnvelopeMs`). With that many relays bridged before the helper, the helper is not tried in this
+  open; if it was the one relay that would have carried, the open fails. That is what `Lower` costs. A same-relay
+  retry can also take the helper's turn: the retry at a relay the peer names, after a `not registered` (or the one at
+  the relay that worked last), goes before the relays not yet tried.
+- What follows such a failure: nothing is kept against the peer or the helper (no refusal is noted for a relay not
+  bridged, and the ranking is not stored). The next open has the peer's record, so it does no lookup before its reach,
+  and that reach walks the helper in its usual place. Only if that reach misses does its lookup after the miss rank
+  the helper lower again, for the reach after it.
+- The helper is matched by the PeerId of the link its dial key reaches (`PeerLookUp::helper`), as a relay is keyed.
+  The port passes it as `PeerReachRequest::relay_last_in_band`, and the reach as `CircuitReachHints::last_in_band`
+  (`ICircuitHopReach::TryEnsurePeerReachableWithAsync`, `TryEnsureCircuitOnlyWithAsync`; a circuit reach that does
+  not override them gets the older calls, without it).
 
 ### 8.5 The record without addresses
 
@@ -782,12 +893,15 @@ them (the k closest and the query peers, § 4.5), which is what lookups find.
    ask, its channels' read timeout, its limits and `help_priority`, the dial book left as found, the pace of its
    dials, its asks as Amp's yielding work and asks refused here skipped (§ 6, § 8.2, § 8.3; Amp v9.19). Built for the
    server; the asker's side is item 4.
-4. `lookup` with `helpers`, `helper_order` and `NoHelpers`; `retry_after_ms`'s bounds; the result's helper;
-   `dht_lookup`; `helper_as_carrier` (§ 8.4).
+4. In two minors. First, the DHT client: `lookup` with `helpers`, `helper_order` and `NoHelpers`; `retry_after_ms`'s
+   bounds; the whole lookup's time; the result's helper (§ 8.4). Built in v16.7.0. Then the port: `dht_lookup`,
+   `LookUpPeer`'s helper, `helper_as_carrier`.
 5. Tests: the help limits under load, relayed and direct askers; end to end, a peer that asks directly and nests
    askers over a carrier on the same link, all held to one network; a walk answered at its deadline; an older server's
    answer to `walk`; fields of the wrong type; a helped lookup over the simulated network under each order; the lab
    with helpers and hosts that look up only through them.
+6. The routing table's candidates (§ 4.2a): hints from the host's own walks pinged into buckets with room. In before
+   item 5's labs are judged and before any default changes.
 
 All in mesh (`AmpDhtProtocolConfig`, `MeshHopPolicy`), no mesh-types change. Additive: a minor (`DhtLookup`'s
 answer callback takes a `DhtLookupReply`, which an answer, `std::nullopt` and an optional answer convert to, so a
