@@ -1,5 +1,6 @@
 set(_sources
   Reachability.cpp
+  NetIfSnapshot.cpp
   ReachabilityEngine.cpp
   NatTraversal.cpp
   LanMdnsDiscovery.cpp

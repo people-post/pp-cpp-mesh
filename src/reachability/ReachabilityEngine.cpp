@@ -8,6 +8,7 @@
 #if defined(PP_MESH_ROUTER_MAPPING)
 #include "mesh/reachability/RouterPortMapper.h"
 #endif
+#include "mesh/reachability/NetIfSnapshot.h"
 #include "mesh/reachability/ReachabilityNetIf.h"
 #include "mesh/shared/AmpUntilSettled.h"
 #include "common/ValueJson.h"
@@ -301,7 +302,8 @@ void ReachabilityEngine::RunProbe(AmpReachabilityProbeDeps deps) {
     return;
   }
 
-  result.signals = AnalyzeAmpListen(deps.amp_listen_multiaddr, reachability_netif::GlobalIpv6Addresses());
+  result.signals =
+      AnalyzeAmpListen(deps.amp_listen_multiaddr, reachability_netif::NetIfSnapshot::Current()->global_ipv6);
 
   if (SeenFresh()) {
     ClimbWithoutHelper(std::move(deps), std::move(result)); // an outsider got in unasked: no helper to ask
@@ -314,7 +316,8 @@ void ReachabilityEngine::AfterRound(AmpReachabilityProbeDeps deps, ReachabilityS
   assert(OnLane());
   // A dial-back the host's own NAT or firewall let in proves nothing (DialBackProvesReach).
   bool public_ipv4 = IsPublicIpv4(IpHostFromMultiaddrPrefix(deps.amp_listen_multiaddr));
-  for (const std::string& ip : reachability_netif::PublicIpv4Addresses()) { // every IPv4 address: filter
+  const auto netif = reachability_netif::NetIfSnapshot::Current(); // held: the loop reads into it
+  for (const std::string& ip : netif->public_ipv4) {               // every IPv4 address: filter
     public_ipv4 = public_ipv4 || (IsPublicIpv4(ip) && ip.rfind("127.", 0) != 0);
   }
   ReachabilitySignals& signals = result.signals;
@@ -422,7 +425,7 @@ void ReachabilityEngine::ClimbMapped(AmpReachabilityProbeDeps deps, Reachability
   }
   const auto port = static_cast<uint16_t>(*UdpPortFromMultiaddr(deps.amp_listen_multiaddr));
   std::string global_ipv6;
-  if (const auto v6 = reachability_netif::GlobalIpv6Addresses(); !v6.empty()) {
+  if (const auto v6 = reachability_netif::NetIfSnapshot::Current()->global_ipv6; !v6.empty()) {
     global_ipv6 = v6.front();
   }
   // The external port of the host's conversation with the seed: a mapping there could not be tested.
