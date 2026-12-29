@@ -415,7 +415,10 @@ public:
                                          std::function<void(const SlowTurn&)> observer);
   /** Stop telling it (a report already under way may still reach it once). Unknown ids: nothing. As Add. */
   void RemoveSlowTurnObserver(SlowTurnObserverId id);
-  /** The DHT's and reachability's operator status, as JSON ("{}" while down). */
+  /**
+   * The DHT's and reachability's operator status, as JSON ("{}" while down). For the host's own diagnostics: it lists
+   * the routing table (other hosts' addresses, all at once), so the consumer decides who may read it.
+   */
   std::string DhtOpsStatusJson() const;
   std::string ReachabilityOpsStatusJson() const;
   /** One copy of what an operator reads (MeshOperatorSnapshot). Not from the io lane's own callbacks. */

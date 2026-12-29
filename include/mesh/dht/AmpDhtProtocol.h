@@ -104,6 +104,7 @@ public:
   /** The records LocalRecord answers, one per peer_id. */
   std::vector<PeerRoutingRecord> SnapshotRecords() const;
   DhtOpsStats Stats() const;
+  /** The operator status (MeshHost::DhtOpsStatusJson): the host's own diagnostics, its routing table included. */
   std::string FormatOpsStatusJson() const;
 
 private:
