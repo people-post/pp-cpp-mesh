@@ -1,0 +1,579 @@
+#include "mesh/dht/AmpDhtProtocol.h"
+#include "mesh/dht/DhtRecordCodec.h"
+
+#include "common/SettledWait.h"
+#include "common/ValueJson.h"
+#include "mesh/testing/mesh_triple_harness.h"
+
+#include "amp/L3/ChannelPolicy.h"
+#include "amp/link/InboundReply.h"
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+// A host that looks peers up only through helpers its consumer lists (docs/DHT.md § 8.4): A asks; B and R help, for
+// real (B walks, R holds its own record) or by script (each answers what the test says).
+namespace pp::mesh {
+namespace {
+
+const std::string kNobody = "QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP";
+const std::string kNobodyElse = "QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco";
+
+using FoundRoe = AmpDhtProtocol::FindPeerRoe;
+using Err = AmpDhtProtocol::Err;
+
+/** A helper that answers each ask as `answer` says: an answer to send at once, or none (held until `AnswerHeld`). */
+struct ScriptedHelper {
+  using Answer = std::function<std::optional<common::Object>(const common::Object& request, size_t nth)>;
+  struct Held {
+    std::shared_ptr<pp::amp::ChannelSession> session;
+    std::string req_id;
+    std::string target;
+  };
+
+  pp::amp::AmpRuntime* runtime = nullptr;
+  /** Shared, so a test may change the script after Install. */
+  std::shared_ptr<Answer> answer = std::make_shared<Answer>();
+  std::shared_ptr<std::atomic<size_t>> asks = std::make_shared<std::atomic<size_t>>(0);
+  std::shared_ptr<std::atomic<size_t>> walk_asks = std::make_shared<std::atomic<size_t>>(0);
+  std::shared_ptr<std::atomic<size_t>> closed = std::make_shared<std::atomic<size_t>>(0);
+  std::shared_ptr<std::vector<Held>> held = std::make_shared<std::vector<Held>>();
+  std::shared_ptr<std::vector<std::shared_ptr<pp::amp::ChannelSession>>> sessions =
+      std::make_shared<std::vector<std::shared_ptr<pp::amp::ChannelSession>>>();
+
+  void Install(pp::amp::AmpRuntime& on) {
+    runtime = &on;
+    // Its channels wait up to 30 s and hold no cadence of their own: the asker's end is what holds the link.
+    const pp::amp::ChannelPolicy policy =
+        pp::amp::InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy(std::chrono::seconds(30)));
+    on.SetProtocolHandler(kDhtProtocolId, [this, policy](pp::amp::LinkHandle, const std::string& remote,
+                                                         const uint32_t channel_id) {
+      auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
+      *holder = runtime->BindChannel(
+          remote, channel_id, policy,
+          [holder, script = answer, asks = asks, walk_asks = walk_asks, held = held](Roe<std::vector<uint8_t>> frame) {
+            if (!frame || !*holder) {
+              return false;
+            }
+            const auto request = common::TryParseObject(std::string(frame->begin(), frame->end()));
+            if (!request) {
+              return false;
+            }
+            const size_t nth = asks->fetch_add(1);
+            if (request->getIf<bool>("walk").value_or(false)) {
+              walk_asks->fetch_add(1);
+            }
+            std::optional<common::Object> reply = (*script)(*request, nth);
+            if (!reply) {
+              held->push_back(
+                  {*holder, request->getString("req_id").value_or(""), request->getString("peer_id").value_or("")});
+              return true;
+            }
+            reply->set("req_id", request->getString("req_id").value_or(""));
+            const std::string body = common::DumpJson(*reply);
+            (void)(*holder)->Send(std::vector<uint8_t>(body.begin(), body.end()));
+            return true;
+          },
+          [closed = closed](const auto&) { closed->fetch_add(1); });
+      sessions->push_back(*holder);
+    });
+  }
+
+  /** Answers the last held ask with `reply`. */
+  void AnswerHeld(common::Object reply) {
+    ASSERT_FALSE(held->empty());
+    const Held last = held->back();
+    held->pop_back();
+    reply.set("req_id", last.req_id);
+    const std::string body = common::DumpJson(reply);
+    (void)last.session->Send(std::vector<uint8_t>(body.begin(), body.end()));
+  }
+};
+
+common::Object Result(const std::string& target, std::optional<bool> walked, const bool unfinished = false) {
+  common::Object answer;
+  answer.set("op", "find_peer_result");
+  answer.set("version", int64_t{kDhtWireVersion});
+  answer.set("peer_id", target);
+  answer.set("records", common::makeArray({}));
+  answer.set("closer_peers", DhtCloserPeersToArray({}));
+  answer.set("participant", true);
+  answer.set("helps", true);
+  if (walked) {
+    answer.set("walked", *walked);
+  }
+  if (unfinished) {
+    answer.set("unfinished", true);
+  }
+  return answer;
+}
+
+common::Object RateLimited(std::optional<common::Value> retry_after_ms) {
+  common::Object refused;
+  refused.set("op", "error");
+  refused.set("version", int64_t{kDhtWireVersion});
+  refused.set("code", "rate_limited");
+  refused.set("message", "dht help limited");
+  if (retry_after_ms) {
+    refused.set("retry_after_ms", *retry_after_ms);
+  }
+  return refused;
+}
+
+/** A asks through helpers; B and R are scripted, or (Real) B helps and R holds its own record. */
+struct Asker {
+  std::unique_ptr<test::AmpMeshTripleHarness> h;
+  std::unique_ptr<AmpDhtProtocol> a;
+  std::unique_ptr<AmpDhtProtocol> b;
+  std::unique_ptr<AmpDhtProtocol> r;
+  ScriptedHelper scripted_b;
+  ScriptedHelper scripted_r;
+
+  static AmpDhtProtocolConfig ConfigFor(const std::string& peer_id, const std::string& ma,
+                                        const pp::amp::MshIdentity& id, std::vector<std::string> query_peers) {
+    AmpDhtProtocolConfig cfg;
+    cfg.local_peer_id = peer_id;
+    cfg.listen_multiaddrs = {ma};
+    cfg.device_signing_secret = id.ml_dsa_secret_key;
+    cfg.device_signing_public = id.ml_dsa_public_key;
+    cfg.query_peer_keys = std::move(query_peers);
+    return cfg;
+  }
+
+  DhtClocks Clocks() const {
+    return DhtClocks{.steady_ms = [clock = h->clock] { return clock->NowMs(); }};
+  }
+
+  /** A, a host that does not take part, looking up through `helpers` (B and R by name). */
+  void StartAsker(const std::function<void(AmpDhtProtocolConfig&)>& tune) {
+    EXPECT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_b, h->ma_b)));
+    EXPECT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+    a = std::make_unique<AmpDhtProtocol>(*h->runtime_a, AmpDhtProtocol::WorkerPost{}, Clocks());
+    AmpDhtProtocolConfig cfg = ConfigFor(h->peer_id_a, h->ma_a, h->alice, {});
+    cfg.lookup = DhtLookupMode::Helped;
+    cfg.helpers = {h->peer_id_b, h->peer_id_r};
+    if (tune) {
+      tune(cfg);
+    }
+    a->Configure(cfg);
+    a->Start();
+  }
+
+  static Asker Scripted(ScriptedHelper::Answer b, ScriptedHelper::Answer r,
+                        const std::function<void(AmpDhtProtocolConfig&)>& tune = {}) {
+    Asker out;
+    auto created = test::AmpMeshTripleHarness::Create();
+    EXPECT_TRUE(static_cast<bool>(created)) << created.error().message;
+    out.h = std::move(*created);
+    *out.scripted_b.answer = std::move(b);
+    *out.scripted_r.answer = std::move(r);
+    out.scripted_b.Install(*out.h->runtime_b);
+    out.scripted_r.Install(*out.h->runtime_r);
+    out.StartAsker(tune);
+    return out;
+  }
+
+  /** B helps and has R in its table; R holds its own record, which only R serves. */
+  static Asker Real(const std::function<void(AmpDhtProtocolConfig&)>& tune = {}) {
+    Asker out;
+    auto created = test::AmpMeshTripleHarness::Create();
+    EXPECT_TRUE(static_cast<bool>(created)) << created.error().message;
+    out.h = std::move(*created);
+    test::AmpMeshTripleHarness& h = *out.h;
+    EXPECT_TRUE(static_cast<bool>(h.runtime_b->RegisterEndpoint(h.peer_id_r, h.ma_r)));
+    out.r = std::make_unique<AmpDhtProtocol>(*h.runtime_r, AmpDhtProtocol::WorkerPost{}, out.Clocks());
+    out.b = std::make_unique<AmpDhtProtocol>(*h.runtime_b, AmpDhtProtocol::WorkerPost{}, out.Clocks());
+    AmpDhtProtocolConfig cfg_r = ConfigFor(h.peer_id_r, h.ma_r, h.relay, {});
+    cfg_r.participate = true;
+    auto r_publishes = std::make_shared<std::atomic<bool>>(true);
+    cfg_r.may_publish = [r_publishes] { return r_publishes->load(); };
+    out.r->Configure(cfg_r);
+    out.r->Start();
+    AmpDhtProtocolConfig cfg_b = ConfigFor(h.peer_id_b, h.ma_b, h.bob, {h.peer_id_r});
+    cfg_b.participate = true;
+    cfg_b.help = true;
+    out.b->Configure(cfg_b);
+    out.b->Start();
+    h.PumpUntil([&] { return out.b->RoutingTable().Contains(h.peer_id_r); }, 4000);
+    EXPECT_TRUE(out.b->RoutingTable().Contains(h.peer_id_r));
+    r_publishes->store(false);
+    out.StartAsker([&](AmpDhtProtocolConfig& cfg) {
+      cfg.helpers = {h.peer_id_b};
+      if (tune) {
+        tune(cfg);
+      }
+    });
+    return out;
+  }
+
+  Asker() = default;
+  Asker(Asker&&) = default;
+  ~Asker() {
+    if (h) {
+      h->runtime_b->RemoveProtocolHandler(kDhtProtocolId);
+      h->runtime_r->RemoveProtocolHandler(kDhtProtocolId);
+    }
+    for (AmpDhtProtocol* node : {a.get(), b.get(), r.get()}) {
+      if (node) {
+        node->Stop();
+      }
+    }
+  }
+
+  FoundRoe Find(const std::string& target, const size_t max_rounds = 30'000,
+                const std::function<void(int64_t)>& each_round = {}) {
+    SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+    const int64_t start = h->clock->NowMs();
+    a->FindPeer(target, [&wait](FoundRoe found) { wait.Finish(std::move(found)); });
+    for (size_t i = 0; i < max_rounds && !wait.IsSettled(); ++i) {
+      h->PumpAll();
+      if (each_round) {
+        each_round(h->clock->NowMs() - start);
+      }
+    }
+    EXPECT_TRUE(wait.IsSettled());
+    if (!wait.IsSettled()) {
+      return FoundRoe::error(AmpDhtProtocol::Failure::Of(Err::Generic, "test: never answered"));
+    }
+    return wait.Wait(std::chrono::milliseconds(0), AmpDhtProtocol::Failure::Of(Err::Generic, "test: never answered"));
+  }
+
+  /** Lets `ms` pass, then pumps until the links that went quiet meanwhile are seen gone. */
+  void Wait(const int64_t ms) {
+    h->clock->Advance(ms);
+    for (int i = 0; i < 2000; ++i) {
+      h->PumpAll();
+    }
+  }
+
+  size_t AsksB() const { return scripted_b.asks->load(); }
+  size_t AsksR() const { return scripted_r.asks->load(); }
+};
+
+Err CodeOf(const FoundRoe& found) {
+  return found ? Err::Ok : found.error().GetCode();
+}
+
+TEST(DhtHelpedLookupTest, AHelperFindsTheRecordAndTheResultNamesIt) {
+  Asker asker = Asker::Real();
+  test::AmpMeshTripleHarness& h = *asker.h;
+  EXPECT_EQ(asker.a->Lookup(), DhtLookupMode::Helped);
+
+  const FoundRoe found = asker.Find(h.peer_id_r);
+  ASSERT_TRUE(found) << found.error().message;
+  EXPECT_EQ(found.value().record.peer_id, h.peer_id_r);
+  EXPECT_EQ(found.value().helper, h.peer_id_b);
+  EXPECT_FALSE(found.value().from_cache);
+  EXPECT_EQ(asker.a->Stats().helped_asks, 1u);
+  EXPECT_EQ(asker.b->Stats().help_walks_strangers, 1u);
+
+  // Held now: answered at once, naming no helper.
+  const FoundRoe held = asker.Find(h.peer_id_r);
+  ASSERT_TRUE(held);
+  EXPECT_TRUE(held.value().from_cache);
+  EXPECT_TRUE(held.value().helper.empty());
+  EXPECT_EQ(asker.a->Stats().helped_asks, 1u);
+}
+
+TEST(DhtHelpedLookupTest, AHelpedMissIsKeptAsAnyMissIs) {
+  Asker asker = Asker::Real();
+  EXPECT_EQ(CodeOf(asker.Find(kNobody)), Err::NotFound);
+  EXPECT_EQ(asker.a->Stats().helped_asks, 1u);
+  EXPECT_EQ(CodeOf(asker.Find(kNobody)), Err::NotFound);
+  EXPECT_EQ(asker.a->Stats().helped_asks, 1u) << "the miss is kept 60 s: no new ask";
+  asker.Wait(DhtClient::kNotFoundCacheMs);
+  EXPECT_EQ(CodeOf(asker.Find(kNobody)), Err::NotFound);
+  EXPECT_EQ(asker.a->Stats().helped_asks, 2u);
+}
+
+TEST(DhtHelpedLookupTest, AHelpedLookupNeverAsksTheQueryPeers) {
+  Asker asker = Asker::Scripted([](const common::Object&, size_t) { return std::nullopt; },
+                                [](const common::Object&, size_t) { return std::nullopt; },
+                                [](AmpDhtProtocolConfig& cfg) {
+                                  cfg.query_peer_keys = cfg.helpers; // B and R as query peers, and as helpers none
+                                  cfg.helpers = {};
+                                });
+  const FoundRoe found = asker.Find(kNobody);
+  EXPECT_EQ(CodeOf(found), Err::NoHelpers);
+  EXPECT_EQ(asker.AsksB() + asker.AsksR(), 0u);
+  // No miss is kept: asked again, it fails the same way, not NotFound.
+  EXPECT_EQ(CodeOf(asker.Find(kNobody)), Err::NoHelpers);
+}
+
+TEST(DhtHelpedLookupTest, AnUnfinishedAnswerIsAskedAgainOnceBeforeTheNextHelper) {
+  const auto unfinished_then_walked = [](const common::Object& request, const size_t nth) {
+    const std::string target = request.getString("peer_id").value_or("");
+    return nth == 0 ? Result(target, false, true) : Result(target, true);
+  };
+  const auto always_unfinished = [](const common::Object& request, size_t) {
+    return std::optional<common::Object>(Result(request.getString("peer_id").value_or(""), false, true));
+  };
+  Asker asker = Asker::Scripted(always_unfinished, unfinished_then_walked);
+  EXPECT_EQ(CodeOf(asker.Find(kNobody)), Err::NotFound);
+  EXPECT_EQ(asker.AsksB(), 2u) << "B: asked, unfinished, asked once more, unfinished again: passed on";
+  EXPECT_EQ(asker.AsksR(), 2u) << "R: unfinished, then walked";
+  EXPECT_EQ(asker.scripted_b.walk_asks->load(), 2u);
+  EXPECT_EQ(asker.a->Stats().helped_asks, 4u);
+  EXPECT_EQ(CodeOf(asker.Find(kNobody)), Err::NotFound);
+  EXPECT_EQ(asker.AsksB() + asker.AsksR(), 4u) << "an unfinished answer was never kept; the walked one is";
+}
+
+TEST(DhtHelpedLookupTest, AHelperThatDidNotWalkPassesTheLookupOnAndNoMissIsKept) {
+  // An older server's answer (no `walked`, hints), and fields of the wrong type, read as no walk (§ 8.1).
+  const auto older = [](const common::Object& request, size_t) {
+    return std::optional<common::Object>(Result(request.getString("peer_id").value_or(""), std::nullopt));
+  };
+  const auto odd = [](const common::Object& request, size_t) {
+    common::Object answer = Result(request.getString("peer_id").value_or(""), std::nullopt);
+    answer.set("walked", "true");
+    answer.set("unfinished", int64_t{1});
+    return std::optional<common::Object>(answer);
+  };
+  Asker asker = Asker::Scripted(older, odd);
+  const FoundRoe found = asker.Find(kNobody);
+  EXPECT_NE(CodeOf(found), Err::NotFound);
+  EXPECT_NE(CodeOf(found), Err::Ok);
+  EXPECT_EQ(asker.AsksB(), 1u);
+  EXPECT_EQ(asker.AsksR(), 1u) << "a wrong-typed `unfinished` is no reason to ask again";
+  (void)asker.Find(kNobody);
+  EXPECT_EQ(asker.AsksB() + asker.AsksR(), 4u) << "no miss was kept: asked again";
+}
+
+TEST(DhtHelpedLookupTest, ABadRecordFromAHelperPassesTheLookupOn) {
+  const auto bad = [](const common::Object& request, size_t) {
+    common::Object answer = Result(request.getString("peer_id").value_or(""), true);
+    common::Object junk; // a version this build reads, and addresses of the wrong type: malformed
+    junk.set("version", int64_t{kPeerRoutingRecordVersion});
+    junk.set("peer_id", request.getString("peer_id").value_or(""));
+    junk.set("multiaddrs", "not-a-list");
+    answer.set("records", common::makeArray({common::Value(std::make_shared<common::Object>(junk))}));
+    return std::optional<common::Object>(answer);
+  };
+  const auto walked = [](const common::Object& request, size_t) {
+    return std::optional<common::Object>(Result(request.getString("peer_id").value_or(""), true));
+  };
+  Asker asker = Asker::Scripted(bad, walked);
+  EXPECT_EQ(CodeOf(asker.Find(kNobody)), Err::NotFound);
+  EXPECT_EQ(asker.AsksB(), 1u);
+  EXPECT_EQ(asker.AsksR(), 1u) << "B's word with a bad record is no miss: R is asked";
+}
+
+/** B refuses with `retry_after_ms` as given; it is the only helper listed. */
+struct HeldCase {
+  std::optional<common::Value> given;
+  int64_t held_ms;
+};
+
+TEST(DhtHelpedLookupTest, AHelperThatAnsweredRateLimitedIsHeldForItsRetryAfterWithinTheBounds) {
+  const std::vector<HeldCase> cases = {
+      {common::Value(int64_t{0}), kRetryAfterLeastMs},
+      {common::Value(int64_t{-5}), kRetryAfterLeastMs},
+      {common::Value(int64_t{2500}), 2500},
+      {common::Value(std::numeric_limits<int64_t>::max()), kRetryAfterMostMs},
+      {common::Value(std::string("1000")), kRetryAfterAbsentMs},
+      {common::Value(2.5), kRetryAfterAbsentMs},
+      {std::nullopt, kRetryAfterAbsentMs},
+  };
+  for (const HeldCase& c : cases) {
+    SCOPED_TRACE(c.given ? common::DumpJson(*c.given) : std::string("absent"));
+    Asker asker = Asker::Scripted([given = c.given](const common::Object&, size_t) { return RateLimited(given); },
+                                  [](const common::Object&, size_t) { return std::nullopt; },
+                                  [](AmpDhtProtocolConfig& cfg) { cfg.helpers.resize(1); });
+    const FoundRoe refused = asker.Find(kNobody);
+    EXPECT_EQ(CodeOf(refused), Err::ProtocolError) << (refused ? "" : refused.error().message);
+    EXPECT_EQ(asker.AsksB(), 1u);
+    EXPECT_EQ(asker.a->Stats().helpers_held, 1u);
+    // Held: skipped unasked, and with nobody else to ask the lookup has no helper. No miss either way.
+    EXPECT_EQ(CodeOf(asker.Find(kNobodyElse)), Err::NoHelpers);
+    EXPECT_EQ(asker.AsksB(), 1u);
+    // The hold began when B's refusal arrived, at most a few rounds (1 ms each) before the lookup above ended.
+    asker.h->clock->Advance(c.held_ms - 20);
+    EXPECT_EQ(CodeOf(asker.Find(kNobody, 5)), Err::NoHelpers) << "still held just before its end";
+    asker.h->clock->Advance(20);
+    (void)asker.Find(kNobody);
+    EXPECT_EQ(asker.AsksB(), 2u) << "asked again once the hold ended";
+  }
+}
+
+TEST(DhtHelpedLookupTest, ALookupAsksAtMostThreeHelpers) {
+  // Three listed helpers fail at once (no address known for them): each was asked, so B, fourth, never is.
+  Asker asker = Asker::Scripted(
+      [](const common::Object& request, size_t) {
+        return std::optional<common::Object>(Result(request.getString("peer_id").value_or(""), true));
+      },
+      [](const common::Object&, size_t) { return std::nullopt; },
+      [](AmpDhtProtocolConfig& cfg) {
+        cfg.helpers = {"QmUnknownHelperOne", "QmUnknownHelperTwo", "QmUnknownHelperThree", cfg.helpers.front()};
+      });
+  const FoundRoe found = asker.Find(kNobody);
+  EXPECT_EQ(CodeOf(found), Err::EndpointNotRegistered);
+  EXPECT_EQ(asker.AsksB(), 0u);
+  EXPECT_EQ(asker.a->Stats().helped_asks, kHelpersAskedPerLookup);
+}
+
+/**
+ * As a helper's deadline answers: B holds the first ask and answers it `unfinished` at 8 s (its walk's deadline), then
+ * holds the ask again past A's 10 s; R is asked at about 18 s and holds. `answer_r_at`: R answers then (walked).
+ */
+FoundRoe FindPastBDeadline(Asker& asker, const std::optional<int64_t> answer_r_at, int64_t& took) {
+  bool b_answered = false;
+  bool r_answered = false;
+  const int64_t start = asker.h->clock->NowMs();
+  FoundRoe found = asker.Find(kNobody, 40'000, [&](const int64_t elapsed) {
+    if (!b_answered && elapsed >= kHelpWalkDeadlineMs && !asker.scripted_b.held->empty()) {
+      b_answered = true;
+      asker.scripted_b.AnswerHeld(Result(kNobody, false, true));
+    }
+    if (answer_r_at && !r_answered && elapsed >= *answer_r_at && !asker.scripted_r.held->empty()) {
+      r_answered = true;
+      asker.scripted_r.AnswerHeld(Result(kNobody, true));
+    }
+  });
+  took = asker.h->clock->NowMs() - start;
+  EXPECT_TRUE(b_answered);
+  EXPECT_EQ(r_answered, answer_r_at.has_value());
+  return found;
+}
+
+const auto kHold = [](const common::Object&, size_t) -> std::optional<common::Object> { return std::nullopt; };
+
+// The lookup ends at its budget, lets go of R's ask (its channel closes, so a helper's slot frees), and keeps no miss.
+TEST(DhtHelpedLookupTest, AHelpedLookupEndsAtItsBudgetAndLetsGoOfTheAskInFlight) {
+  Asker asker = Asker::Scripted(kHold, kHold);
+  int64_t took = 0;
+  const FoundRoe found = FindPastBDeadline(asker, std::nullopt, took);
+  EXPECT_EQ(CodeOf(found), Err::Timeout);
+  EXPECT_GE(took, kHelpedLookupBudgetMs);
+  EXPECT_LE(took, kHelpedLookupBudgetMs + 50);
+  EXPECT_EQ(asker.AsksB(), 2u);
+  EXPECT_EQ(asker.AsksR(), 1u);
+  EXPECT_EQ(asker.a->Stats().helped_lookups_out_of_time, 1u);
+  asker.h->PumpUntil([&] { return asker.scripted_r.closed->load() > 0; }, 200);
+  EXPECT_EQ(asker.scripted_r.closed->load(), 1u) << "the ask in flight was let go: its channel closed";
+  // No miss was kept: the next lookup asks again.
+  const auto walked = [](const common::Object& request, size_t) {
+    return std::optional<common::Object>(Result(request.getString("peer_id").value_or(""), true));
+  };
+  *asker.scripted_b.answer = walked;
+  *asker.scripted_r.answer = walked;
+  EXPECT_EQ(CodeOf(asker.Find(kNobody, 2000)), Err::NotFound);
+  EXPECT_EQ(asker.AsksB() + asker.AsksR(), 4u);
+}
+
+TEST(DhtHelpedLookupTest, AnAnswerJustBeforeTheBudgetEndsTheLookup) {
+  Asker asker = Asker::Scripted(kHold, kHold);
+  int64_t took = 0;
+  const FoundRoe found = FindPastBDeadline(asker, kHelpedLookupBudgetMs - 100, took);
+  EXPECT_EQ(CodeOf(found), Err::NotFound);
+  EXPECT_LT(took, kHelpedLookupBudgetMs);
+  EXPECT_EQ(asker.a->Stats().helped_lookups_out_of_time, 0u);
+}
+
+TEST(DhtHelpedLookupTest, ByTargetMovesATargetsNextLookupOnAfterAMiss) {
+  const auto walked = [](const common::Object& request, size_t) {
+    return std::optional<common::Object>(Result(request.getString("peer_id").value_or(""), true));
+  };
+  Asker asker = Asker::Scripted(walked, walked, [](AmpDhtProtocolConfig& cfg) {
+    cfg.helper_order = DhtHelperOrder::ByTarget;
+    cfg.helper_order_secret = std::vector<uint8_t>(32, 3);
+  });
+  EXPECT_EQ(asker.a->HelperOrder(), DhtHelperOrder::ByTarget);
+  EXPECT_EQ(CodeOf(asker.Find(kNobody)), Err::NotFound);
+  const bool b_first = asker.AsksB() == 1;
+  EXPECT_EQ(asker.AsksB() + asker.AsksR(), 1u);
+  asker.Wait(DhtClient::kNotFoundCacheMs);
+  EXPECT_EQ(CodeOf(asker.Find(kNobody)), Err::NotFound);
+  EXPECT_EQ(asker.AsksB(), 1u) << "each helper asked once: the second lookup went to the other";
+  EXPECT_EQ(asker.AsksR(), 1u);
+  // Another target keeps its own order: a lookup of it asks its first, whichever that is, and once.
+  EXPECT_EQ(CodeOf(asker.Find(kNobodyElse)), Err::NotFound);
+  EXPECT_EQ(asker.AsksB() + asker.AsksR(), 3u);
+  (void)b_first;
+}
+
+// Nothing crosses the link while the helper walks: the asker's own end holds it warm (§ 8.4), not leaning on the
+// helper's. B holds the ask and keeps no cadence; the ask ends at its 10 s timeout, over a link still up.
+TEST(DhtHelpedLookupTest, TheAskersEndHoldsTheLinkWhileTheHelperWalks) {
+  Asker asker = Asker::Scripted([](const common::Object&, size_t) { return std::nullopt; },
+                                [](const common::Object&, size_t) { return std::nullopt; },
+                                [](AmpDhtProtocolConfig& cfg) { cfg.helpers.resize(1); });
+  pp::amp::KeepaliveTier at_six_seconds = pp::amp::KeepaliveTier::None;
+  bool up_at_six_seconds = false;
+  bool seen = false;
+  const int64_t start = asker.h->clock->NowMs();
+  const FoundRoe found = asker.Find(kNobody, 30'000, [&](const int64_t elapsed) {
+    if (!seen && elapsed >= 6000) {
+      seen = true;
+      at_six_seconds = asker.h->runtime_a->SnapshotByPeerId(asker.h->peer_id_b).keepalive_tier;
+      up_at_six_seconds = asker.h->runtime_a->IsConnected(asker.h->peer_id_b);
+    }
+  });
+  EXPECT_NE(CodeOf(found), Err::Ok);
+  EXPECT_GE(asker.h->clock->NowMs() - start, kHelpedAskTimeoutMs) << "the ask waited out its own timeout";
+  EXPECT_EQ(at_six_seconds, pp::amp::KeepaliveTier::Warm);
+  EXPECT_TRUE(up_at_six_seconds);
+  asker.h->PumpAll();
+  EXPECT_EQ(asker.h->runtime_a->SnapshotByPeerId(asker.h->peer_id_b).keepalive_tier, pp::amp::KeepaliveTier::None)
+      << "the ask ended: its hold went";
+}
+
+TEST(DhtHelpedLookupTest, TheModeAndOrderInForceAreReadable) {
+  auto created = test::AmpMeshTripleHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created));
+  test::AmpMeshTripleHarness& h = **created;
+  AmpDhtProtocol node(*h.runtime_a);
+  const auto configure = [&](const std::function<void(AmpDhtProtocolConfig&)>& tune) {
+    AmpDhtProtocolConfig cfg = Asker::ConfigFor(h.peer_id_a, h.ma_a, h.alice, {});
+    tune(cfg);
+    node.Configure(cfg);
+  };
+  const auto status = [&] { return common::TryParseObject(node.FormatOpsStatusJson()).value_or(common::Object{}); };
+
+  configure([](AmpDhtProtocolConfig&) {});
+  EXPECT_EQ(node.Lookup(), DhtLookupMode::QueryPeers) << "unset, not taking part: today's";
+  configure([](AmpDhtProtocolConfig& cfg) { cfg.participate = true; });
+  EXPECT_EQ(node.Lookup(), DhtLookupMode::Walk) << "unset, taking part: today's";
+  EXPECT_EQ(status().getString("lookup").value_or(""), "walk");
+  configure([](AmpDhtProtocolConfig& cfg) { cfg.lookup = DhtLookupMode::Walk; });
+  EXPECT_EQ(node.Lookup(), DhtLookupMode::QueryPeers) << "Walk needs participate";
+  EXPECT_EQ(status().getString("lookup").value_or(""), "query_peers");
+  EXPECT_FALSE(status().getObject("helped"));
+  configure([](AmpDhtProtocolConfig& cfg) {
+    cfg.participate = true;
+    cfg.lookup = DhtLookupMode::QueryPeers;
+  });
+  EXPECT_EQ(node.Lookup(), DhtLookupMode::QueryPeers);
+
+  configure([](AmpDhtProtocolConfig& cfg) {
+    cfg.lookup = DhtLookupMode::Helped;
+    cfg.helper_order = DhtHelperOrder::ByTarget;
+    cfg.helper_order_secret = std::vector<uint8_t>(kHelperOrderSecretLeastBytes - 1, 1);
+  });
+  EXPECT_EQ(node.Lookup(), DhtLookupMode::Helped);
+  EXPECT_EQ(node.HelperOrder(), DhtHelperOrder::InTurn) << "a secret too short refuses ByTarget";
+  const common::Object helped_status = status();
+  EXPECT_EQ(helped_status.getString("lookup").value_or(""), "helped");
+  ASSERT_TRUE(helped_status.getObject("helped"));
+  EXPECT_EQ(helped_status.getObject("helped")->getString("helper_order").value_or(""), "in_turn");
+  configure([](AmpDhtProtocolConfig& cfg) {
+    cfg.lookup = DhtLookupMode::Helped;
+    cfg.helper_order = DhtHelperOrder::ByTarget;
+    cfg.helper_order_secret = std::vector<uint8_t>(kHelperOrderSecretLeastBytes, 1);
+  });
+  EXPECT_EQ(node.HelperOrder(), DhtHelperOrder::ByTarget);
+  configure([](AmpDhtProtocolConfig& cfg) {
+    cfg.lookup = DhtLookupMode::Helped;
+    cfg.helper_order = DhtHelperOrder::ByTarget;
+  });
+  EXPECT_EQ(node.HelperOrder(), DhtHelperOrder::ByTarget) << "none given: one is drawn";
+  EXPECT_EQ(status().getObject("helped")->getString("helper_order").value_or(""), "by_target");
+}
+
+} // namespace
+} // namespace pp::mesh

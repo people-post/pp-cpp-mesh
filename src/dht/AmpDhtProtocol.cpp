@@ -186,6 +186,11 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.records_older = outbound.records_older;
   stats.publish_backoff_seconds = outbound.publish_backoff_seconds;
   stats.publish_settle_seconds = outbound.publish_settle_seconds;
+  stats.lookup = outbound.lookup;
+  stats.helper_order = outbound.helper_order;
+  stats.helped_asks = outbound.helped_asks;
+  stats.helped_lookups_out_of_time = outbound.helped_lookups_out_of_time;
+  stats.helpers_held = outbound.helpers_held;
   return stats;
 }
 
@@ -211,6 +216,15 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
   object.set("records_older", static_cast<int64_t>(stats.records_older));
   object.set("publish_backoff_seconds", stats.publish_backoff_seconds);
   object.set("publish_settle_seconds", stats.publish_settle_seconds);
+  object.set("lookup", DhtLookupModeName(stats.lookup)); // in force (docs/DHT.md § 8.4)
+  if (stats.lookup == DhtLookupMode::Helped) {           // counts only, never a helper or a target
+    common::Object helped;
+    helped.set("helper_order", DhtHelperOrderName(stats.helper_order));
+    helped.set("asks", static_cast<int64_t>(stats.helped_asks));
+    helped.set("out_of_time", static_cast<int64_t>(stats.helped_lookups_out_of_time));
+    helped.set("helpers_held", static_cast<int64_t>(stats.helpers_held));
+    object.set("helped", std::move(helped));
+  }
   if (stats.help) { // counts only, never an asker or a target (docs/DHT.md § 8.3)
     common::Object help;
     help.set("walks_known", static_cast<int64_t>(stats.help_walks_known));

@@ -121,10 +121,22 @@ int64_t DhtClient::NextPublishSettleSeconds(const int64_t previous_seconds, cons
 
 DhtClient::DhtClient(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, DhtFoundRecords& found,
                      DhtRoutingTable& table, DhtClocks clocks)
-    : runtime_(runtime), store_(store), found_(found), table_(table), clocks_(std::move(clocks)) {}
+    : runtime_(runtime), store_(store), found_(found), table_(table), clocks_(std::move(clocks)), helpers_(clocks_) {}
 
 void DhtClient::Configure(const AmpDhtProtocolConfig& config) {
   config_ = config;
+  DhtLookupMode mode = config.lookup.value_or(config.participate ? DhtLookupMode::Walk : DhtLookupMode::QueryPeers);
+  if (mode == DhtLookupMode::Walk && !config.participate) {
+    // Walking needs taking part (D2): today's behaviour stays, and the mode in force says so (docs/DHT.md § 8.4).
+    DhtLog().error << "dht: lookup Walk needs participate; looking up through the query peers";
+    mode = DhtLookupMode::QueryPeers;
+  }
+  lookup_.store(mode, std::memory_order_release);
+  const DhtHelperOrder order = helpers_.Configure(config.helper_order, config.helper_order_secret);
+  if (order != config.helper_order) {
+    DhtLog().error << "dht: helper_order_secret is shorter than " << kHelperOrderSecretLeastBytes
+                   << " bytes; helpers are asked in turn";
+  }
 }
 
 void DhtClient::SetDeviceSigner(MeshDeviceSigner sign, std::vector<uint8_t> public_key) {
@@ -242,22 +254,25 @@ void DhtClient::PingContact(const DhtContact& contact) {
   request.set("op", "ping");
   request.set("req_id", util::GenerateUuid());
   request.set("version", int64_t{kDhtWireVersion});
-  Rpc(contact.peer_id, request, [this, contact](RpcRoe resp) {
-    {
-      std::lock_guard lock(ping_mutex_);
-      pinging_.erase(contact.peer_id);
-    }
-    if (resp && resp->getString("op").value_or("") == "pong" &&
-        resp->getString("peer_id").value_or("") == contact.peer_id) {
-      table_.NoteHeard(contact.peer_id, contact.multiaddr, clocks_.SteadyMs());
-    } else if (resp || resp.error().GetCode() != Err::NotStarted) {
-      table_.Remove(contact.peer_id); // a replacement moves in
-    }
-  });
+  Rpc(
+      contact.peer_id, request,
+      [this, contact](RpcRoe resp) {
+        {
+          std::lock_guard lock(ping_mutex_);
+          pinging_.erase(contact.peer_id);
+        }
+        if (resp && resp->getString("op").value_or("") == "pong" &&
+            resp->getString("peer_id").value_or("") == contact.peer_id) {
+          table_.NoteHeard(contact.peer_id, contact.multiaddr, clocks_.SteadyMs());
+        } else if (resp || resp.error().GetCode() != Err::NotStarted) {
+          table_.Remove(contact.peer_id); // a replacement moves in
+        }
+      },
+      RpcOptions{});
 }
 
 void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::function<void(RpcRoe)> on_response,
-                    const pp::amp::LinkWork work) {
+                    RpcOptions options) {
   if (!IsStarted()) {
     on_response(RpcRoe::error(Failure::Of(Err::NotStarted, "dht service stopped")));
     return;
@@ -270,7 +285,9 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
     on_response(RpcRoe::error(Failure::Of(Err::NotServed, "dht: peer does not serve the dht (held)")));
     return;
   }
-  const auto timeout = ControlTimeout(config_.tunables);
+  const pp::amp::LinkWork work = options.work;
+  const bool hold_link = options.hold_link;
+  const auto timeout = options.timeout.value_or(ControlTimeout(config_.tunables));
   pp::amp::ChannelPolicy policy = pp::amp::ControlJsonChannelPolicy(timeout);
   policy.yielding = work == pp::amp::LinkWork::Yielding; // the open and the bind both: it claims no link
   // Amp's own time: AmpAwaitChannelOpen takes a deadline on the runtime's steady clock.
@@ -288,18 +305,23 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
     }
     on_response(std::move(value));
   };
+  if (options.let_go) {
+    // Let go: answered now, and its channel (if bound) closed, which ends the ask at the far side too.
+    *options.let_go = [finish] { finish(RpcRoe::error(Failure::Of(Err::Timeout, "dht ask let go"))); };
+  }
 
   runtime_.EnsureAssociation(
       peer_key, work,
-      [this, peer_key, request_json, finish, session_holder, deadline, policy](pp::amp::LinkRoe assoc) mutable {
+      [this, peer_key, request_json, finish, session_holder, deadline, policy, settled,
+       hold_link](pp::amp::LinkRoe assoc) mutable {
         if (!assoc) {
           finish(RpcRoe::error(WrapLinkFailure(assoc.error())));
           return;
         }
         runtime_.OpenChannel(
             peer_key, kDhtProtocolId, policy,
-            [this, peer_key, request_json, finish, session_holder, deadline,
-             policy](pp::amp::ChannelRoe channel) mutable {
+            [this, peer_key, request_json, finish, session_holder, deadline, policy, settled,
+             hold_link](pp::amp::ChannelRoe channel) mutable {
               if (!channel) {
                 finish(RpcRoe::error(WrapLinkFailure(channel.error())));
                 return;
@@ -313,8 +335,11 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
               // refusal, not silence.
               AmpAwaitChannelOpen(
                   runtime_, peer_key, channel_id, deadline,
-                  [this, peer_key, channel_id, request_json, finish, session_holder,
-                   policy](const pp::amp::ChannelOpenRoe opened) mutable {
+                  [this, peer_key, channel_id, request_json, finish, session_holder, policy, settled,
+                   hold_link](const pp::amp::ChannelOpenRoe opened) mutable {
+                    if (settled->load(std::memory_order_acquire)) {
+                      return; // let go before the open settled: the request is never sent
+                    }
                     if (!IsStarted()) {
                       finish(RpcRoe::error(Failure::Of(Err::NotStarted, "dht service stopped")));
                       return;
@@ -358,6 +383,11 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
                     if (!(*session_holder)->Send(JsonToBody(request_json))) {
                       finish(RpcRoe::error(Failure::Of(Err::ProtocolError, "dht request send failed")));
                       return;
+                    }
+                    if (hold_link) {
+                      // Nothing crosses the link while the helper walks: this end holds it warm too, not leaning on
+                      // the helper's (docs/DHT.md § 8.4). Closing the channel, on any way out, lets it go.
+                      (void)(*session_holder)->SetKeepaliveTier(pp::amp::KeepaliveTier::Warm);
                     }
                   });
             });
@@ -494,7 +524,7 @@ void DhtClient::PublishSelfIfDue() {
          }
          for (const std::string& peer_key : targets) {
            if (peer_key != config_.local_peer_id && !HeldDown(peer_key)) {
-             Rpc(peer_key, store_req, [](RpcRoe) {});
+             Rpc(peer_key, store_req, [](RpcRoe) {}, RpcOptions{});
            }
          }
          {
@@ -530,7 +560,9 @@ void DhtClient::WarmQueryPeersIfDue(const int64_t now) {
         continue;
       }
     }
-    FindPeer(peer_key, [this, peer_key](FindPeerRoe found) { NoteWarmResult(peer_key, static_cast<bool>(found)); });
+    // A query peer's own record is looked for in any mode (docs/DHT.md § 8.4): taking part, by a walk.
+    FindPeerIn(config_.participate ? DhtLookupMode::Walk : DhtLookupMode::QueryPeers, peer_key,
+               [this, peer_key](FindPeerRoe found) { NoteWarmResult(peer_key, static_cast<bool>(found)); });
   }
 }
 
@@ -631,6 +663,11 @@ void DhtClient::RefreshIfDue() {
 }
 
 void DhtClient::FindPeer(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done) {
+  FindPeerIn(Lookup(), target_peer_id, std::move(on_done));
+}
+
+void DhtClient::FindPeerIn(const DhtLookupMode mode, const std::string& target_peer_id,
+                           std::function<void(FindPeerRoe)> on_done) {
   if (!IsStarted()) {
     on_done(FindPeerRoe::error(Failure::Of(Err::NotStarted, "dht service not started")));
     return;
@@ -675,28 +712,201 @@ void DhtClient::FindPeer(const std::string& target_peer_id, std::function<void(F
     std::lock_guard lock(stats_mutex_);
     ++find_peer_issued_;
   }
-  Walk(target_peer_id, DhtLookup::Limits::ForK(table_.K()), [this, target_peer_id, on_done](WalkOutcome outcome) {
-    inflight_lookups_.fetch_sub(1, std::memory_order_acq_rel);
-    if (outcome.record) {
-      found_.Put(DhtFoundRecords::kSelf, *outcome.record);
-      DhtFindPeerResult result;
-      result.peer_id = target_peer_id;
-      result.record = std::move(*outcome.record);
-      on_done(std::move(result));
+  if (mode == DhtLookupMode::Helped) {
+    FindPeerHelped(target_peer_id, std::move(on_done));
+    return;
+  }
+  // QueryPeers asks the query peers alone and follows no hints, as a host that does not take part does (§ 4.4).
+  const bool wide = mode == DhtLookupMode::Walk;
+  Walk(
+      target_peer_id, DhtLookup::Limits::ForK(table_.K()),
+      [this, target_peer_id, on_done](WalkOutcome outcome) {
+        inflight_lookups_.fetch_sub(1, std::memory_order_acq_rel);
+        if (outcome.record) {
+          found_.Put(DhtFoundRecords::kSelf, *outcome.record);
+          DhtFindPeerResult result;
+          result.peer_id = target_peer_id;
+          result.record = std::move(*outcome.record);
+          on_done(std::move(result));
+          return;
+        }
+        // Someone answered and nobody had it — not just our link down, nor one of the closest refused here (§ 4.4).
+        if (outcome.answered > 0 && !outcome.not_looked) {
+          {
+            std::lock_guard lock(not_found_mutex_);
+            not_found_until_ms_[target_peer_id] = clocks_.SteadyMs() + kNotFoundCacheMs;
+          }
+          on_done(FindPeerRoe::error(Failure::Of(Err::NotFound, "find_peer not found")));
+          return;
+        }
+        on_done(FindPeerRoe::error(outcome.asked == 0
+                                       ? Failure::Of(Err::InvalidRequest, "no dht query peers configured")
+                                       : outcome.last_failure));
+      },
+      DhtFoundRecords::kSelf, std::chrono::milliseconds(kLookupBudgetMs), wide);
+}
+
+struct DhtClient::HelpedLookup {
+  std::string target;
+  /** The helpers in the order this lookup asks them (DhtHelpers::OrderFor). */
+  std::vector<std::string> order;
+  /** The place in `order` now, and the helpers asked so far (a skipped one is not). */
+  size_t next = 0;
+  size_t asked = 0;
+  /** The helper at `next` answered `unfinished` once and was asked again. */
+  bool asked_again = false;
+  /** Answered (io lane): nothing after it is told. */
+  bool settled = false;
+  /** Why no helper had it: what the last one asked answered, or that none could be asked. */
+  Failure last = Failure::Of(Err::NoHelpers, "dht: no helper to ask");
+  std::function<void(FindPeerRoe)> done;
+  /** Lets go of the ask in flight (RpcOptions::let_go). */
+  std::shared_ptr<std::function<void()>> let_go;
+};
+
+void DhtClient::FindPeerHelped(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done) {
+  auto lookup = std::make_shared<HelpedLookup>();
+  lookup->target = target_peer_id;
+  lookup->order = helpers_.OrderFor(target_peer_id, config_.helpers);
+  lookup->done = std::move(on_done);
+  if (lookup->order.empty()) {
+    // The consumer chose whom its lookups go to: no falling back to the query peers (docs/DHT.md § 8.4).
+    FinishHelped(lookup, FindPeerRoe::error(Failure::Of(Err::NoHelpers, "dht: no helpers listed")));
+    return;
+  }
+  // The whole lookup ends by its budget: the ask still in flight is let go, so the helper's slot frees (its walk,
+  // if it settles, answers this asker's next lookup from what it kept).
+  runtime_.PostAfter(std::chrono::milliseconds(kHelpedLookupBudgetMs), timers_.Bind([this, lookup] {
+    if (lookup->settled) {
       return;
     }
-    // Someone answered and nobody had it — not just our link down, nor one of the closest refused here (§ 4.4).
-    if (outcome.answered > 0 && !outcome.not_looked) {
-      {
-        std::lock_guard lock(not_found_mutex_);
-        not_found_until_ms_[target_peer_id] = clocks_.SteadyMs() + kNotFoundCacheMs;
-      }
-      on_done(FindPeerRoe::error(Failure::Of(Err::NotFound, "find_peer not found")));
-      return;
+    {
+      std::lock_guard lock(stats_mutex_);
+      ++helped_lookups_out_of_time_;
     }
-    on_done(FindPeerRoe::error(outcome.asked == 0 ? Failure::Of(Err::InvalidRequest, "no dht query peers configured")
-                                                  : outcome.last_failure));
-  });
+    const std::shared_ptr<std::function<void()>> let_go = std::move(lookup->let_go);
+    FinishHelped(lookup, FindPeerRoe::error(Failure::Of(Err::Timeout, "dht: helped lookup out of time")));
+    if (let_go && *let_go) {
+      (*let_go)();
+    }
+  }));
+  AskNextHelper(lookup);
+}
+
+void DhtClient::AskNextHelper(const std::shared_ptr<HelpedLookup>& lookup) {
+  if (lookup->settled) {
+    return;
+  }
+  // A held helper is skipped, not asked: the bound on places looked at caps the skipping.
+  if (const std::optional<size_t> at = DhtHelpers::NextToAsk(
+          lookup->order, lookup->next, lookup->asked,
+          [this](const std::string& helper) { return helpers_.Held(helper) || NotServedHeld(helper); })) {
+    lookup->next = *at;
+    AskHelper(lookup, lookup->order[*at], false);
+    return;
+  }
+  FinishHelped(lookup,
+               FindPeerRoe::error(lookup->asked == 0 ? Failure::Of(Err::NoHelpers, "dht: no helper could be asked now")
+                                                     : lookup->last));
+}
+
+void DhtClient::AskHelper(const std::shared_ptr<HelpedLookup>& lookup, const std::string& helper, const bool again) {
+  if (!again) {
+    ++lookup->asked;
+  }
+  {
+    std::lock_guard lock(stats_mutex_);
+    ++helped_asks_;
+  }
+  common::Object request;
+  request.set("op", "find_peer");
+  request.set("req_id", util::GenerateUuid());
+  request.set("version", int64_t{kDhtWireVersion});
+  request.set("peer_id", lookup->target);
+  request.set("walk", true);
+  lookup->let_go = std::make_shared<std::function<void()>>();
+  Rpc(
+      helper, std::move(request),
+      [this, lookup, helper](RpcRoe answer) { OnHelperAnswer(lookup, helper, std::move(answer)); },
+      RpcOptions{
+          .timeout = std::chrono::milliseconds(kHelpedAskTimeoutMs), .hold_link = true, .let_go = lookup->let_go});
+}
+
+void DhtClient::OnHelperAnswer(const std::shared_ptr<HelpedLookup>& lookup, const std::string& helper, RpcRoe answer) {
+  if (lookup->settled) {
+    return;
+  }
+  lookup->let_go.reset();
+  const auto pass_on = [this, &lookup](Failure why) {
+    lookup->last = std::move(why);
+    lookup->asked_again = false;
+    ++lookup->next;
+    AskNextHelper(lookup);
+  };
+  if (!answer) {
+    if (IsLocalRefusal(answer.error().GetCode())) {
+      --lookup->asked; // refused here: nothing reached the helper
+    }
+    pass_on(answer.error());
+    return;
+  }
+  const common::Object& response = *answer;
+  if (response.getString("op").value_or("") != "find_peer_result") {
+    if (response.getString("code").value_or("") == "rate_limited") {
+      // Asked nothing for as long as it says, within the bounds; another type reads as absent (§ 8.1, § 8.4).
+      helpers_.Hold(helper, response.getIf<int64_t>("retry_after_ms"));
+    }
+    pass_on(FailureFromErrorReply(response, "find_peer"));
+    return;
+  }
+  bool saw_bad = false;
+  std::optional<PeerRoutingRecord> self_answer;
+  DhtLookupAnswer found = ReadRecords(helper, response, lookup->target, saw_bad, self_answer);
+  if (saw_bad) {
+    NoteSoftReputationBad(helper);
+  }
+  if (found.record) {
+    found_.Put(DhtFoundRecords::kSelf, *found.record);
+    DhtFindPeerResult result;
+    result.peer_id = lookup->target;
+    result.record = std::move(*found.record);
+    result.helper = helper;
+    FinishHelped(lookup, std::move(result));
+    return;
+  }
+  // Fields of another type read as absent (§ 8.1).
+  const bool unfinished = response.getIf<bool>("unfinished").value_or(false);
+  const bool walked = response.getIf<bool>("walked").value_or(false);
+  if (walked && !unfinished && !saw_bad) {
+    // One helper's word that nobody has it: a miss as any NotFound is, kept 60 s; ByTarget moves on (§ 8.4).
+    {
+      std::lock_guard lock(not_found_mutex_);
+      not_found_until_ms_[lookup->target] = clocks_.SteadyMs() + kNotFoundCacheMs;
+    }
+    helpers_.NoteNotFound(lookup->target);
+    FinishHelped(lookup, FindPeerRoe::error(Failure::Of(Err::NotFound, "find_peer not found (helped)")));
+    return;
+  }
+  if (unfinished && !lookup->asked_again) {
+    // Its walk still settles: asked once more at once, the ask waits for it (§ 8.2), rather than one more helper
+    // learning the target.
+    lookup->asked_again = true;
+    AskHelper(lookup, helper, true);
+    return;
+  }
+  pass_on(saw_bad      ? Failure::Of(Err::ProtocolError, "dht: the helper answered a bad record")
+          : unfinished ? Failure::Of(Err::Timeout, "dht: the helper's walk had not ended")
+                       : Failure::Of(Err::Generic, "dht: the helper did not walk"));
+}
+
+void DhtClient::FinishHelped(const std::shared_ptr<HelpedLookup>& lookup, FindPeerRoe result) {
+  if (lookup->settled) {
+    return;
+  }
+  lookup->settled = true;
+  inflight_lookups_.fetch_sub(1, std::memory_order_acq_rel);
+  auto done = std::move(lookup->done);
+  done(std::move(result));
 }
 
 std::optional<DhtClient::HelpHeld> DhtClient::HeldForAsker(const std::string& asker,
@@ -779,7 +989,8 @@ std::string DhtClient::AskerMissKey(const std::string& asker, const std::string&
 }
 
 void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits, std::function<void(WalkOutcome)> done,
-                     const std::string& walked_for, const std::chrono::milliseconds budget) {
+                     const std::string& walked_for, const std::chrono::milliseconds budget, const bool wide) {
+  const bool from_table = wide && config_.participate;
   // Seeds: the query peers, and (taking part) the routing table's closest to the target.
   std::vector<DhtLookupCandidate> seeds;
   for (const std::string& peer_key : FilteredQueryPeerKeys()) {
@@ -787,7 +998,7 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
       seeds.push_back({peer_key, std::nullopt, {}});
     }
   }
-  if (config_.participate) {
+  if (from_table) {
     if (const auto target_key = DhtKeyOfPeerId(target_peer_id)) {
       for (DhtContact& contact : table_.Closest(*target_key, table_.K())) {
         if (SoftReputationAllows(contact.peer_id) && !HeldDown(contact.peer_id)) {
@@ -799,7 +1010,7 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
   auto last_failure = std::make_shared<std::pair<std::mutex, Failure>>();
   last_failure->second = Failure::Of(Err::NotFound, "find_peer not found");
   auto refused = std::make_shared<std::atomic<size_t>>(0);
-  limits.follow_hints = limits.follow_hints && config_.participate;
+  limits.follow_hints = limits.follow_hints && from_table;
   limits.budget = budget;
   limits.clocks = clocks_;
   // Only the host's own walks teach its table: an asker chooses a helped walk's target, so it would choose what the
@@ -852,6 +1063,74 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
         out.refused = refused->load(std::memory_order_acquire);
         done(std::move(out));
       });
+}
+
+DhtLookupAnswer DhtClient::ReadRecords(const std::string& peer_key, const common::Object& response,
+                                       const std::string& target_peer_id, bool& saw_bad,
+                                       std::optional<PeerRoutingRecord>& self_answer) {
+  DhtLookupAnswer answer;
+  const pp::amp::LinkSnapshotEx answering_link = runtime_.SnapshotByDialKey(peer_key);
+  const std::string responder = answering_link.peer_id;
+  const int64_t now_sec = clocks_.WallSeconds();
+  if (const common::Array* records = response.getArray("records")) {
+    for (const common::Value& item : records->elements) {
+      const common::Object* obj = common::asObject(item);
+      if (!obj) {
+        saw_bad = true;
+        continue;
+      }
+      auto parsed = PeerRoutingRecordFromObject(*obj);
+      if (!parsed && parsed.error().GetCode() != PeerRoutingRecordErr::Malformed) {
+        // A newer record or algorithm (update needed), or a v1 one (older): skipped, and not counted against
+        // the peer — a version, not misbehaviour.
+        std::lock_guard lock(stats_mutex_);
+        ++(parsed.error().GetCode() == PeerRoutingRecordErr::Older ? records_older_ : records_update_needed_);
+        continue;
+      }
+      if (!parsed || parsed->peer_id != target_peer_id) {
+        saw_bad = true;
+        continue;
+      }
+      if (PeerRoutingRecordExpired(*parsed, now_sec)) {
+        continue; // stale, or our clocks differ — not misbehaviour
+      }
+      bool from_subject = false;
+      if (!responder.empty() && responder == target_peer_id) {
+        // Its subject answered: the session proved the key; the signature must hold.
+        const pp::amp::ByteVector key = runtime_.RemoteIdentity(answering_link.handle);
+        auto own_key = PeerRoutingPublicKeyB64(key);
+        if (!own_key || !VerifyPeerRoutingRecord(*parsed, key)) {
+          saw_bad = true;
+          continue;
+        }
+        parsed->public_key_b64 = std::move(*own_key);
+        from_subject = true;
+      } else if (parsed->public_key_b64.empty()) {
+        saw_bad = true; // every node serves a record with its key: one without is malformed
+        continue;
+      } else if (!VerifyPeerRoutingRecordStandalone(*parsed)) {
+        saw_bad = true; // carries a key, and does not check out
+        continue;
+      }
+      if (PeerRoutingRecordHasUnknownCritical(*parsed)) {
+        // It verifies, and says we must understand something we do not: update needed, not used.
+        std::lock_guard lock(stats_mutex_);
+        ++records_update_needed_;
+        continue;
+      }
+      if (from_subject) {
+        self_answer = *parsed;
+      }
+      // A self answer always wins over another's, whatever the seq: a third party cannot
+      // suppress a legitimate self answer by racing it with a higher seq.
+      if (!answer.record || (from_subject && !answer.self_answer) ||
+          (from_subject == answer.self_answer && parsed->seq > answer.record->seq)) {
+        answer.record = std::move(*parsed);
+        answer.self_answer = from_subject;
+      }
+    }
+  }
+  return answer;
 }
 
 void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::string& target_peer_id,
@@ -918,69 +1197,8 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
           return;
         }
         bool saw_bad = false;
-        DhtLookupAnswer answer;
         std::optional<PeerRoutingRecord> self_answer; // the responder's own, verified
-        const pp::amp::LinkSnapshotEx answering_link = runtime_.SnapshotByDialKey(peer_key);
-        const std::string responder = answering_link.peer_id;
-        const int64_t now_sec = clocks_.WallSeconds();
-        if (const common::Array* records = resp->getArray("records")) {
-          for (const common::Value& item : records->elements) {
-            const common::Object* obj = common::asObject(item);
-            if (!obj) {
-              saw_bad = true;
-              continue;
-            }
-            auto parsed = PeerRoutingRecordFromObject(*obj);
-            if (!parsed && parsed.error().GetCode() != PeerRoutingRecordErr::Malformed) {
-              // A newer record or algorithm (update needed), or a v1 one (older): skipped, and not counted against
-              // the peer — a version, not misbehaviour.
-              std::lock_guard lock(stats_mutex_);
-              ++(parsed.error().GetCode() == PeerRoutingRecordErr::Older ? records_older_ : records_update_needed_);
-              continue;
-            }
-            if (!parsed || parsed->peer_id != target_peer_id) {
-              saw_bad = true;
-              continue;
-            }
-            if (PeerRoutingRecordExpired(*parsed, now_sec)) {
-              continue; // stale, or our clocks differ — not misbehaviour
-            }
-            bool from_subject = false;
-            if (!responder.empty() && responder == target_peer_id) {
-              // Its subject answered: the session proved the key; the signature must hold.
-              const pp::amp::ByteVector key = runtime_.RemoteIdentity(answering_link.handle);
-              auto own_key = PeerRoutingPublicKeyB64(key);
-              if (!own_key || !VerifyPeerRoutingRecord(*parsed, key)) {
-                saw_bad = true;
-                continue;
-              }
-              parsed->public_key_b64 = std::move(*own_key);
-              from_subject = true;
-            } else if (parsed->public_key_b64.empty()) {
-              saw_bad = true; // every node serves a record with its key: one without is malformed
-              continue;
-            } else if (!VerifyPeerRoutingRecordStandalone(*parsed)) {
-              saw_bad = true; // carries a key, and does not check out
-              continue;
-            }
-            if (PeerRoutingRecordHasUnknownCritical(*parsed)) {
-              // It verifies, and says we must understand something we do not: update needed, not used.
-              std::lock_guard lock(stats_mutex_);
-              ++records_update_needed_;
-              continue;
-            }
-            if (from_subject) {
-              self_answer = *parsed;
-            }
-            // A self answer always wins over another's, whatever the seq: a third party cannot
-            // suppress a legitimate self answer by racing it with a higher seq.
-            if (!answer.record || (from_subject && !answer.self_answer) ||
-                (from_subject == answer.self_answer && parsed->seq > answer.record->seq)) {
-              answer.record = std::move(*parsed);
-              answer.self_answer = from_subject;
-            }
-          }
-        }
+        DhtLookupAnswer answer = ReadRecords(peer_key, *resp, target_peer_id, saw_bad, self_answer);
         answer.closer = DhtCloserPeersFromResponse(*resp);
         if (saw_bad) {
           NoteSoftReputationBad(peer_key); // the server's own act, whoever the walk was for
@@ -990,7 +1208,7 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
         done(std::move(answer));
       },
       // A helped walk's ask is yielding work: its dial and link give way to the host's own (docs/DHT.md § 8.2).
-      note_table ? pp::amp::LinkWork::Own : pp::amp::LinkWork::Yielding);
+      RpcOptions{.work = note_table ? pp::amp::LinkWork::Own : pp::amp::LinkWork::Yielding});
 }
 
 DhtClient::Stats DhtClient::OutboundStats() const {
@@ -1009,7 +1227,12 @@ DhtClient::Stats DhtClient::OutboundStats() const {
     stats.help_walks_not_looked = help_walks_not_looked_;
     stats.help_asks = help_asks_;
     stats.help_asks_refused_here = help_asks_refused_here_;
+    stats.helped_asks = helped_asks_;
+    stats.helped_lookups_out_of_time = helped_lookups_out_of_time_;
   }
+  stats.lookup = Lookup();
+  stats.helper_order = HelperOrder();
+  stats.helpers_held = helpers_.HeldCount();
   stats.publish_backoff_seconds = publish_backoff_seconds_.load(std::memory_order_acquire);
   stats.publish_settle_seconds = publish_settle_seconds_.load(std::memory_order_acquire);
   std::lock_guard lock(reputation_mutex_);

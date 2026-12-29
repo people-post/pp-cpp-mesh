@@ -6,10 +6,12 @@
 #include "mesh/dht/DhtRecordStore.h"
 #include "mesh/dht/DhtRoutingTable.h"
 #include "mesh/dht/MeshDeviceSigner.h"
+#include "mesh/dht/client/DhtHelpers.h"
 #include "mesh/dht/client/DhtLookup.h"
 #include "mesh/dht/DhtTypes.h"
 #include "common/CodedFailure.h"
 #include "common/Error.h"
+#include "common/Lifetime.h"
 #include "common/ValueJson.h"
 #include <atomic>
 #include <chrono>
@@ -56,6 +58,12 @@ public:
     /** The peer serves no DHT (`/pp-mesh/dht/1.0.0` refused at the channel open: no handler). */
     NotServed,
     Generic,
+    /**
+     * A helped lookup had no helper to ask: `helpers` is empty, or every one it looked at is held (`retry_after_ms`, a
+     * NotServed answer) or was refused here (docs/DHT.md § 8.4). No miss: nothing is kept for the target. After
+     * Generic, so the values before it keep their numbers.
+     */
+    NoHelpers,
   };
 
   using Failure = CodedFailure<Err>;
@@ -87,6 +95,13 @@ public:
     /** DhtOpsStats::help_asks, help_asks_refused_here. */
     uint64_t help_asks = 0;
     uint64_t help_asks_refused_here = 0;
+    /** DhtOpsStats::lookup, helper_order: what is in force. */
+    DhtLookupMode lookup = DhtLookupMode::QueryPeers;
+    DhtHelperOrder helper_order = DhtHelperOrder::InTurn;
+    /** DhtOpsStats::helped_asks, helped_lookups_out_of_time, helpers_held. */
+    uint64_t helped_asks = 0;
+    uint64_t helped_lookups_out_of_time = 0;
+    size_t helpers_held = 0;
   };
 
   /** Map immediate link-manager failure → DHT Err (never inspect ADP/PeerLink codes). */
@@ -158,7 +173,16 @@ public:
   DhtClient(const DhtClient&) = delete;
   DhtClient& operator=(const DhtClient&) = delete;
 
+  /**
+   * Takes the config. The lookup mode and the helper order in force may differ from what it asks (`Lookup`,
+   * `HelperOrder`): `Walk` without `participate` stays `QueryPeers`, and `ByTarget` with a secret too short stays
+   * `InTurn`, each with an error logged.
+   */
   void Configure(const AmpDhtProtocolConfig& config);
+  /** How FindPeer looks up now (docs/DHT.md § 8.4). */
+  DhtLookupMode Lookup() const { return lookup_.load(std::memory_order_acquire); }
+  /** Which helper a helped lookup asks first now. */
+  DhtHelperOrder HelperOrder() const { return helpers_.Order(); }
   /**
    * The self record is signed with `sign` and carries `public_key` (ML-DSA-65), in place of the config's
    * device_signing_secret and device_signing_public, which are then not read. Each signature is checked against the key
@@ -182,6 +206,10 @@ public:
   void SweepIfDue();
   /** Contacts the reach record holds down (and not linked) leave the routing table (D5). */
   void SweepHeldDown();
+  /**
+   * The record for `target_peer_id`: held, else looked up as `Lookup()` says (docs/DHT.md § 4.4, § 8.4). `on_done`
+   * once. A helped lookup asks the helpers one at a time on the io lane, and ends by kHelpedLookupBudgetMs.
+   */
   void FindPeer(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
   /**
    * The live record this host holds for `peer_id`, STOREd here (or its own) or found by its own lookups (docs/DHT.md
@@ -231,7 +259,16 @@ private:
    */
   void Walk(const std::string& target_peer_id, DhtLookup::Limits limits, std::function<void(WalkOutcome)> done,
             const std::string& walked_for = DhtFoundRecords::kSelf,
-            std::chrono::milliseconds budget = std::chrono::milliseconds(kLookupBudgetMs));
+            std::chrono::milliseconds budget = std::chrono::milliseconds(kLookupBudgetMs), bool wide = true);
+  /** FindPeer in `mode`: a query peer's warm-up walks in any mode (§ 8.4), the rest as `Lookup()` says. */
+  void FindPeerIn(DhtLookupMode mode, const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
+  /** A `Helped` lookup (docs/DHT.md § 8.4); its state is on the io lane. */
+  struct HelpedLookup;
+  void FindPeerHelped(const std::string& target_peer_id, std::function<void(FindPeerRoe)> on_done);
+  void AskNextHelper(const std::shared_ptr<HelpedLookup>& lookup);
+  void AskHelper(const std::shared_ptr<HelpedLookup>& lookup, const std::string& helper, bool again);
+  void OnHelperAnswer(const std::shared_ptr<HelpedLookup>& lookup, const std::string& helper, RpcRoe answer);
+  void FinishHelped(const std::shared_ptr<HelpedLookup>& lookup, FindPeerRoe result);
   static std::string AskerMissKey(const std::string& asker, const std::string& target_peer_id);
   std::vector<std::string> PublishableAddrs() const;
   void WarmQueryPeersIfDue(int64_t now_steady_ms);
@@ -239,9 +276,28 @@ private:
   void NoteWarmResult(const std::string& peer_key, bool found);
   /** `reach_held_down` says so and no link is up: not dialled, not kept. */
   bool HeldDown(const std::string& peer_id) const;
-  /** `work`: Yielding for a helped walk's ask (its dial and channel give way to the host's own; Amp's LinkWork). */
+  struct RpcOptions {
+    /** Yielding for a helped walk's ask (its dial and channel give way to the host's own; Amp's LinkWork). */
+    pp::amp::LinkWork work = pp::amp::LinkWork::Own;
+    /** The wait for the answer, which the channel's read timeout follows; unset: `find_peer_timeout_ms`. */
+    std::optional<std::chrono::milliseconds> timeout;
+    /** The channel holds its link warm until the ask ends (a helped lookup's ask, docs/DHT.md § 8.4). */
+    bool hold_link = false;
+    /**
+     * Set: Rpc puts here a call that lets the ask go now (its channel closed, a request not sent yet never sent),
+     * answering `Timeout` unless it was answered first. Io lane.
+     */
+    std::shared_ptr<std::function<void()>> let_go;
+  };
   void Rpc(const std::string& peer_key, common::Object request, std::function<void(RpcRoe)> on_response,
-           pp::amp::LinkWork work = pp::amp::LinkWork::Own);
+           RpcOptions options);
+  /**
+   * The records a `find_peer_result` from `peer_key` carries for `target_peer_id`, each checked as § 4.4 says:
+   * the best one, its subject's own if it answered (`self_answer`). `saw_bad`: one was malformed or wrongly signed.
+   */
+  DhtLookupAnswer ReadRecords(const std::string& peer_key, const common::Object& response,
+                              const std::string& target_peer_id, bool& saw_bad,
+                              std::optional<PeerRoutingRecord>& self_answer);
   void NoteSoftReputationBad(const std::string& peer_key);
   bool SoftReputationAllows(const std::string& peer_key) const;
   std::vector<std::string> FilteredQueryPeerKeys();
@@ -305,6 +361,13 @@ private:
   uint64_t help_walks_not_looked_ = 0;
   uint64_t help_asks_ = 0;
   uint64_t help_asks_refused_here_ = 0;
+  uint64_t helped_asks_ = 0;
+  uint64_t helped_lookups_out_of_time_ = 0;
+
+  /** The lookup mode in force (Configure). */
+  std::atomic<DhtLookupMode> lookup_{DhtLookupMode::QueryPeers};
+  /** The helpers' order, shifts and holds (docs/DHT.md § 8.4). */
+  mutable DhtHelpers helpers_;
 
   /** A helped walk's dial to `network` may start now: under kHelpDialsPerNetworkPerMinute, and counted if so. */
   bool TakeHelpDial(const std::string& network);
@@ -344,6 +407,9 @@ private:
 
   std::mutex ping_mutex_;
   std::unordered_set<std::string> pinging_;
+
+  /** Timers a helped lookup posts: no-ops once this client is gone. Last, so it goes first. */
+  pp::Lifetime timers_;
 };
 
 } // namespace pp::mesh
