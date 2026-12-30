@@ -347,9 +347,7 @@ above it (`DhtClient::NextSelfSeq`). Its publishes are at least a second apart (
 did not step back, a record signed after a restart is above any signed before it: stores take it at once (§ 4.3), and
 a lookup past the old one (§ 4.4) finds it. The `seq` stays an order, nothing more (§ 4.5b). A limit: across a
 restart with the clock set back, the new records are below the last one signed before, so a store that holds that one
-refuses them (`seq_regression`) and lookups keep to it, until the host's clock passes its `seq` or it expires
-(`issued_at` + `ttl_seconds`), whichever comes first. One signed on a clock that was ahead has its `issued_at` as far
-ahead: it is held that much longer, as the 24 h a store holds a record at most counts from `issued_at` (§ 4.8).
+refuses them (`seq_regression`) and lookups keep to it, until the host's clock passes its `seq` or it expires.
 Nothing in the DHT pauses it while a host is in the background: taking part is for always-on nodes (§ 2).
 
 A relayed host's record names its relays (`current_relays` — `MeshHost::AdvertisedRelays`, those it is parked on while
