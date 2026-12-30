@@ -417,7 +417,7 @@ record type.
   60 s of clock grace, and at once when `ttl_seconds` or `issued_at` is not positive (`PeerRoutingRecordExpired`).
   An expired record is not stored, not served and not used; it is not held against whoever served it. A store keeps
   the highest `seq` per PeerId and holds a record at most its `ttl_seconds`, capped at 24 h, from the earlier of its
-  `issued_at` and when the store took it (§ 4.8).
+  `issued_at` and when the store took it (v16.16.0, § 4.8).
 - `capabilities` (optional, signed): the relay services the publisher offers, the same vocabulary as a directory
   row's; present only when one is on. A reader maps a record to a directory-shaped node
   (`MeshDirectoryNodeFromDhtRecord`: addresses, caps, named relays) for its hop candidates
