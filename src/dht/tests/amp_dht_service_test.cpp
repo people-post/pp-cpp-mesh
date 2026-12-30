@@ -220,9 +220,10 @@ TEST(AmpDhtProtocolTest, ParticipantsEnterTheRoutingTable) {
 // through its query peer R alone (`QueryPeers`, no hint followed); R's answer names B. A's tick pings B, whose pong
 // says it takes part: B is admitted. While A starts, B is held down at A, so A's publish walk does not ask it. A host
 // that does not take part keeps no candidates. A candidate whose ping nobody answers as a participant (B's DHT gone)
-// is dropped, and the hint's address it registered leaves A's dial book. When the record A holds for B names an address
+// is dropped, and the hint's address it registered leaves A's dial book. A hint's address is another peer's word: a
+// ping's dial to it that nobody answers tried no proved address. When the record A holds for B names an address
 // B is not at, and A's ping reaches B at another it knows, the entry is at the one the ping reached.
-enum class Candidates { Admitted, NotTakingPart, PeerGone, HeldRecordIsOld };
+enum class Candidates { Admitted, NotTakingPart, PeerGone, PeerSilent, HeldRecordIsOld };
 void HintsBecomeCandidates(const Candidates how) {
   const bool a_takes_part = how != Candidates::NotTakingPart;
   auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
@@ -285,6 +286,29 @@ void HintsBecomeCandidates(const Candidates how) {
     h->PumpUntil([&]() { return false; }, 300);
     EXPECT_EQ(node_a.Stats().candidate_pings, 0u);
     EXPECT_FALSE(node_a.RoutingTable().Contains(h->peer_id_b));
+  } else if (how == Candidates::PeerSilent) {
+    // The hint is another peer's word: registered unproved, so the ping's dial to it, which B never answers, tried no
+    // proved address.
+    ASSERT_EQ(node_a.RoutingTable().CandidateCount(), 1u);
+    ASSERT_FALSE(h->runtime_a->PreferredMultiaddr(h->peer_id_b).has_value()) << "no address known for B before";
+    std::vector<pp::amp::LinkEvent> failed_to_b;
+    (void)h->runtime_a->AddLinkEventListener([&](const pp::amp::LinkEvent& event) {
+      if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && event.peer_id == h->peer_id_b) {
+        failed_to_b.push_back(event);
+      }
+    });
+    node_a.Tick();
+    for (int round = 0; round < 20'000 && failed_to_b.empty(); ++round) { // B's runtime is not pumped
+      h->clock->Advance(1);
+      h->runtime_a->Pump();
+      h->runtime_r->Pump();
+      h->runtime_a->Tick();
+      h->runtime_r->Tick();
+    }
+    ASSERT_FALSE(failed_to_b.empty()) << "the ping's dial to B failed";
+    for (const pp::amp::LinkEvent& event : failed_to_b) {
+      EXPECT_TRUE(event.proved_addresses_tried.empty()) << event.proved_addresses_tried.front();
+    }
   } else if (how == Candidates::PeerGone) {
     ASSERT_EQ(node_a.RoutingTable().CandidateCount(), 1u);
     ASSERT_FALSE(h->runtime_a->PreferredMultiaddr(h->peer_id_b).has_value()) << "no address known for B before";
@@ -335,6 +359,10 @@ TEST(AmpDhtProtocolTest, AHostNotTakingPartKeepsNoCandidates) {
 
 TEST(AmpDhtProtocolTest, ACandidateNobodyAnswersForIsDroppedAndItsHintLeavesTheDialBook) {
   HintsBecomeCandidates(Candidates::PeerGone);
+}
+
+TEST(AmpDhtProtocolTest, AHintsAddressIsRegisteredUnproved) {
+  HintsBecomeCandidates(Candidates::PeerSilent);
 }
 
 // What a ping learned (docs/DHT.md § 4.2, § 4.2a): only a pong as the peer itself is word from it; a ping this host

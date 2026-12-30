@@ -45,6 +45,17 @@ public:
   }
 
   Roe<void> RegisterEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) override {
+    return Register(peer_key, multiaddrs, pp::amp::AddressProof::Proved);
+  }
+  /** As RegisterEndpoints, for addresses nobody proved for the peer (another peer's word; Amp's AddressProof). */
+  Roe<void> RegisterUnprovenEndpoints(const std::string& peer_key,
+                                      const std::vector<std::string>& multiaddrs) override {
+    return Register(peer_key, multiaddrs, pp::amp::AddressProof::Unproven);
+  }
+
+private:
+  Roe<void> Register(const std::string& peer_key, const std::vector<std::string>& multiaddrs,
+                     const pp::amp::AddressProof proof) {
     if (!amp_links_) {
       return Error("dial registry not available");
     }
@@ -58,19 +69,24 @@ public:
     if (adp.empty()) {
       return Error("dial registry not available");
     }
-    auto run = [this, peer_key, adp]() {
+    auto run = [this, peer_key, adp, proof]() {
       if (!amp_links_) {
         return;
       }
-      (void)amp_links_->RegisterEndpoints(peer_key, adp);
+      const auto put = [this, &adp, proof](const std::string& key) {
+        (void)(proof == pp::amp::AddressProof::Unproven ? amp_links_->RegisterUnprovenEndpoints(key, adp)
+                                                        : amp_links_->RegisterEndpoints(key, adp));
+      };
+      put(peer_key);
       if (auto peer_id = PeerIdFromAdpMultiaddr(adp.front()); peer_id && *peer_id != peer_key) {
-        (void)amp_links_->RegisterEndpoints(*peer_id, adp);
+        put(*peer_id);
       }
     };
     PostAmpIo(std::move(run));
     return {};
   }
 
+public:
   // The reads below are what the io lane published (the live reads on the lane): a call plans its paths with them from
   // its owner, after every task, and must not wait for the lane's turn.
   bool IsDialable(const std::string& peer_key) const override {

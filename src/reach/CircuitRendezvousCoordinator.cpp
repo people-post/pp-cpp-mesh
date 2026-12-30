@@ -31,7 +31,13 @@ bool ReachableOnlyViaCarrier(IChatPeerLinks& links, const std::string& peer_id) 
 void RegisterDialableEndpoint(IChatPeerLinks& links, const MeshHopCandidate& hop) {
   if (!hop.peer_id.empty() && !hop.multiaddr.empty() && IsAdpMultiaddr(hop.multiaddr) &&
       CircuitHopDialBookAllowsRegister(hop.multiaddr)) {
-    (void)links.RegisterEndpoint(hop.peer_id, hop.multiaddr);
+    // A hop the DHT found is another peer's word: unproved. The others are the app's or the configuration's choice
+    // (contacts, directory nodes, seeds), registered as its word (docs/PEER_REACH.md § 4.2a).
+    if (hop.affinity == MeshHopAffinity::DhtDiscovered) {
+      (void)links.RegisterUnprovenEndpoint(hop.peer_id, hop.multiaddr);
+    } else {
+      (void)links.RegisterEndpoint(hop.peer_id, hop.multiaddr);
+    }
   }
 }
 
@@ -169,7 +175,7 @@ std::vector<std::string> CircuitRendezvousCoordinator::DialableRelayIds(const st
       RegisterDialableEndpoint(*links, hop);
     } else if (links) {
       if (auto ma = links->PreferredMultiaddr(hop.peer_id); ma && CircuitHopDialBookAllowsRegister(*ma)) {
-        (void)links->RegisterEndpoint(hop.peer_id, *ma);
+        (void)links->RegisterUnprovenEndpoint(hop.peer_id, *ma); // puts back what the book held
       }
     }
     bool amp_ok = false;

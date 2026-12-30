@@ -1296,6 +1296,68 @@ TEST_F(MeshPortTest, AfterAMissARecordHeldButNeverDialledIsDialledWithNoWalk) {
   EXPECT_EQ(after.after_miss_lookups, before.after_miss_lookups);
 }
 
+// Only this host's own completed dial, or its user's word, proves an address (docs/DHT.md § 6): a record the DHT
+// found is another peer's word, registered unproved, so a failed dial to it tried no proved address. The same address
+// given by the host's user is proved.
+TEST_F(MeshPortTest, AnAddressTheDhtFoundIsUnprovedAndOneTheHostIsGivenIsProved) {
+  struct Tried {
+    std::mutex mu;
+    std::vector<std::vector<std::string>> lists;
+  };
+  auto tried = std::make_shared<Tried>(); // the listener lives as long as A's Amp stack
+  Node s;
+  Node a;
+  Node b;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(b, {s.host.LocalPeerId()}, true);
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(a, {s.host.LocalPeerId()}, false);
+  ASSERT_TRUE(WaitHeld(s, b.host.LocalPeerId()));
+  const std::string peer = b.host.LocalPeerId();
+  const std::string b_addr = b.LoopbackMultiaddr();
+  b.Stop();
+  a.host.RunOnLane([&a, tried, peer]() {
+    (void)MeshHostInternal::Amp(a.host)->Runtime().AddLinkEventListener([tried, peer](const pp::amp::LinkEvent& e) {
+      if (e.kind == pp::amp::LinkEvent::Kind::DialFailed && (e.peer_id == peer || e.dial_key == peer)) {
+        std::lock_guard lock(tried->mu);
+        tried->lists.push_back(e.proved_addresses_tried);
+      }
+    });
+  });
+  const auto failed_dials = [tried]() {
+    std::lock_guard lock(tried->mu);
+    return tried->lists;
+  };
+  const auto dial_fails = [&a, &peer, &failed_dials](const size_t count) {
+    auto chat = MeshHostInternal::ChatDeps(a.host);
+    if (!chat) {
+      return false;
+    }
+    chat->links.EnsureAssociation(peer, [](auto) {});
+    for (int i = 0; i < 400 && failed_dials().size() < count; ++i) {
+      std::this_thread::sleep_for(100ms); // the dial's candidates time out
+    }
+    return failed_dials().size() >= count;
+  };
+
+  std::promise<bool> known;
+  a.connectivity.LookUpPeer(peer, [&known](bool k) { known.set_value(k); });
+  ASSERT_TRUE(known.get_future().get()) << "the record S holds";
+  ASSERT_TRUE(dial_fails(1));
+  EXPECT_TRUE(failed_dials()[0].empty()) << "the found record's address is unproved";
+
+  std::promise<std::string> registered;
+  a.connectivity.RegisterPeerListenMultiaddrs(peer, {b_addr},
+                                              [&registered](const std::string& id) { registered.set_value(id); });
+  ASSERT_EQ(registered.get_future().get(), peer);
+  ASSERT_TRUE(dial_fails(2));
+  EXPECT_EQ(failed_dials()[1], std::vector<std::string>{b_addr}) << "given by the host's user: proved";
+}
+
 // A lookup through a helper (docs/DHT.md § 8.4) answers the helper's PeerId beside `known`, though `helpers` names it
 // by a dial key of its own; a relay's key is its PeerId, so that is what Lower ranks. Under Lower the open still
 // reaches the peer: the helper is only moved in the circuit's walk, never dropped.

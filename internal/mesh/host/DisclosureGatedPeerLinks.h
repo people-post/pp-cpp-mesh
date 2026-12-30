@@ -21,6 +21,8 @@ public:
   std::optional<std::string> PreferredMultiaddr(const std::string& peer_id) const override;
   Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) override;
   Roe<void> RegisterEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) override;
+  Roe<void> RegisterUnprovenEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) override;
+  Roe<void> RegisterUnprovenEndpoint(const std::string& peer_key, const std::string& multiaddr) override;
   void EnsureAssociation(const std::string& peer_key, LinkCb on_complete) override;
   void OpenChannel(const std::string& peer_key, const std::string& protocol_id, pp::amp::ChannelPolicy policy,
                    ChannelCb on_complete) override;

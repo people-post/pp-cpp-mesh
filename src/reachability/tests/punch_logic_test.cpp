@@ -1,5 +1,9 @@
 #include "mesh/reachability/punch/PunchLogic.h"
 
+#include "amp/link/AdpMultiaddr.h"
+#include "amp/link/LinkEvents.h"
+#include "mesh/testing/mesh_triple_harness.h"
+
 #include <gtest/gtest.h>
 
 #include <unordered_set>
@@ -209,6 +213,32 @@ TEST(PunchLogicWindowTest, TheBurstWindowIsBounded) {
   EXPECT_EQ(DecodePunchSync(root)->window_ms, 3000);
   root.set("window_ms", int64_t{86'400'000});
   EXPECT_EQ(DecodePunchSync(root)->window_ms, static_cast<int>(kPunchMaxWindowMs));
+}
+
+// Publishing a punch winner registers it again and puts back the preferred address the book held: unproved, both
+// (docs/PEER_REACH.md § 4.2a). An address the DHT registered unproved stays so: a dial to it that fails tried no proved
+// address.
+TEST(PunchLogicTest, PublishingAWinnerProvesNoAddress) {
+  auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto& h = **created;
+  pp::adp::IpEndpoint dead = h.addr_b;
+  dead.port = static_cast<uint16_t>(dead.port + 1);
+  const std::string named = *pp::amp::FormatAdpMultiaddr(dead, h.peer_id_b); // nobody there
+  ASSERT_TRUE(static_cast<bool>(h.runtime_a->RegisterEndpoint(h.peer_id_b, named, pp::amp::AddressProof::Unproven)));
+  PublishPunchWinnerAddrs(*h.runtime_a, h.peer_id_b, named);
+
+  std::vector<pp::amp::LinkEvent> failed;
+  (void)h.runtime_a->AddLinkEventListener([&](const pp::amp::LinkEvent& event) {
+    if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && event.peer_id == h.peer_id_b) {
+      failed.push_back(event);
+    }
+  });
+  bool done = false;
+  h.runtime_a->EnsureAssociation(h.peer_id_b, [&](pp::amp::LinkRoe) { done = true; });
+  h.PumpUntil([&] { return done && !failed.empty(); }, 20'000);
+  ASSERT_FALSE(failed.empty()) << "the dial failed";
+  EXPECT_TRUE(failed.front().proved_addresses_tried.empty()) << failed.front().proved_addresses_tried.front();
 }
 
 } // namespace

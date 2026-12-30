@@ -25,6 +25,9 @@ struct State {
   // A network change came while a listing was under way: the one under way lists once more when it ends, as it may
   // have read the interfaces before the change.
   std::atomic<bool> list_again{false};
+  // Who hears a change of the attached networks. A mutex of its own: a listing may run inside a post, under hosts_mu.
+  std::mutex listeners_mu;
+  std::vector<std::pair<uint64_t, NetIfSnapshot::OnNetworks>> listeners;
 };
 
 constexpr std::chrono::seconds kGiveUpAfter{30};
@@ -44,14 +47,26 @@ NetIfLists ListNow() {
   if (list) {
     return list();
   }
-  return NetIfLists{GlobalIpv6Addresses(), PublicIpv4Addresses(), LanIpv4Interfaces()};
+  return NetIfLists{GlobalIpv6Addresses(), PublicIpv4Addresses(), LanIpv4Interfaces(), AttachedNetworks()};
 }
 
 void Keep(NetIfLists lists) {
   auto kept = std::make_shared<const NetIfLists>(std::move(lists));
-  std::lock_guard lock(S().reading_mu);
-  S().reading = std::move(kept);
-  S().listed_at = Clock::now();
+  // Held from the swap through the calls: two listings that end together are told in the order they were kept.
+  std::lock_guard listeners_lock(S().listeners_mu);
+  bool changed = false;
+  {
+    std::lock_guard lock(S().reading_mu);
+    changed = !S().reading || S().reading->attached_networks != kept->attached_networks;
+    S().reading = kept;
+    S().listed_at = Clock::now();
+  }
+  if (!changed) {
+    return;
+  }
+  for (const auto& listener : S().listeners) {
+    listener.second(kept->attached_networks);
+  }
 }
 
 Clock::rep NowTicks() {
@@ -144,13 +159,20 @@ void NetIfSnapshot::RefreshSoon() {
   (void)PostRefresh(/*after_change=*/true);
 }
 
-NetIfSnapshot::Registration NetIfSnapshot::Register(Post post) {
+NetIfSnapshot::Registration NetIfSnapshot::Register(Post post, OnNetworks on_networks) {
   if (!post) {
     return Registration{};
   }
-  std::lock_guard lock(S().hosts_mu);
-  const uint64_t id = S().next_id++;
-  S().hosts.emplace_back(id, std::move(post));
+  uint64_t id = 0;
+  {
+    std::lock_guard lock(S().hosts_mu);
+    id = S().next_id++;
+    S().hosts.emplace_back(id, std::move(post));
+  }
+  if (on_networks) {
+    std::lock_guard lock(S().listeners_mu);
+    S().listeners.emplace_back(id, std::move(on_networks));
+  }
   return Registration{id};
 }
 
@@ -158,8 +180,12 @@ NetIfSnapshot::Registration::~Registration() {
   if (id_ == 0) {
     return;
   }
-  std::lock_guard lock(S().hosts_mu);
-  std::erase_if(S().hosts, [this](const auto& host) { return host.first == id_; });
+  {
+    std::lock_guard lock(S().hosts_mu);
+    std::erase_if(S().hosts, [this](const auto& host) { return host.first == id_; });
+  }
+  std::lock_guard lock(S().listeners_mu);
+  std::erase_if(S().listeners, [this](const auto& listener) { return listener.first == id_; });
 }
 
 NetIfSnapshot::Registration& NetIfSnapshot::Registration::operator=(Registration&& other) noexcept {
@@ -167,6 +193,41 @@ NetIfSnapshot::Registration& NetIfSnapshot::Registration::operator=(Registration
     Registration gone(std::exchange(id_, std::exchange(other.id_, 0)));
   }
   return *this;
+}
+
+int PrefixLengthOfMask(const unsigned char* mask, const std::size_t bytes) {
+  int length = 0;
+  std::size_t i = 0;
+  for (; i < bytes && mask[i] == 0xff; ++i) {
+    length += 8;
+  }
+  if (i < bytes) {
+    const unsigned char partial = mask[i];
+    int ones = 0;
+    while (ones < 8 && (partial & (0x80 >> ones)) != 0) {
+      ++ones;
+    }
+    if (static_cast<unsigned char>(partial << ones) != 0) {
+      return -1; // a one after a zero
+    }
+    length += ones;
+    for (++i; i < bytes; ++i) {
+      if (mask[i] != 0) {
+        return -1;
+      }
+    }
+  }
+  return length;
+}
+
+void KeepNetworkBits(unsigned char* addr, const std::size_t bytes, const int prefix_len) {
+  for (std::size_t i = 0; i < bytes; ++i) {
+    const int bits_here = prefix_len - static_cast<int>(i * 8);
+    if (bits_here >= 8) {
+      continue;
+    }
+    addr[i] = bits_here <= 0 ? 0 : static_cast<unsigned char>(addr[i] & (0xff << (8 - bits_here)));
+  }
 }
 
 void NetIfSnapshot::ResetForTest(std::function<NetIfLists()> list) {

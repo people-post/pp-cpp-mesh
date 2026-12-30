@@ -235,17 +235,19 @@ void PublishPunchWinnerAddrs(pp::amp::AmpRuntime& runtime, const std::string& kn
   if (auto parsed = pp::amp::ParseAdpMultiaddr(winner_multiaddr)) {
     ma_peer_id = parsed->peer_id;
   }
+  // Unproven, every one: a winner an introducer named is its word, and one this host's own burst reached was proved by
+  // that completed dial already, a proof an unproven registration keeps (Amp's rule; docs/PEER_REACH.md § 4.2a).
   // Always upsert under known PeerId first — soft migration IsDialable reads endpoints_ by PeerId key.
   if (!known_peer_id.empty()) {
-    (void)runtime.RegisterEndpoint(known_peer_id, winner_multiaddr);
+    (void)runtime.RegisterEndpoint(known_peer_id, winner_multiaddr, pp::amp::AddressProof::Unproven);
   }
   if (!ma_peer_id.empty() && ma_peer_id != known_peer_id) {
-    (void)runtime.RegisterEndpoint(ma_peer_id, winner_multiaddr);
+    (void)runtime.RegisterEndpoint(ma_peer_id, winner_multiaddr, pp::amp::AddressProof::Unproven);
   }
   // If the authenticated link already sits under PeerId (A026), mirror its preferred addr too.
   if (!known_peer_id.empty()) {
     if (auto preferred = runtime.PreferredMultiaddr(known_peer_id)) {
-      (void)runtime.RegisterEndpoint(known_peer_id, *preferred);
+      (void)runtime.RegisterEndpoint(known_peer_id, *preferred, pp::amp::AddressProof::Unproven);
     }
   }
 }

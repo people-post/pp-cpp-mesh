@@ -347,7 +347,16 @@ private:
   bool OnStateLane() const;
   /** `task` where the state lives: posted to the lane; unwired, now on the caller (as an edge). */
   void Post(std::function<void()> task);
-  std::string RegisterPeerListenMultiaddrsOnLane(const std::string& key, const std::vector<std::string>& multiaddrs);
+  /**
+   * A record the DHT found or holds: its addresses registered as RegisterPeerListenMultiaddrs does, but unproved (the
+   * DHT's word proves no address; docs/DHT.md § 6).
+   */
+  void RegisterFoundListenMultiaddrs(const std::string& peer_id, const std::vector<std::string>& multiaddrs,
+                                     std::function<void(const std::string& peer_id)> on_registered);
+  void RegisterListenMultiaddrs(const std::string& key, const std::vector<std::string>& multiaddrs,
+                                pp::amp::AddressProof proof, std::function<void(const std::string& peer_id)> done);
+  std::string RegisterPeerListenMultiaddrsOnLane(const std::string& key, const std::vector<std::string>& multiaddrs,
+                                                 pp::amp::AddressProof proof);
   void RefreshLocalViewOnLane();
   /**
    * HR004: a serving host the climb found no public way to keeps parked on relays (a park now and then, renewing its

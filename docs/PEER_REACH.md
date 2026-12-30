@@ -183,8 +183,10 @@ One record per PeerId, owned by `MeshConnectivity`, living on the mesh I/O lane,
 | `last_fail_at`, `last_fail_kind` | dial timeout, refused / link table full, keepalive lost, OS unreachable, version mismatch (it answered in another wire version) |
 | `down_since`, `retry_at` | when it went Down and when it may be tried again |
 | `fails_in_row` | for the retry backoff |
+| `failed_at` | where the last counted failure was: the proved addresses tried, or the lost link's (§ 4.2a) |
 
-Facts only: no addresses (the dial book has them), nothing a peer reports about itself or others.
+Facts only: no addresses to dial (the dial book has them; `failed_at` says only where a failure was), nothing a peer
+reports about itself or others.
 Bounded (LRU, ~512 peers); in memory — a restart starts Unknown (a Down mark from a previous run
 says little about the network now).
 
@@ -208,16 +210,84 @@ The record takes no failure and no drop from work done for others: a `DialFailed
 takes a finished handshake as from any dial: a yielding `Connected` is taken, since the peer is up whoever chose it.
 
 Transitions: any Connected → **Live**. A failure → **Down** only when it says the peer cannot be
-reached now (dial timeout, OS unreachable, keepalive lost on a link we used); "refused / table
-full" → Down with a short retry (the peer is up but busy); a version mismatch → Down for the longest
-hold at once (no dial works until the peer changes version). A network change marks every Down peer
+reached now (dial timeout, OS unreachable, keepalive lost on a link we used); a proved address's
+answer → Down with a short retry (the peer is there: a refusal, a full table), or, when it named
+versions we do not speak, for the longest hold at once (§ 4.2a). A network change marks every Down peer
 **Unknown** (the old verdict was about the old network).
+
+### 4.2a What a failure proves
+
+A failure counts toward Down only when it says something about the peer (Amp v9.22 and v9.23 give the facts):
+
+- **Only the host's own completed dial or configuration proves an address.** A `DialFailed` counts only when the dial
+  tried at least one address proved for the peer (`proved_addresses_tried` not empty). An address is proved when a dial
+  of this host's to it completed, or when the host registered it as its own word. A dial that tried only unproven
+  addresses counts for nothing. Amp keeps proofs per dial key; an unproven registration keeps a proof the key's address
+  has and adds none.
+  - Registered proved, as the host's own word: configured seeds and the reachability engine's seed (its
+    configuration), the directory rows the app pushes (`SetDirectoryRows`, from its own directory), and what the app
+    registers itself (`MeshHost::RegisterEndpoint(s)`, the chat port's, `RegisterPeerListenMultiaddrs`). A rendezvous
+    hop's address is proved when the app's policy named the hop (a contact, a directory node, a seed); the app chose it.
+  - Registered unproven, as another peer's word: every address the DHT registers (DHT.md § 6), and a rendezvous hop the
+    DHT found; a circuit bridge's target address, named by the requester; a punch's addresses, from signaling or from
+    the introducer, and the winner it names; a dial-back's targets, named by the requester.
+  - Registered unproven, as a copy of what the dial book held: every put-back of a preferred address (the punch's,
+    the rendezvous surface's), and the copy of an alias's address onto its PeerId. A put-back of a proved address stays
+    proved under its key; the copy onto another key proves nothing there.
+- **A proved address's answer counts.** Amp names it (`LinkEvent::proved_answer`): the last attempt of the dial that
+  went to an address proved for the peer and ended on the peer's word, a packet from that address on that attempt's own
+  association. It proves the network worked: it counts without `heard_outside`, and its `failed_at` is that address
+  alone. Nothing else in the event makes an answer: a failed dial with no proved answer, whatever its `reason` and
+  `peer_close_reason` say (a later attempt's, an unproven address's, this host's own error), is judged as silence. The
+  hold comes from what the answer said, its kind and its Close's reason together, never from the event's `reason`:
+
+  | Answer (`DialAnswerKind`) | Close reason | Taken as | Hold |
+  |---|---|---|---|
+  | `VersionReply` | — | version mismatch | 30 min (`kRetryMaxMs`) |
+  | `Close` | `UnsupportedMshVersion` | version mismatch | 30 min |
+  | `Close` | `TableFull`, `Admission`, `HandshakeFailed`, `Shutdown` | refused | 60 s (`kRetryRefusedMs`) |
+  | `Close` | none, or a byte this release does not know (`unknown_close_reason`) | refused | 60 s |
+  | `HandshakeMessage` | — | refused | 60 s |
+  | `OtherIdentity` | — | refused | 60 s |
+
+  Versions hold longest: no dial works until one side changes. Every other answer is the short hold: something is at
+  that address and answered, and what it said passes (a restart ends a shutdown, a full table frees a place). A Close
+  with no reason, from an older peer, is most often a full table. Another identity answering is held the same way; a
+  later change reads it as the peer no longer being at that address, for that peer and that address alone.
+- **Silence counts only if an outside peer was heard** during the dial, or since the lost link last heard its peer
+  (`heard_outside`): an authenticated packet from a peer at an address outside the host's own networks. A failed
+  dial's window is the dial itself, so a dial that fails quickly by silence (an error this host's network gives at
+  once) counts only if someone outside was heard in that short time. Otherwise the failure may be the host's own
+  network's, and it counts for nothing, for a `DialFailed` and for every connected link's `Dropped`. So when every peer
+  the host hears is on its local networks, only proved answers count, and no peer is marked Down for silence. A
+  silence is taken as no answer (as unreachable when the last attempt's network said so) and holds 5 min, doubling.
+- **A carried link's loss proves nothing.** A link through a carrier (`path_kind` Carrier) never has `heard_outside`
+  set, and its loss is not counted.
+
+The host's own networks are Amp's fixed local ranges (private, loopback, link-local, shared and unique-local ranges)
+and the networks its interfaces are attached to. The host lists its interfaces' prefixes (each interface that is up,
+from its netmask on POSIX and its `OnLinkPrefixLength` on Windows; loopback interfaces, IPv6 link-local addresses and a
+prefix of 0 left out) and gives them to Amp (`SetAttachedNetworks`) each time its Amp starts, and after each listing
+that changed them (the listing is process-wide: every host hears it, on the thread that listed, and gives only the
+Amp it runs), at most 64 (the rest are left out, and the log line says how many were listed). After a prefix change
+the networks are those of the last listing. When the interfaces cannot be read the list is empty, and the fixed ranges
+judge alone. A list Amp refuses is logged, and Amp keeps the one it held. `MeshHost::AttachedNetworks()` gives the
+list Amp holds and counts the lists taken (`sets_applied`) and refused (`sets_refused`). The log lines are
+`attached networks set count=<n> networks=<list>` (with ` listed=<n>` when more were listed) and
+`attached networks refused count=<n> error=<message>`. The list writes each network as the log rule writes an address
+(`LogAddress`: a public one by its network part, `203.0.113.x/24` or `2001:db8:85a3:x:x:x:x:x/64`; a local one whole).
+
+A counted failure keeps `failed_at`: a proved answer's address; else the proved addresses the failed dial tried, or the
+lost link's address when this host dialled it (none for a link the peer dialled). `PeerReachRecord::Stats()` counts the
+failures taken (`failures_taken`; of them, proved answers: `failures_taken_answers`) and those not taken: no proved
+address tried (`failures_not_taken_unproven`), silence while no outside peer was heard
+(`failures_not_taken_nobody_heard`), and a carried link's loss (`failures_not_taken_carried`).
 
 ### 4.3 Retry
 
 A Down peer is not dialed for a job before `retry_at`: 5 min, doubling to 30 min; after a refusal
-60 s (`kRetryRefusedMs`); after a version mismatch 30 min at once (M `PeerReachRecord`). Outcomes that
-arrive anyway (the directory refresh dials it, the peer dials us) update it at once.
+60 s (`kRetryRefusedMs`); after a version mismatch 30 min at once (M `PeerReachRecord`; an answer's hold:
+§ 4.2a). Outcomes that arrive anyway (the directory refresh dials it, the peer dials us) update it at once.
 
 ## 5. Choosing seeds for a job
 

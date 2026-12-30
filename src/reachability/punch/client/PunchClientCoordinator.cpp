@@ -55,7 +55,8 @@ void PunchClientCoordinator::TrySignalingPunchBurstAsync(const std::vector<std::
   for (const std::string& ma : sanitized) {
     if (auto parsed = pp::amp::ParseAdpMultiaddr(ma)) {
       if (!parsed->peer_id.empty()) {
-        (void)runtime_.RegisterEndpoint(parsed->peer_id, ma);
+        (void)runtime_.RegisterEndpoint(parsed->peer_id, ma,
+                                        pp::amp::AddressProof::Unproven); // the peer's word, through signaling
         if (remote_peer_id.empty()) {
           remote_peer_id = parsed->peer_id;
         }
@@ -242,7 +243,8 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
                           for (const std::string& ma : SanitizePunchAddrs(sync.peer_addrs)) {
                             if (auto parsed = pp::amp::ParseAdpMultiaddr(ma)) {
                               if (!parsed->peer_id.empty()) {
-                                (void)runtime_.RegisterEndpoint(parsed->peer_id, ma);
+                                // The introducer's word for where the peer is.
+                                (void)runtime_.RegisterEndpoint(parsed->peer_id, ma, pp::amp::AddressProof::Unproven);
                               }
                             }
                           }

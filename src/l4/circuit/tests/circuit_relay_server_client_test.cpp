@@ -2,6 +2,7 @@
 #include "mesh/l4/circuit/serve/CircuitRelayServer.h"
 
 #include "mesh/l4/shared/ProductChannelPolicies.h"
+#include "amp/link/AdpMultiaddr.h"
 #include "amp/L3/ChannelSession.h"
 #include "mesh/testing/mesh_triple_harness.h"
 #include "mesh/types/RelayScope.h"
@@ -11,6 +12,7 @@
 #include <thread>
 #include <chrono>
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <string>
@@ -597,6 +599,56 @@ TEST_F(CircuitRelayServerClientTest, StopRejectsNewStartReserve) {
   ASSERT_TRUE(finished.load(std::memory_order_acquire));
   ASSERT_FALSE(result);
   EXPECT_EQ(result.error().GetCode(), CircuitTunnelErr::NotStarted);
+}
+
+// A bridge request names where the target is: the requester's word, which the relay registers unproved (docs/
+// PEER_REACH.md § 4.2a). Naming a dead address for a peer the relay knows leaves that peer up: the relay's dial
+// moves on to the address it knows, and no dial fails. And when the peer is silent too, the dial that failed tried
+// only the address the relay knows as proved, not the one named.
+TEST_F(CircuitRelayServerClientTest, ATargetAddressTheRequesterNamesIsNotProvedAtTheRelay) {
+  ArmTargetReader();
+  pp::adp::IpEndpoint dead = harness_->addr_b;
+  dead.port = static_cast<uint16_t>(dead.port + 1);
+  const std::string named = *pp::amp::FormatAdpMultiaddr(dead, harness_->peer_id_b); // nobody there
+  std::vector<pp::amp::LinkEvent> failed;                                            // the relay's failed dials to B
+  (void)harness_->runtime_r->AddLinkEventListener([&](const pp::amp::LinkEvent& event) {
+    if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && event.peer_id == harness_->peer_id_b) {
+      failed.push_back(event);
+    }
+  });
+  CircuitBridgeTarget target;
+  target.target_multiaddr = named;
+  target.target_peer_id = harness_->peer_id_b;
+  target.target_protocol = kAmpBridgeTargetProtocol;
+
+  BridgeWait up;
+  ASSERT_TRUE(client_->StartBridge("relay", target, {}, {}, up.Fn(), 8000));
+  up.PumpUntilDone(*harness_, 20'000);
+  ASSERT_TRUE(up.result && up.result->session) << (up.result ? "" : up.result.error().message);
+  EXPECT_TRUE(failed.empty()) << "reached where the relay knows it: no failure to mark it by";
+  up.result->session->Close();
+  (void)harness_->runtime_r->RequestDropLink(harness_->peer_id_b);
+  harness_->PumpUntil([&] { return !harness_->runtime_r->IsConnectedToPeerId(harness_->peer_id_b); });
+  ASSERT_FALSE(harness_->runtime_r->IsConnectedToPeerId(harness_->peer_id_b));
+
+  // B goes silent (its node is not run): the named address and the known one both fail.
+  BridgeWait down;
+  ASSERT_TRUE(client_->StartBridge("relay", target, {}, {}, down.Fn(), 8000));
+  for (int round = 0; round < 20'000 && !down.done.load(std::memory_order_acquire); ++round) {
+    harness_->clock->Advance(1);
+    harness_->runtime_a->Pump();
+    harness_->runtime_r->Pump();
+    harness_->runtime_a->Tick();
+    harness_->runtime_r->Tick();
+  }
+  ASSERT_TRUE(down.done.load(std::memory_order_acquire));
+  EXPECT_FALSE(down.result);
+  ASSERT_FALSE(failed.empty()) << "the relay's dial to B failed";
+  for (const pp::amp::LinkEvent& event : failed) {
+    EXPECT_EQ(std::count(event.proved_addresses_tried.begin(), event.proved_addresses_tried.end(), named), 0)
+        << "the named address is not proved";
+    EXPECT_EQ(event.proved_addresses_tried, std::vector<std::string>{harness_->ma_b}) << "the one the relay knows is";
+  }
 }
 
 } // namespace
