@@ -115,6 +115,11 @@ struct MeshLocalView {
   std::string amp_listen_multiaddr;
   std::vector<std::string> advertised_listen_multiaddrs;
   bool media_relay_started = false;
+  /**
+   * This host serves the media relay: its server is started and takes new work (quotes, attaches). Republished as
+   * that changes, not only on the periodic refresh.
+   */
+  bool media_relay_serving = false;
   bool punch_started = false;
   std::vector<std::string> punch_candidate_addrs;
   /** Relays holding a reservation for this node (sorted): what a callee advertises (H013). */
@@ -168,7 +173,7 @@ public:
   std::shared_ptr<const MeshHopPolicy> HopPolicy() const;
   /**
    * Recompute the local view on the owner now (reachability changed the advertised addrs). Also
-   * refreshed at Wire and every few seconds while wired.
+   * refreshed at Wire, as its parked relays or its media relay serving change, and every few seconds while wired.
    */
   void RefreshLocalView();
   /** Any thread: this node's mesh as of the owner's last refresh (empty when not wired). */
