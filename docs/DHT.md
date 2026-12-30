@@ -122,7 +122,7 @@ the query peers at start). Thread-safe: the server and the client share one tabl
   peers, still asked, are what bring it back (its table entry can be gone like any other).
   - **Held down, not gone:** not dialled, not stored at, at the addresses its mark names; its table entry stays,
     passed over by walks (as a seed and as a hint) and by a full bucket's ping (the newcomer waits as a replacement)
-    until the retry time, then asked again.
+    until the retry time, then asked again. A seed passed over leaves its place to the next closest entry (§ 4.4).
   - **Gone:** it leaves the table (swept every 30 s, `SweepHeldDown`, and at once when a full bucket would ping it);
     a replacement moves in. With `reach_gone` unset, held down is gone.
   - **Moved:** the host's own walks ask a held-down peer where a hint, or a signed record the host holds, names it at
@@ -184,6 +184,51 @@ hints those walks are given still name live peers there. So, taking part only, a
   brings in many peers, as its answers could already make a walk ask them. What holds is: candidates fill only room
   (a full bucket takes none, and no entry is ever pushed out for one), the subnet share holds for candidates and
   entries alike, and at most 4 are pinged a minute.
+
+### 4.2b An entry follows its peer
+
+A peer that moved to a new address may link in to this host from it now and then, for a few seconds at a time, while
+its table entry here still names the old one: every ask outside those seconds dials the old address and fails, and
+with its mark (§ 4.2) the entry stays and stays useless. So, taking part (v16.18.0), the link in tells the entry
+where its peer is now:
+
+- **When:** a link in (Amp's `Connected`) from a routing-table entry or a replacement, from another address than the
+  entry's (an address that cannot be compared, a relayed link's or a hostname, differs from nothing). Not a link this
+  host dialled: that one carries an ask of the host's own, and its answer moves the entry (to the address of the
+  record held for the peer, else to where it was dialled). A peer the table does not know, or an entry linking in at
+  the address it holds, is asked nothing: held down there or not, a peer with a link up is not held down (§ 4.2), so
+  the next walk asks it there while the link is up. A link whose remote changes while up (`PathChanged`) asks
+  nothing: table entries are hosts that take part, which rarely move a live link, and the common change is a source
+  port rebound on the same IP, where the entry could not move (the answer below), so it would only spend asks.
+- **The ask:** `find_peer` for itself, sent to itself at once, over that link alone: its server answers its own
+  record (no new wire). The host's own work, not yielding; it is never dialled (the link gone, it fails at once), and
+  it holds nothing: the channel closes with the answer, or at the one timeout (`find_peer_timeout_ms`), and the link
+  idles out as it would. A slow or missing answer changes nothing.
+- **The answer:** only the subject's own record counts, checked as any found record (§ 4.4): it names the peer, and
+  its signature holds under the key the session proved, and it is not older than the record this host holds for the
+  peer (`Held`: stored or found). One above the `seq` held is kept as found and its dial address is registered in the
+  dial book unproven (the peer's word; only this host's own completed dial proves it, § 6); one at the `seq` held
+  (its STORE here, or a lookup of this host's own, came first) is neither, and moves the entry all the same. The entry
+  (or the replacement) moves only to an address of the record on the IP the link came from (the first such, at the
+  record's port): its address only, not when it was heard nor its place in the bucket. A record that names no
+  address on that IP moves nothing (a host whose source IP is not one it names, such as a multi-homed one, or one
+  behind a NAT that names only its LAN address, stays where it was, moved as before by the host's own asks). A record
+  below the `seq` held (an older one) changes nothing, nor does any other answer.
+- **Bounds:** after an ask a peer is held, however often it links in and from wherever: a link in within its hold
+  asks nothing. The hold starts when the ask goes, a minute at first (`DhtClient::kFollowAskPerPeerMs`); each answer
+  that moved nothing (an older record, no address on the link's IP, the address the entry holds, or no record of its
+  own) doubles it, up to 30 minutes (`DhtClient::kFollowAskHoldTopMs`), and one that moved the entry puts it back to
+  the minute. No answer leaves it as it is, so a silent peer keeps the minute. And at most 8 asks a minute in all
+  (`DhtClient::kUpkeepAsksPerMinute`, a sliding minute: `DhtAskBudget`), so one peer takes at most one of the 8. Past
+  the ceiling the ask is dropped, not queued (and the peer not held): the next link in asks again. The ceiling is for
+  every ask the host sends of its own accord to keep its table true, so others of that kind take from the same
+  budget. The holds of at most 240 peers are kept (`DhtClient::kFollowHeldPeers`, `DhtFollowHolds`); past that the
+  peer asked longest ago is forgotten. Under the ceiling 240 asks take at least 30 minutes, so that peer's hold had
+  ended: only how far it had doubled is lost.
+- **What it says:** an INFO line when an entry moves (`dht: an entry follows its peer peer=… from=… to=… seq=…`) and
+  five counts: `follow_asks`, `follow_moved`, `follow_dropped` (at the ceiling), `follow_not_newer` (an older record)
+  and `follow_not_there` (a record not older naming no address on the link's IP) in the DHT stats, the status's
+  `follow` object (`asks`, `moved`, `dropped`, `not_newer`, `not_there`) and `pp_dht_follow_*_total`.
 
 ### 4.3 Wire
 
@@ -263,9 +308,11 @@ all k it must store at.)
 `DhtClient::FindPeer(peer_id, cb)` answers a record or a failure, once. A record in the local store answers at once
 (`from_cache`); otherwise one iterative lookup (`DhtLookup`) runs:
 
-- **Seeds:** the query peers, plus — taking part — the table's k closest to the key. Peers in soft reputation
-  cooldown are skipped, and table entries held down at their address (a host's own walk seeds one where a signed record
-  it holds names it elsewhere, § 4.2 Liveness).
+- **Seeds:** the query peers, plus — taking part — the table's k closest to the key that are not passed over. Peers
+  in soft reputation cooldown are passed over, and table entries held down at their address (a host's own walk seeds
+  one where a signed record it holds names it elsewhere, § 4.2 Liveness; a helped walk passes over any held down);
+  each one passed over leaves its place to the next closest (v16.18.0), until k are seeded or the table runs out. So a
+  target whose closest entries are all held down still walks from k entries, not from the query peers alone.
 - **Walk:** a shortlist ordered by XOR distance to the key; α = 3 asks in flight to the closest not yet asked;
   `closer_peers` hints join the shortlist (once each; not ourselves, not in cooldown, not held down at the hint's
   address, and in a helped walk not held down at all). A host that does
@@ -559,6 +606,13 @@ A client reads `find_peer_timeout_ms`, `max_concurrent_lookups`, `k_bucket_size`
   peer it names: one server's names count once a peer in a walk, the retry bounds hold (3 addresses a peer, 3 retries a
   lookup), and the session proves the PeerId, so nobody answers as the peer at a wrong address. The failure there is
   unproven: the record takes nothing from it, so the peer is neither held longer nor made gone by it.
+- **An entry that follows its peer (§ 4.2b):** a peer can make this host ask it for its own record by linking in: at
+  most once in its hold for each peer (a minute, doubling up to 30 for answers that moved nothing), and 8 a minute in
+  all, whoever links in (past that the ask is dropped). Only its own signed record moves its entry, only one not older
+  than the record held, so an older record changes nothing, and only to an address on the IP its link came from. Its
+  dial address is its word, registered unproven: failed dials there are not counted by the reach record (§ 6,
+  addresses from other peers). Peers that keep linking in, answering or not, can keep the ceiling used; that costs
+  this rule only, and entries then move as before it, by the host's own asks.
 - **Load:** nodes answer strangers' `find_peer`; the inbound rate limits stay, plus the per-lookup
   RPC bound.
 - **Eclipse:** v1 mitigations above; the lab measures how many hostile nodes it takes. Candidates (§ 4.2a) take
