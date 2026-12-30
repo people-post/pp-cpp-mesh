@@ -591,11 +591,10 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
 - **An entry that follows its peer (§ 4.2b):** a peer can make this host ask it for its own record by linking in: at
   most once in its hold for each peer (a minute, doubling up to 30 for answers that moved nothing), and 8 a minute in
   all, whoever links in (past that the ask is dropped). Only its own signed record moves its entry, only one not older
-  than the record held, so an older record changes nothing, and only to an address on the IP its link came from: a
-  record cannot point the entry at an address the peer was not just seen at. Its dial address is its word,
-  registered unproven: failed dials there are not counted by the reach record (§ 6, addresses from other peers).
-  Peers that keep linking in, answering or not, can keep the ceiling used; that costs this rule only, and entries
-  then move as before it, by the host's own asks.
+  than the record held, so an older record changes nothing, and only to an address on the IP its link came from. Its
+  dial address is its word, registered unproven: failed dials there are not counted by the reach record (§ 6,
+  addresses from other peers). Peers that keep linking in, answering or not, can keep the ceiling used; that costs
+  this rule only, and entries then move as before it, by the host's own asks.
 - **Load:** nodes answer strangers' `find_peer`; the inbound rate limits stay, plus the per-lookup
   RPC bound.
 - **Eclipse:** v1 mitigations above; the lab measures how many hostile nodes it takes. Candidates (§ 4.2a) take
