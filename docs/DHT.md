@@ -321,8 +321,10 @@ all k it must store at.)
 - **Walk:** a shortlist ordered by XOR distance to the key; α = 3 asks in flight to the closest not yet asked; an
   ask still unanswered 1.5 s after it went (`DhtLookup::kSlowAskMs`, its dial included) is slow: it gives up its place
   among the k closest and its slot among the α, and the next is asked beside it, while its answer, when it comes,
-  still counts in full and once. `closer_peers` hints join the shortlist (once each; not ourselves, not in cooldown,
-  not held down at the hint's address, and in a helped walk not held down at all). A host that does not take part
+  still counts in full and once. A first ask to a peer with no link takes about three round trips with its dial and
+  handshake, so an honest one turns slow at a round trip of about 500 ms (about 250 ms one way); on such paths the
+  walk asks more peers. `closer_peers` hints join the shortlist (once each; not ourselves, not in cooldown, not held
+  down at the hint's address, and in a helped walk not held down at all). A host that does not take part
   follows no hints (D2). A peer whose ask fails is asked again at an address a hint named it at and it was
   not asked at, whether the hint came before or after the failure (it may have moved; the table and older hints still
   name where it was). A lookup keeps at most 3 such addresses a peer (`kHintedPerPeer`), in order of arrival and at most

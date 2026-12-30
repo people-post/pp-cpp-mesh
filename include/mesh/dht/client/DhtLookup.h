@@ -122,10 +122,12 @@ public:
   /**
    * An ask still unanswered this long after it was handed to `ask` (measured from then: its dial and handshake are
    * part of the wait) is slow: it gives up its place among the k closest and its slot among the `alpha` in flight, and
-   * the next is asked beside it. A first dial with its handshake on a path with a long round trip takes about 2–3 round
-   * trips plus the handshake; this sits above that. Too small a value costs extra asks (more peers asked, more dials
-   * open at once), never a lost answer: a slow ask's answer still counts when it comes (once the walk holds a record,
-   * it ends without waiting on slow asks). Too large a value leaves the walk waiting on a peer that will not answer.
+   * the next is asked beside it. A first ask to a peer with no link takes about three round trips, its dial and
+   * handshake included (one at 300 ms one way took 1.9 s), so an honest one turns slow at a round trip of about
+   * 500 ms (about 250 ms one way): on such paths the walk asks more peers. That is the cost of too small a value
+   * (more peers asked, more dials open at once), never a lost answer: a slow ask's answer still counts when it comes
+   * (once the walk holds a record, it ends without waiting on slow asks). Too large a value leaves the walk waiting on
+   * a peer that will not answer.
    */
   static constexpr int64_t kSlowAskMs = 1500;
   struct Limits {
