@@ -138,6 +138,10 @@ int64_t DhtClient::NextPublishSettleSeconds(const int64_t previous_seconds, cons
   return std::min<int64_t>(previous_seconds <= 0 ? kPublishSettleFirstSeconds : previous_seconds * 2, cap);
 }
 
+int64_t DhtClient::NextSelfSeq(const int64_t last_seq, const int64_t wall_ms) {
+  return std::max(last_seq + 1, wall_ms);
+}
+
 DhtClient::DhtClient(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, DhtFoundRecords& found,
                      DhtRoutingTable& table, DhtClocks clocks)
     : runtime_(runtime), store_(store), found_(found), table_(table), clocks_(std::move(clocks)), helpers_(clocks_) {}
@@ -595,7 +599,8 @@ void DhtClient::PublishSelfIfDue() {
 
   PeerRoutingRecord record;
   record.peer_id = config_.local_peer_id;
-  record.seq = ++self_seq_;
+  self_seq_ = NextSelfSeq(self_seq_, clocks_.WallMs());
+  record.seq = self_seq_;
   record.ttl_seconds = ttl;
   record.issued_at = clocks_.WallSeconds();
   record.multiaddrs = std::move(addrs);

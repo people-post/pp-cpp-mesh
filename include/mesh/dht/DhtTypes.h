@@ -36,6 +36,7 @@ struct PeerRoutingCapabilities {
 
 struct PeerRoutingRecord {
   std::string peer_id;
+  /** Orders one subject's records, the higher the newer (docs/DHT.md § 4.5b); no reader takes a time from it. */
   int64_t seq = 0;
   int64_t ttl_seconds = 3600;
   int64_t issued_at = 0;
