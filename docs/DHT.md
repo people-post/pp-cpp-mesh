@@ -122,7 +122,7 @@ the query peers at start). Thread-safe: the server and the client share one tabl
   peers, still asked, are what bring it back (its table entry can be gone like any other).
   - **Held down, not gone:** not dialled, not stored at, at the addresses its mark names; its table entry stays,
     passed over by walks (as a seed and as a hint) and by a full bucket's ping (the newcomer waits as a replacement)
-    until the retry time, then asked again.
+    until the retry time, then asked again. A seed passed over leaves its place to the next closest entry (§ 4.4).
   - **Gone:** it leaves the table (swept every 30 s, `SweepHeldDown`, and at once when a full bucket would ping it);
     a replacement moves in. With `reach_gone` unset, held down is gone.
   - **Moved:** the host's own walks ask a held-down peer where a hint, or a signed record the host holds, names it at
@@ -263,9 +263,11 @@ all k it must store at.)
 `DhtClient::FindPeer(peer_id, cb)` answers a record or a failure, once. A record in the local store answers at once
 (`from_cache`); otherwise one iterative lookup (`DhtLookup`) runs:
 
-- **Seeds:** the query peers, plus — taking part — the table's k closest to the key. Peers in soft reputation
-  cooldown are skipped, and table entries held down at their address (a host's own walk seeds one where a signed record
-  it holds names it elsewhere, § 4.2 Liveness).
+- **Seeds:** the query peers, plus — taking part — the table's k closest to the key that are not passed over. Peers
+  in soft reputation cooldown are passed over, and table entries held down at their address (a host's own walk seeds
+  one where a signed record it holds names it elsewhere, § 4.2 Liveness; a helped walk passes over any held down);
+  each one passed over leaves its place to the next closest, until k are seeded or the table runs out. So a target
+  whose closest entries are all held down still walks from k entries, not from the query peers alone.
 - **Walk:** a shortlist ordered by XOR distance to the key; α = 3 asks in flight to the closest not yet asked;
   `closer_peers` hints join the shortlist (once each; not ourselves, not in cooldown, not held down at the hint's
   address, and in a helped walk not held down at all). A host that does

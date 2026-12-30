@@ -1314,14 +1314,20 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
   // table learns (docs/DHT.md § 8.2).
   const bool note_table = walked_for == DhtFoundRecords::kSelf;
   // Seeds: the query peers, never held down (in this host's own outage they bring it back), and (taking part) the
-  // routing table's closest to the target.
+  // routing table's k closest to the target that are not passed over: one passed over leaves its place to the next
+  // closest, so a target whose closest are all held down still walks from k entries (docs/DHT.md § 4.4).
   std::vector<DhtLookupCandidate> seeds;
   for (const std::string& peer_key : FilteredQueryPeerKeys()) {
     seeds.push_back({peer_key, std::nullopt, {}});
   }
   if (from_table) {
     if (const auto target_key = DhtKeyOfPeerId(target_peer_id)) {
-      for (DhtContact& contact : table_.Closest(*target_key, table_.K())) {
+      const size_t k = table_.K();
+      size_t table_seeds = 0;
+      for (DhtContact& contact : table_.Closest(*target_key, table_.Size())) {
+        if (table_seeds >= k) {
+          break;
+        }
         if (!SoftReputationAllows(contact.peer_id)) {
           continue;
         }
@@ -1346,6 +1352,7 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
           contact.multiaddr = std::move(elsewhere);
         }
         seeds.push_back({std::move(contact.peer_id), contact.key, std::move(contact.multiaddr)});
+        ++table_seeds;
       }
     }
   }

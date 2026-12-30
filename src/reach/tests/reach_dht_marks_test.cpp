@@ -734,5 +734,38 @@ TEST(ReachDhtMarksTest, AHelpedWalkPassesOverATableEntryHeldDownElsewhere) {
   EXPECT_TRUE(net.table->Contains(x->peer_id));
 }
 
+// k = 3: the three entries closest to the target are held down at their addresses, two more farther out are not. The
+// host's own walk passes the three over and seeds the next two in their place, and asks them.
+TEST(ReachDhtMarksTest, AWalkSeedsTheKClosestEntriesNotPassedOver) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  net.MakeA({q}, /*k=*/3);
+  std::vector<Node*> entries;
+  for (uint8_t i = 0; i < 60 && entries.size() < 5; ++i) {
+    Node* node = net.AddServer(static_cast<uint8_t>(30 + i));
+    ASSERT_TRUE(net.a->runtime->RegisterEndpoint(node->peer_id, node->ma).isOk());
+    if (net.client->NoteHeard(node->peer_id, node->ma) == DhtRoutingTable::Heard::Added) {
+      entries.push_back(node);
+    }
+  }
+  ASSERT_EQ(entries.size(), 5u);
+  ASSERT_EQ(net.table->Size(), 5u);
+  const std::string target = MarksNet::Nobody(1);
+  const DhtKey target_key = *DhtKeyOfPeerId(target);
+  std::sort(entries.begin(), entries.end(), [&](const Node* x, const Node* y) {
+    return DhtCloser(target_key, *DhtKeyOfPeerId(x->peer_id), *DhtKeyOfPeerId(y->peer_id));
+  });
+  for (size_t i = 0; i < 3; ++i) {
+    net.Mark(entries[i]->peer_id, entries[i]->ma);
+  }
+  (void)net.Walk(target);
+  for (size_t i = 0; i < 3; ++i) {
+    EXPECT_EQ(entries[i]->find_peer_asks, 0u) << "held down: passed over " << i;
+  }
+  for (size_t i = 3; i < 5; ++i) {
+    EXPECT_GT(entries[i]->find_peer_asks, 0u) << "seeded in the place of one passed over " << i;
+  }
+}
+
 } // namespace
 } // namespace pp::mesh
