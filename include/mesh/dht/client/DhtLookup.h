@@ -34,12 +34,13 @@ struct DhtLookupAnswer {
   std::optional<PeerRoutingRecord> record;
   /** The record came from its own subject (beats any other at any seq). */
   bool self_answer = false;
+  std::vector<DhtCloserPeer> closer;
   /**
    * The record gives the asker no way to its subject: every way it names is held down there (its owner judges it).
    * It does not end the walk, as one at or below `seq_floor` does not, and is the outcome only if no other record came.
+   * Last, so the fields before it keep their places.
    */
   bool no_way_here = false;
-  std::vector<DhtCloserPeer> closer;
 };
 
 /**
