@@ -285,7 +285,7 @@ first that fails:
 | its signature holds under the sender's session key | `bad_signature` (`invalid_record` for other failures) |
 | no unknown critical extension | `bad_version` |
 | its `public_key_b64`, if any, is the sender's key | `bad_key` |
-| its `seq` is not below the stored one's | `seq_regression` |
+| its `seq` is not below the stored one's (a live one: an expired one refuses nothing, v16.15.0) | `seq_regression` |
 | the store takes it (§ 4.8) | `store_failed` |
 
 An accepted record is stored with the sender's session key as its `public_key_b64`, so anyone it is served to can
@@ -373,7 +373,7 @@ dial-worthy); they are looked at no more than once a second (`kGateCheckMs`). Di
 beside a public one: a LAN address in a global record is a dial nobody outside can use, and private topology in
 public. A LAN peer finds the node by mDNS; where mDNS does not
 cross (subnets, VLANs, container networks), LAN peers reach each other at the public address or through a relay. A
-node with no public address still publishes its LAN one. Then: sign a record with the next `seq`, `ttl_seconds` =
+node with no public address still publishes its LAN one. Then: sign a record with its `seq` (below), `ttl_seconds` =
 `MeshDhtConfig::record_ttl_seconds` (3600), `issued_at` = now, the capabilities the host publishes
 (`publish_circuit_relay`, `publish_media_relay`) and its public key; walk to our own key
 (`DhtLookup::Limits::WalkToClosest`: past any record, up to 3k asks); STORE our record at the (up to) k closest that
@@ -388,6 +388,13 @@ link, cost at most one more publish per wait. One that finds the same closest se
 the status shows the wait (0: settled); only a heard publish sets it. The publisher does this, not the nodes that hold
 its record: a record need not reach peers that joined after its publisher left, because it names addresses that nobody
 answers at.
+
+A record's `seq` (v16.15.0) is the publisher's wall time in ms since the Unix epoch, or one above its last `seq` if
+that is not above it (`DhtClient::NextSelfSeq`). Its publishes are at least a second apart (`kGateCheckMs`), so on a
+clock that did not step back, a record signed after a restart is above any signed before it: stores take it at once (§
+4.3), and a lookup past the old one (§ 4.4) finds it. The `seq` stays an order, nothing more (§ 4.5b). A limit: across
+a restart with the clock set back, the new records are below the last one signed before, so a store that holds that
+one refuses them (`seq_regression`) and lookups keep to it, until the host's clock passes its `seq` or it expires.
 Nothing in the DHT pauses it while a host is in the background: taking part is for always-on nodes (§ 2).
 
 A relayed host's record names its relays (`current_relays` — `MeshHost::AdvertisedRelays`, those it is parked on while
@@ -451,10 +458,13 @@ record type.
 - `multiaddrs`: at least one (none only in version 3, § 8.5), and each names the record's `peer_id`
   (`/p2p/<peer_id>`); otherwise the record is malformed. A publisher puts in only ADP addresses (§ 4.5). A reader registers them ranked for dialling, skipping
   likely undialable LAN ones (`MeshConnectivity::RegisterPeerListenMultiaddrs`).
+- `seq` orders one subject's records, the higher the newer; no reader takes a time from it (`issued_at` is the
+  record's time). How a publisher picks it: § 4.5.
 - `seq`, `ttl_seconds`, `issued_at` (Unix seconds): a record is expired once now > `issued_at` + `ttl_seconds` +
   60 s of clock grace, and at once when `ttl_seconds` or `issued_at` is not positive (`PeerRoutingRecordExpired`).
   An expired record is not stored, not served and not used; it is not held against whoever served it. A store keeps
-  the highest `seq` per PeerId and holds a record at most 24 h whatever its `ttl_seconds` (§ 4.8).
+  the highest `seq` per PeerId and holds a record at most its `ttl_seconds`, capped at 24 h, from the earlier of its
+  `issued_at` and when the store took it (v16.16.0, § 4.8).
 - `capabilities` (optional, signed): the relay services the publisher offers, the same vocabulary as a directory
   row's; present only when one is on. A reader maps a record to a directory-shaped node
   (`MeshDirectoryNodeFromDhtRecord`: addresses, caps, named relays) for its hop candidates
@@ -547,8 +557,8 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
 | Control | Behaviour |
 |---------|-----------|
 | Inbound rate | per remote PeerId, a sliding window over `find_peer` and `store` (`DhtRateLimiter`): over it, `rate_limited` |
-| Store | the records their subjects STOREd, and the host's own; one record per PeerId, the highest `seq`; at most 4096 records (full of live ones: `store_failed`); held at most 24 h whatever the TTL. `find_peer` answers from it alone |
-| Found records | the records the host's lookups found, kept for whom they were found (§ 8.6); the highest `seq` per PeerId; at most 2048, the least recently used evicted; held at most 24 h. Answered to the host's own lookups, served to nobody else (v16.4.0; servers before it serve them to anyone) |
+| Store | the records their subjects STOREd, and the host's own; one record per PeerId, the highest `seq`; at most 4096 records (full of live ones: `store_failed`); held at most its TTL, capped at 24 h, from the earlier of its `issued_at` and when it was taken. `find_peer` answers from it alone |
+| Found records | the records the host's lookups found, kept for whom they were found (§ 8.6); the highest `seq` per PeerId; at most 2048, the least recently used evicted; held at most its TTL, capped at 24 h, from the earlier of its `issued_at` and when it was found. Answered to the host's own lookups, served to nobody else (v16.4.0; servers before it serve them to anyone) |
 | Soft reputation | an answer with a malformed record (step 2), a record for another PeerId, one with no key from someone not its subject, or one that does not verify (step 4) counts against the peer that answered; 3 such and it is skipped for 300 s. Expired records and version refusals do not count |
 | Concurrency | at most `max_concurrent_lookups` lookups in flight; more answer `ConcurrencyLimit` (a store hit does not count) |
 | One lookup | α = 3 in flight, 30 asks (a walk to publish or refresh: 3k), 8 s of asking |
@@ -999,11 +1009,11 @@ splits it (v16.4.0 for the host's own lookups; the parts for askers come with he
 | Found-record cache (`DhtFoundRecords`) | records lookups found, each with whom it was found for: the host itself, or the asker a helped walk was for | `FindPeer` for the host's own; a helped asker's `find_peer` for its own, within 60 s of being found (§ 8.2) | 2048 | evicts the least recently used |
 
 The negative cache (§ 4.4) is keyed the same way: a miss walked for one asker answers only that asker. So what a
-server answers at once tells an asker nothing about anyone else's lookups; another asker after the same target gets
-a walk of its own. Both parts keep the highest `seq` per PeerId and a record at most its TTL (at most 24 h). Where
-both hold a record for one PeerId, the higher `seq` is the one used, as one store kept it: both are signed by the
-subject, and the newer is its later word; on a tie, the STOREd one. The status counts each, and `cached_records` a
-PeerId held in both once.
+server answers at once tells an asker nothing about anyone else's lookups; another asker after the same target gets a
+walk of its own. Both parts keep the highest `seq` per PeerId and a record at most its TTL (at most 24 h) from when
+they took it at the latest. Where both hold a record for one PeerId, the higher `seq` is the one used, as one store
+kept it: both are signed by the subject, and the newer is its later word; on a tie, the STOREd one. The status counts
+each, and `cached_records` a PeerId held in both once.
 
 This changes what every server serves, helping or not: from v16.4.0, records it found for itself are no longer
 served to others; servers before it still serve them to anyone. Records are served where their subjects STOREd

@@ -12,14 +12,19 @@ constexpr int64_t kMaxRecordTtlSeconds = 24 * 3600;
 /** Bound total memory: one entry per distinct peer_id (unbounded otherwise — a DoS vector). */
 constexpr size_t kMaxRecords = 4096;
 
-/** issued_at + min(ttl_seconds, kMaxRecordTtlSeconds), without touching the record itself. */
-int64_t EffectiveExpirySeconds(const PeerRoutingRecord& record) {
+/**
+ * When a record taken at `now_seconds` stops being held: min(issued_at, now) + min(ttl_seconds,
+ * kMaxRecordTtlSeconds), without touching the record itself. Counted from when the holder took it at the latest, so a
+ * record is held at most its capped ttl from then, whatever `issued_at` it states.
+ */
+int64_t EffectiveExpirySeconds(const PeerRoutingRecord& record, const int64_t now_seconds) {
   const int64_t capped_ttl = std::min(record.ttl_seconds, kMaxRecordTtlSeconds);
+  const int64_t from = std::min(record.issued_at, now_seconds);
   constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
-  if (record.issued_at > kMax - capped_ttl) {
+  if (from > kMax - capped_ttl) {
     return kMax;
   }
-  return record.issued_at + capped_ttl;
+  return from + capped_ttl;
 }
 
 bool StoredExpired(const int64_t effective_expiry_seconds, const int64_t now_seconds) {
@@ -35,13 +40,15 @@ bool DhtRecordStore::Put(PeerRoutingRecord record) {
   if (PeerRoutingRecordExpired(record, now)) {
     return false;
   }
-  const int64_t effective_expiry = EffectiveExpirySeconds(record);
+  const int64_t effective_expiry = EffectiveExpirySeconds(record, now);
   if (StoredExpired(effective_expiry, now)) {
     return false;
   }
   std::lock_guard lock(mutex_);
   const auto it = by_peer_id_.find(record.peer_id);
-  if (it != by_peer_id_.end() && it->second.record.seq > record.seq) {
+  // A higher seq held refuses it while live; one expired (not pruned yet) is no longer the subject's record.
+  if (it != by_peer_id_.end() && it->second.record.seq > record.seq &&
+      !StoredExpired(it->second.effective_expiry_seconds, now)) {
     return false;
   }
   if (it == by_peer_id_.end() && by_peer_id_.size() >= kMaxRecords) {
@@ -139,7 +146,7 @@ bool DhtFoundRecords::Put(const std::string& found_for, PeerRoutingRecord record
   if (PeerRoutingRecordExpired(record, now)) {
     return false;
   }
-  const int64_t effective_expiry = EffectiveExpirySeconds(record);
+  const int64_t effective_expiry = EffectiveExpirySeconds(record, now);
   if (StoredExpired(effective_expiry, now)) {
     return false;
   }

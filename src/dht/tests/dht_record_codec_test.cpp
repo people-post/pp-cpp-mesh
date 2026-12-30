@@ -361,6 +361,60 @@ TEST(DhtRecordStoreTest, ARecordExpiresOnTheHandedWallClock) {
   EXPECT_FALSE(store.Put(record)) << "an expired record is not stored";
 }
 
+// A higher seq held refuses a lower one only while it is live: once it has expired, the subject's lower one is taken.
+TEST(DhtRecordStoreTest, ALowerSeqIsTakenOnceTheHigherHeldHasExpired) {
+  int64_t wall_ms = int64_t{1'800'000'000} * 1000;
+  DhtRecordStore store(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  PeerRoutingRecord high;
+  high.peer_id = "12D3KooWAgain";
+  high.seq = 9;
+  high.ttl_seconds = 60;
+  high.issued_at = wall_ms / 1000;
+  high.multiaddrs = {"/ip4/203.0.113.7/udp/443/adp/2/p2p/12D3KooWAgain"};
+  ASSERT_TRUE(store.Put(high));
+  PeerRoutingRecord low = high;
+  low.seq = 3;
+  low.multiaddrs = {"/ip4/203.0.113.9/udp/443/adp/2/p2p/12D3KooWAgain"};
+  EXPECT_FALSE(store.Put(low)) << "below a live one";
+  wall_ms += 61'000;
+  low.issued_at = wall_ms / 1000;
+  ASSERT_FALSE(store.Get(high.peer_id).has_value()) << "the higher has expired";
+  EXPECT_TRUE(store.Put(low));
+  ASSERT_TRUE(store.Get(low.peer_id).has_value());
+  EXPECT_EQ(store.Get(low.peer_id)->seq, 3);
+  EXPECT_EQ(store.Get(low.peer_id)->multiaddrs, low.multiaddrs);
+}
+
+// A store holds a record at most its capped ttl from when it took it, whatever `issued_at` it states: one second
+// ahead, far ahead, or at the type's most (expired, as before: the sum would overflow).
+TEST(DhtRecordStoreTest, ARecordIsHeldAtMostItsTtlFromWhenItWasTaken) {
+  int64_t wall_ms = int64_t{1'800'000'000} * 1000;
+  DhtRecordStore store(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  const int64_t taken = wall_ms / 1000;
+  const auto record_at = [](const std::string& peer_id, const int64_t issued_at) {
+    PeerRoutingRecord record;
+    record.peer_id = peer_id;
+    record.seq = 1;
+    record.ttl_seconds = 60;
+    record.issued_at = issued_at;
+    record.multiaddrs = {"/ip4/203.0.113.7/udp/443/adp/2/p2p/" + peer_id};
+    return record;
+  };
+  ASSERT_TRUE(store.Put(record_at("12D3KooWNow", taken)));
+  ASSERT_TRUE(store.Put(record_at("12D3KooWSecondAhead", taken + 1)));
+  ASSERT_TRUE(store.Put(record_at("12D3KooWFarAhead", taken + int64_t{10} * 365 * 24 * 3600)));
+  EXPECT_FALSE(store.Put(record_at("12D3KooWMost", std::numeric_limits<int64_t>::max())));
+  wall_ms += 60'000;
+  EXPECT_TRUE(store.Get("12D3KooWNow").has_value()) << "at its ttl, still held";
+  EXPECT_TRUE(store.Get("12D3KooWSecondAhead").has_value());
+  EXPECT_TRUE(store.Get("12D3KooWFarAhead").has_value());
+  wall_ms += 1'000;
+  EXPECT_FALSE(store.Get("12D3KooWNow").has_value());
+  EXPECT_FALSE(store.Get("12D3KooWSecondAhead").has_value()) << "its ttl counts from when it was taken";
+  EXPECT_FALSE(store.Get("12D3KooWFarAhead").has_value()) << "its ttl counts from when it was taken";
+  EXPECT_FALSE(store.Get("12D3KooWMost").has_value());
+}
+
 TEST(DhtRecordStoreTest, FreshRecordWithLongTtlIsStillLive) {
   DhtRecordStore store;
   PeerRoutingRecord record;
@@ -441,6 +495,23 @@ TEST(DhtFoundRecordsTest, FullItEvictsTheLeastRecentlyUsed) {
   EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWOne").has_value());
   EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWThree").has_value());
   EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWFour").has_value());
+}
+
+// As the store: a found record is held at most its capped ttl from when it was found, whatever `issued_at` it states.
+TEST(DhtFoundRecordsTest, ARecordIsHeldAtMostItsTtlFromWhenItWasFound) {
+  int64_t wall_ms = int64_t{1'800'000'000} * 1000;
+  DhtFoundRecords found(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  const int64_t taken = wall_ms / 1000;
+  PeerRoutingRecord ahead = FoundRecordFor("12D3KooWFarAhead", 1, taken + int64_t{10} * 365 * 24 * 3600);
+  ahead.ttl_seconds = 60;
+  ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, ahead));
+  PeerRoutingRecord most = FoundRecordFor("12D3KooWMost", 1, std::numeric_limits<int64_t>::max());
+  EXPECT_FALSE(found.Put(DhtFoundRecords::kSelf, most));
+  wall_ms += 60'000;
+  EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWFarAhead").has_value()) << "at its ttl, still held";
+  wall_ms += 1'000;
+  EXPECT_FALSE(found.Get(DhtFoundRecords::kSelf, "12D3KooWFarAhead").has_value())
+      << "its ttl counts from when it was found";
 }
 
 TEST(DhtFoundRecordsTest, ARecordExpiresOnTheHandedWallClock) {
