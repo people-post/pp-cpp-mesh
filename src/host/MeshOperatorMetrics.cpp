@@ -149,6 +149,9 @@ void WriteServices(MetricsRegistry& r, const MeshOperatorSnapshot& snap) {
         .Mirror(ops.follow_dropped);
     r.Counter("pp_dht_follow_not_newer_total", "DHT answers of an entry's peer whose record was no newer than held.")
         .Mirror(ops.follow_not_newer);
+    r.Counter("pp_dht_follow_not_there_total",
+              "DHT newer records of an entry's peer naming no address on the IP it linked in from.")
+        .Mirror(ops.follow_not_there);
     if (ops.help) {
       const char* walks = "DHT walks run for askers, by what the consumer said of the asker.";
       r.Counter("pp_dht_help_walks_total", walks, {{"asker", "known"}}).Mirror(ops.help_walks_known);

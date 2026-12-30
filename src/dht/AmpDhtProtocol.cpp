@@ -224,6 +224,7 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.follow_moved = outbound.follow_moved;
   stats.follow_dropped = outbound.follow_dropped;
   stats.follow_not_newer = outbound.follow_not_newer;
+  stats.follow_not_there = outbound.follow_not_there;
   return stats;
 }
 
@@ -262,6 +263,7 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
     follow.set("moved", static_cast<int64_t>(stats.follow_moved));
     follow.set("dropped", static_cast<int64_t>(stats.follow_dropped));
     follow.set("not_newer", static_cast<int64_t>(stats.follow_not_newer));
+    follow.set("not_there", static_cast<int64_t>(stats.follow_not_there));
     object.set("follow", std::move(follow));
   }
   object.set("soft_reputation_penalized_peers", static_cast<int64_t>(stats.soft_reputation_penalized_peers));

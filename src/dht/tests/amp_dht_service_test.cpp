@@ -1018,6 +1018,7 @@ TEST(AmpDhtProtocolTest, AnEntryLinkingInIsAskedForItsOwnRecord) {
   EXPECT_EQ(follow->getIf<int64_t>("moved").value_or(-1), 0);
   EXPECT_EQ(follow->getIf<int64_t>("dropped").value_or(-1), 0);
   EXPECT_EQ(follow->getIf<int64_t>("not_newer").value_or(-1), 1);
+  EXPECT_EQ(follow->getIf<int64_t>("not_there").value_or(-1), 0);
   b.Stop();
   a.Stop();
 }

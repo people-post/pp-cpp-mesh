@@ -24,6 +24,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <ctime>
 #include <map>
 #include <memory>
@@ -1038,7 +1039,7 @@ TEST(ReachDhtFollowTest, TheAskNeverDials) {
   ASSERT_FALSE(net.connected.empty());
   const pp::amp::LinkEvent link_in = net.connected.back();
   net.LinkOut(*m.x);
-  net.clock->Advance(DhtClient::kFollowAskPerPeerMs); // X may be asked again
+  net.clock->Advance(DhtClient::kFollowAskHoldTopMs); // X may be asked again (it answered: its hold doubled)
   net.client->OnLinkEvent(link_in);                   // its word arrives after the link went
   net.PumpUntil([] { return false; }, 1000);
   EXPECT_EQ(net.client->OutboundStats().follow_asks, 2u);
@@ -1065,14 +1066,15 @@ TEST(ReachDhtFollowTest, NoAskForAStrangerOrAnEntryLinkingInWhereItIs) {
 }
 
 // One ask a peer a minute: X linking in again and again from changing addresses within the minute is asked once (the
-// same link's word again too), and takes one of the minute's asks: another peer linking in is still asked. The next
-// minute X is asked again.
+// same link's word again too), and takes one of the minute's asks: another peer linking in is still asked. Its answers
+// move its entry, so the next minute X is asked again.
 TEST(ReachDhtFollowTest, OneAskAPeerAMinute) {
   MarksNet net;
   Node* q = net.AddServer(2);
   net.MakeA({q});
-  const Moved m = MovedEntry(net); // X answers no record: the entry stays at E, and each link in is from elsewhere
+  const Moved m = MovedEntry(net); // X's record names E2: its entry moves there, and the other link ins are elsewhere
   const std::string x_id = m.x->peer_id;
+  m.x->records = {SignedRecord(*m.x, {m.e2}, 1)};
   net.LinkIn(*m.x);
   net.PumpUntil([&] { return m.x->asked_for[x_id] > 0; }, 2000);
   const int64_t asked_at = net.Now(); // no earlier than the ask
@@ -1101,10 +1103,12 @@ TEST(ReachDhtFollowTest, OneAskAPeerAMinute) {
   EXPECT_EQ(stats.follow_asks, 2u);
   EXPECT_EQ(stats.follow_dropped, 0u) << "X took one of the minute's asks";
 
+  EXPECT_EQ(stats.follow_moved, 1u);
   net.clock->Advance(asked_at + DhtClient::kFollowAskPerPeerMs - net.Now());
-  net.LinkIn(*m.x);
-  net.PumpUntil([&] { return m.x->asked_for[x_id] > 1; }, 2000);
-  EXPECT_EQ(m.x->asked_for[x_id], 2u) << "asked again the next minute";
+  xs.front()->records = {SignedRecord(*m.x, {xs.front()->ma}, 2)};
+  net.LinkIn(*xs.front());
+  net.PumpUntil([&] { return xs.front()->asked_for[x_id] > 0; }, 2000);
+  EXPECT_EQ(xs.front()->asked_for[x_id], 1u) << "asked again the next minute";
   stats = net.client->OutboundStats();
   EXPECT_EQ(stats.follow_asks, 3u);
 }
@@ -1143,6 +1147,172 @@ TEST(ReachDhtFollowTest, TheMinutesCeilingDropsTheAskPastIt) {
   stats = net.client->OutboundStats();
   EXPECT_EQ(stats.follow_asks, DhtClient::kUpkeepAsksPerMinute + 1);
   EXPECT_EQ(stats.follow_dropped, 1u);
+}
+
+// The entry moves only to an address of the record on the IP X linked in from, the port the record's: (a) its record
+// names that IP at another port; (b) only another IP: nothing moves, counted, the record kept and its address
+// registered all the same; (c) several, one on that IP, not the first: that one; (d) X links in over IPv6 (the bytes
+// of the IPv4 address the record names) and the record names IPv4 alone: nothing moves.
+TEST(ReachDhtFollowTest, TheEntryMovesOnlyToTheRecordsAddressOnTheIPItsPeerLinkedInFrom) {
+  struct Case {
+    const char* name;
+    bool v6;
+    std::vector<pp::adp::IpEndpoint> named;
+    int moves_to; // index into named, or -1
+  };
+  const pp::adp::IpEndpoint ip2_other_port = pp::adp::IpEndpoint::V4(203, 0, 21, 1, 2000);
+  const pp::adp::IpEndpoint ip3 = pp::adp::IpEndpoint::V4(203, 0, 22, 1, 1000);
+  const pp::adp::IpEndpoint ip4 = pp::adp::IpEndpoint::V4(203, 0, 23, 1, 1000);
+  const std::vector<Case> cases = {
+      {"(a) IP2, the record's port", false, {ip2_other_port}, 0},
+      {"(b) IP3 only", false, {ip3}, -1},
+      {"(c) one of several on IP2", false, {ip3, ip2_other_port, ip4}, 1},
+      {"(d) IPv6 link, IPv4 record", true, {OutsideAddress(21)}, -1},
+  };
+  for (const Case& c : cases) {
+    MarksNet net;
+    Node* q = net.AddServer(2);
+    net.MakeA({q});
+    Node* x_old = net.AddNode(OutsideAddress(20));
+    x_old->io->SetDropRate(1.0);
+    const std::string e = x_old->ma;
+    net.InTable(*x_old, e);
+    pp::adp::IpEndpoint from = OutsideAddress(21); // IP2
+    if (c.v6) {
+      std::array<uint8_t, 16> bytes{};
+      std::copy_n(from.addr.begin(), 4, bytes.begin());
+      from = pp::adp::IpEndpoint::V6(bytes, from.port);
+    }
+    Node* x = net.AddNode(from, x_old);
+    net.Serve(*x);
+    std::vector<std::string> named;
+    for (const pp::adp::IpEndpoint& at : c.named) {
+      named.push_back(pp::amp::FormatAdpMultiaddr(at, x->peer_id).valueOr(""));
+    }
+    x->records = {SignedRecord(*x, named, 1)};
+    net.LinkIn(*x);
+    net.PumpUntil([&] { return net.found->Get(DhtFoundRecords::kSelf, x->peer_id).has_value(); }, 2000);
+    net.PumpUntil([] { return false; }, 100);
+    const DhtClient::Stats stats = net.client->OutboundStats();
+    ASSERT_EQ(stats.follow_asks, 1u) << c.name;
+    EXPECT_TRUE(net.found->Get(DhtFoundRecords::kSelf, x->peer_id).has_value()) << "kept as found " << c.name;
+    EXPECT_EQ(net.a->runtime->PreferredMultiaddr(x->peer_id).value_or(""), named.front())
+        << "its dial address registered " << c.name;
+    if (c.moves_to >= 0) {
+      EXPECT_EQ(stats.follow_moved, 1u) << c.name;
+      EXPECT_EQ(stats.follow_not_there, 0u) << c.name;
+      EXPECT_EQ(net.table->Find(x->peer_id)->multiaddr, named[static_cast<size_t>(c.moves_to)]) << c.name;
+    } else {
+      EXPECT_EQ(stats.follow_moved, 0u) << c.name;
+      EXPECT_EQ(stats.follow_not_there, 1u) << c.name;
+      EXPECT_EQ(net.table->Find(x->peer_id)->multiaddr, e) << c.name;
+    }
+  }
+}
+
+/** `peer` links in, its answer (if any) settles, and it links out. */
+void LinkInAndOut(MarksNet& net, Node& peer) {
+  net.LinkIn(peer);
+  net.PumpUntil([] { return false; }, 200);
+  net.LinkOut(peer);
+}
+
+// An answer that moved nothing doubles X's hold: asked at 0, held to 2 minutes, then 4; an answer that moves its entry
+// puts it back to the minute.
+TEST(ReachDhtFollowTest, AnAnswerThatMovedNothingDoublesThePeersHoldAndAMoveEndsIt) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  net.MakeA({q});
+  const Moved m = MovedEntry(net);
+  net.found->Put(DhtFoundRecords::kSelf, SignedRecord(*m.x, {m.e}, 5));
+  m.x->records = {SignedRecord(*m.x, {m.e2}, 5)}; // no newer than held: moves nothing
+  const auto asks = [&net] { return net.client->OutboundStats().follow_asks; };
+  const int64_t minute = DhtClient::kFollowAskPerPeerMs;
+
+  const int64_t first = net.Now();
+  LinkInAndOut(net, *m.x);
+  ASSERT_EQ(asks(), 1u);
+  net.clock->Advance(first + minute + 1000 - net.Now());
+  LinkInAndOut(net, *m.x);
+  EXPECT_EQ(asks(), 1u) << "held 2 minutes";
+  net.clock->Advance(first + 2 * minute + 1000 - net.Now());
+  const int64_t second = net.Now();
+  LinkInAndOut(net, *m.x);
+  ASSERT_EQ(asks(), 2u);
+  net.clock->Advance(second + 3 * minute + 1000 - net.Now());
+  LinkInAndOut(net, *m.x);
+  EXPECT_EQ(asks(), 2u) << "held 4 minutes";
+  net.clock->Advance(second + 4 * minute + 1000 - net.Now());
+  const int64_t third = net.Now();
+  m.x->records = {SignedRecord(*m.x, {m.e2}, 6)}; // newer: its entry moves to E2
+  LinkInAndOut(net, *m.x);
+  ASSERT_EQ(asks(), 3u);
+  ASSERT_EQ(net.client->OutboundStats().follow_moved, 1u);
+  net.clock->Advance(third + minute + 1000 - net.Now());
+  Node* x3 = net.AddServer(22, m.x_old); // E2 is the entry's now: X links in from elsewhere
+  LinkInAndOut(net, *x3);
+  EXPECT_EQ(asks(), 4u) << "held the minute again";
+}
+
+// No answer leaves the hold as it is: a silent X is asked again a minute later, as one that never answered.
+TEST(ReachDhtFollowTest, NoAnswerKeepsThePeersHold) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  net.MakeA({q});
+  const Moved m = MovedEntry(net);
+  m.x->silent = true;
+  const int64_t first = net.Now();
+  net.LinkIn(*m.x);
+  IdleOut(net, *m.x); // the ask times out and the link idles out
+  ASSERT_EQ(net.client->OutboundStats().follow_asks, 1u);
+  net.clock->Advance(std::max<int64_t>(0, first + DhtClient::kFollowAskPerPeerMs + 1000 - net.Now()));
+  LinkInAndOut(net, *m.x);
+  EXPECT_EQ(net.client->OutboundStats().follow_asks, 2u);
+  EXPECT_EQ(m.x->asked_for[m.x->peer_id], 2u);
+}
+
+// The ceiling's extreme: eight peers link in every 65 s from another port than their entry's, answering a record no
+// newer than held, so their holds double. A ninth that moved links in after them in a round where they are held: it
+// is asked within the ceiling, and its entry moves. Without the backoff the eight would take all 8 asks every round.
+TEST(ReachDhtFollowTest, PeersBackedOffLeaveTheCeilingToOneThatMoved) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  net.MakeA({q});
+  std::vector<Node*> eight;
+  for (uint8_t i = 0; i < DhtClient::kUpkeepAsksPerMinute; ++i) {
+    Node* p = net.AddServer(static_cast<uint8_t>(50 + i));
+    pp::adp::IpEndpoint entry_at = p->addr;
+    entry_at.port = 2000;
+    const std::string e = pp::amp::FormatAdpMultiaddr(entry_at, p->peer_id).valueOr("");
+    net.InTable(*p, e);
+    net.found->Put(DhtFoundRecords::kSelf, SignedRecord(*p, {e}, 1));
+    p->records = {SignedRecord(*p, {e}, 1)};
+    eight.push_back(p);
+  }
+  const Moved ninth = MovedEntry(net, 70);
+  ninth.x->records = {SignedRecord(*ninth.x, {ninth.e2}, 1)};
+  constexpr int64_t kRoundMs = 65 * 1000;
+  constexpr int kRounds = 7;
+  constexpr int kNinthRound = 3;
+  const int64_t start = net.Now();
+  for (int round = 0; round < kRounds; ++round) {
+    net.clock->Advance(std::max<int64_t>(0, start + round * kRoundMs - net.Now()));
+    for (Node* p : eight) {
+      LinkInAndOut(net, *p);
+    }
+    if (round == kNinthRound) {
+      LinkInAndOut(net, *ninth.x);
+      EXPECT_EQ(ninth.x->asked_for[ninth.x->peer_id], 1u) << "asked within the ceiling";
+      EXPECT_EQ(net.table->Find(ninth.x->peer_id)->multiaddr, ninth.e2) << "its entry moved";
+    }
+  }
+  for (Node* p : eight) {
+    EXPECT_EQ(p->asked_for[p->peer_id], 3u) << "asked at rounds 0, 2 and 6: held 2, then 4 minutes";
+  }
+  const DhtClient::Stats stats = net.client->OutboundStats();
+  EXPECT_EQ(stats.follow_not_newer, 3 * DhtClient::kUpkeepAsksPerMinute);
+  EXPECT_EQ(stats.follow_moved, 1u);
+  EXPECT_EQ(stats.follow_dropped, 0u);
 }
 
 } // namespace

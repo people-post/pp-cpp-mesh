@@ -169,6 +169,9 @@ pp_dht_follow_moved_total
 # HELP pp_dht_follow_not_newer_total DHT answers of an entry's peer whose record was no newer than held.
 # TYPE pp_dht_follow_not_newer_total counter
 pp_dht_follow_not_newer_total
+# HELP pp_dht_follow_not_there_total DHT newer records of an entry's peer naming no address on the IP it linked in from.
+# TYPE pp_dht_follow_not_there_total counter
+pp_dht_follow_not_there_total
 # HELP pp_dht_found_records DHT records cached that lookups found, served to nobody else.
 # TYPE pp_dht_found_records gauge
 pp_dht_found_records

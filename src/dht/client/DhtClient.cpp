@@ -875,28 +875,26 @@ void DhtClient::OnLinkEvent(const pp::amp::LinkEvent& event) {
        at->endpoint.port == event.remote->port)) {
     return;
   }
-  // Once a peer in kFollowAskPerPeerMs: a peer linking in again and again, from wherever, takes one ask of the ceiling.
+  // Once a peer in its hold: a peer linking in again and again, from wherever, takes one ask of the ceiling a hold.
   const int64_t now = clocks_.SteadyMs();
-  if (const auto it = follow_asked_at_.find(peer_id);
-      it != follow_asked_at_.end() && now - it->second < kFollowAskPerPeerMs) {
+  if (follow_holds_.Held(peer_id, now)) {
     return;
   }
   if (!upkeep_asks_.Take(now)) {
     std::lock_guard lock(stats_mutex_);
-    ++follow_dropped_; // dropped, not queued: the next link in asks again
+    ++follow_dropped_; // dropped, not queued, and the peer not held: the next link in asks again
     return;
   }
-  // Only the peers asked within kFollowAskPerPeerMs are kept: at most the ceiling's, kUpkeepAsksPerMinute.
-  std::erase_if(follow_asked_at_, [now](const auto& asked) { return now - asked.second >= kFollowAskPerPeerMs; });
-  follow_asked_at_[peer_id] = now;
+  follow_holds_.Asked(peer_id, now);
   {
     std::lock_guard lock(stats_mutex_);
     ++follow_asks_;
   }
-  AskToFollow(peer_id, event.handle);
+  AskToFollow(peer_id, event.handle, *event.remote);
 }
 
-void DhtClient::AskToFollow(const std::string& peer_id, const pp::amp::LinkHandle link) {
+void DhtClient::AskToFollow(const std::string& peer_id, const pp::amp::LinkHandle link,
+                            const pp::adp::IpEndpoint& from) {
   // find_peer for itself, sent to itself: its server answers its own record (no new wire). Over that link alone, never
   // dialled, and holding nothing: the channel closes with the answer, or at the one timeout, and the link idles out as
   // it would (docs/DHT.md § 4.2b). The host's own work, not yielding.
@@ -907,46 +905,74 @@ void DhtClient::AskToFollow(const std::string& peer_id, const pp::amp::LinkHandl
   request.set("peer_id", peer_id);
   Rpc(
       peer_id, request,
-      [this, peer_id](RpcRoe resp) {
-        if (!resp || resp->getString("op").value_or("") != "find_peer_result") {
-          return; // no answer, or not one: nothing changes
+      [this, peer_id, from](RpcRoe resp) {
+        if (!resp) {
+          return; // no answer: its hold stays as it is (a silent peer is not taken for one that answered)
         }
-        bool saw_bad = false;
-        std::optional<PeerRoutingRecord> self_answer;
-        const DhtLookupAnswer answer = ReadRecords(peer_id, *resp, peer_id, saw_bad, self_answer);
-        if (saw_bad) {
-          NoteSoftReputationBad(peer_id);
+        // An answer that moved nothing doubles the peer's hold; one that moved its entry puts it back to the first.
+        if (TakeFollowAnswer(peer_id, from, *resp)) {
+          follow_holds_.Moved(peer_id);
+        } else {
+          follow_holds_.MovedNothing(peer_id);
         }
-        // Its own signed record only: verified under the key its session proved, and naming it.
-        if (!answer.record || !answer.self_answer) {
-          return;
-        }
-        const PeerRoutingRecord& record = *answer.record;
-        if (const std::optional<PeerRoutingRecord> held = Held(peer_id); held && record.seq <= held->seq) {
-          std::lock_guard lock(stats_mutex_);
-          ++follow_not_newer_; // a replayed or older record: nothing changes
-          return;
-        }
-        found_.Put(DhtFoundRecords::kSelf, record);
-        const std::string to = PeerRoutingRecordDialAddr(record);
-        if (to.empty()) {
-          return;
-        }
-        // Its word, not a proof: only this host's own completed dial proves the address.
-        (void)runtime_.RegisterEndpoint(peer_id, to, kNotProved);
-        const std::optional<DhtContact> entry = table_.FindKnown(peer_id);
-        if (!entry || SameAddress(entry->multiaddr, to) || !table_.Readdress(peer_id, to)) {
-          return;
-        }
-        {
-          std::lock_guard lock(stats_mutex_);
-          ++follow_moved_;
-        }
-        DhtLog().info << "dht: an entry follows its peer peer=" << logging::LogId(peer_id)
-                      << " from=" << logging::LogAddress(entry->multiaddr) << " to=" << logging::LogAddress(to)
-                      << " seq=" << record.seq;
       },
       RpcOptions{.on_link = link});
+}
+
+bool DhtClient::TakeFollowAnswer(const std::string& peer_id, const pp::adp::IpEndpoint& from,
+                                 const common::Object& response) {
+  if (response.getString("op").value_or("") != "find_peer_result") {
+    return false;
+  }
+  bool saw_bad = false;
+  std::optional<PeerRoutingRecord> self_answer;
+  const DhtLookupAnswer answer = ReadRecords(peer_id, response, peer_id, saw_bad, self_answer);
+  if (saw_bad) {
+    NoteSoftReputationBad(peer_id);
+  }
+  // Its own signed record only: verified under the key its session proved, and naming it.
+  if (!answer.record || !answer.self_answer) {
+    return false;
+  }
+  const PeerRoutingRecord& record = *answer.record;
+  if (const std::optional<PeerRoutingRecord> held = Held(peer_id); held && record.seq <= held->seq) {
+    std::lock_guard lock(stats_mutex_);
+    ++follow_not_newer_; // a replayed or older record: nothing changes
+    return false;
+  }
+  found_.Put(DhtFoundRecords::kSelf, record);
+  // Its word, not a proof: only this host's own completed dial proves the address.
+  if (const std::string dial = PeerRoutingRecordDialAddr(record); !dial.empty()) {
+    (void)runtime_.RegisterEndpoint(peer_id, dial, kNotProved);
+  }
+  // The entry moves only to an address of the record on the IP the link came from (the record's port): where the peer
+  // was just seen, whatever else its record names.
+  std::string to;
+  for (const std::string& ma : record.multiaddrs) {
+    const auto at = pp::amp::ParseAdpMultiaddr(ma);
+    if (at && !at->IsHostname() && at->peer_id == peer_id && at->endpoint.family == from.family &&
+        at->endpoint.addr == from.addr) {
+      to = ma;
+      break;
+    }
+  }
+  if (to.empty()) {
+    std::lock_guard lock(stats_mutex_);
+    ++follow_not_there_;
+    return false;
+  }
+  const std::optional<DhtContact> entry = table_.FindKnown(peer_id);
+  if (!entry || SameAddress(entry->multiaddr, to) || !table_.Readdress(peer_id, to)) {
+    return false;
+  }
+  {
+    std::lock_guard lock(stats_mutex_);
+    ++follow_moved_;
+  }
+  DhtLog().info << "dht: an entry follows its peer peer=" << logging::LogId(peer_id)
+                << " from=" << logging::LogAddress(entry->multiaddr) << " to=" << logging::LogAddress(to)
+                << " seq=" << record.seq;
+  return true;
 }
 
 void DhtClient::SweepIfDue() {
@@ -1746,6 +1772,7 @@ DhtClient::Stats DhtClient::OutboundStats() const {
     stats.follow_moved = follow_moved_;
     stats.follow_dropped = follow_dropped_;
     stats.follow_not_newer = follow_not_newer_;
+    stats.follow_not_there = follow_not_there_;
   }
   stats.lookup = Lookup();
   stats.helper_order = HelperOrder();

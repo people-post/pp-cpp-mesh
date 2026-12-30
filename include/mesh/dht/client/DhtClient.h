@@ -8,6 +8,7 @@
 #include "mesh/dht/DhtRoutingTable.h"
 #include "mesh/dht/MeshDeviceSigner.h"
 #include "mesh/dht/client/DhtAskBudget.h"
+#include "mesh/dht/client/DhtFollowHolds.h"
 #include "mesh/dht/client/DhtHelpers.h"
 #include "mesh/dht/client/DhtLookup.h"
 #include "mesh/dht/DhtTypes.h"
@@ -115,11 +116,12 @@ public:
     uint64_t reach_marks_acted_on = 0;
     uint64_t reach_gone_removed = 0;
     uint64_t reach_held_asked_elsewhere = 0;
-    /** DhtOpsStats::follow_asks, follow_moved, follow_dropped, follow_not_newer. */
+    /** DhtOpsStats::follow_asks, follow_moved, follow_dropped, follow_not_newer, follow_not_there. */
     uint64_t follow_asks = 0;
     uint64_t follow_moved = 0;
     uint64_t follow_dropped = 0;
     uint64_t follow_not_newer = 0;
+    uint64_t follow_not_there = 0;
   };
 
   /** Map immediate link-manager failure → DHT Err (never inspect ADP/PeerLink codes). */
@@ -189,9 +191,21 @@ public:
    * an entry's peer asked for its own record when it links in. Past it, an ask is dropped, not queued.
    */
   static constexpr size_t kUpkeepAsksPerMinute = 8;
-  /** An entry's peer linking in is asked for its own record at most once in this long, however often it links in. */
+  /**
+   * An entry's peer linking in is asked for its own record at most once in this long, however often it links in: its
+   * first hold (DhtFollowHolds). The hold starts when the ask goes, so an ask that fails at once (the link gone before
+   * its channel opened) holds the peer as long as one answered: on the safe side for the ceiling.
+   */
   static constexpr int64_t kFollowAskPerPeerMs = 60 * 1000;
-  static_assert(kFollowAskPerPeerMs <= DhtAskBudget::kWindowMs, "the peers held to it are at most the ceiling's");
+  /** Each answer that moved nothing doubles a peer's hold, up to this. */
+  static constexpr int64_t kFollowAskHoldTopMs = 30 * 60 * 1000;
+  /**
+   * The peers whose holds are kept; past it, the one asked longest ago is forgotten. Under the ceiling these many asks
+   * take at least kFollowAskHoldTopMs, so the one forgotten was asked at least that long ago: its hold had ended, and
+   * only how far it had doubled is lost.
+   */
+  static constexpr size_t kFollowHeldPeers = kUpkeepAsksPerMinute * (kFollowAskHoldTopMs / DhtAskBudget::kWindowMs);
+  static_assert(kFollowAskHoldTopMs % DhtAskBudget::kWindowMs == 0 && kFollowAskPerPeerMs <= kFollowAskHoldTopMs);
   /** A whole lookup stops asking after this long (the asks in flight still settle). */
   static constexpr int64_t kLookupBudgetMs = 8000;
   /** A lookup that someone answered and nobody had a record for is not repeated this soon. */
@@ -301,7 +315,8 @@ public:
    * A link event, on the io lane (AmpDhtProtocol passes every one on). Taking part: a link in from a routing-table
    * entry or a replacement, from another address than the entry's, asks the peer at once, over that link, for its own
    * record; a newer one than this host holds moves the entry to its address (docs/DHT.md § 4.2b). At most one ask a
-   * peer in kFollowAskPerPeerMs, and kUpkeepAsksPerMinute in all.
+   * peer in its hold (kFollowAskPerPeerMs, doubled by each answer that moved nothing up to kFollowAskHoldTopMs), and
+   * kUpkeepAsksPerMinute in all.
    */
   void OnLinkEvent(const pp::amp::LinkEvent& event);
   /** The peer's row changed what it offers: a NotServed hold on it ends now. */
@@ -400,10 +415,12 @@ private:
    */
   void PingContact(const DhtContact& contact);
   /**
-   * Ask `peer_id`, an entry (or a replacement) that linked in on `link`, for its own record: a newer one than held
-   * moves the entry to its dial address (docs/DHT.md § 4.2b).
+   * Ask `peer_id`, an entry (or a replacement) that linked in on `link` from `from`, for its own record: a newer one
+   * than held moves the entry to its address on `from`'s IP (docs/DHT.md § 4.2b). Its answer sets the peer's hold.
    */
-  void AskToFollow(const std::string& peer_id, pp::amp::LinkHandle link);
+  void AskToFollow(const std::string& peer_id, pp::amp::LinkHandle link, const pp::adp::IpEndpoint& from);
+  /** AskToFollow's answer, taken: true when it moved the entry. */
+  bool TakeFollowAnswer(const std::string& peer_id, const pp::adp::IpEndpoint& from, const common::Object& response);
   /** The `closer_peers` a server answered the host's own walk with: candidates, while taking part (§ 4.2a). */
   void NoteCandidates(const std::string& peer_key, const std::vector<DhtCloserPeer>& closer);
   /** One candidate's ping (TakeCandidateToPing's). */
@@ -533,8 +550,9 @@ private:
   uint64_t follow_moved_ = 0;     // stats_mutex_
   uint64_t follow_dropped_ = 0;   // stats_mutex_
   uint64_t follow_not_newer_ = 0; // stats_mutex_
-  /** When each entry's peer was last asked for its own record (OnLinkEvent), within kFollowAskPerPeerMs. Io lane. */
-  std::unordered_map<std::string, int64_t> follow_asked_at_;
+  uint64_t follow_not_there_ = 0; // stats_mutex_
+  /** How long each entry's peer is held after it was asked for its own record (OnLinkEvent). */
+  DhtFollowHolds follow_holds_{kFollowAskPerPeerMs, kFollowAskHoldTopMs, kFollowHeldPeers};
 
   /** Timers a helped lookup posts: no-ops once this client is gone. Last, so it goes first. */
   pp::Lifetime timers_;
