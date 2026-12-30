@@ -711,5 +711,28 @@ TEST(ReachDhtMarksTest, AHelpedWalkAsksAHeldDownQueryPeerWhereAHintNamesIt) {
   EXPECT_EQ(net.client->OutboundStats().reach_held_asked_elsewhere, 0u) << "a query peer is no held-down peer";
 }
 
+// A helped walk passes a held-down table entry over wherever its mark holds it: here the mark is at another address
+// than the entry's (its last failure was taken where a record named it), and the entry is still not asked for the
+// asker (docs/DHT.md § 4.2: an asker's target is no reason to dial a held-down peer).
+TEST(ReachDhtMarksTest, AHelpedWalkPassesOverATableEntryHeldDownElsewhere) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  Node* x = net.AddServer(20);
+  net.MakeA({q});
+  net.InTable(*x, x->ma);
+  const std::string elsewhere = pp::amp::FormatAdpMultiaddr(OutsideAddress(21), x->peer_id).valueOr("");
+  ASSERT_FALSE(elsewhere.empty());
+  net.Mark(x->peer_id, elsewhere);
+  std::optional<DhtClient::HelpWalked> walked;
+  net.client->WalkForAsker("asker", MarksNet::Nobody(1), std::chrono::milliseconds(DhtClient::kLookupBudgetMs),
+                           [&walked](DhtClient::HelpWalked result) { walked = std::move(result); });
+  net.PumpUntil([&] { return walked.has_value(); });
+  ASSERT_TRUE(walked.has_value());
+  EXPECT_EQ(x->find_peer_asks, 0u) << "passed over for the asker";
+  EXPECT_EQ(net.FailedDials(x->peer_id), 0u);
+  EXPECT_GT(q->find_peer_asks, 0u);
+  EXPECT_TRUE(net.table->Contains(x->peer_id));
+}
+
 } // namespace
 } // namespace pp::mesh

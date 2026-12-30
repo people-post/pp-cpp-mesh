@@ -1326,9 +1326,10 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
           continue;
         }
         if (const std::optional<DhtReachMark> mark = MarkOf(contact.peer_id);
-            mark && HoldsAt(*mark, contact.multiaddr)) {
-          // Held down at the entry's address. The host's own walk asks it where a signed record it holds names it, if
-          // that is elsewhere (a peer that moved); else it is passed over (docs/DHT.md § 4.2).
+            mark && (!note_table || HoldsAt(*mark, contact.multiaddr))) {
+          // Held down. A helped walk passes it over wherever it is. The host's own walk passes it over where its mark
+          // holds it, and asks it where a signed record it holds names it, if that is elsewhere (a peer that moved)
+          // (docs/DHT.md § 4.2).
           std::string elsewhere;
           if (const std::optional<PeerRoutingRecord> held = note_table ? Held(contact.peer_id) : std::nullopt) {
             for (const std::string& at : held->multiaddrs) {
