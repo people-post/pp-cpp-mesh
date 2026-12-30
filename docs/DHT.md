@@ -318,7 +318,8 @@ all k it must store at.)
   address there is kept as one to try again at: the next closest takes the place, and if the query peer's own dial
   fails, it is asked again at that address (a retry, as a hint's address is; under an alias key the entry is asked as
   one of its own). Beyond the k, a lookup for a record keeps up to α more entries, judged the same way, as its reserve,
-  and counts the held-down entries it passed over nearer than its last seed.
+  and counts the held-down entries it passed over nearer than its last seed. The query
+  peer's own entry, the reserve and a record with no way here (below): v16.20.0.
 - **Walk:** a shortlist ordered by XOR distance to the key; α = 3 asks in flight to the closest not yet asked; an
   ask still unanswered 1.5 s after it went (`DhtLookup::kSlowAskMs`, its dial included) is slow: it gives up its place
   among the k closest and its slot among the α, and the next is asked beside it, while its answer, when it comes,
@@ -334,13 +335,13 @@ all k it must store at.)
   counted apart from the 30 and sent only with the slots the peers never asked leave free, so they take no one's turn.
   Such an ask dials the hint's address first unless the peer is connected; if nobody answers there, the address it was
   dialled at first before is dialled first again, and one the ask registered where none was known is taken back,
-  unless a record held for the peer names the hint's address. A
+  unless a record held for the peer names the hint's address (v16.20.0). A
   hint is not signed, so a lying server chooses those addresses: it can make a host dial at most 3 addresses of its
   choosing a lookup, each for a PeerId the lookup already asked, and the session proves the PeerId, so a wrong address
   yields no answer. One that answers first, alone in naming each, can spend the 3 on its own addresses; the lookup then
   ends as it did before retries.
 - **Stop:** a walk ends when it holds a record, when the k closest it knows that have not failed have answered (an
-  ask slower than `kSlowAskMs` gives up its place but may still answer), or at its asks (30) or time (8 s,
+  ask slower than `kSlowAskMs` (v16.20.0) gives up its place but may still answer), or at its asks (30) or time (8 s,
   `kLookupBudgetMs`); for each peer near the target that gave it no answer, it first asks one more entry of its own
   table, nearest first, up to α. A peer that gave no answer is a table entry passed over as held down nearer than its
   last seed, an ask that failed, or a slow one, each counted once; one is drawn from the reserve when the k closest
