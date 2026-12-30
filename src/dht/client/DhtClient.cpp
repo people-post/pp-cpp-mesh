@@ -264,6 +264,12 @@ std::optional<PeerRoutingRecord> DhtClient::Held(const std::string& peer_id) con
   return stored;
 }
 
+bool DhtClient::HeldNames(const std::string& peer_id, const std::string& address) const {
+  const std::optional<PeerRoutingRecord> held = Held(peer_id);
+  return held && std::any_of(held->multiaddrs.begin(), held->multiaddrs.end(),
+                             [&](const std::string& at) { return SameAddress(at, address); });
+}
+
 DhtClient::PingHeard DhtClient::PingHeardOf(const RpcRoe& answer, const std::string& peer_id) {
   if (!answer) {
     const Err code = answer.error().GetCode();
@@ -1724,7 +1730,8 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
     // address was registered for the peer meanwhile (docs/DHT.md § 8.2).
     done = [this, peer_key, hint = candidate.hint_addr, preferred_before,
             done = std::move(done)](CodedRoe<DhtLookupAnswer, Err> asked) {
-      if (runtime_.PreferredMultiaddr(peer_key) == hint) {
+      // A record held for the peer that names the hint's address keeps it: the subject's own word made it first.
+      if (runtime_.PreferredMultiaddr(peer_key) == hint && !HeldNames(peer_key, hint)) {
         if (preferred_before.empty()) {
           runtime_.UnregisterEndpoint(peer_key);
         } else {
@@ -1755,16 +1762,19 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
           // book back on any end (above).
           const bool hint_first =
               !runtime_.IsConnected(peer_key) && runtime_.PreferredMultiaddr(peer_key).value_or("") == reached_at;
-          if (hint_first && put_back) {
-            if (put_back->empty()) {
+          // A record held for the peer that names the hint's address keeps it: the subject's own word made it first.
+          if (hint_first && !HeldNames(peer_key, reached_at)) {
+            if (put_back) {
+              if (put_back->empty()) {
+                runtime_.UnregisterEndpoint(peer_key);
+              } else {
+                (void)runtime_.RegisterEndpoints(peer_key, *put_back, kNotProved);
+              }
+            } else if (!preferred_before.empty()) {
+              (void)runtime_.RegisterEndpoint(peer_key, preferred_before, kNotProved);
+            } else if (registered && note_table) {
               runtime_.UnregisterEndpoint(peer_key);
-            } else {
-              (void)runtime_.RegisterEndpoints(peer_key, *put_back, kNotProved);
             }
-          } else if (hint_first && !preferred_before.empty()) {
-            (void)runtime_.RegisterEndpoint(peer_key, preferred_before, kNotProved);
-          } else if (hint_first && registered && note_table) {
-            runtime_.UnregisterEndpoint(peer_key);
           }
           done(CodedRoe<DhtLookupAnswer, Err>::error(resp.error()));
           return;

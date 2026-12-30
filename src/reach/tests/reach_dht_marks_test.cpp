@@ -823,6 +823,137 @@ Node Signer(const uint8_t net) {
   return node;
 }
 
+// The dial book after an ask at a hint's address that nobody answers (docs/DHT.md § 4.2, § 4.4): put back as it was
+// known, unless a record held for the peer names that address. Nobody is at the hint's address: A's dial there gives
+// up in two seconds, after the walk let the slow ask go.
+
+/** `peer`'s address at OutsideAddress(`net`): where nobody is. */
+std::string AddressOf(const Node& peer, const uint8_t net) {
+  return pp::amp::FormatAdpMultiaddr(OutsideAddress(net), peer.peer_id).valueOr("");
+}
+
+/** A finds `peer`'s record naming `at` (seq 2) and registers its address unproven, as a caller of FindPeer does. */
+void HoldAndRegister(MarksNet& net, const Node& peer, const std::string& at) {
+  net.found->Put(DhtFoundRecords::kSelf, SignedRecord(peer, {at}, 2));
+  ASSERT_TRUE(net.a->runtime->RegisterEndpoint(peer.peer_id, at, pp::amp::AddressProof::Unproven).isOk());
+}
+
+std::string FirstAddress(const MarksNet& net, const Node& peer) {
+  return net.a->runtime->PreferredMultiaddr(peer.peer_id).value_or("");
+}
+
+/**
+ * X is held down at E, its table entry's; H names it at E2, where its own record names it too (Y holds the record,
+ * and H names Y). The walk for X asks it at E2 (put back after: E) and takes Y's record; the ask at E2 is slow, so
+ * the walk ends without it, and A registers the record's address, E2. The ask then fails: E2 stays first. With the
+ * record naming E3 and nothing registered since, the book is put back as it was known: E first.
+ */
+TEST(ReachDhtPutBackTest, AHeldDownPeersHintAddressNamedByTheRecordHeldStaysFirst) {
+  for (const bool record_names_hint : {true, false}) {
+    MarksNet net;
+    Node* q = net.AddServer(2);
+    Node* h = net.AddServer(3);
+    Node* y = net.AddServer(4);
+    const Node x = Signer(20); // nobody at E
+    net.MakeA({q});
+    net.InTable(x, x.ma);
+    net.Mark(x.peer_id, x.ma);
+    const std::string e2 = AddressOf(x, 21);
+    const std::string named = record_names_hint ? e2 : AddressOf(x, 22);
+    q->names = {{h->peer_id, h->ma}};
+    h->names = {{x.peer_id, e2}, {y->peer_id, y->ma}};
+    y->records = {SignedRecord(x, {named}, 2)};
+    std::optional<DhtFindRoe> result;
+    net.client->FindPeer(x.peer_id, [&](DhtFindRoe found) {
+      if (found && record_names_hint) { // the caller registers the record's address
+        (void)net.a->runtime->RegisterEndpoint(x.peer_id, PeerRoutingRecordDialAddr(found.value().record),
+                                               pp::amp::AddressProof::Unproven);
+      }
+      result = std::move(found);
+    });
+    net.PumpUntil([&] { return result.has_value(); });
+    ASSERT_TRUE(result.has_value() && result->isOk()) << record_names_hint;
+    EXPECT_EQ(result->value().record.multiaddrs, std::vector<std::string>{named});
+    EXPECT_EQ(net.FailedDials(x.peer_id), 0u) << "the slow ask at E2 was let go before it failed";
+    ASSERT_EQ(FirstAddress(net, x), e2) << record_names_hint;
+    net.PumpUntil([&] { return net.FailedDials(x.peer_id) >= 1; });
+    ASSERT_EQ(net.FailedDials(x.peer_id), 1u) << "the ask at E2 failed";
+    EXPECT_EQ(FirstAddress(net, x), record_names_hint ? e2 : x.ma) << record_names_hint;
+  }
+}
+
+// The other order: the ask at E2 fails first and the book is put back (E); the record found after registers E2, which
+// is first from then on.
+TEST(ReachDhtPutBackTest, ARecordRegisteredAfterTheHintFailedIsFirst) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  const Node x = Signer(20);
+  net.MakeA({q});
+  net.InTable(x, x.ma);
+  net.Mark(x.peer_id, x.ma);
+  const std::string e2 = AddressOf(x, 21);
+  q->names = {{x.peer_id, e2}};
+  (void)net.Walk(MarksNet::Nobody(1));
+  ASSERT_EQ(net.FailedDials(x.peer_id), 1u) << "asked at E2, which failed";
+  EXPECT_EQ(net.client->OutboundStats().reach_held_asked_elsewhere, 1u);
+  EXPECT_EQ(FirstAddress(net, x), x.ma) << "put back";
+  HoldAndRegister(net, x, e2);
+  EXPECT_EQ(FirstAddress(net, x), e2);
+}
+
+// A query peer (never held down), silent at E, is asked again at E2, where a hint names it (E dialled first before).
+// While that ask is out, A comes to hold its record naming E2 and registers it: when the ask fails, E2 stays first.
+TEST(ReachDhtPutBackTest, AQueryPeerAskedAgainAtAHintAddressTheRecordHeldNamesKeepsIt) {
+  MarksNet net;
+  Node* q_old = net.AddNode(OutsideAddress(20));
+  Node* q2 = net.AddServer(3);
+  net.MakeA({q_old, q2});
+  q_old->io->SetDropRate(1.0);
+  const std::string e = q_old->ma;
+  const std::string e2 = AddressOf(*q_old, 21);
+  q2->names = {{q_old->peer_id, e2}};
+  std::optional<DhtFindRoe> result;
+  net.client->FindPeer(MarksNet::Nobody(1), [&result](DhtFindRoe r) { result = std::move(r); });
+  net.PumpUntil([&] { return FirstAddress(net, *q_old) == e2; });
+  ASSERT_EQ(FirstAddress(net, *q_old), e2) << "asked again at E2";
+  ASSERT_EQ(net.FailedDials(q_old->peer_id), 1u) << "silent at E";
+  HoldAndRegister(net, *q_old, e2);
+  net.PumpUntil([&] { return net.FailedDials(q_old->peer_id) >= 2; });
+  ASSERT_EQ(net.FailedDials(q_old->peer_id), 2u) << "the ask at E2 failed";
+  EXPECT_EQ(FirstAddress(net, *q_old), e2) << "not E, the address dialled first before";
+  net.PumpUntil([&] { return result.has_value(); });
+  EXPECT_TRUE(result.has_value());
+}
+
+// Z, a peer A knew no address for, is asked where a hint names it (E2, registered for the ask). While that ask is out,
+// A comes to hold Z's record naming E2 and registers it: when the ask fails, E2 stays, for the host's own walk and for
+// a walk helped for an asker alike.
+TEST(ReachDhtPutBackTest, APeerRegisteredForTheAskAtAnAddressTheRecordHeldNamesKeepsIt) {
+  for (const bool helped : {false, true}) {
+    MarksNet net;
+    Node* q = net.AddServer(2);
+    const Node z = Signer(20);
+    net.MakeA({q});
+    const std::string e2 = AddressOf(z, 21);
+    q->names = {{z.peer_id, e2}};
+    bool ended = false;
+    if (helped) {
+      net.client->WalkForAsker("asker", MarksNet::Nobody(1), std::chrono::milliseconds(DhtClient::kLookupBudgetMs),
+                               [&ended](DhtClient::HelpWalked) { ended = true; });
+    } else {
+      net.client->FindPeer(MarksNet::Nobody(1), [&ended](DhtFindRoe) { ended = true; });
+    }
+    net.PumpUntil([&] { return FirstAddress(net, z) == e2; });
+    ASSERT_EQ(FirstAddress(net, z), e2) << "registered for the ask: " << helped;
+    HoldAndRegister(net, z, e2);
+    net.PumpUntil([&] { return net.FailedDials(z.peer_id) >= 1; });
+    ASSERT_EQ(net.FailedDials(z.peer_id), 1u) << "the ask at E2 failed: " << helped;
+    net.PumpUntil([&] { return ended; });
+    EXPECT_TRUE(ended) << helped;
+    EXPECT_EQ(FirstAddress(net, z), e2) << "not taken back: " << helped;
+  }
+}
+
 /** X in A's table at E (at `net`), now silent there; X itself at E2 (at `net` + 1), a server. */
 struct Moved {
   Node* x_old = nullptr;

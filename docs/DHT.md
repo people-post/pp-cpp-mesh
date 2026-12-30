@@ -128,9 +128,10 @@ the query peers at start). Thread-safe: the server and the client share one tabl
   - **Moved:** the host's own walks ask a held-down peer where a hint, or a signed record the host holds, names it at
     an address its mark does not name: dialled there alone and unproven, as the host's own work (never yielding).
     A handshake completed there makes it Live; a failure there takes nothing from the record (the address is
-    unproven), and the dial book is put back as it was known. A table seed held down at its entry's address is passed
-    over unless a held record names it elsewhere. A helped walk passes a held-down peer over wherever it is named:
-    an asker's target is no reason to dial it.
+    unproven), and the dial book is put back as it was known, unless a record held for the peer names that address:
+    the peer's own word made it the one to try, and it stays first. A table seed held down at its entry's address is
+    passed over unless a held record names it elsewhere. A helped walk passes a held-down peer over wherever it is
+    named: an asker's target is no reason to dial it.
   - **Stated limit:** an outage of this host's own that lasts past the retry time, while its query peers stay
     reachable, can take a second failure, minutes after the first, from entries dialled twice in it; those are gone,
     and the query peers' answers refill the table.
@@ -332,7 +333,8 @@ all k it must store at.)
   one the most servers named, the earliest on a tie. At most 3 such asks a lookup (`DhtLookup::kRetriesPerLookup`),
   counted apart from the 30 and sent only with the slots the peers never asked leave free, so they take no one's turn.
   Such an ask dials the hint's address first unless the peer is connected; if nobody answers there, the address it was
-  dialled at first before is dialled first again, and one the ask registered where none was known is taken back. A
+  dialled at first before is dialled first again, and one the ask registered where none was known is taken back,
+  unless a record held for the peer names the hint's address. A
   hint is not signed, so a lying server chooses those addresses: it can make a host dial at most 3 addresses of its
   choosing a lookup, each for a PeerId the lookup already asked, and the session proves the PeerId, so a wrong address
   yields no answer. One that answers first, alone in naming each, can spend the 3 on its own addresses; the lookup then
@@ -779,7 +781,8 @@ own dial to that peer is never refused for it.
 **A helped walk and the dial book.** For the same reason a helped walk leaves Amp's dial book as it found it. An
 address it registers to dial a hint's peer (the host knew none for it) is taken back when that ask ends, answered or
 not. When it asks a peer again at a hint's address after a failure (§ 4.4), the address dialled first before is put
-back, answered or not. Neither happens if another address was registered for the peer meanwhile. A link a helped
+back, answered or not. Neither happens if another address was registered for the peer meanwhile, or if a record the
+host holds for the peer names the hint's address. A link a helped
 walk made stays, as Amp's rule is for any link, and goes when idle as any link does. The host's own walks keep what
 they dialled, as before. A helped walk's dials are paced per network (§ 6). For a peer registered only for the ask,
 taking the address back also clears Amp's yielding backoff for it, so there the pace, not that backoff, bounds how

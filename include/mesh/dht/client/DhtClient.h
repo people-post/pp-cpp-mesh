@@ -290,6 +290,8 @@ public:
    * § 8.6): the higher seq when both hold one, the stored one on a tie.
    */
   std::optional<PeerRoutingRecord> Held(const std::string& peer_id) const;
+  /** The record Held for `peer_id` names `address` among its multiaddrs (the same address, as HoldsAt compares). */
+  bool HeldNames(const std::string& peer_id, const std::string& address) const;
   /** What a walk for `asker` already found for `target_peer_id` or missed (docs/DHT.md § 8.6): that asker's only. */
   struct HelpHeld {
     /** Empty: a miss still in this asker's negative cache. */
