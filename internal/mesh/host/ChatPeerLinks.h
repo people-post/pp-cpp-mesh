@@ -192,6 +192,13 @@ public:
   /** Abort in-flight EnsureAssociation without arming a new backoff (default no-op). */
   virtual void AbortInflightDial(const std::string& /*peer_key*/) {}
   /**
+   * On the io lane: the remote address of a direct link under `peer_key` that is dialling or in its handshake (not
+   * connected, not over a carrier); none without one (default: none).
+   */
+  virtual std::optional<pp::adp::IpEndpoint> InflightDirectDial(const std::string& /*peer_key*/) const {
+    return std::nullopt;
+  }
+  /**
    * Whether the Connected link to `peer_key` is alive (Amp `AmpRuntime::VerifyLink`): true at
    * once when heard from within `heard_within`, else after a probe's answer; false when it is
    * evicted as unresponsive (within ~2 s) or there is none. `done` runs on the IO strand, off this

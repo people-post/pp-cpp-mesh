@@ -5,6 +5,7 @@ pp_mesh_add_folder_library(reach
     PeerReachRecord.cpp
     PunchIntroducerWalk.cpp
     CircuitRendezvousCoordinator.cpp
+    DialCut.cpp
     relays/CircuitHopList.cpp
     relays/LastGoodRelayStore.cpp
     relays/MeshNodeReputation.cpp

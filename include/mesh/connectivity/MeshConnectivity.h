@@ -354,14 +354,18 @@ private:
   void Post(std::function<void()> task);
   /**
    * A record the DHT found or holds: its addresses registered as RegisterPeerListenMultiaddrs does, but unproved (the
-   * DHT's word proves no address; docs/DHT.md § 6).
+   * DHT's word proves no address; docs/DHT.md § 6). When `cut` reads true as the registration runs (a newer record than
+   * the one registered last, NewerThanRegisteredOnLane), a direct dial to the peer under way at an address the
+   * registered ones cannot name is cut (IDialRegistry::CutDialNotNamed; docs/PEER_REACH.md § 4.5).
    */
   void RegisterFoundListenMultiaddrs(const std::string& peer_id, const std::vector<std::string>& multiaddrs,
-                                     std::function<void(const std::string& peer_id)> on_registered);
+                                     std::function<void(const std::string& peer_id)> on_registered,
+                                     std::shared_ptr<const bool> cut = nullptr);
   void RegisterListenMultiaddrs(const std::string& key, const std::vector<std::string>& multiaddrs,
-                                pp::amp::AddressProof proof, std::function<void(const std::string& peer_id)> done);
+                                pp::amp::AddressProof proof, std::function<void(const std::string& peer_id)> done,
+                                std::shared_ptr<const bool> cut = nullptr);
   std::string RegisterPeerListenMultiaddrsOnLane(const std::string& key, const std::vector<std::string>& multiaddrs,
-                                                 pp::amp::AddressProof proof);
+                                                 pp::amp::AddressProof proof, bool cut = false);
   void RefreshLocalViewOnLane();
   /**
    * HR004: a serving host the climb found no public way to keeps parked on relays (a park now and then, renewing its
@@ -417,6 +421,8 @@ private:
   std::unordered_map<std::string, RegisteredRecord> dht_registered_;
   void NoteDhtRegisteredOnLane(const std::string& peer_id, RegisteredRecord record);
   bool DhtRegisteredOnLane(const std::string& peer_id, RegisteredRecord record) const;
+  /** `record` is newer than the one registered last for the peer (a higher `seq`), or none is registered. */
+  bool NewerThanRegisteredOnLane(const std::string& peer_id, RegisteredRecord record) const;
   void RegisterPeerRelaysOnLane(const std::string& peer_id, const std::vector<std::string>& relays);
   /** LookUpPeerFound and LookUpPeerAfterMiss. */
   void LookUpPeerIn(const std::string& peer_id, bool after_miss, std::function<void(PeerLookUp)> done);
