@@ -416,7 +416,8 @@ record type.
 - `seq`, `ttl_seconds`, `issued_at` (Unix seconds): a record is expired once now > `issued_at` + `ttl_seconds` +
   60 s of clock grace, and at once when `ttl_seconds` or `issued_at` is not positive (`PeerRoutingRecordExpired`).
   An expired record is not stored, not served and not used; it is not held against whoever served it. A store keeps
-  the highest `seq` per PeerId and holds a record at most 24 h whatever its `ttl_seconds` (§ 4.8).
+  the highest `seq` per PeerId and holds a record at most its `ttl_seconds`, capped at 24 h, from the earlier of its
+  `issued_at` and when the store took it (§ 4.8).
 - `capabilities` (optional, signed): the relay services the publisher offers, the same vocabulary as a directory
   row's; present only when one is on. A reader maps a record to a directory-shaped node
   (`MeshDirectoryNodeFromDhtRecord`: addresses, caps, named relays) for its hop candidates
@@ -509,8 +510,8 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
 | Control | Behaviour |
 |---------|-----------|
 | Inbound rate | per remote PeerId, a sliding window over `find_peer` and `store` (`DhtRateLimiter`): over it, `rate_limited` |
-| Store | the records their subjects STOREd, and the host's own; one record per PeerId, the highest `seq`; at most 4096 records (full of live ones: `store_failed`); held at most 24 h whatever the TTL. `find_peer` answers from it alone |
-| Found records | the records the host's lookups found, kept for whom they were found (§ 8.6); the highest `seq` per PeerId; at most 2048, the least recently used evicted; held at most 24 h. Answered to the host's own lookups, served to nobody else (v16.4.0; servers before it serve them to anyone) |
+| Store | the records their subjects STOREd, and the host's own; one record per PeerId, the highest `seq`; at most 4096 records (full of live ones: `store_failed`); held at most its TTL, capped at 24 h, from the earlier of its `issued_at` and when it was taken. `find_peer` answers from it alone |
+| Found records | the records the host's lookups found, kept for whom they were found (§ 8.6); the highest `seq` per PeerId; at most 2048, the least recently used evicted; held at most its TTL, capped at 24 h, from the earlier of its `issued_at` and when it was found. Answered to the host's own lookups, served to nobody else (v16.4.0; servers before it serve them to anyone) |
 | Soft reputation | an answer with a malformed record (step 2), a record for another PeerId, one with no key from someone not its subject, or one that does not verify (step 4) counts against the peer that answered; 3 such and it is skipped for 300 s. Expired records and version refusals do not count |
 | Concurrency | at most `max_concurrent_lookups` lookups in flight; more answer `ConcurrencyLimit` (a store hit does not count) |
 | One lookup | α = 3 in flight, 30 asks (a walk to publish or refresh: 3k), 8 s of asking |
@@ -954,11 +955,11 @@ splits it (v16.4.0 for the host's own lookups; the parts for askers come with he
 | Found-record cache (`DhtFoundRecords`) | records lookups found, each with whom it was found for: the host itself, or the asker a helped walk was for | `FindPeer` for the host's own; a helped asker's `find_peer` for its own, within 60 s of being found (§ 8.2) | 2048 | evicts the least recently used |
 
 The negative cache (§ 4.4) is keyed the same way: a miss walked for one asker answers only that asker. So what a
-server answers at once tells an asker nothing about anyone else's lookups; another asker after the same target gets
-a walk of its own. Both parts keep the highest `seq` per PeerId and a record at most its TTL (at most 24 h). Where
-both hold a record for one PeerId, the higher `seq` is the one used, as one store kept it: both are signed by the
-subject, and the newer is its later word; on a tie, the STOREd one. The status counts each, and `cached_records` a
-PeerId held in both once.
+server answers at once tells an asker nothing about anyone else's lookups; another asker after the same target gets a
+walk of its own. Both parts keep the highest `seq` per PeerId and a record at most its TTL (at most 24 h) from when
+they took it at the latest. Where both hold a record for one PeerId, the higher `seq` is the one used, as one store
+kept it: both are signed by the subject, and the newer is its later word; on a tie, the STOREd one. The status counts
+each, and `cached_records` a PeerId held in both once.
 
 This changes what every server serves, helping or not: from v16.4.0, records it found for itself are no longer
 served to others; servers before it still serve them to anyone. Records are served where their subjects STOREd
