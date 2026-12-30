@@ -142,9 +142,14 @@ public:
   void PumpAll(const int64_t step_ms = 5) {
     clock->Advance(step_ms);
     for (auto& node : nodes) {
-      (void)node->runtime->Drive();
+      if (node.get() != gone) {
+        (void)node->runtime->Drive();
+      }
     }
   }
+
+  /** A node that went away: never driven again, so nothing it is sent is answered. */
+  Node* gone = nullptr;
 
   void PumpUntil(const std::function<bool()>& done, const int rounds = 4000) {
     for (int i = 0; i < rounds && !done(); ++i) {
@@ -408,26 +413,6 @@ TEST(DhtLinkNetworkTest, TheQuietPingsPongCountsTheEntryUnderItsLinksNetwork) {
   EXPECT_FALSE(net.table->Contains(newcomer[0]));
 }
 
-// The quiet ping registers nothing in the dial book: with no address known for B there and no link up, nothing is
-// sent, and B, of whom nothing was heard, stays (the newcomer waits as a replacement).
-TEST(DhtLinkNetworkTest, TheQuietPingRegistersNothing) {
-  LinkNet net(1);
-  const std::string stated =
-      pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(10, 99, 9, 9, 1000), net.b->peer_id).valueOr("");
-  ASSERT_EQ(net.client->NoteHeard(net.b->peer_id, stated), DhtRoutingTable::Heard::Added);
-  net.clock->Advance(DhtClient::kQuietBeforePingMs + 1000);
-  const auto newcomer = net.InBsBucket(1);
-  ASSERT_EQ(newcomer.size(), 1u);
-  ASSERT_EQ(net.client->NoteHeard(newcomer[0], LinkNet::FillerAt(7, 7, 7, newcomer[0])),
-            DhtRoutingTable::Heard::Pending);
-  net.PumpUntil([] { return false; }, 2000);
-  EXPECT_FALSE(net.a->runtime->PreferredMultiaddr(net.b->peer_id).has_value()) << "nothing registered";
-  EXPECT_FALSE(net.a->runtime->IsConnected(net.b->peer_id)) << "nothing dialled";
-  EXPECT_TRUE(net.table->Contains(net.b->peer_id));
-  EXPECT_FALSE(net.table->Contains(newcomer[0]));
-  EXPECT_TRUE(net.table->FindKnown(newcomer[0]).has_value()) << "it waits";
-}
-
 // With no address known for B in the dial book, a link B made to A carries the ping: its pong counts B under that
 // link's network, and still nothing is registered.
 TEST(DhtLinkNetworkTest, TheQuietPingGoesOverALinkUpWhenNoAddressIsKnown) {
@@ -448,6 +433,64 @@ TEST(DhtLinkNetworkTest, TheQuietPingGoesOverALinkUpWhenNoAddressIsKnown) {
   EXPECT_EQ(net.table->Find(net.b->peer_id)->network, LinkNet::kNetB);
   EXPECT_FALSE(net.a->runtime->PreferredMultiaddr(net.b->peer_id).has_value()) << "nothing registered";
   EXPECT_FALSE(net.table->Contains(newcomer[0]));
+}
+
+// B links in to A and STOREs its record: A holds no address for B in its dial book, only the entry's. B goes away with
+// its link; once B's bucket is full and B quiet, a newcomer comes: the ping goes to the entry's own address, nobody
+// answers there, and B leaves for the newcomer. The address is not left in the dial book.
+TEST(DhtLinkNetworkTest, AGoneEntryWithNoAddressInTheDialBookLeavesAtThePing) {
+  LinkNet net(1);
+  ASSERT_TRUE(net.b->runtime->RegisterEndpoint(net.a->peer_id, net.a->ma).isOk());
+  net.b->runtime->EnsureAssociation(net.a->peer_id, [](pp::amp::LinkRoe) {});
+  net.PumpUntil([&] { return net.a->runtime->IsConnected(net.b->peer_id); });
+  ASSERT_TRUE(net.StoreOver(pp::amp::LinkPathKind::Direct, net.BRecord({net.b->ma})));
+  ASSERT_TRUE(net.table->Contains(net.b->peer_id));
+  ASSERT_EQ(net.table->Find(net.b->peer_id)->multiaddr, net.b->ma);
+  ASSERT_FALSE(net.a->runtime->PreferredMultiaddr(net.b->peer_id).has_value()) << "a STORE registers nothing";
+
+  net.gone = net.b;
+  (void)net.a->runtime->RequestDropLink(net.b->peer_id);
+  net.PumpUntil([&] { return !net.a->runtime->IsConnected(net.b->peer_id); });
+  ASSERT_FALSE(net.a->runtime->IsConnected(net.b->peer_id));
+  net.clock->Advance(DhtClient::kQuietBeforePingMs + 1000);
+  const auto newcomer = net.InBsBucket(1);
+  ASSERT_EQ(newcomer.size(), 1u);
+  ASSERT_EQ(net.client->NoteHeard(newcomer[0], LinkNet::FillerAt(7, 7, 7, newcomer[0])),
+            DhtRoutingTable::Heard::Pending);
+  net.PumpUntil([&] { return !net.table->Contains(net.b->peer_id); }, 8000);
+  EXPECT_FALSE(net.table->Contains(net.b->peer_id)) << "nobody answered at its address: it left";
+  EXPECT_TRUE(net.table->Contains(newcomer[0])) << "the newcomer moved in";
+  EXPECT_FALSE(net.a->runtime->PreferredMultiaddr(net.b->peer_id).has_value()) << "the dial book is as it was";
+}
+
+// The same entry, its link dropped but B still there: the ping dials the entry's own address, B answers, and it stays,
+// heard over the link the ping made; the address it was dialled at stays in the book, as a walk's answered ask's does.
+TEST(DhtLinkNetworkTest, AQuietEntryWithNoAddressInTheDialBookAnswersThePingAtItsOwnAddress) {
+  LinkNet net(1);
+  ASSERT_TRUE(net.b->runtime->RegisterEndpoint(net.a->peer_id, net.a->ma).isOk());
+  net.b->runtime->EnsureAssociation(net.a->peer_id, [](pp::amp::LinkRoe) {});
+  net.PumpUntil([&] { return net.a->runtime->IsConnected(net.b->peer_id); });
+  ASSERT_TRUE(net.StoreOver(pp::amp::LinkPathKind::Direct, net.BRecord({net.b->ma})));
+  ASSERT_FALSE(net.a->runtime->PreferredMultiaddr(net.b->peer_id).has_value());
+  (void)net.a->runtime->RequestDropLink(net.b->peer_id);
+  net.PumpUntil([&] { return !net.a->runtime->IsConnected(net.b->peer_id); });
+  ASSERT_FALSE(net.a->runtime->IsConnected(net.b->peer_id));
+  net.clock->Advance(DhtClient::kQuietBeforePingMs + 1000);
+  const int64_t quiet_since = net.table->Find(net.b->peer_id)->last_heard_ms;
+  const auto newcomer = net.InBsBucket(1);
+  ASSERT_EQ(newcomer.size(), 1u);
+  ASSERT_EQ(net.client->NoteHeard(newcomer[0], LinkNet::FillerAt(7, 7, 7, newcomer[0])),
+            DhtRoutingTable::Heard::Pending);
+  net.PumpUntil(
+      [&] {
+        const std::optional<DhtContact> entry = net.table->Find(net.b->peer_id);
+        return !entry || entry->last_heard_ms != quiet_since;
+      },
+      8000);
+  ASSERT_TRUE(net.table->Contains(net.b->peer_id)) << "it answered: it stays";
+  EXPECT_GT(net.table->Find(net.b->peer_id)->last_heard_ms, quiet_since) << "heard from";
+  EXPECT_FALSE(net.table->Contains(newcomer[0]));
+  EXPECT_EQ(net.a->runtime->PreferredMultiaddr(net.b->peer_id).value_or(""), net.b->ma);
 }
 
 } // namespace

@@ -114,8 +114,9 @@ rebuilt from the query peers at start). Thread-safe: the server and the client s
 - **Full bucket:** the oldest entry stays; the newcomer waits in a replacement list (8, newest kept). When the oldest
   has not been heard from for 15 min (`kQuietBeforePingMs`) it gets a `ping`: it stays if it answers `pong` with its
   PeerId (heard over the pong's link, as any admission), else it leaves and the newest replacement moves in. The ping
-  goes where the dial book already reaches the peer, or over a link up to it, and registers no address; with neither,
-  nothing is sent and the entry stays. A ping this host did not send (refused here: its own link caps,
+  goes where the dial book already reaches the peer, else over a link up to it, else to the entry's own address (taken
+  on the IP of a link it was heard over), registered unproven as a walk registers a contact it asks at; if nobody
+  answers there, the dial book is put back as it was. A ping this host did not send (refused here: its own link caps,
   `ConcurrencyLimit`; or the client stopped) is no word on the entry, which stays.
 - **Liveness (D5):** the reach record marks a peer Down when a dial to it fails or its link is lost (PEER_REACH.md
   § 4.2a says which failures count). The host wires three reads of it (`WireDhtReach` over
@@ -586,14 +587,15 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   Records publish a node's addresses to anyone — that is what taking part means (opt-in, default off).
 - **Addresses from other peers:** every address the DHT registers in Amp's dial book is another peer's word, and is
   registered unproven (`AddressProof::Unproven`): a hint's or a candidate's address it pings or asks at, a table
-  contact's address a walk asks at, one it puts back after a walk, and a found or held signed record's addresses. Only
-  the host's own completed dial or configuration proves an address. A dial that tried only unproven addresses and failed
-  proves nothing of the peer, and the peer reach record does not count it (PEER_REACH.md § 4.2a). An answer counts only
-  from an address proved for the peer (Amp's `proved_answer`), at that address; an unproven address's answer counts for
-  nothing, even when a proved one was tried too. Silence counts only if a peer outside the host's own networks was heard
-  during the dial or since the lost link last heard its peer, so when every peer is on the host's local networks nobody
-  is marked for silence; a carried link's loss proves nothing. The host's networks are those of its last interface
-  listing; when the interfaces cannot be read, Amp's fixed local ranges judge alone.
+  contact's address a walk asks at or a full bucket's ping goes to, one it puts back after a walk, and a found or held
+  signed record's addresses. Only the host's own completed dial or configuration proves an address. A dial that tried
+  only unproven addresses and failed proves nothing of the peer, and the peer reach record does not count it
+  (PEER_REACH.md § 4.2a). An answer counts only from an address proved for the peer (Amp's `proved_answer`), at that
+  address; an unproven address's answer counts for nothing, even when a proved one was tried too. Silence counts only if
+  a peer outside the host's own networks was heard during the dial or since the lost link last heard its peer, so when
+  every peer is on the host's local networks nobody is marked for silence; a carried link's loss proves nothing. The
+  host's networks are those of its last interface listing; when the interfaces cannot be read, Amp's fixed local ranges
+  judge alone.
 - **A held-down peer named elsewhere:** a hint is not signed, so a lying server can name a held-down peer at an
   address of its choosing, and the host's own walk dials it there (§ 4.2 Liveness). It buys one dial a walk for each
   peer it names: one server's names count once a peer in a walk, the retry bounds hold (3 addresses a peer, 3 retries a

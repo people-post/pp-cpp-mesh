@@ -291,20 +291,27 @@ void DhtClient::PingContact(const DhtContact& contact) {
     NoteMarkActedOn(contact.peer_id, contact.multiaddr, /*gone=*/false);
     return;
   }
-  // Where this host reaches it already: an address its dial book holds, else a link up. The entry's address is not
-  // registered for it. With neither, nothing is sent: no word on the entry, which stays.
+  // Where this host reaches it: an address its dial book holds, else a link up, else the entry's own address (taken
+  // on the IP of a link it was heard over, AddressOnLink), registered unproven as a walk registers a contact it asks
+  // at. If nobody answers there, the book is put back as it was: the entry leaves (docs/DHT.md § 4.2 Full bucket).
   auto on = std::make_shared<pp::amp::LinkHandle>();
   RpcOptions options{.link_out = on};
-  if (!runtime_.GetLinkSnapshot(contact.peer_id).has_endpoint) {
-    options.on_link = runtime_.ConnectedLinkFor(contact.peer_id);
-    if (!options.on_link) {
-      return;
-    }
-  }
+  bool registered = false;
   {
     std::lock_guard lock(ping_mutex_);
     if (!pinging_.insert(contact.peer_id).second) {
       return;
+    }
+  }
+  if (!runtime_.GetLinkSnapshot(contact.peer_id).has_endpoint) {
+    options.on_link = runtime_.ConnectedLinkFor(contact.peer_id);
+    if (!options.on_link) {
+      registered = runtime_.RegisterEndpoint(contact.peer_id, contact.multiaddr, kNotProved).isOk();
+      if (!registered) {
+        std::lock_guard lock(ping_mutex_);
+        pinging_.erase(contact.peer_id);
+        return;
+      }
     }
   }
   common::Object request;
@@ -313,10 +320,15 @@ void DhtClient::PingContact(const DhtContact& contact) {
   request.set("version", int64_t{kDhtWireVersion});
   Rpc(
       contact.peer_id, request,
-      [this, contact, on](RpcRoe resp) {
+      [this, contact, on, registered](RpcRoe resp) {
         {
           std::lock_guard lock(ping_mutex_);
           pinging_.erase(contact.peer_id);
+        }
+        // Nobody answered at the address it registered: it does not stay in the book, unless another came since.
+        if (!resp && registered && !runtime_.IsConnected(contact.peer_id) &&
+            runtime_.PreferredMultiaddr(contact.peer_id).value_or("") == contact.multiaddr) {
+          runtime_.UnregisterEndpoint(contact.peer_id);
         }
         switch (PingHeardOf(resp, contact.peer_id)) {
           case PingHeard::Participant:
