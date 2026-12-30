@@ -935,15 +935,20 @@ bool DhtClient::TakeFollowAnswer(const std::string& peer_id, const pp::adp::IpEn
     return false;
   }
   const PeerRoutingRecord& record = *answer.record;
-  if (const std::optional<PeerRoutingRecord> held = Held(peer_id); held && record.seq <= held->seq) {
+  const std::optional<PeerRoutingRecord> held = Held(peer_id);
+  if (held && record.seq < held->seq) {
     std::lock_guard lock(stats_mutex_);
-    ++follow_not_newer_; // a replayed or older record: nothing changes
+    ++follow_not_newer_; // an older record: nothing changes
     return false;
   }
-  found_.Put(DhtFoundRecords::kSelf, record);
-  // Its word, not a proof: only this host's own completed dial proves the address.
-  if (const std::string dial = PeerRoutingRecordDialAddr(record); !dial.empty()) {
-    (void)runtime_.RegisterEndpoint(peer_id, dial, kNotProved);
+  // One at the seq held (its STORE here, or a lookup's find, came first) is not kept again; it moves the entry by the
+  // same rule as a newer one.
+  if (!held || record.seq > held->seq) {
+    found_.Put(DhtFoundRecords::kSelf, record);
+    // Its word, not a proof: only this host's own completed dial proves the address.
+    if (const std::string dial = PeerRoutingRecordDialAddr(record); !dial.empty()) {
+      (void)runtime_.RegisterEndpoint(peer_id, dial, kNotProved);
+    }
   }
   // The entry moves only to an address of the record on the IP the link came from (the record's port): where the peer
   // was just seen, whatever else its record names.

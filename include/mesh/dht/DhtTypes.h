@@ -236,9 +236,9 @@ struct DhtOpsStats {
   uint64_t reach_held_asked_elsewhere = 0;
   /**
    * An entry following its peer (docs/DHT.md § 4.2b): the asks sent to an entry's peer for its own record when it
-   * linked in; the entries moved to the address of a newer record it answered; the link-ins whose ask was dropped at
-   * the minute's ceiling (DhtClient::kUpkeepAsksPerMinute); the answers whose record was no newer than the one held;
-   * and the newer records that named no address on the IP the link came from.
+   * linked in; the entries moved to the address its record answered names on the IP the link came from; the link-ins
+   * whose ask was dropped at the minute's ceiling (DhtClient::kUpkeepAsksPerMinute); the answers whose record was older
+   * than the one held; and the records not older that named no address on that IP.
    */
   uint64_t follow_asks = 0;
   uint64_t follow_moved = 0;

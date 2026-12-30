@@ -143,14 +143,14 @@ void WriteServices(MetricsRegistry& r, const MeshOperatorSnapshot& snap) {
     r.Counter("pp_dht_follow_asks_total", "DHT asks to an entry's peer for its own record when it linked in.")
         .Mirror(ops.follow_asks);
     r.Counter("pp_dht_follow_moved_total",
-              "DHT routing-table entries moved to the address of their peer's newer record.")
+              "DHT routing-table entries moved to their peer's address on the IP it linked in from.")
         .Mirror(ops.follow_moved);
     r.Counter("pp_dht_follow_dropped_total", "DHT asks to an entry's peer dropped at the minute's ceiling.")
         .Mirror(ops.follow_dropped);
-    r.Counter("pp_dht_follow_not_newer_total", "DHT answers of an entry's peer whose record was no newer than held.")
+    r.Counter("pp_dht_follow_not_newer_total", "DHT answers of an entry's peer whose record was older than held.")
         .Mirror(ops.follow_not_newer);
     r.Counter("pp_dht_follow_not_there_total",
-              "DHT newer records of an entry's peer naming no address on the IP it linked in from.")
+              "DHT not-older records of an entry's peer naming no address on its link's IP.")
         .Mirror(ops.follow_not_there);
     if (ops.help) {
       const char* walks = "DHT walks run for askers, by what the consumer said of the asker.";

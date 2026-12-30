@@ -943,10 +943,12 @@ TEST(ReachDhtFollowTest, TheNewAddressIsRegisteredUnproven) {
   }
 }
 
-// A record no newer than the one held (a replay of it, or an older one) changes nothing: the entry, the dial book and
-// the record held stay.
-TEST(ReachDhtFollowTest, ARecordNoNewerThanHeldChangesNothing) {
-  for (const int64_t answered_seq : {int64_t{2}, int64_t{1}}) {
+// A record older than the one held changes nothing: the entry, the dial book and the record held stay. One at the seq
+// held (here naming E2, where the one held names E) is not kept again nor registered, and moves the entry by the
+// link's IP: to E2.
+TEST(ReachDhtFollowTest, ARecordOlderThanHeldChangesNothingAndOneAtItsSeqOnlyMovesTheEntry) {
+  for (const int64_t answered_seq : {int64_t{1}, int64_t{2}}) {
+    const bool equal = answered_seq == 2;
     MarksNet net;
     Node* q = net.AddServer(2);
     net.MakeA({q});
@@ -955,12 +957,17 @@ TEST(ReachDhtFollowTest, ARecordNoNewerThanHeldChangesNothing) {
     net.found->Put(DhtFoundRecords::kSelf, SignedRecord(*m.x, {m.e}, 2));
     m.x->records = {SignedRecord(*m.x, {m.e2}, answered_seq)};
     net.LinkIn(*m.x);
-    net.PumpUntil([&] { return net.client->OutboundStats().follow_not_newer > 0; }, 2000);
+    net.PumpUntil(
+        [&net] {
+          const DhtClient::Stats s = net.client->OutboundStats();
+          return s.follow_not_newer + s.follow_moved > 0;
+        },
+        2000);
     const DhtClient::Stats stats = net.client->OutboundStats();
     EXPECT_EQ(stats.follow_asks, 1u) << answered_seq;
-    EXPECT_EQ(stats.follow_not_newer, 1u) << answered_seq;
-    EXPECT_EQ(stats.follow_moved, 0u) << answered_seq;
-    EXPECT_EQ(net.table->Find(x_id)->multiaddr, m.e) << answered_seq;
+    EXPECT_EQ(stats.follow_not_newer, equal ? 0u : 1u) << answered_seq;
+    EXPECT_EQ(stats.follow_moved, equal ? 1u : 0u) << answered_seq;
+    EXPECT_EQ(net.table->Find(x_id)->multiaddr, equal ? m.e2 : m.e) << answered_seq;
     EXPECT_NE(net.a->runtime->PreferredMultiaddr(x_id).value_or(""), m.e2) << answered_seq;
     EXPECT_EQ(net.found->Get(DhtFoundRecords::kSelf, x_id)->multiaddrs, std::vector<std::string>{m.e}) << answered_seq;
   }
@@ -1225,7 +1232,7 @@ TEST(ReachDhtFollowTest, AnAnswerThatMovedNothingDoublesThePeersHoldAndAMoveEnds
   net.MakeA({q});
   const Moved m = MovedEntry(net);
   net.found->Put(DhtFoundRecords::kSelf, SignedRecord(*m.x, {m.e}, 5));
-  m.x->records = {SignedRecord(*m.x, {m.e2}, 5)}; // no newer than held: moves nothing
+  m.x->records = {SignedRecord(*m.x, {m.e2}, 4)}; // older than held: moves nothing
   const auto asks = [&net] { return net.client->OutboundStats().follow_asks; };
   const int64_t minute = DhtClient::kFollowAskPerPeerMs;
 
@@ -1271,8 +1278,8 @@ TEST(ReachDhtFollowTest, NoAnswerKeepsThePeersHold) {
   EXPECT_EQ(m.x->asked_for[m.x->peer_id], 2u);
 }
 
-// The ceiling's extreme: eight peers link in every 65 s from another port than their entry's, answering a record no
-// newer than held, so their holds double. A ninth that moved links in after them in a round where they are held: it
+// The ceiling's extreme: eight peers link in every 65 s from another port than their entry's, answering a record older
+// than held, so their holds double. A ninth that moved links in after them in a round where they are held: it
 // is asked within the ceiling, and its entry moves. Without the backoff the eight would take all 8 asks every round.
 TEST(ReachDhtFollowTest, PeersBackedOffLeaveTheCeilingToOneThatMoved) {
   MarksNet net;
@@ -1285,7 +1292,7 @@ TEST(ReachDhtFollowTest, PeersBackedOffLeaveTheCeilingToOneThatMoved) {
     entry_at.port = 2000;
     const std::string e = pp::amp::FormatAdpMultiaddr(entry_at, p->peer_id).valueOr("");
     net.InTable(*p, e);
-    net.found->Put(DhtFoundRecords::kSelf, SignedRecord(*p, {e}, 1));
+    net.found->Put(DhtFoundRecords::kSelf, SignedRecord(*p, {e}, 2));
     p->records = {SignedRecord(*p, {e}, 1)};
     eight.push_back(p);
   }
@@ -1313,6 +1320,43 @@ TEST(ReachDhtFollowTest, PeersBackedOffLeaveTheCeilingToOneThatMoved) {
   EXPECT_EQ(stats.follow_not_newer, 3 * DhtClient::kUpkeepAsksPerMinute);
   EXPECT_EQ(stats.follow_moved, 1u);
   EXPECT_EQ(stats.follow_dropped, 0u);
+}
+
+// X moved; its new record is already held when its answer comes, at the same seq: (a) X STOREd it over the link it came
+// in on, before the answer (the store took it, and its NoteHeard moved the entry to the record's dial address, E3);
+// (b) a lookup of A's own found it before X linked in. X links in from E2: the entry moves to the record's address on
+// that IP, and the hold is the minute's.
+TEST(ReachDhtFollowTest, AnEntryFollowsItsPeerWhoseRecordIsAlreadyHeld) {
+  for (const bool stored : {true, false}) {
+    MarksNet net;
+    Node* q = net.AddServer(2);
+    net.MakeA({q});
+    const Moved m = MovedEntry(net);
+    const std::string x_id = m.x->peer_id;
+    const std::string e3 = pp::amp::FormatAdpMultiaddr(OutsideAddress(22), x_id).valueOr("");
+    const PeerRoutingRecord now_at = SignedRecord(*m.x, {e3, m.e2}, 2);
+    m.x->records = {now_at};
+    if (!stored) {
+      net.found->Put(DhtFoundRecords::kSelf, now_at);
+    }
+    net.LinkIn(*m.x);
+    net.PumpUntil([&] { return m.x->asked_for[x_id] > 0; }, 2000);
+    if (stored) {
+      const DhtClient::Stats before = net.client->OutboundStats();
+      ASSERT_EQ(before.follow_moved + before.follow_not_newer + before.follow_not_there, 0u) << "not answered yet";
+      // What A's server does with X's STORE: the record kept, and its dial address heard.
+      ASSERT_TRUE(net.store->Put(now_at));
+      ASSERT_NE(net.client->NoteHeard(x_id, PeerRoutingRecordDialAddr(now_at)), DhtRoutingTable::Heard::Rejected);
+      ASSERT_EQ(net.table->Find(x_id)->multiaddr, e3);
+    }
+    net.PumpUntil([&] { return net.client->OutboundStats().follow_moved > 0; }, 2000);
+    net.PumpUntil([] { return false; }, 100);
+    const DhtClient::Stats stats = net.client->OutboundStats();
+    EXPECT_EQ(stats.follow_asks, 1u) << stored;
+    EXPECT_EQ(stats.follow_moved, 1u) << stored;
+    EXPECT_EQ(stats.follow_not_newer, 0u) << stored;
+    EXPECT_EQ(net.table->Find(x_id)->multiaddr, m.e2) << "on the IP it linked in from " << stored;
+  }
 }
 
 } // namespace

@@ -961,8 +961,9 @@ TEST(AmpDhtProtocolTest, WrapLinkFailureMapsCodes) {
 }
 
 // The protocol hears its runtime's link events: B, in A's table (its STORE admitted it) at the address its record
-// names, links in to A again from another. A asks B, over that link, for its own record, which B's server answers; it
-// is the record A holds already (seq 1), so nothing changes, and the status says so (docs/DHT.md § 4.2b).
+// names, links in to A again from another IP. A asks B, over that link, for its own record, which B's server answers;
+// it is the record A holds already (seq 1), naming no address on that IP, so nothing changes, and the status says so
+// (docs/DHT.md § 4.2b).
 TEST(AmpDhtProtocolTest, AnEntryLinkingInIsAskedForItsOwnRecord) {
   auto created = pp::mesh::test::AmpMeshHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
@@ -973,7 +974,7 @@ TEST(AmpDhtProtocolTest, AnEntryLinkingInIsAskedForItsOwnRecord) {
   AmpDhtProtocol a(*harness->runtime_a);
   AmpDhtProtocol b(*harness->runtime_b);
   pp::adp::IpEndpoint named = harness->addr_b; // where B's record says it is: not where it links in from
-  named.port = static_cast<uint16_t>(named.port + 1);
+  named.addr[3] = static_cast<uint8_t>(named.addr[3] + 1);
   const std::string b_named = pp::amp::FormatAdpMultiaddr(named, harness->peer_id_b).valueOr("");
   ASSERT_FALSE(b_named.empty());
   AmpDhtProtocolConfig a_cfg;
@@ -1005,10 +1006,11 @@ TEST(AmpDhtProtocolTest, AnEntryLinkingInIsAskedForItsOwnRecord) {
   ASSERT_FALSE(harness->runtime_a->IsConnected(harness->peer_id_b));
 
   harness->runtime_b->EnsureAssociation(harness->peer_id_a, [](pp::amp::LinkRoe) {});
-  harness->PumpUntil([&] { return a.Stats().follow_not_newer > 0; }, 2000);
+  harness->PumpUntil([&] { return a.Stats().follow_not_there > 0; }, 2000);
   const DhtOpsStats stats = a.Stats();
   EXPECT_EQ(stats.follow_asks, 1u);
-  EXPECT_EQ(stats.follow_not_newer, 1u) << "B's own record, the one A holds";
+  EXPECT_EQ(stats.follow_not_there, 1u) << "B's own record, the one A holds, naming no address on that IP";
+  EXPECT_EQ(stats.follow_not_newer, 0u);
   EXPECT_EQ(stats.follow_moved, 0u);
   const auto status = common::TryParseObject(a.FormatOpsStatusJson());
   ASSERT_TRUE(status.has_value());
@@ -1017,8 +1019,8 @@ TEST(AmpDhtProtocolTest, AnEntryLinkingInIsAskedForItsOwnRecord) {
   EXPECT_EQ(follow->getIf<int64_t>("asks").value_or(-1), 1);
   EXPECT_EQ(follow->getIf<int64_t>("moved").value_or(-1), 0);
   EXPECT_EQ(follow->getIf<int64_t>("dropped").value_or(-1), 0);
-  EXPECT_EQ(follow->getIf<int64_t>("not_newer").value_or(-1), 1);
-  EXPECT_EQ(follow->getIf<int64_t>("not_there").value_or(-1), 0);
+  EXPECT_EQ(follow->getIf<int64_t>("not_newer").value_or(-1), 0);
+  EXPECT_EQ(follow->getIf<int64_t>("not_there").value_or(-1), 1);
   b.Stop();
   a.Stop();
 }

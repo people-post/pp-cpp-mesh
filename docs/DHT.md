@@ -205,17 +205,18 @@ is now:
   it holds nothing: the channel closes with the answer, or at the one timeout (`find_peer_timeout_ms`), and the link
   idles out as it would. A slow or missing answer changes nothing.
 - **The answer:** only the subject's own record counts, checked as any found record (§ 4.4): it names the peer, and
-  its signature holds under the key the session proved. If its `seq` is above the one this host holds for the peer
-  (`Held`: stored or found), it is kept as found and its dial address is registered in the dial book unproven (the
-  peer's word; only this host's own completed dial proves it, § 6). The entry (or the replacement) moves only to an
-  address of the record on the IP the link came from (the first such, at the record's port): its address only, not
-  when it was heard nor its place in the bucket. A record that names no address on that IP moves nothing (a host
-  whose source IP is not one it names, such as a multi-homed one, or one behind a NAT that names only its LAN
-  address, stays where it was, moved as before by the host's own asks). A record at or below the `seq` held (a
-  replayed or older one) changes nothing, nor does any other answer.
+  its signature holds under the key the session proved, and it is not older than the record this host holds for the
+  peer (`Held`: stored or found). One above the `seq` held is kept as found and its dial address is registered in the
+  dial book unproven (the peer's word; only this host's own completed dial proves it, § 6); one at the `seq` held
+  (its STORE here, or a lookup of this host's own, came first) is neither, and moves the entry all the same. The entry
+  (or the replacement) moves only to an address of the record on the IP the link came from (the first such, at the
+  record's port): its address only, not when it was heard nor its place in the bucket. A record that names no
+  address on that IP moves nothing (a host whose source IP is not one it names, such as a multi-homed one, or one
+  behind a NAT that names only its LAN address, stays where it was, moved as before by the host's own asks). A record
+  below the `seq` held (an older one) changes nothing, nor does any other answer.
 - **Bounds:** after an ask a peer is held, however often it links in and from wherever: a link in within its hold
   asks nothing. The hold starts when the ask goes, a minute at first (`DhtClient::kFollowAskPerPeerMs`); each answer
-  that moved nothing (no newer record, no address on the link's IP, the address the entry holds, or no record of its
+  that moved nothing (an older record, no address on the link's IP, the address the entry holds, or no record of its
   own) doubles it, up to 30 minutes (`DhtClient::kFollowAskHoldTopMs`), and one that moved the entry puts it back to
   the minute. No answer leaves it as it is, so a silent peer keeps the minute. And at most 8 asks a minute in all
   (`DhtClient::kUpkeepAsksPerMinute`, a sliding minute: `DhtAskBudget`), so one peer takes at most one of the 8. Past
@@ -225,9 +226,9 @@ is now:
   peer asked longest ago is forgotten. Under the ceiling 240 asks take at least 30 minutes, so that peer's hold had
   ended: only how far it had doubled is lost.
 - **What it says:** an INFO line when an entry moves (`dht: an entry follows its peer peer=… from=… to=… seq=…`) and
-  five counts: `follow_asks`, `follow_moved`, `follow_dropped` (at the ceiling), `follow_not_newer` and
-  `follow_not_there` (a newer record naming no address on the link's IP) in the DHT stats, the status's `follow`
-  object (`asks`, `moved`, `dropped`, `not_newer`, `not_there`) and `pp_dht_follow_*_total`.
+  five counts: `follow_asks`, `follow_moved`, `follow_dropped` (at the ceiling), `follow_not_newer` (an older record)
+  and `follow_not_there` (a record not older naming no address on the link's IP) in the DHT stats, the status's
+  `follow` object (`asks`, `moved`, `dropped`, `not_newer`, `not_there`) and `pp_dht_follow_*_total`.
 
 ### 4.3 Wire
 
@@ -589,9 +590,9 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   unproven: the record takes nothing from it, so the peer is neither held longer nor made gone by it.
 - **An entry that follows its peer (§ 4.2b):** a peer can make this host ask it for its own record by linking in: at
   most once in its hold for each peer (a minute, doubling up to 30 for answers that moved nothing), and 8 a minute in
-  all, whoever links in (past that the ask is dropped). Only its own signed record moves its entry, only one newer
-  than the record held, so a replayed or older record changes nothing, and only to an address on the IP its link came
-  from: a record cannot point the entry at an address the peer was not just seen at. Its dial address is its word,
+  all, whoever links in (past that the ask is dropped). Only its own signed record moves its entry, only one not older
+  than the record held, so an older record changes nothing, and only to an address on the IP its link came from: a
+  record cannot point the entry at an address the peer was not just seen at. Its dial address is its word,
   registered unproven: failed dials there are not counted by the reach record (§ 6, addresses from other peers).
   Peers that keep linking in, answering or not, can keep the ceiling used; that costs this rule only, and entries
   then move as before it, by the host's own asks.

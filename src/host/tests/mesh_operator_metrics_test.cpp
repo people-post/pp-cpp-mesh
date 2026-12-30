@@ -163,13 +163,13 @@ pp_dht_follow_asks_total
 # HELP pp_dht_follow_dropped_total DHT asks to an entry's peer dropped at the minute's ceiling.
 # TYPE pp_dht_follow_dropped_total counter
 pp_dht_follow_dropped_total
-# HELP pp_dht_follow_moved_total DHT routing-table entries moved to the address of their peer's newer record.
+# HELP pp_dht_follow_moved_total DHT routing-table entries moved to their peer's address on the IP it linked in from.
 # TYPE pp_dht_follow_moved_total counter
 pp_dht_follow_moved_total
-# HELP pp_dht_follow_not_newer_total DHT answers of an entry's peer whose record was no newer than held.
+# HELP pp_dht_follow_not_newer_total DHT answers of an entry's peer whose record was older than held.
 # TYPE pp_dht_follow_not_newer_total counter
 pp_dht_follow_not_newer_total
-# HELP pp_dht_follow_not_there_total DHT newer records of an entry's peer naming no address on the IP it linked in from.
+# HELP pp_dht_follow_not_there_total DHT not-older records of an entry's peer naming no address on its link's IP.
 # TYPE pp_dht_follow_not_there_total counter
 pp_dht_follow_not_there_total
 # HELP pp_dht_found_records DHT records cached that lookups found, served to nobody else.

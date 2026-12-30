@@ -314,7 +314,8 @@ public:
   /**
    * A link event, on the io lane (AmpDhtProtocol passes every one on). Taking part: a link in from a routing-table
    * entry or a replacement, from another address than the entry's, asks the peer at once, over that link, for its own
-   * record; a newer one than this host holds moves the entry to its address (docs/DHT.md § 4.2b). At most one ask a
+   * record; one not older than this host holds moves the entry to its address on the link's IP (docs/DHT.md § 4.2b).
+   * At most one ask a
    * peer in its hold (kFollowAskPerPeerMs, doubled by each answer that moved nothing up to kFollowAskHoldTopMs), and
    * kUpkeepAsksPerMinute in all.
    */
@@ -415,7 +416,7 @@ private:
    */
   void PingContact(const DhtContact& contact);
   /**
-   * Ask `peer_id`, an entry (or a replacement) that linked in on `link` from `from`, for its own record: a newer one
+   * Ask `peer_id`, an entry (or a replacement) that linked in on `link` from `from`, for its own record: one not older
    * than held moves the entry to its address on `from`'s IP (docs/DHT.md § 4.2b). Its answer sets the peer's hold.
    */
   void AskToFollow(const std::string& peer_id, pp::amp::LinkHandle link, const pp::adp::IpEndpoint& from);
