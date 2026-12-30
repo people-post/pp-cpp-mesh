@@ -389,6 +389,16 @@ public:
     OnLane("abort a dial", [&runtime = runtime_, peer_key] { runtime.AbortInflightDial(peer_key); });
   }
 
+  std::optional<pp::adp::IpEndpoint> InflightDirectDial(const std::string& peer_key) const override {
+    const pp::amp::LinkSnapshotEx link = runtime_.SnapshotByDialKey(peer_key);
+    const auto phase = link.base.phase;
+    if ((phase != pp::amp::PeerLinkPhase::Dialing && phase != pp::amp::PeerLinkPhase::Handshaking) ||
+        link.path_kind != pp::amp::LinkPathKind::Direct || link.base.carrier_backed) {
+      return std::nullopt;
+    }
+    return link.remote;
+  }
+
   void VerifyLink(const std::string& peer_key, const std::chrono::milliseconds heard_within,
                   std::function<void(bool alive)> done) override {
     OnLane("verify a link", [&runtime = runtime_, peer_key, heard_within, done = std::move(done)] {

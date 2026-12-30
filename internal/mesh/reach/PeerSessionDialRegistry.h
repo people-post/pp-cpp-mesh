@@ -4,8 +4,10 @@
 
 #include "mesh/host/ChatPeerLinks.h"
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
+#include "mesh/reach/DialCut.h"
 #include "mesh/reach/MeshReachPorts.h"
 
+#include <algorithm>
 #include <functional>
 #include <optional>
 #include <string>
@@ -159,6 +161,21 @@ public:
     PostAmpIo([this, peer_key]() {
       if (amp_links_) {
         amp_links_->AbortInflightDial(peer_key);
+      }
+    });
+  }
+
+  void CutDialNotNamed(const std::string& peer_key, const std::vector<std::string>& multiaddrs) override {
+    // Posted as the registration was: it runs after it, on the io lane, under the same keys (Register's).
+    PostAmpIo([this, peer_key, multiaddrs]() {
+      if (!amp_links_) {
+        return;
+      }
+      (void)mesh::CutDialNotNamed(*amp_links_, peer_key, multiaddrs);
+      const auto first = std::find_if(multiaddrs.begin(), multiaddrs.end(), IsAdpMultiaddr);
+      if (auto peer_id = first == multiaddrs.end() ? std::nullopt : PeerIdFromAdpMultiaddr(*first);
+          peer_id && *peer_id != peer_key) {
+        (void)mesh::CutDialNotNamed(*amp_links_, *peer_id, multiaddrs);
       }
     });
   }

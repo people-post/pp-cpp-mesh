@@ -75,6 +75,13 @@ public:
   virtual std::optional<std::string> PreferredMultiaddr(const std::string& peer_key) const = 0;
   virtual void ClearDialBackoff(const std::string& peer_key) = 0;
   virtual void AbortInflightDial(const std::string& peer_key) = 0;
+  /**
+   * After `multiaddrs`, a peer's newer signed record, were registered for `peer_key`: a direct dial to it under way
+   * at an address they cannot name is cut, and a fresh one starts at what the dial book holds (docs/PEER_REACH.md
+   * § 4.4).
+   * Default no-op for fakes.
+   */
+  virtual void CutDialNotNamed(const std::string& /*peer_key*/, const std::vector<std::string>& /*multiaddrs*/) {}
   /** Close the live link for peer_key so the next dial uses fresh candidates (stale
    *  "connected" link after the peer changed network). Default no-op for fakes. */
   virtual void DropLink(const std::string& /*peer_key*/) {}

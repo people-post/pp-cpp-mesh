@@ -7,6 +7,7 @@
 #include "common/SerialExecutor.h"
 #include "mesh/reach/PeerReachCoordinator.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -160,6 +161,10 @@ public:
   std::optional<std::string> PreferredMultiaddr(const std::string& key) const;
   /** `key`'s link phase, backoff and address, for a UI (AmpGuest::GetLinkSnapshot). */
   pp::amp::PeerLinkSnapshot LinkSnapshot(const std::string& key) const;
+  /** Tests: this port's reach dials for `budget_ms` (PeerReachCoordinator::SetDialBudgetMsForTest). Any thread. */
+  void SetReachDialBudgetMsForTest(int budget_ms);
+  /** Tests: the reaches this port's opens have started (PeerReachCoordinator::Ensure). Any thread. */
+  uint64_t ReachesStartedForTest() const;
 
 private:
   friend class MeshConnectivity;
@@ -195,6 +200,19 @@ private:
    * when that is not due (the caller answers the failure).
    */
   bool LookUpAfterMiss(const AttemptPtr& attempt, const PeerReachCoordinator::Failure& failure);
+  /** On the lane: the reach missed: look the peer up after it (LookUpAfterMiss), else answer the failure. */
+  void OnReachMissed(const AttemptPtr& attempt, const PeerReachCoordinator::Failure& failure);
+  /**
+   * On the lane, as the reach starts: watch for a failed dial to the peer that the reach record takes
+   * (MeshConnectivity::WatchTakenMiss), when this open has not looked the peer up and its policy lets it.
+   */
+  void WatchTakenMiss(const AttemptPtr& attempt);
+  /**
+   * On the lane: the reach record took a failed dial to the peer while the reach runs: the lookup after a miss starts
+   * now, beside the reach (docs/DHT.md § 4.4). Its answer, when the reach missed meanwhile, says what follows
+   * (LookUpAfterMiss).
+   */
+  void LookUpBeside(const AttemptPtr& attempt);
   /** The reach after this open's own lookup: `helper` after the other relays of its band, when the policy is Lower. */
   void RankHelperAsCarrier(const AttemptPtr& attempt, const std::string& helper) const;
   /** On the lane: the peer has no address and the app's policy allows a DHT lookup (MeshHopPolicy). */
@@ -230,6 +248,7 @@ private:
    * on libc++ or Windows) could close a cycle with a read made on the lane.
    */
   mutable int reads_in_flight_ = 0;            // mu_
+  std::atomic<uint64_t> reaches_started_{0};   // ReachesStartedForTest
   mutable std::condition_variable reads_done_; // with mu_: reads_in_flight_ fell to 0
 
   /** The lane's: one reach coordinator per port, made on first Open, destroyed by Detach (or with the port). */
