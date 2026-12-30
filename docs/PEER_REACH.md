@@ -302,7 +302,10 @@ A Down peer is not dialed for a job before `retry_at`: 5 min, doubling to 30 min
 `SelectForRole(role, n)` over the pushed candidates allowed that role:
 
 1. **Live** first (most recent `last_ok_at` first, keeping the policy's order among equals),
-   then **Unknown** (policy order); **Down** before `retry_at` never.
+   then **Unknown** (policy order); **Down** before `retry_at` never. A candidate unanswered lately
+   (`unanswered_at` set less than 5 min ago, `kReachUnansweredLatelyMs`, § 4.2a) goes after the others, in the same
+   order among its kind (v16.22.0): an order, never a hold, so with no internet the cold dials a round reach past
+   relays that did not answer, and when every candidate is unanswered the order is as without it.
 2. Stop at the role's target (§3.1).
 
 Rules built on it:
