@@ -302,6 +302,19 @@ void MeshPort::Begin(const AttemptPtr& attempt, const std::chrono::milliseconds 
   });
 }
 
+void MeshPort::SetReachDialBudgetMsForTest(const int budget_ms) {
+  const auto set = [this, budget_ms]() {
+    if (PeerReachCoordinator* reach = Reach()) {
+      reach->SetDialBudgetMsForTest(budget_ms);
+    }
+  };
+  if (lane_) {
+    lane_->RunAndWait(set);
+  } else {
+    set();
+  }
+}
+
 PeerReachCoordinator* MeshPort::Reach() {
   assert(!lane_ || lane_->RunsTasksOnCurrentThread());
   if (reach_) {

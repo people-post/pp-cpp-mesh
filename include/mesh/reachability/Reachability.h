@@ -288,6 +288,9 @@ struct AmpDialLocalContext {
 /** Snapshot of the local interfaces for AmpDialLocalContext. */
 AmpDialLocalContext CollectAmpDialLocalContext();
 
+/** A private IPv4 address on one of this host's /24s (`ctx`): a peer on its own LAN, reached with no NAT between. */
+bool OnOurLan(const std::string& multiaddr, const AmpDialLocalContext& ctx);
+
 /**
  * RankAmpDialMultiaddrs with local knowledge: a private IPv4 on one of our /24s ranks first
  * (same-LAN call), and /ip6 is demoted below IPv4 when we have no global IPv6 to send from.

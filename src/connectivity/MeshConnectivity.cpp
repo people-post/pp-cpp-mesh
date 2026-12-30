@@ -45,6 +45,9 @@ logging::Logger& PeerReachLog() {
   return logger;
 }
 
+/** Amp's dial book keeps at most this many addresses a key, and drops those past it. */
+constexpr size_t kMaxDialAddressesPerKey = 16;
+
 /** The mesh's own addrs (advertised, punch candidates) change without notice: re-read. */
 constexpr std::chrono::milliseconds kLocalViewRefresh{5000};
 /** A parked home host parks again this often: each relay holds its lease 30 s (docs/PEER_REACH.md § 1.3). */
@@ -688,15 +691,31 @@ std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::stri
   if (key.empty() || multiaddrs.empty()) {
     return {};
   }
-  const std::vector<std::string> ranked = RankAmpDialMultiaddrs(multiaddrs, CollectAmpDialLocalContext());
+  const AmpDialLocalContext local = CollectAmpDialLocalContext();
+  // A DHT record that names no address on this host's LAN says nothing of one: a publisher leaves its LAN addresses
+  // out beside a public one (docs/DHT.md § 4.5). The address the peer is dialled at stays, when it is on this host's
+  // LAN now (docs/PEER_REACH.md § 4.4).
+  std::optional<std::string> kept;
+  if (proof == pp::amp::AddressProof::Unproven && dial_registry_ &&
+      std::none_of(multiaddrs.begin(), multiaddrs.end(),
+                   [&local](const std::string& ma) { return OnOurLan(ma, local); })) {
+    if (auto preferred = dial_registry_->PreferredMultiaddr(key); preferred && OnOurLan(*preferred, local)) {
+      kept = std::move(*preferred);
+    }
+  }
+  std::vector<std::string> listed = multiaddrs;
+  if (kept) {
+    listed.push_back(*kept);
+  }
+  const std::vector<std::string> ranked = RankAmpDialMultiaddrs(std::move(listed), local);
   std::vector<std::string>& stored = peer_listen_mas_[key];
   std::vector<std::string> dialable;
   for (const std::string& ma : ranked) {
-    if (ma.empty()) {
+    if (ma.empty() || dialable.size() >= kMaxDialAddressesPerKey) {
       continue;
     }
-    if (std::find(stored.begin(), stored.end(), ma) == stored.end()) {
-      stored.push_back(ma);
+    if (ma != kept && std::find(stored.begin(), stored.end(), ma) == stored.end()) {
+      stored.push_back(ma); // the peer's listen book: what it said, not what this host kept
     }
     if (IsLikelyUndialableLanIpv4(IpHostFromMultiaddrPrefix(ma))) {
       log().info << "Peer listen addr skipped undialable dial_key=" << LogKey(key) << " ma=" << logging::LogAddress(ma);
@@ -721,7 +740,9 @@ std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::stri
       }
     }
     if (cut) {
-      dial_registry_->CutDialNotNamed(key, dialable); // after the registration, as it was posted
+      // After the registration, as it was posted. By what the record names: a dial to an address this host kept is cut,
+      // and the fresh dial tries it again first, briefly, then walks on.
+      dial_registry_->CutDialNotNamed(key, multiaddrs);
     }
   } else if (deps_.register_direct_endpoint) {
     // No dial registry: worst → best single writes so the best ends Preferred.
@@ -777,7 +798,21 @@ void MeshConnectivity::LookUpPeerFound(const std::string& peer_id, std::function
 }
 
 void MeshConnectivity::LookUpPeerAfterMiss(const std::string& peer_id, std::function<void(PeerLookUp)> done) {
+  std::function<void(std::function<void()>)> hold;
+  {
+    std::lock_guard lock(test_hold_mu_);
+    hold = test_after_miss_hold_;
+  }
+  if (hold) {
+    hold([this, peer_id, done = std::move(done)]() mutable { LookUpPeerIn(peer_id, true, std::move(done)); });
+    return;
+  }
   LookUpPeerIn(peer_id, true, std::move(done));
+}
+
+void MeshConnectivity::HoldLookUpsAfterMissForTest(std::function<void(std::function<void()> go)> hold) {
+  std::lock_guard lock(test_hold_mu_);
+  test_after_miss_hold_ = std::move(hold);
 }
 
 void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after_miss,

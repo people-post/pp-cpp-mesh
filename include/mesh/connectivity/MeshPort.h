@@ -160,6 +160,8 @@ public:
   std::optional<std::string> PreferredMultiaddr(const std::string& key) const;
   /** `key`'s link phase, backoff and address, for a UI (AmpGuest::GetLinkSnapshot). */
   pp::amp::PeerLinkSnapshot LinkSnapshot(const std::string& key) const;
+  /** Tests: this port's reach dials for `budget_ms` (PeerReachCoordinator::SetDialBudgetMsForTest). Any thread. */
+  void SetReachDialBudgetMsForTest(int budget_ms);
 
 private:
   friend class MeshConnectivity;

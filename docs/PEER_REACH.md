@@ -317,6 +317,18 @@ the fresh dial: a reach coordinator goes on as after any failed dial, and its ne
 its link up. Amp arms no backoff and reports no `DialFailed` for an aborted dial, so the reach record takes nothing from
 the cut: it is no failure of the peer's. The log line is `dial cut: a newer record names other addresses peer=<id>`.
 
+**A record that names no address on this host's LAN keeps the one the peer is dialled at.** A publisher leaves its LAN
+addresses out of its record beside a public one (DHT.md § 4.5), so such a record says nothing of them. When a DHT
+record names no address on this host's LAN (a private IPv4 address on one of its /24s, as the dial ranking reads it)
+and the address the peer is dialled at (its `PreferredMultiaddr`) is on this host's LAN now, that address stays in the
+list beside the record's: ranked first, as a same-LAN address always is, within Amp's 16 a key. A private address off
+this host's LAN is not kept: there it can be another host. The cut still goes by what the record itself names, so a
+dial under way to the kept address is cut, and the fresh dial tries it first for Amp's attempt time for an address with
+others after it (`dial_attempt_timeout`, 800 ms), then walks on to the record's. A peer still on this host's LAN is
+reached there, at the cost of one restarted handshake. The price for a peer that has left this host's LAN: each dial to
+it spends one such short attempt at the old address, until a dial elsewhere wins and becomes the address it is dialled
+at; the next record's registration then drops the old one.
+
 ## 5. Choosing seeds for a job
 
 `SelectForRole(role, n)` over the pushed candidates allowed that role:

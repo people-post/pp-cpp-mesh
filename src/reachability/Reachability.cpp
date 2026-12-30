@@ -611,14 +611,9 @@ bool SameIpv4Slash24(const std::string& a, const std::string& b) {
 }
 
 int AmpDialMultiaddrRankWithContext(const std::string& multiaddr, const AmpDialLocalContext& ctx) {
-  const std::string host = IpHostFromMultiaddrPrefix(multiaddr);
   // Equal-rank global addrs need candidate probing (happy eyeballs), not an env prefix pin.
-  if (multiaddr.rfind("/ip4/", 0) == 0 && IsPrivateIpv4(host)) {
-    for (const std::string& local : ctx.lan_ipv4_hosts) {
-      if (SameIpv4Slash24(host, local)) {
-        return -10; // peer on our own subnet: best possible path, no NAT involved
-      }
-    }
+  if (OnOurLan(multiaddr, ctx)) {
+    return -10; // peer on our own subnet: best possible path, no NAT involved
   }
   if (multiaddr.rfind("/ip6/", 0) == 0 && !ctx.has_global_ipv6) {
     return 70; // we cannot send to it from a v4 socket; keep it only as a last resort
@@ -627,6 +622,13 @@ int AmpDialMultiaddrRankWithContext(const std::string& multiaddr, const AmpDialL
 }
 
 } // namespace
+
+bool OnOurLan(const std::string& multiaddr, const AmpDialLocalContext& ctx) {
+  const std::string host = IpHostFromMultiaddrPrefix(multiaddr);
+  return multiaddr.rfind("/ip4/", 0) == 0 && IsPrivateIpv4(host) &&
+         std::any_of(ctx.lan_ipv4_hosts.begin(), ctx.lan_ipv4_hosts.end(),
+                     [&host](const std::string& local) { return SameIpv4Slash24(host, local); });
+}
 
 std::vector<std::string> RankAmpDialMultiaddrs(std::vector<std::string> multiaddrs, const AmpDialLocalContext& ctx) {
   std::stable_sort(multiaddrs.begin(), multiaddrs.end(), [&ctx](const std::string& a, const std::string& b) {
