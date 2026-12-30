@@ -408,5 +408,47 @@ TEST(DhtLinkNetworkTest, TheQuietPingsPongCountsTheEntryUnderItsLinksNetwork) {
   EXPECT_FALSE(net.table->Contains(newcomer[0]));
 }
 
+// The quiet ping registers nothing in the dial book: with no address known for B there and no link up, nothing is
+// sent, and B, of whom nothing was heard, stays (the newcomer waits as a replacement).
+TEST(DhtLinkNetworkTest, TheQuietPingRegistersNothing) {
+  LinkNet net(1);
+  const std::string stated =
+      pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(10, 99, 9, 9, 1000), net.b->peer_id).valueOr("");
+  ASSERT_EQ(net.client->NoteHeard(net.b->peer_id, stated), DhtRoutingTable::Heard::Added);
+  net.clock->Advance(DhtClient::kQuietBeforePingMs + 1000);
+  const auto newcomer = net.InBsBucket(1);
+  ASSERT_EQ(newcomer.size(), 1u);
+  ASSERT_EQ(net.client->NoteHeard(newcomer[0], LinkNet::FillerAt(7, 7, 7, newcomer[0])),
+            DhtRoutingTable::Heard::Pending);
+  net.PumpUntil([] { return false; }, 2000);
+  EXPECT_FALSE(net.a->runtime->PreferredMultiaddr(net.b->peer_id).has_value()) << "nothing registered";
+  EXPECT_FALSE(net.a->runtime->IsConnected(net.b->peer_id)) << "nothing dialled";
+  EXPECT_TRUE(net.table->Contains(net.b->peer_id));
+  EXPECT_FALSE(net.table->Contains(newcomer[0]));
+  EXPECT_TRUE(net.table->FindKnown(newcomer[0]).has_value()) << "it waits";
+}
+
+// With no address known for B in the dial book, a link B made to A carries the ping: its pong counts B under that
+// link's network, and still nothing is registered.
+TEST(DhtLinkNetworkTest, TheQuietPingGoesOverALinkUpWhenNoAddressIsKnown) {
+  LinkNet net(1);
+  const std::string stated =
+      pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(10, 99, 9, 9, 1000), net.b->peer_id).valueOr("");
+  ASSERT_EQ(net.client->NoteHeard(net.b->peer_id, stated), DhtRoutingTable::Heard::Added);
+  net.clock->Advance(DhtClient::kQuietBeforePingMs + 1000);
+  ASSERT_TRUE(net.b->runtime->RegisterEndpoint(net.a->peer_id, net.a->ma).isOk());
+  net.b->runtime->EnsureAssociation(net.a->peer_id, [](pp::amp::LinkRoe) {});
+  net.PumpUntil([&] { return net.a->runtime->IsConnected(net.b->peer_id); });
+  ASSERT_TRUE(net.a->runtime->IsConnected(net.b->peer_id));
+  const auto newcomer = net.InBsBucket(1);
+  ASSERT_EQ(newcomer.size(), 1u);
+  ASSERT_EQ(net.client->NoteHeard(newcomer[0], LinkNet::FillerAt(7, 7, 7, newcomer[0])),
+            DhtRoutingTable::Heard::Pending);
+  net.PumpUntil([&] { return net.table->Find(net.b->peer_id)->network == LinkNet::kNetB; });
+  EXPECT_EQ(net.table->Find(net.b->peer_id)->network, LinkNet::kNetB);
+  EXPECT_FALSE(net.a->runtime->PreferredMultiaddr(net.b->peer_id).has_value()) << "nothing registered";
+  EXPECT_FALSE(net.table->Contains(newcomer[0]));
+}
+
 } // namespace
 } // namespace pp::mesh

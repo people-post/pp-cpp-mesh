@@ -426,8 +426,9 @@ private:
   void AskForPeer(const DhtLookupCandidate& candidate, const std::string& target_peer_id, bool note_table,
                   std::function<void(CodedRoe<DhtLookupAnswer, Err>)> done);
   /**
-   * Ping a full bucket's oldest: it stays if it answers, and if this host did not send the ping (a local refusal); else
-   * it leaves for a replacement.
+   * Ping a full bucket's oldest: it stays if it answers, and if this host did not send the ping (a local refusal, or
+   * nowhere to send it: no address in the dial book and no link up); else it leaves for a replacement. It registers
+   * nothing in the dial book.
    */
   void PingContact(const DhtContact& contact);
   /**

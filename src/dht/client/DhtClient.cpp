@@ -291,20 +291,26 @@ void DhtClient::PingContact(const DhtContact& contact) {
     NoteMarkActedOn(contact.peer_id, contact.multiaddr, /*gone=*/false);
     return;
   }
+  // Where this host reaches it already: an address its dial book holds, else a link up. The entry's address is not
+  // registered for it. With neither, nothing is sent: no word on the entry, which stays.
+  auto on = std::make_shared<pp::amp::LinkHandle>();
+  RpcOptions options{.link_out = on};
+  if (!runtime_.GetLinkSnapshot(contact.peer_id).has_endpoint) {
+    options.on_link = runtime_.ConnectedLinkFor(contact.peer_id);
+    if (!options.on_link) {
+      return;
+    }
+  }
   {
     std::lock_guard lock(ping_mutex_);
     if (!pinging_.insert(contact.peer_id).second) {
       return;
     }
   }
-  if (!runtime_.GetLinkSnapshot(contact.peer_id).has_endpoint) {
-    (void)runtime_.RegisterEndpoint(contact.peer_id, contact.multiaddr, kNotProved);
-  }
   common::Object request;
   request.set("op", "ping");
   request.set("req_id", util::GenerateUuid());
   request.set("version", int64_t{kDhtWireVersion});
-  auto on = std::make_shared<pp::amp::LinkHandle>();
   Rpc(
       contact.peer_id, request,
       [this, contact, on](RpcRoe resp) {
@@ -325,7 +331,7 @@ void DhtClient::PingContact(const DhtContact& contact) {
             break;
         }
       },
-      RpcOptions{.link_out = on});
+      std::move(options));
 }
 
 void DhtClient::NoteCandidates(const std::string& peer_key, const std::vector<DhtCloserPeer>& closer) {
