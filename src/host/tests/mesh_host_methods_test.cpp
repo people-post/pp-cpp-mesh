@@ -813,7 +813,7 @@ TEST(MeshHostMethodsTest, FindPeerRecordAnswersTheRecord) {
   h.b.Stop();
 }
 
-// The DHT status's `reach.wired` (v16.15) follows the configuration's `reach_held_down`, both ways, whatever
+// The DHT status's `reach.wired` follows the configuration's `reach_held_down`, both ways, whatever
 // `reach_gone` is.
 TEST(MeshHostMethodsTest, TheDhtStatusSaysWhetherTheReachRecordIsWired) {
   TwoHosts h;
