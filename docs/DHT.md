@@ -240,7 +240,7 @@ first that fails:
 | its signature holds under the sender's session key | `bad_signature` (`invalid_record` for other failures) |
 | no unknown critical extension | `bad_version` |
 | its `public_key_b64`, if any, is the sender's key | `bad_key` |
-| its `seq` is not below the stored one's (a live one: an expired one refuses nothing) | `seq_regression` |
+| its `seq` is not below the stored one's (a live one: an expired one refuses nothing, v16.15.0) | `seq_regression` |
 | the store takes it (§ 4.8) | `store_failed` |
 
 An accepted record is stored with the sender's session key as its `public_key_b64`, so anyone it is served to can
@@ -342,12 +342,12 @@ the status shows the wait (0: settled); only a heard publish sets it. The publis
 its record: a record need not reach peers that joined after its publisher left, because it names addresses that nobody
 answers at.
 
-A record's `seq` is the publisher's wall time in ms since the Unix epoch, or one above its last `seq` if that is not
-above it (`DhtClient::NextSelfSeq`). Its publishes are at least a second apart (`kGateCheckMs`), so on a clock that
-did not step back, a record signed after a restart is above any signed before it: stores take it at once (§ 4.3), and
-a lookup past the old one (§ 4.4) finds it. The `seq` stays an order, nothing more (§ 4.5b). A limit: across a
-restart with the clock set back, the new records are below the last one signed before, so a store that holds that one
-refuses them (`seq_regression`) and lookups keep to it, until the host's clock passes its `seq` or it expires.
+A record's `seq` (v16.15.0) is the publisher's wall time in ms since the Unix epoch, or one above its last `seq` if
+that is not above it (`DhtClient::NextSelfSeq`). Its publishes are at least a second apart (`kGateCheckMs`), so on a
+clock that did not step back, a record signed after a restart is above any signed before it: stores take it at once (§
+4.3), and a lookup past the old one (§ 4.4) finds it. The `seq` stays an order, nothing more (§ 4.5b). A limit: across
+a restart with the clock set back, the new records are below the last one signed before, so a store that holds that
+one refuses them (`seq_regression`) and lookups keep to it, until the host's clock passes its `seq` or it expires.
 Nothing in the DHT pauses it while a host is in the background: taking part is for always-on nodes (§ 2).
 
 A relayed host's record names its relays (`current_relays` — `MeshHost::AdvertisedRelays`, those it is parked on while
