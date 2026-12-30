@@ -295,17 +295,26 @@ void DhtLookup::OnAnswer(const std::string& peer_key, DhtLookupReply reply) {
     if (answer) {
       ++answered_;
       if (answer->record && (!limits_.seq_floor || answer->record->seq > *limits_.seq_floor)) {
+        const int64_t seq = answer->record->seq;
         if (answer->no_way_here) {
-          // Kept, and ends nothing: the walk asks on for a record that gives a way.
+          // Kept, and ends nothing: the walk asks on for a record that gives a way. A record older than the newest
+          // the walk has seen gives no way, whatever it names (its subject has said otherwise since): one with a way
+          // held that is older than this is dropped, so this is the outcome and the walk asks on. A self answer stays
+          // first at any seq.
+          newest_no_way_seq_ = std::max(newest_no_way_seq_.value_or(seq), seq);
+          if (best_other_ && best_other_->seq < seq) {
+            best_other_.reset();
+          }
           const bool self = answer->self_answer;
-          if (!best_no_way_ || (self && !best_no_way_self_) ||
-              (self == best_no_way_self_ && answer->record->seq > best_no_way_->seq)) {
+          if (!best_no_way_ || (self && !best_no_way_self_) || (self == best_no_way_self_ && seq > best_no_way_->seq)) {
             best_no_way_ = std::move(answer->record);
             best_no_way_self_ = self;
           }
-        } else {
+        } else if (answer->self_answer || !newest_no_way_seq_ || seq >= *newest_no_way_seq_) {
+          // With a way, and not older than a record with no way seen (an older one is not taken: it ends nothing and
+          // is not the outcome).
           std::optional<PeerRoutingRecord>& slot = answer->self_answer ? best_self_ : best_other_;
-          if (!slot || answer->record->seq > slot->seq) {
+          if (!slot || seq > slot->seq) {
             slot = std::move(answer->record);
           }
         }

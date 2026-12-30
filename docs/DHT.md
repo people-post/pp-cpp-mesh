@@ -350,7 +350,10 @@ all k it must store at.)
   first holder. A way is a direct address in `multiaddrs` (naming the subject) the mark on the subject does not hold, a
   relayed address (`/p2p-circuit`) whose relay is not held down there, or a relay the relays entry names that is not
   held down; a subject not held down is reached as any. A record with a way ends the walk as any does, and is answered
-  before one kept with none. With the reach record unwired nothing is held down, so every record ends the walk. The
+  before one kept with none. A record older than the newest one the walk has seen gives no way, whatever it names:
+  its subject has said otherwise since. So it is not taken, and a newer record with none that comes before the walk
+  ends takes the place of an older one with a way, and the walk asks on; a self answer still comes first at any
+  `seq`. With the reach record unwired nothing is held down, so every record ends the walk. The
   lookup after the dial to such a record misses runs no second walk inside the minute (`FindPeerAfterMiss` answers
   `nothing_newer` at once): the walk already went past it. A helped walk ends on the first valid record whatever the
   helper holds down: the record is for its asker, who dials it from its own place, and the helper's marks say only

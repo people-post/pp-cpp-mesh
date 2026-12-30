@@ -37,7 +37,8 @@ struct DhtLookupAnswer {
   std::vector<DhtCloserPeer> closer;
   /**
    * The record gives the asker no way to its subject: every way it names is held down there (its owner judges it).
-   * It does not end the walk, as one at or below `seq_floor` does not, and is the outcome only if no other record came.
+   * It does not end the walk, as one at or below `seq_floor` does not, and is the outcome only if no other record came
+   * that is as new: a record older than it gives no way either (a self answer aside), so it is not taken.
    * Last, so the fields before it keep their places.
    */
   bool no_way_here = false;
@@ -97,8 +98,10 @@ struct DhtLookupReserve {
  * refresh), when the k closest known have all answered or failed (or were not asked: DhtLookupReply::NotAsked) and
  * nothing is left to draw from the reserve, when `max_asks` were sent, or when `budget` has passed. It finishes when
  * the asks in flight settle (with a record, those not slow: a slow ask then is let go), with the best record (a self
- * answer first, else the highest seq) and the k closest that answered. A reserve ask counts toward `max_asks`, as a
- * first ask does.
+ * answer first, else the highest seq) and the k closest that answered. A record older than the newest with no way
+ * here the walk has seen gives no way, whatever it names: it is not taken, and one held is dropped when a newer one
+ * with no way comes before the end, so the walk asks on (a self answer stays first at any seq). A reserve ask counts
+ * toward `max_asks`, as a first ask does.
  *
  * Transport-free: `ask` does the RPC and the checks. It may answer inline. Thread-safe.
  */
@@ -175,7 +178,7 @@ public:
      * not a miss (docs/DHT.md § 4.4).
      */
     bool not_looked = false;
-    /** `record` is one with no way here (DhtLookupAnswer::no_way_here): no other came. */
+    /** `record` is one with no way here (DhtLookupAnswer::no_way_here): no other as new came. */
     bool no_way_here = false;
   };
   using AnswerCb = std::function<void(DhtLookupReply)>;
@@ -257,6 +260,8 @@ private:
   /** The best record with no way here (a self answer first, else the highest seq): it ends nothing. */
   std::optional<PeerRoutingRecord> best_no_way_;
   bool best_no_way_self_ = false;
+  /** The highest seq of the records with no way here seen: a record with a way older than it is not taken. */
+  std::optional<int64_t> newest_no_way_seq_;
   bool finished_ = false;
 };
 
