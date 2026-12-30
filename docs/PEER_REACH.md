@@ -288,11 +288,8 @@ address tried (`failures_not_taken_unproven`), silence while no outside peer was
 (`failures_not_taken_nobody_heard`), and a carried link's loss (`failures_not_taken_carried`).
 
 `PeerReachFacts::unanswered_at_ms` keeps when a dial at a proved address last went unanswered while nobody outside was
-heard (a dial that would have been taken had someone outside been heard; one that tried only unproven addresses, a
-carried one, a yielding one and a lost dual dial never set it): a fact for ordering, never a verdict — it sets no state
-and no retry time, the peer is not held down by it and is still dialled; a connect (either way) or a network change
-clears it (like a Down mark, it belongs to the network it was set on, and reads 0 on another). A dial that sets it
-keeps the peer in the record like any other event (same bound, oldest dropped first); a failure taken leaves it alone.
+heard (a dial that would have been taken had someone outside been heard), a fact for ordering and never a verdict: it
+sets no state and no retry time, the peer is still dialled, and a connect or a network change clears it.
 
 ### 4.3 Retry
 
