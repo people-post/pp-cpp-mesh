@@ -152,6 +152,21 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
     the rows it knows after it (`NodeHitFromDirectoryRow`). `OwnDirectoryRow()` reads it.
   - `AdvertiseProtocols(ids)`: each service advertises its own protocols while its `MeshRegistration` lasts; a shared
     id stays while any owner holds it. (`SetAppProtocols`, one list replaced whole, went in v14.)
+- **A client's setup** (v16.15; `mesh/host/MeshClientSetup.h`): the DHT and the directory configured as a host that
+  takes no part configures them, on the mesh's own types. Nothing while Amp is down: call each again after a start.
+  - `ConfigureDhtClient(host, DhtClientSetup)`: the DHT with `participate` off, so no self record, no relays
+    published, no walks for askers, lookups through the query peers alone (the status's `lookup` is `query_peers`),
+    and no DHT served (a host that served one stops). `query_peer_keys`: unset, the mesh's own (`QueryPeerKeys`),
+    kept current; set, exactly that list, an empty one asking nobody. `reach_held_down`: the reach record holds a
+    peer down (docs/DHT.md § 4.2, D5), and with no `reach_gone` held down is gone; unset, none is (the status's
+    `reach.wired` says which). `WireDhtReach`'s other two reads are a host's own `ConfigureAmpDht`. `tunables`: the
+    DHT's limits (`MeshDhtConfig`, docs/DHT.md § 4.7, with their defaults), each at its default unless the caller
+    sets it.
+  - `ConfigureDirectoryClient(host, DirectoryClientSetup)`: the directory's `query_peer_keys` as for the DHT (the
+    mesh's own are `DirectoryQueryPeerKeys`), `choose_query_peers` (which of them a list asks; unset, every one; none
+    chosen, nobody that time), and no directory served (a host that served one stops).
+  - The rest a client sets is `MeshHostConfig`'s: its role, and `limits` (below), the overrides of its role's preset.
+    `capacity` and the media relay's settings are read only by the servers a client does not build.
 - **Relay admission and terms** (v13.11; pp-specs mesh-node-boundary MB005): policy pushed in, mechanism here.
   - `CircuitRelayAdmissionPolicy` / `MediaRelayAdmissionPolicy::strangers` (`RelayStrangers`: Always, UnlessUnreachable,
     Never; each policy its own): whom a relay serves beyond its contacts, evaluated at each admission against this
