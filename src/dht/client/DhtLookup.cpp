@@ -245,6 +245,9 @@ void DhtLookup::Pump() {
         if (entry.state == State::Answered && outcome.closest.size() < limits_.k) {
           outcome.closest.push_back(entry.candidate.peer_key);
         }
+        if (entry.state == State::Failed) {
+          outcome.failed.push_back(entry.candidate.peer_key);
+        }
       }
     }
   }

@@ -112,6 +112,8 @@ public:
     /** DhtOpsStats::candidate_pings, candidates_admitted. */
     uint64_t candidate_pings = 0;
     uint64_t candidates_admitted = 0;
+    /** DhtOpsStats::failed_ask_pings. */
+    uint64_t failed_ask_pings = 0;
     /** DhtOpsStats::reach_marks_acted_on, reach_gone_removed, reach_held_asked_elsewhere. */
     uint64_t reach_marks_acted_on = 0;
     uint64_t reach_gone_removed = 0;
@@ -445,6 +447,12 @@ private:
    */
   void PingContact(const DhtContact& contact);
   /**
+   * The end of a walk of this host's own that someone answered: each table entry whose every ask in it failed
+   * (DhtLookup::Outcome::failed) gets one ping (PingContact), at most DhtRoutingTable::kFailedAskPingsPerMinute a
+   * minute; one that does not answer leaves (docs/DHT.md § 4.2).
+   */
+  void PingFailedAsks(const std::vector<std::string>& failed);
+  /**
    * Ask `peer_id`, an entry (or a replacement) that linked in on `link`, for its own record: one not older than held
    * moves the entry to its address on the link's IP (docs/DHT.md § 4.2b). Its answer sets the peer's hold.
    */
@@ -566,6 +574,7 @@ private:
   std::mt19937_64 candidate_random_{std::random_device{}()};
   uint64_t candidate_pings_ = 0;            // stats_mutex_
   uint64_t candidates_admitted_ = 0;        // stats_mutex_
+  uint64_t failed_ask_pings_ = 0;           // stats_mutex_
   uint64_t reach_marks_acted_on_ = 0;       // stats_mutex_
   uint64_t reach_gone_removed_ = 0;         // stats_mutex_
   uint64_t reach_held_asked_elsewhere_ = 0; // stats_mutex_

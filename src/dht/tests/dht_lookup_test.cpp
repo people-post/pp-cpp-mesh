@@ -355,6 +355,44 @@ TEST(DhtLookupTest, AContactThatFailedIsAskedAgainAtTheAddressAHintGives) {
   EXPECT_EQ(std::count(dialled.begin(), dialled.end(), target + " " + new_addr), 1);
 }
 
+// A walk's failed asks (Outcome::failed, what § 4.2's ping after a walk reads): a peer whose every ask failed, and no
+// other: not one that answered, not one asked again at a hint's address that answered there, not one this host
+// refused itself.
+TEST(DhtLookupTest, TheFailedListHasOnlyPeersWhoseEveryAskFailed) {
+  const std::string target = Pid(7);
+  const std::string helper = Pid(8);
+  const std::string gone = Pid(9);
+  const std::string refused = Pid(10);
+  const std::string moved = Pid(11);
+  const std::string moved_to = "/ip4/10.9.9.11/udp/1/adp/2/p2p/" + moved;
+  std::optional<DhtLookup::Outcome> outcome;
+  DhtLookup::Run(
+      target,
+      {{helper, DhtKeyOfPeerId(helper), Ma(8)},
+       {gone, DhtKeyOfPeerId(gone), Ma(9)},
+       {refused, DhtKeyOfPeerId(refused), Ma(10)},
+       {moved, DhtKeyOfPeerId(moved), Ma(11)}},
+      DhtLookup::Limits::ForK(4),
+      [&](const DhtLookupCandidate& asked, const DhtLookup::AnswerCb& answer) {
+        if (asked.peer_key == refused) {
+          answer(DhtLookupReply::NotAsked());
+        } else if (asked.peer_key == gone || (asked.peer_key == moved && asked.hint_addr != moved_to)) {
+          answer(std::nullopt);
+        } else if (asked.peer_key == helper) {
+          DhtLookupAnswer hints;
+          hints.closer.push_back(DhtCloserPeer{moved, moved_to});
+          answer(std::move(hints));
+        } else {
+          answer(DhtLookupAnswer{});
+        }
+      },
+      {}, [&](DhtLookup::Outcome done) { outcome = std::move(done); });
+  ASSERT_TRUE(outcome.has_value());
+  EXPECT_EQ(outcome->answered, 2u) << "the helper, and the moved peer at its new address";
+  EXPECT_EQ(outcome->not_asked, 1u);
+  EXPECT_EQ(outcome->failed, std::vector<std::string>{gone});
+}
+
 // An ask this host refused itself (its link caps, the help pace) says nothing about the peer: it is not failed, so a
 // hint naming it elsewhere spends no retry on it, whether the hint comes before the refusal or after.
 TEST(DhtLookupTest, APeerNotAskedIsNotAskedAgainAtTheAddressAHintGives) {

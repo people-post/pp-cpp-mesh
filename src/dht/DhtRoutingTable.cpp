@@ -262,6 +262,36 @@ std::optional<DhtCandidate> DhtRoutingTable::TakeCandidateToPing(const int64_t n
   return picked;
 }
 
+std::vector<DhtContact> DhtRoutingTable::TakeFailedAskPings(const std::vector<std::string>& peer_ids,
+                                                            const int64_t now_ms) {
+  std::lock_guard lock(mutex_);
+  if (now_ms - failed_ping_minute_start_ms_ >= 60'000) {
+    failed_ping_minute_start_ms_ = now_ms;
+    failed_pings_this_minute_ = 0;
+  }
+  std::vector<DhtContact> to_ping;
+  for (const std::string& peer_id : peer_ids) {
+    if (failed_pings_this_minute_ >= kFailedAskPingsPerMinute) {
+      break;
+    }
+    const Bucket* bucket = BucketOfLocked(peer_id);
+    if (!bucket) {
+      continue;
+    }
+    const auto it = std::find_if(bucket->contacts.begin(), bucket->contacts.end(),
+                                 [&](const DhtContact& c) { return c.peer_id == peer_id; });
+    if (it == bucket->contacts.end() ||
+        std::any_of(to_ping.begin(), to_ping.end(), [&](const DhtContact& c) { return c.peer_id == peer_id; })) {
+      continue;
+    }
+    if (failed_pings_this_minute_++ == 0) {
+      failed_ping_minute_start_ms_ = now_ms;
+    }
+    to_ping.push_back(*it);
+  }
+  return to_ping;
+}
+
 void DhtRoutingTable::CandidatePinged(const std::string& peer_id, const bool keep) {
   std::lock_guard lock(mutex_);
   Bucket* found = BucketOfLocked(peer_id);

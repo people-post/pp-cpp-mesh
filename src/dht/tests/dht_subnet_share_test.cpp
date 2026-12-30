@@ -1,22 +1,9 @@
 // The routing table's subnet share (docs/DHT.md § 4.2 Diversity, § 6 Eclipse) counts the network each entry was heard
 // from on, and an entry is dialled at an address on the IP its peer was just seen at: whatever a hint names it at, and
 // whatever its own record names first. Nodes are full DHT hosts on one hub; the host under test is H.
-#include "amp/L1/Clock.h"
-#include "amp/L1/MemoryDatagramIo.h"
-#include "amp/L3/ChannelPolicy.h"
-#include "amp/L3/ChannelSession.h"
-#include "amp/link/AdpMultiaddr.h"
-#include "amp/link/AmpStack.h"
-#include "amp/link/InboundReply.h"
-#include "common/SettledWait.h"
-#include "common/ValueJson.h"
-#include "crypto/MlDsa.h"
-#include "mesh/dht/AmpDhtProtocol.h"
 #include "mesh/dht/DhtKey.h"
-#include "mesh/dht/DhtRecordCodec.h"
-#include "mesh/dht/DhtTypes.h"
-#include "mesh/testing/delayed_datagram_io.h"
-#include "mesh/testing/mesh_harness_support.h"
+#include "mesh/dht/DhtRoutingTable.h"
+#include "mesh/testing/dht_hub_net.h"
 
 #include <gtest/gtest.h>
 
@@ -31,165 +18,11 @@
 namespace pp::mesh {
 namespace {
 
-/** A target nobody is: a walk for it asks the closest it can find. */
-const std::string kNobody = "QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP";
-
-struct Node {
-  std::unique_ptr<pp::amp::AmpStack> stack;
-  std::unique_ptr<AmpDhtProtocol> dht;
-  pp::amp::MshIdentity identity;
-  std::string peer_id;
-  std::string ma;
-  pp::adp::IpEndpoint addr;
-  std::vector<std::shared_ptr<pp::amp::ChannelSession>> sessions;
-  pp::amp::AmpRuntime& Runtime() { return stack->Runtime(); }
-};
-
-struct Net {
-  static constexpr int64_t kHalfRttMs = 10;
-  std::shared_ptr<pp::adp::VirtualClock> clock = std::make_shared<pp::adp::VirtualClock>(1'000'000);
-  std::shared_ptr<pp::adp::MemoryDatagramHub> hub = pp::adp::MemoryDatagramIo::MakeHub();
-  std::vector<std::unique_ptr<Node>> nodes;
-
-  ~Net() {
-    for (auto& node : nodes) {
-      if (node->dht) {
-        node->dht->Stop();
-      }
-      node->Runtime().RemoveProtocolHandler(kDhtProtocolId);
-      node->sessions.clear();
-    }
-  }
-
-  Node& Make(const pp::adp::IpEndpoint addr) {
-    auto node = std::make_unique<Node>();
-    auto keys = crypto::MlDsa::GenerateKeyPair();
-    EXPECT_TRUE(static_cast<bool>(keys));
-    node->identity.ml_dsa_secret_key = std::move(keys->secret_key);
-    node->identity.ml_dsa_public_key = std::move(keys->public_key);
-    node->peer_id = test::DeriveTestPeerId(node->identity.ml_dsa_public_key).valueOr("");
-    auto io = std::make_shared<test::DelayedDatagramIo>(std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr), clock,
-                                                        kHalfRttMs);
-    auto stack = test::MakeHarnessStack(io, clock, node->identity, node->peer_id);
-    EXPECT_TRUE(static_cast<bool>(stack));
-    node->stack = std::move(*stack);
-    node->ma = pp::amp::FormatAdpMultiaddr(addr, node->peer_id).valueOr("");
-    node->addr = addr;
-    node->Runtime().SetAcceptInbound(true);
-    node->Runtime().Start();
-    nodes.push_back(std::move(node));
-    return *nodes.back();
-  }
-
-  struct Options {
-    size_t k = DhtRoutingTable::kDefaultK;
-    DhtLookupMode lookup = DhtLookupMode::QueryPeers;
-    std::function<bool(const std::string&)> held_down;
-  };
-
-  void StartDht(Node& node, std::vector<std::string> listen, std::vector<std::string> query_peers,
-                const Options& options) {
-    node.dht = std::make_unique<AmpDhtProtocol>(node.Runtime(), AmpDhtProtocol::WorkerPost{},
-                                                DhtClocks{.steady_ms = [c = clock] { return c->NowMs(); }});
-    AmpDhtProtocolConfig cfg;
-    cfg.local_peer_id = node.peer_id;
-    cfg.listen_multiaddrs = std::move(listen);
-    cfg.device_signing_secret = node.identity.ml_dsa_secret_key;
-    cfg.device_signing_public = node.identity.ml_dsa_public_key;
-    cfg.query_peer_keys = std::move(query_peers);
-    cfg.participate = true;
-    cfg.lookup = options.lookup;
-    cfg.tunables.k_bucket_size = static_cast<int>(options.k);
-    if (options.held_down) {
-      cfg.reach_held_down = options.held_down;
-    }
-    node.dht->Configure(cfg);
-    node.dht->Start();
-  }
-  void StartDht(Node& node, std::vector<std::string> listen, std::vector<std::string> query_peers) {
-    StartDht(node, std::move(listen), std::move(query_peers), Options{});
-  }
-
-  /**
-   * A scripted DHT server on `node`: answers find_peer with no record and `hints` (peer → the address it names), and
-   * ping with a pong, as a participant.
-   */
-  void Script(Node& node, std::map<std::string, std::string> hints) {
-    const pp::amp::ChannelPolicy policy =
-        pp::amp::InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy(std::chrono::seconds(30)));
-    pp::amp::AmpRuntime* rt = &node.Runtime();
-    Node* at = &node;
-    node.Runtime().SetProtocolHandler(
-        kDhtProtocolId, [rt, at, policy, hints](pp::amp::LinkHandle link, const std::string&, const uint32_t id) {
-          auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
-          *holder = rt->BindChannel(link, id, policy, [holder, at, hints](Roe<std::vector<uint8_t>> frame) {
-            if (!frame || !*holder) {
-              return false;
-            }
-            const auto request = common::TryParseObject(std::string(frame->begin(), frame->end()));
-            if (!request) {
-              return false;
-            }
-            common::Object reply;
-            const std::string op = request->getString("op").value_or("");
-            reply.set("req_id", request->getString("req_id").value_or(""));
-            reply.set("version", int64_t{kDhtWireVersion});
-            reply.set("participant", true);
-            if (op == "find_peer") {
-              reply.set("op", "find_peer_result");
-              reply.set("peer_id", request->getString("peer_id").value_or(""));
-              reply.set("records", common::makeArray({}));
-              std::vector<DhtCloserPeer> closer;
-              for (const auto& [peer, addr] : hints) {
-                closer.push_back({peer, addr});
-              }
-              reply.set("closer_peers", DhtCloserPeersToArray(closer));
-            } else {
-              reply.set("op", "pong");
-              reply.set("peer_id", at->peer_id);
-            }
-            const std::string body = common::DumpJson(reply);
-            (void)(*holder)->Send(std::vector<uint8_t>(body.begin(), body.end()));
-            return true;
-          });
-          at->sessions.push_back(*holder);
-        });
-  }
-
-  void Pump(const int64_t step_ms = 5) {
-    clock->Advance(step_ms);
-    for (auto& node : nodes) {
-      (void)node->Runtime().Drive();
-    }
-  }
-  void PumpFor(const int64_t ms, const int64_t step_ms = 5) {
-    for (int64_t t = 0; t < ms; t += step_ms) {
-      Pump(step_ms);
-    }
-  }
-  void PumpUntil(const std::function<bool()>& done, const int64_t ms) {
-    for (int64_t t = 0; t < ms && !done(); t += 5) {
-      Pump();
-    }
-  }
-
-  /** H walks toward `target` to its end. */
-  void Walk(Node& h, const std::string& target) {
-    SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
-    h.dht->FindPeer(target, [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
-    PumpUntil([&] { return wait.IsSettled(); }, 20'000);
-    ASSERT_TRUE(wait.IsSettled());
-    PumpFor(500);
-  }
-};
-
-pp::adp::IpEndpoint V4(const uint8_t a, const uint8_t b, const uint8_t c, const uint8_t d) {
-  return pp::adp::IpEndpoint::V4(a, b, c, d, 1000);
-}
-
-std::string At(const pp::adp::IpEndpoint& endpoint, const std::string& peer_id) {
-  return pp::amp::FormatAdpMultiaddr(endpoint, peer_id).valueOr("");
-}
+using test::At;
+using test::kNobody;
+using test::Net;
+using test::Node;
+using test::V4;
 
 int TopBit(const std::string& peer_id) {
   return ((*DhtKeyOfPeerId(peer_id))[0] >> 7) & 1;
@@ -238,7 +71,7 @@ TEST(DhtSubnetShareTest, ABucketHoldsAtMostTwoPeersAnsweringFromOneNetworkWhatev
   ASSERT_TRUE(h.Runtime().RegisterEndpoint(r.peer_id, r.ma).isOk());
   net.StartDht(h, {h.ma}, {r.peer_id}, Net::Options{.lookup = DhtLookupMode::Walk});
   net.PumpFor(2'000);
-  net.Walk(h, kNobody);
+  ASSERT_TRUE(net.Walk(h, kNobody));
 
   const auto [most, total] = MostInOneBucket(h.dht->RoutingTable(), ids);
   EXPECT_EQ(most, DhtRoutingTable::kMaxPerSubnet);
@@ -322,7 +155,7 @@ TEST(DhtSubnetShareTest, ASelfAnswerTakesTheAddressOnTheLinksIpNotTheRecordsFirs
   ASSERT_TRUE(h.Runtime().RegisterEndpoint(p.peer_id, p.ma).isOk());
   net.StartDht(h, {h.ma}, {p.peer_id}, Net::Options{.lookup = DhtLookupMode::Walk});
   net.PumpFor(2'000);
-  net.Walk(h, p.peer_id);
+  ASSERT_TRUE(net.Walk(h, p.peer_id));
   const auto entry = h.dht->RoutingTable().Find(p.peer_id);
   ASSERT_TRUE(entry.has_value());
   EXPECT_EQ(entry->multiaddr, p.ma);
@@ -349,7 +182,7 @@ TEST(DhtSubnetShareTest, ACandidateIsCountedUnderTheNetworkItsPongCameFromNotIts
   net.PumpFor(2'000);
   ASSERT_FALSE(h.dht->RoutingTable().Contains(p.peer_id));
   *hold = false;
-  net.Walk(h, kNobody); // its query peers only: R's hint waits as a candidate
+  ASSERT_TRUE(net.Walk(h, kNobody)); // its query peers only: R's hint waits as a candidate
   ASSERT_FALSE(h.dht->RoutingTable().Contains(p.peer_id));
   ASSERT_EQ(h.dht->RoutingTable().CandidateCount(), 1u);
   h.dht->Tick();

@@ -182,6 +182,12 @@ public:
     bool not_looked = false;
     /** `record` is one with no way here (DhtLookupAnswer::no_way_here): no other as new came. */
     bool no_way_here = false;
+    /**
+     * The peer_keys whose every ask in this walk failed (DhtLookupReply with no answer, not one this host refused
+     * itself), closest first: one still due to be asked again at a hinted address when the walk ended is not among
+     * them, nor one still unanswered (slow) then.
+     */
+    std::vector<std::string> failed;
   };
   using AnswerCb = std::function<void(DhtLookupReply)>;
   using Ask = std::function<void(const DhtLookupCandidate&, AnswerCb)>;
