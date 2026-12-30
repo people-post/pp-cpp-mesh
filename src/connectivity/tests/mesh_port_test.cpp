@@ -1909,8 +1909,8 @@ TEST_F(MeshPortTest, AReachThatMissesAfterTheLookupBesideItFoundARecordReachesOn
   EXPECT_EQ(opened->error().message.find("not reached in time"), std::string::npos)
       << "the reach's own failure: " << opened->error().message;
   EXPECT_EQ(lookups->load(), 1) << "one lookup after a miss";
-  EXPECT_GT(took, 30s) << "a second reach followed the lookup";
-  EXPECT_LT(took, 48s) << "and no third";
+  EXPECT_EQ(net.port->ReachesStartedForTest(), 2U) << "one reach more after the lookup's record, and no third";
+  EXPECT_LT(took, 50s) << "two reaches of about 18 s each, and the lookup";
 }
 
 // B on this host's LAN, dialled there, and its newer record names no address on the LAN (a publisher leaves them out

@@ -302,6 +302,10 @@ void MeshPort::Begin(const AttemptPtr& attempt, const std::chrono::milliseconds 
   });
 }
 
+uint64_t MeshPort::ReachesStartedForTest() const {
+  return reaches_started_.load(std::memory_order_relaxed);
+}
+
 void MeshPort::SetReachDialBudgetMsForTest(const int budget_ms) {
   const auto set = [this, budget_ms]() {
     if (PeerReachCoordinator* reach = Reach()) {
@@ -576,6 +580,7 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
                                "[NoEndpoint]"));
     return;
   }
+  reaches_started_.fetch_add(1, std::memory_order_relaxed);
   const PeerReachId id =
       reach->Ensure(attempt->request, [weak = weak_from_this(), attempt](PeerReachCoordinator::ReachRoe reached) {
         if (attempt->answered.load(std::memory_order_acquire)) {

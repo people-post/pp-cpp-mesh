@@ -7,6 +7,7 @@
 #include "common/SerialExecutor.h"
 #include "mesh/reach/PeerReachCoordinator.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -162,6 +163,8 @@ public:
   pp::amp::PeerLinkSnapshot LinkSnapshot(const std::string& key) const;
   /** Tests: this port's reach dials for `budget_ms` (PeerReachCoordinator::SetDialBudgetMsForTest). Any thread. */
   void SetReachDialBudgetMsForTest(int budget_ms);
+  /** Tests: the reaches this port's opens have started (PeerReachCoordinator::Ensure). Any thread. */
+  uint64_t ReachesStartedForTest() const;
 
 private:
   friend class MeshConnectivity;
@@ -245,6 +248,7 @@ private:
    * on libc++ or Windows) could close a cycle with a read made on the lane.
    */
   mutable int reads_in_flight_ = 0;            // mu_
+  std::atomic<uint64_t> reaches_started_{0};   // ReachesStartedForTest
   mutable std::condition_variable reads_done_; // with mu_: reads_in_flight_ fell to 0
 
   /** The lane's: one reach coordinator per port, made on first Open, destroyed by Detach (or with the port). */
