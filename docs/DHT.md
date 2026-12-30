@@ -60,7 +60,10 @@ Taking part is the host's choice and off by default; it is meant for an always-o
 whatever `services.dht` says (`AmpDhtProtocol::SetServing`): one that answered nothing would sit in others' tables
 unanswering. A host that serves without taking part answers `participant: false`, so nobody admits it to a table
 (§ 4.2), but it holds the records publishers store at their query peers (§ 4.5). Every host's client runs: a lookup
-by one that does not take part asks only its query peers (D2).
+by one that does not take part asks only its query peers (D2). A DHT ask dials its peer at a direct address and never
+builds a circuit: query peers and helpers are hosts with a direct address. One named only through a relay
+(`/p2p-circuit`) has no address to be asked at, and one reached only through a link another job holds answers only
+while that link is up.
 
 These rows are today's settings, not protocol: nothing on the wire or in the record says what kind of host asks,
 answers or is the subject of a record. Helping (§ 8) adds a column, a host that walks for others, and a way to look up
