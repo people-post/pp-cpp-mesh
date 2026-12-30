@@ -187,7 +187,7 @@ One record per PeerId, owned by `MeshConnectivity`, living on the mesh I/O lane,
 | `down_since`, `retry_at` | when it went Down and when it may be tried again |
 | `fails_in_row` | for the retry backoff |
 | `failed_at` | where the last counted failure was: the proved addresses tried, or the lost link's (§ 4.2a) |
-| `unanswered_at` | when a proved address last went unanswered, nobody outside heard: a fact, not a verdict (§ 4.2a) |
+| `unanswered_at` | when a proved address last went unanswered, nobody outside heard: a fact (§ 4.2a, v16.21.0) |
 
 Facts only: no addresses to dial (the dial book has them; `failed_at` says only where a failure was), nothing a peer
 reports about itself or others.
@@ -287,9 +287,9 @@ failures taken (`failures_taken`; of them, proved answers: `failures_taken_answe
 address tried (`failures_not_taken_unproven`), silence while no outside peer was heard
 (`failures_not_taken_nobody_heard`), and a carried link's loss (`failures_not_taken_carried`).
 
-`PeerReachFacts::unanswered_at_ms` keeps when a dial at a proved address last went unanswered while nobody outside was
-heard (a dial that would have been taken had someone outside been heard), a fact for ordering and never a verdict: it
-sets no state and no retry time, the peer is still dialled, and a connect or a network change clears it.
+`PeerReachFacts::unanswered_at_ms` (v16.21.0) keeps when a dial at a proved address last went unanswered while nobody
+outside was heard (a dial that would have been taken had someone outside been heard), a fact for ordering and never a
+verdict: it sets no state and no retry time, the peer is still dialled, and a connect or a network change clears it.
 
 ### 4.3 Retry
 
