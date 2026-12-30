@@ -8,6 +8,7 @@
 #include "mesh/dht/DhtKey.h"
 #include "mesh/dht/DhtNetwork.h"
 #include "mesh/dht/DhtRecordCodec.h"
+#include "mesh/dht/client/DhtTableSeeds.h"
 #include "common/LogText.h"
 #include "common/Logger.h"
 #include "common/Utilities.h"
@@ -20,6 +21,8 @@
 #include <algorithm>
 #include <iterator>
 #include <optional>
+#include <unordered_set>
+
 namespace pp::mesh {
 namespace {
 
@@ -1466,45 +1469,52 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
   const bool note_table = walked_for == DhtFoundRecords::kSelf;
   // Seeds: the query peers, never held down (in this host's own outage they bring it back), and (taking part) the
   // routing table's k closest to the target that are not passed over: one passed over leaves its place to the next
-  // closest, so a target whose closest are all held down still walks from k entries (docs/DHT.md § 4.4).
+  // closest, so a target whose closest are all held down still walks from k entries (docs/DHT.md § 4.4). A query peer
+  // is seeded once: its table entry takes no place. Beyond them, a walk for a record keeps up to alpha more as its
+  // reserve, drawn for the near peers that give it no answer.
   std::vector<DhtLookupCandidate> seeds;
+  std::unordered_set<std::string> query_peer_ids;
   for (const std::string& peer_key : FilteredQueryPeerKeys()) {
+    // An alias key (it carries a scheme) names its peer by the PeerId its link proved, as IsQueryPeer reads it.
+    query_peer_ids.insert(peer_key.find(':') == std::string::npos ? peer_key
+                                                                  : runtime_.SnapshotByDialKey(peer_key).peer_id);
     seeds.push_back({peer_key, std::nullopt, {}});
   }
+  DhtLookupReserve reserve;
   if (from_table) {
     if (const auto target_key = DhtKeyOfPeerId(target_peer_id)) {
-      const size_t k = table_.K();
-      size_t table_seeds = 0;
-      for (DhtContact& contact : table_.Closest(*target_key, table_.Size())) {
-        if (table_seeds >= k) {
-          break;
-        }
-        if (!SoftReputationAllows(contact.peer_id)) {
-          continue;
-        }
-        if (const std::optional<DhtReachMark> mark = MarkOf(contact.peer_id);
-            mark && (!note_table || HoldsAt(*mark, contact.multiaddr))) {
-          // Held down. A helped walk passes it over wherever it is. The host's own walk passes it over where its mark
-          // holds it, and asks it where a signed record it holds names it, if that is elsewhere (a peer that moved)
-          // (docs/DHT.md § 4.2).
-          std::string elsewhere;
-          if (const std::optional<PeerRoutingRecord> held = note_table ? Held(contact.peer_id) : std::nullopt) {
-            for (const std::string& at : held->multiaddrs) {
-              if (pp::amp::PeerIdFromMultiaddr(at) == contact.peer_id && !HoldsAt(*mark, at)) {
-                elsewhere = at;
-                break;
-              }
+      DhtTableSeeds from = DhtSeedFromTable(
+          table_.Closest(*target_key, table_.Size()), query_peer_ids, table_.K(),
+          limits.stop_at_record ? limits.alpha : 0, [this, note_table](DhtContact& contact) {
+            if (!SoftReputationAllows(contact.peer_id)) {
+              return DhtTableSeat::Skip;
             }
-          }
-          if (elsewhere.empty()) {
-            NoteMarkActedOn(contact.peer_id, contact.multiaddr, /*gone=*/false);
-            continue;
-          }
-          contact.multiaddr = std::move(elsewhere);
-        }
-        seeds.push_back({std::move(contact.peer_id), contact.key, std::move(contact.multiaddr)});
-        ++table_seeds;
+            if (const std::optional<DhtReachMark> mark = MarkOf(contact.peer_id);
+                mark && (!note_table || HoldsAt(*mark, contact.multiaddr))) {
+              // Held down. A helped walk passes it over wherever it is. The host's own walk passes it over where its
+              // mark holds it, and asks it where a signed record it holds names it, if that is elsewhere (a peer that
+              // moved) (docs/DHT.md § 4.2).
+              std::string elsewhere;
+              if (const std::optional<PeerRoutingRecord> held = note_table ? Held(contact.peer_id) : std::nullopt) {
+                for (const std::string& at : held->multiaddrs) {
+                  if (pp::amp::PeerIdFromMultiaddr(at) == contact.peer_id && !HoldsAt(*mark, at)) {
+                    elsewhere = at;
+                    break;
+                  }
+                }
+              }
+              if (elsewhere.empty()) {
+                NoteMarkActedOn(contact.peer_id, contact.multiaddr, /*gone=*/false);
+                return DhtTableSeat::HeldDown;
+              }
+              contact.multiaddr = std::move(elsewhere);
+            }
+            return DhtTableSeat::Ask;
+          });
+      for (DhtLookupCandidate& seed : from.seeds) {
+        seeds.push_back(std::move(seed));
       }
+      reserve = std::move(from.reserve);
     }
   }
   auto last_failure = std::make_shared<std::pair<std::mutex, Failure>>();
@@ -1514,6 +1524,10 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
   limits.follow_hints = limits.follow_hints && from_table;
   limits.budget = budget;
   limits.clocks = clocks_;
+  // The lookup looks again when its asks turn slow (DhtLookup::kSlowAskMs), on the io lane where its answers come.
+  limits.post_after = [this](const std::chrono::milliseconds delay, std::function<void()> wake) {
+    (void)runtime_.PostAfter(delay, timers_.Bind(std::move(wake)));
+  };
   DhtLookup::RunSkippingAt(
       target_peer_id, std::move(seeds), limits,
       [this, target_peer_id, last_failure, refused, note_table](const DhtLookupCandidate& candidate,
@@ -1570,7 +1584,8 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
         }
         out.refused = refused->load(std::memory_order_acquire);
         done(std::move(out));
-      });
+      },
+      std::move(reserve));
 }
 
 DhtLookupAnswer DhtClient::ReadRecords(const std::string& peer_key, const common::Object& response,

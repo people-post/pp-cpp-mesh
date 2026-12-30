@@ -1,6 +1,7 @@
 // A lookup on a test clock (docs/DHT.md § 4.4): a slow ask gives up its place, and near peers that gave no answer
 // draw one more slice of the asker's own table.
 #include "mesh/dht/client/DhtLookup.h"
+#include "mesh/dht/client/DhtTableSeeds.h"
 
 #include <gtest/gtest.h>
 
@@ -10,6 +11,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <unordered_set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -185,10 +187,24 @@ struct MovedPeer {
     world.peers[holder] = World::Peer{100, false, 2, {}};
   }
 
-  std::vector<DhtLookupCandidate> Seeds() const {
-    return {{query, std::nullopt, {}}, TableEntry(near[0], 2), TableEntry(near[1], 2), TableEntry(near[2], 2)};
+  /** The asker's table, nearest the target first. */
+  std::vector<DhtContact> Table() const {
+    std::vector<DhtContact> table;
+    for (const std::string& id : {world.target, query, near[0], near[1], near[2], older, pointer}) {
+      table.push_back({id, *DhtKeyOfPeerId(id), id == world.target ? old_addr : Ma(id, 2), 0});
+    }
+    return table;
   }
-  DhtLookupReserve Reserve() const { return {{TableEntry(older, 2), TableEntry(pointer, 2)}, 1}; }
+  /** Seeded as a walk seeds: the query peer, then the table's k (3); a query peer's entry takes a place unless `b`. */
+  DhtTableSeeds Seeded(const bool b = true) const {
+    const std::unordered_set<std::string> query_peers =
+        b ? std::unordered_set<std::string>{query} : std::unordered_set<std::string>{};
+    DhtTableSeeds seeded = DhtSeedFromTable(Table(), query_peers, 3, 3, [this](const DhtContact& contact) {
+      return contact.peer_id == world.target ? DhtTableSeat::HeldDown : DhtTableSeat::Ask;
+    });
+    seeded.seeds.insert(seeded.seeds.begin(), DhtLookupCandidate{query, std::nullopt, {}});
+    return seeded;
+  }
   /** The target is held down where it was. */
   DhtLookup::SkipAt Skip() const {
     return [target = world.target, at = old_addr](const std::string& peer_id, const std::string& address) {
@@ -204,7 +220,13 @@ struct MovedPeer {
 TEST(DhtLookupSlowAskTest, NearPeersThatGaveNoAnswerDrawTheReserveAndTheWalkFindsTheRecord) {
   MovedPeer lab(/*older_delay_ms=*/2500);
   World& world = lab.world;
-  lab.world.Run(lab.Seeds(), world.Limits(3, 3), lab.Reserve(), lab.Skip());
+  DhtTableSeeds seeded = lab.Seeded();
+  ASSERT_EQ(seeded.seeds.size(), 4u) << "the query peer, and three table entries: its own entry took no place";
+  EXPECT_EQ(seeded.seeds[1].peer_key, lab.near[0]);
+  EXPECT_EQ(seeded.reserve.passed_over, 1u) << "the target where it was";
+  ASSERT_EQ(seeded.reserve.entries.size(), 2u);
+  EXPECT_EQ(seeded.reserve.entries[0].peer_key, lab.older);
+  world.Run(std::move(seeded.seeds), world.Limits(3, 3), std::move(seeded.reserve), lab.Skip());
   world.RunUntil(20'000);
   ASSERT_EQ(world.done_calls, 1u);
   ASSERT_TRUE(world.outcome->record.has_value());
@@ -407,6 +429,48 @@ TEST(DhtLookupSlowAskTest, ATableOfDeadEntriesEndsByTheBudget) {
     EXPECT_LT(at, limits.budget.count()) << who;
   }
   EXPECT_EQ(world.done_at, 7500 + 6300);
+}
+
+// A walk's table seeds (docs/DHT.md § 4.4): an entry passed over leaves its place to the next; a held-down one met
+// before the last seed counts as a near peer that gave no answer; the reserve is the next ones, up to its size.
+TEST(DhtTableSeedsTest, PassedOverEntriesLeaveTheirPlaceAndHeldDownOnesNearTheTargetAreCounted) {
+  const std::string target = Pid(7);
+  const std::vector<std::string> ids = NearestFirst(target, 10);
+  std::vector<DhtContact> table;
+  for (const std::string& id : ids) {
+    table.push_back({id, *DhtKeyOfPeerId(id), Ma(id, 1), 0});
+  }
+  // 0 held down, 1 a query peer (seeded as one already), 2 asked elsewhere, 3 seeded, 4 held down, 5 in cooldown, 6
+  // seeded; then the reserve: 7 held down (beyond the seeds: not counted), 8 and 9.
+  const auto seat = [&ids](DhtContact& contact) {
+    const size_t at = static_cast<size_t>(std::find(ids.begin(), ids.end(), contact.peer_id) - ids.begin());
+    EXPECT_NE(at, 1u) << "a query peer's entry is not judged";
+    if (at == 0 || at == 4 || at == 7) {
+      return DhtTableSeat::HeldDown;
+    }
+    if (at == 5) {
+      return DhtTableSeat::Skip;
+    }
+    if (at == 2) {
+      contact.multiaddr = Ma(contact.peer_id, 2);
+    }
+    return DhtTableSeat::Ask;
+  };
+  const std::unordered_set<std::string> query_peers{ids[1]};
+  const DhtTableSeeds seeded = DhtSeedFromTable(table, query_peers, 3, 2, seat);
+  ASSERT_EQ(seeded.seeds.size(), 3u);
+  EXPECT_EQ(seeded.seeds[0].peer_key, ids[2]);
+  EXPECT_EQ(seeded.seeds[0].hint_addr, Ma(ids[2], 2)) << "asked where the judge said";
+  EXPECT_EQ(seeded.seeds[1].peer_key, ids[3]);
+  EXPECT_EQ(seeded.seeds[2].peer_key, ids[6]);
+  EXPECT_EQ(seeded.reserve.passed_over, 2u) << "held down near the target; not the one in cooldown";
+  ASSERT_EQ(seeded.reserve.entries.size(), 2u);
+  EXPECT_EQ(seeded.reserve.entries[0].peer_key, ids[8]);
+  EXPECT_EQ(seeded.reserve.entries[1].peer_key, ids[9]);
+
+  const DhtTableSeeds no_reserve = DhtSeedFromTable(table, query_peers, 3, 0, seat);
+  EXPECT_EQ(no_reserve.seeds.size(), 3u);
+  EXPECT_TRUE(no_reserve.reserve.entries.empty()) << "a walk to the closest keeps none";
 }
 
 } // namespace
