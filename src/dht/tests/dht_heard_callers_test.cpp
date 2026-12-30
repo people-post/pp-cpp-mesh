@@ -41,7 +41,11 @@ std::string Code(const std::string& text) {
       i = stop;
     } else if (text.compare(i, 2, "R\"") == 0) {
       const std::size_t open = text.find('(', i + 2);
-      const std::string close = ")" + text.substr(i + 2, open - (i + 2)) + "\"";
+      // Built by appending: GCC 12 at -O2 and up warns falsely (-Wrestrict, inside the standard library) on ")" + a
+      // temporary std::string.
+      std::string close = ")";
+      close += text.substr(i + 2, open - (i + 2));
+      close += '"';
       const std::size_t end = open == std::string::npos ? std::string::npos : text.find(close, open);
       const std::size_t stop = end == std::string::npos ? n : end + close.size();
       blank(i, stop);
