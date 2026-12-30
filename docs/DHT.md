@@ -240,7 +240,7 @@ first that fails:
 | its signature holds under the sender's session key | `bad_signature` (`invalid_record` for other failures) |
 | no unknown critical extension | `bad_version` |
 | its `public_key_b64`, if any, is the sender's key | `bad_key` |
-| its `seq` is not below the stored one's | `seq_regression` |
+| its `seq` is not below the stored one's (a live one: an expired one refuses nothing, v16.15.0) | `seq_regression` |
 | the store takes it (§ 4.8) | `store_failed` |
 
 An accepted record is stored with the sender's session key as its `public_key_b64`, so anyone it is served to can
@@ -326,7 +326,7 @@ dial-worthy); they are looked at no more than once a second (`kGateCheckMs`). Di
 beside a public one: a LAN address in a global record is a dial nobody outside can use, and private topology in
 public. A LAN peer finds the node by mDNS; where mDNS does not
 cross (subnets, VLANs, container networks), LAN peers reach each other at the public address or through a relay. A
-node with no public address still publishes its LAN one. Then: sign a record with the next `seq`, `ttl_seconds` =
+node with no public address still publishes its LAN one. Then: sign a record with its `seq` (below), `ttl_seconds` =
 `MeshDhtConfig::record_ttl_seconds` (3600), `issued_at` = now, the capabilities the host publishes
 (`publish_circuit_relay`, `publish_media_relay`) and its public key; walk to our own key
 (`DhtLookup::Limits::WalkToClosest`: past any record, up to 3k asks); STORE our record at the (up to) k closest that
@@ -341,6 +341,13 @@ link, cost at most one more publish per wait. One that finds the same closest se
 the status shows the wait (0: settled); only a heard publish sets it. The publisher does this, not the nodes that hold
 its record: a record need not reach peers that joined after its publisher left, because it names addresses that nobody
 answers at.
+
+A record's `seq` (v16.15.0) is the publisher's wall time in ms since the Unix epoch, or one above its last `seq` if
+that is not above it (`DhtClient::NextSelfSeq`). Its publishes are at least a second apart (`kGateCheckMs`), so on a
+clock that did not step back, a record signed after a restart is above any signed before it: stores take it at once (§
+4.3), and a lookup past the old one (§ 4.4) finds it. The `seq` stays an order, nothing more (§ 4.5b). A limit: across
+a restart with the clock set back, the new records are below the last one signed before, so a store that holds that
+one refuses them (`seq_regression`) and lookups keep to it, until the host's clock passes its `seq` or it expires.
 Nothing in the DHT pauses it while a host is in the background: taking part is for always-on nodes (§ 2).
 
 A relayed host's record names its relays (`current_relays` — `MeshHost::AdvertisedRelays`, those it is parked on while
@@ -404,6 +411,8 @@ record type.
 - `multiaddrs`: at least one (none only in version 3, § 8.5), and each names the record's `peer_id`
   (`/p2p/<peer_id>`); otherwise the record is malformed. A publisher puts in only ADP addresses (§ 4.5). A reader registers them ranked for dialling, skipping
   likely undialable LAN ones (`MeshConnectivity::RegisterPeerListenMultiaddrs`).
+- `seq` orders one subject's records, the higher the newer; no reader takes a time from it (`issued_at` is the
+  record's time). How a publisher picks it: § 4.5.
 - `seq`, `ttl_seconds`, `issued_at` (Unix seconds): a record is expired once now > `issued_at` + `ttl_seconds` +
   60 s of clock grace, and at once when `ttl_seconds` or `issued_at` is not positive (`PeerRoutingRecordExpired`).
   An expired record is not stored, not served and not used; it is not held against whoever served it. A store keeps

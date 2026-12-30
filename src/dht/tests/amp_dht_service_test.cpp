@@ -730,6 +730,119 @@ TEST(AmpDhtProtocolTest, ARecordIsPublishedAtTheClosestBehindTheGate) {
   node_r.Stop();
 }
 
+// A record's seq is the wall time in ms, or one above the last (docs/DHT.md § 4.5): a host that restarts, a fresh
+// DhtClient on the same key, signs above what it signed before, so the store takes its new address at once and a
+// lookup past the old record finds it. B's wall clock is the test's, at a real time (the others read the system's).
+TEST(AmpDhtProtocolTest, ARecordSignedAfterARestartReplacesTheOneBefore) {
+  auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto h = std::move(*created);
+  ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_b->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+
+  const int64_t base_ms = static_cast<int64_t>(std::time(nullptr)) * 1000;
+  std::atomic<int64_t> wall_ms{base_ms};
+  const DhtClocks b_clocks{.wall_ms = [&wall_ms] { return wall_ms.load(); },
+                           .steady_ms = [clock = h->clock] { return clock->NowMs(); }};
+  std::vector<std::string> b_addrs = {h->ma_b};
+  std::mutex b_addrs_mu;
+  const auto config_for = [&](const std::string& peer_id, const std::string& ma, const pp::amp::MshIdentity& id,
+                              std::vector<std::string> query_peers, const bool participate) {
+    AmpDhtProtocolConfig cfg;
+    cfg.local_peer_id = peer_id;
+    cfg.listen_multiaddrs = {ma};
+    cfg.device_signing_secret = id.ml_dsa_secret_key;
+    cfg.device_signing_public = id.ml_dsa_public_key;
+    cfg.query_peer_keys = std::move(query_peers);
+    cfg.participate = participate;
+    return cfg;
+  };
+  AmpDhtProtocol node_r(*h->runtime_r);
+  AmpDhtProtocol node_a(*h->runtime_a); // takes no part: it only looks B up, at R
+  node_r.Configure(config_for(h->peer_id_r, h->ma_r, h->relay, {}, true));
+  node_r.Start();
+  node_a.Configure(config_for(h->peer_id_a, h->ma_a, h->alice, {h->peer_id_r}, false));
+  node_a.Start();
+
+  std::optional<AmpDhtProtocol> node_b;
+  const auto start_b = [&]() {
+    node_b.emplace(*h->runtime_b, AmpDhtProtocol::WorkerPost{}, b_clocks);
+    AmpDhtProtocolConfig cfg = config_for(h->peer_id_b, h->ma_b, h->bob, {h->peer_id_r}, true);
+    cfg.current_listen_multiaddrs = [&]() {
+      std::lock_guard lock(b_addrs_mu);
+      return b_addrs;
+    };
+    node_b->Configure(cfg);
+    node_b->Start(); // its first publish
+  };
+  const auto held_at_r = [&]() { return node_r.LocalRecord(h->peer_id_b).value_or(PeerRoutingRecord{}); };
+  const auto at = [&h](const int i) {
+    return "/ip4/198.51.100." + std::to_string(i) + "/udp/9/adp/2/p2p/" + h->peer_id_b;
+  };
+  // B moves to `addrs` and publishes, the wall clock at `wall`.
+  const auto publish = [&](std::vector<std::string> addrs, const int64_t wall) {
+    {
+      std::lock_guard lock(b_addrs_mu);
+      b_addrs = std::move(addrs);
+    }
+    wall_ms = wall;
+    h->clock->Advance(DhtClient::kGateCheckMs + 50);
+    node_b->Tick();
+  };
+  const auto find = [&](const bool after_miss) {
+    SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+    auto done = [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); };
+    if (after_miss) {
+      node_a.FindPeerAfterMiss(h->peer_id_b, done);
+    } else {
+      node_a.FindPeer(h->peer_id_b, done);
+    }
+    h->PumpUntil([&]() { return wait.IsSettled(); }, 4000);
+    return wait.Wait(std::chrono::seconds(5),
+                     AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::Timeout, "find_peer timed out"));
+  };
+
+  // The first run: three publishes, the last on a clock set back while it ran.
+  start_b();
+  h->PumpUntil([&]() { return held_at_r().seq > 0; }, 4000);
+  EXPECT_EQ(held_at_r().seq, base_ms) << "the wall time";
+  publish({at(1)}, base_ms + 1000);
+  h->PumpUntil([&]() { return held_at_r().seq > base_ms; }, 4000);
+  EXPECT_EQ(held_at_r().seq, base_ms + 1000);
+  publish({at(2)}, base_ms - 4000);
+  h->PumpUntil([&]() { return held_at_r().seq > base_ms + 1000; }, 4000);
+  EXPECT_EQ(held_at_r().seq, base_ms + 1001) << "the clock is behind the last: one above the last";
+  EXPECT_EQ(held_at_r().multiaddrs, (std::vector<std::string>{at(2)}));
+  auto before = find(false);
+  ASSERT_TRUE(static_cast<bool>(before)) << before.error().message;
+  EXPECT_EQ(before->record.seq, base_ms + 1001);
+
+  // A restart: a new protocol on the same key and identity, at another address, the clock moved on.
+  node_b->Stop();
+  node_b.reset();
+  {
+    std::lock_guard lock(b_addrs_mu);
+    b_addrs = {at(3)};
+  }
+  wall_ms = base_ms + 3000;
+  h->clock->Advance(DhtClient::kGateCheckMs + 50);
+  start_b();
+  h->PumpUntil([&]() { return held_at_r().multiaddrs == std::vector<std::string>{at(3)}; }, 4000);
+  EXPECT_EQ(held_at_r().multiaddrs, (std::vector<std::string>{at(3)})) << "R took the record signed after the restart";
+  EXPECT_EQ(held_at_r().seq, base_ms + 3000);
+
+  // A's lookup past the record it holds (as after a dial to it failed) finds the new one.
+  auto after = find(true);
+  ASSERT_TRUE(static_cast<bool>(after)) << after.error().message;
+  EXPECT_FALSE(after->nothing_newer);
+  EXPECT_EQ(after->record.multiaddrs, (std::vector<std::string>{at(3)}));
+  EXPECT_EQ(node_a.LocalRecord(h->peer_id_b).value_or(PeerRoutingRecord{}).seq, base_ms + 3000);
+
+  node_b->Stop();
+  node_a.Stop();
+  node_r.Stop();
+}
+
 // A record put out before the closest to its key joined reaches them at the next publish, soon after: a lookup ends
 // at the closest there are now, not at those there were.
 TEST(AmpDhtProtocolTest, ARecordReachesTheClosestThatJoinedAfterItWentOut) {

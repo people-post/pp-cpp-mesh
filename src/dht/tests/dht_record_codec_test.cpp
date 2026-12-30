@@ -361,6 +361,30 @@ TEST(DhtRecordStoreTest, ARecordExpiresOnTheHandedWallClock) {
   EXPECT_FALSE(store.Put(record)) << "an expired record is not stored";
 }
 
+// A higher seq held refuses a lower one only while it is live: once it has expired, the subject's lower one is taken.
+TEST(DhtRecordStoreTest, ALowerSeqIsTakenOnceTheHigherHeldHasExpired) {
+  int64_t wall_ms = int64_t{1'800'000'000} * 1000;
+  DhtRecordStore store(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  PeerRoutingRecord high;
+  high.peer_id = "12D3KooWAgain";
+  high.seq = 9;
+  high.ttl_seconds = 60;
+  high.issued_at = wall_ms / 1000;
+  high.multiaddrs = {"/ip4/203.0.113.7/udp/443/adp/2/p2p/12D3KooWAgain"};
+  ASSERT_TRUE(store.Put(high));
+  PeerRoutingRecord low = high;
+  low.seq = 3;
+  low.multiaddrs = {"/ip4/203.0.113.9/udp/443/adp/2/p2p/12D3KooWAgain"};
+  EXPECT_FALSE(store.Put(low)) << "below a live one";
+  wall_ms += 61'000;
+  low.issued_at = wall_ms / 1000;
+  ASSERT_FALSE(store.Get(high.peer_id).has_value()) << "the higher has expired";
+  EXPECT_TRUE(store.Put(low));
+  ASSERT_TRUE(store.Get(low.peer_id).has_value());
+  EXPECT_EQ(store.Get(low.peer_id)->seq, 3);
+  EXPECT_EQ(store.Get(low.peer_id)->multiaddrs, low.multiaddrs);
+}
+
 TEST(DhtRecordStoreTest, FreshRecordWithLongTtlIsStillLive) {
   DhtRecordStore store;
   PeerRoutingRecord record;

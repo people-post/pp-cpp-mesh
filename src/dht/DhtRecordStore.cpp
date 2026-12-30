@@ -41,7 +41,9 @@ bool DhtRecordStore::Put(PeerRoutingRecord record) {
   }
   std::lock_guard lock(mutex_);
   const auto it = by_peer_id_.find(record.peer_id);
-  if (it != by_peer_id_.end() && it->second.record.seq > record.seq) {
+  // A higher seq held refuses it while live; one expired (not pruned yet) is no longer the subject's record.
+  if (it != by_peer_id_.end() && it->second.record.seq > record.seq &&
+      !StoredExpired(it->second.effective_expiry_seconds, now)) {
     return false;
   }
   if (it == by_peer_id_.end() && by_peer_id_.size() >= kMaxRecords) {
