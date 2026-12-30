@@ -152,7 +152,7 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
     the rows it knows after it (`NodeHitFromDirectoryRow`). `OwnDirectoryRow()` reads it.
   - `AdvertiseProtocols(ids)`: each service advertises its own protocols while its `MeshRegistration` lasts; a shared
     id stays while any owner holds it. (`SetAppProtocols`, one list replaced whole, went in v14.)
-- **A client's setup** (`mesh/host/MeshClientSetup.h`): the DHT and the directory configured as a host that
+- **A client's setup** (v16.17.0; `mesh/host/MeshClientSetup.h`): the DHT and the directory configured as a host that
   takes no part configures them, on the mesh's own types. Nothing while Amp is down: call each again after a start.
   - `ConfigureDhtClient(host, DhtClientSetup)`: the DHT with `participate` off, so no self record, no relays published,
     no walks for askers, and no DHT served (a host that served one stops). `query_peer_keys`: unset, the mesh's own

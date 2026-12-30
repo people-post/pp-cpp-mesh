@@ -494,8 +494,8 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
 - **Status**: `MeshHost::DhtOpsStatusJson` / `DhtOpsStats` — started, participate, cached records (a PeerId once; `found_records`
   of them found by its lookups), routing contacts, inbound and outbound counts, soft-reputation skips,
   `records_update_needed`, `records_older`, `publish_backoff_seconds`, `publish_settle_seconds`; `reach`: `wired`
-  (true when `reach_held_down` is set, so the reach record holds peers down; false, the DHT holds none down) and the
-  counts of what it did with the marks (§ 4.2).
+  (v16.17.0; true when `reach_held_down` is set, so the reach record holds peers down; false, the DHT holds none down)
+  and the counts of what it did with the marks (§ 4.2).
 
 `MeshDhtConfig` (pp-cpp-mesh-types `MeshConfigTypes.h`):
 
