@@ -128,6 +128,15 @@ struct MeshPort::Attempt {
   bool asked_early = false;
   /** The lane's: `request.advertised_relays` came from the relays the mesh knows for the peer (refreshed on a retry). */
   bool relays_from_book = false;
+  /**
+   * The lane's: the lookup after a miss started beside the reach, at a failed dial the reach record took (docs/DHT.md
+   * § 4.4). The watch lives while the reach runs; then the lookup is Pending until it answers: Found (it registered a
+   * record) or Spent. The reach's failure is kept while it is Pending: the lookup's answer says what follows.
+   */
+  enum class Beside { None, Pending, Found, Spent };
+  std::shared_ptr<void> miss_watch;
+  Beside beside = Beside::None;
+  std::optional<PeerReachCoordinator::Failure> failed_meanwhile;
 
   /** False when it was answered already. */
   bool Answer(MeshPortOpenRoe result) {
@@ -412,7 +421,20 @@ bool MeshPort::LookUpAfterMiss(const AttemptPtr& attempt, const PeerReachCoordin
   const Err code = failure.GetCode();
   const bool missed = code == Err::NoEndpoint || code == Err::NoAnswer || code == Err::CircuitFailed ||
                       code == Err::NotConnected || code == Err::TransportFailed;
-  if (attempt->looked_up || !missed || attempt->request.mode != PeerReachMode::Reach) {
+  if (!missed || attempt->request.mode != PeerReachMode::Reach) {
+    return false;
+  }
+  if (attempt->beside == Attempt::Beside::Pending) {
+    attempt->failed_meanwhile = failure; // the lookup beside the reach answers for it
+    return true;
+  }
+  if (attempt->beside == Attempt::Beside::Found) {
+    attempt->beside = Attempt::Beside::Spent;
+    attempt->reach_id = 0;
+    OpenOnLane(attempt); // it registered a record: one more reach, as after any lookup after a miss
+    return true;
+  }
+  if (attempt->looked_up) {
     return false;
   }
   MeshConnectivity* connectivity = nullptr;
@@ -551,14 +573,9 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
           (void)attempt->Answer(Gone());
           return;
         }
+        attempt->miss_watch.reset();
         if (!reached) {
-          const auto& failure = reached.error();
-          if (self->LookUpAfterMiss(attempt, failure)) {
-            return; // the addresses and relays given failed: one lookup for a fresh record, then one more reach
-          }
-          self->Forget(attempt);
-          (void)attempt->Answer(Fail(PortOpenErrOf(failure.GetCode()),
-                                     failure.message + " [" + PeerReachErrName(failure.GetCode()) + "]"));
+          self->OnReachMissed(attempt, reached.error());
           return;
         }
         attempt->reached = true;
@@ -566,7 +583,83 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
       });
   if (!attempt->reached && !attempt->answered.load(std::memory_order_acquire)) {
     attempt->reach_id = id;
+    WatchTakenMiss(attempt);
   }
+}
+
+void MeshPort::OnReachMissed(const AttemptPtr& attempt, const PeerReachCoordinator::Failure& failure) {
+  if (LookUpAfterMiss(attempt, failure)) {
+    return; // the addresses and relays given failed: one lookup for a fresh record, then one more reach
+  }
+  Forget(attempt);
+  (void)attempt->Answer(
+      Fail(PortOpenErrOf(failure.GetCode()), failure.message + " [" + PeerReachErrName(failure.GetCode()) + "]"));
+}
+
+void MeshPort::WatchTakenMiss(const AttemptPtr& attempt) {
+  MeshConnectivity* connectivity = nullptr;
+  {
+    std::lock_guard lock(mu_);
+    connectivity = connectivity_;
+  }
+  if (attempt->looked_up || attempt->request.mode != PeerReachMode::Reach || !connectivity ||
+      connectivity->HopPolicy()->DhtLookupInForce() == MeshDhtLookup::Off) {
+    return;
+  }
+  // Told on the io lane: the lookup starts on this one, if the reach still runs then.
+  // The attempt holds the watch: the watch holds the attempt weakly.
+  attempt->miss_watch = connectivity->WatchTakenMiss(
+      attempt->peer_id, [weak = weak_from_this(), watched = std::weak_ptr<Attempt>(attempt)]() {
+        if (auto self = weak.lock()) {
+          self->lane_->Post([weak = std::weak_ptr<MeshPort>(self), watched]() {
+            auto port = weak.lock();
+            auto attempt = watched.lock();
+            if (port && attempt) {
+              port->LookUpBeside(attempt);
+            }
+          });
+        }
+      });
+}
+
+void MeshPort::LookUpBeside(const AttemptPtr& attempt) {
+  attempt->miss_watch.reset();
+  if (attempt->answered.load(std::memory_order_acquire) || attempt->looked_up || attempt->reach_id == 0 ||
+      attempt->reached) {
+    return; // answered, looked up already, or the reach is over
+  }
+  MeshConnectivity* connectivity = nullptr;
+  {
+    std::lock_guard lock(mu_);
+    connectivity = connectivity_;
+  }
+  if (!connectivity) {
+    return;
+  }
+  attempt->looked_up = true;
+  attempt->beside = Attempt::Beside::Pending;
+  // A fresh record cuts a dial to an address it does not name, and the reach's next dial goes where it says
+  // (docs/PEER_REACH.md § 4.4); the reach goes on meanwhile.
+  connectivity->LookUpPeerAfterMiss(
+      attempt->peer_id, [weak = weak_from_this(), attempt](const MeshConnectivity::PeerLookUp& found) {
+        auto self = weak.lock();
+        if (!self) {
+          (void)attempt->Answer(Gone());
+          return;
+        }
+        if (found.not_looked) {
+          attempt->looked_up = false; // refused here: no lookup for this open yet (docs/DHT.md § 8.4)
+          attempt->beside = Attempt::Beside::None;
+        } else {
+          attempt->beside = found.known ? Attempt::Beside::Found : Attempt::Beside::Spent;
+          if (found.known) {
+            self->RankHelperAsCarrier(attempt, found.helper);
+          }
+        }
+        if (auto failure = std::exchange(attempt->failed_meanwhile, std::nullopt)) {
+          self->OnReachMissed(attempt, *failure); // the reach missed while the lookup was out
+        }
+      });
 }
 
 PeerLinkKind MeshPort::KindOf(const std::string& peer_id, const pp::amp::LinkHandle link) const {

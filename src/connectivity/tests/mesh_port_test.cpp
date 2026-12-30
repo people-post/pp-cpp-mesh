@@ -1579,7 +1579,7 @@ TEST_F(MeshPortTest, AfterAMissARecordHeldWhoseEveryWayIsHeldDownIsLookedPast) {
 }
 
 // A newer signed record registered while a direct dial to an address it does not name is under way cuts that dial,
-// and a fresh one starts where the record says (docs/PEER_REACH.md § 4.5): the dial's caller hears it was aborted, the
+// and a fresh one starts where the record says (docs/PEER_REACH.md § 4.4): the dial's caller hears it was aborted, the
 // peer is reached, and the reach record takes nothing from the cut. An older record cuts nothing: the dial runs on,
 // and goes on to the registered list once its address fails. B stores its records at S by hand.
 TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneDoesNot) {
@@ -1702,6 +1702,81 @@ TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneD
   EXPECT_EQ(same_seq.wait_for(1s), std::future_status::timeout) << "the same seq cuts nothing";
   ASSERT_EQ(same_seq.wait_for(15s), std::future_status::ready);
   EXPECT_TRUE(same_seq.get());
+}
+
+// A failed dial the reach record takes starts the open's lookup after a miss at once, beside the reach (docs/DHT.md
+// § 4.4): B's proved address now answers as another host (C), the record takes that, the lookup finds B's record at its
+// own address, and the reach's next dial goes there, long before the reach's own budget is spent. A miss the record
+// does not take (D's proved address answers nothing, and nobody outside this host's networks was heard) starts
+// nothing early: D's record, at its own address, is not looked up before the open's deadline.
+TEST_F(MeshPortTest, AMissTheReachRecordTakesStartsTheLookupBesideTheReach) {
+  Node s;
+  Node a;
+  Node b;
+  Node c;
+  Node d;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  ASSERT_TRUE(c.Start());
+  ASSERT_TRUE(d.Start());
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ASSERT_TRUE(d.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(a, {s.host.LocalPeerId()}, false);
+  auto held = std::make_shared<std::vector<std::shared_ptr<pp::amp::ChannelSession>>>(); // released after the nodes
+  auto held_mu = std::make_shared<std::mutex>();
+  const auto serve = [held, held_mu](Node& node) {
+    auto server = node.connectivity.Port(kEcho, pp::amp::BulkChannelPolicy());
+    const bool serving = server && server->Serve([held, held_mu](pp::amp::PortChannel channel) {
+      std::lock_guard lock(*held_mu);
+      held->push_back(std::move(channel.session));
+    });
+    return serving ? server : nullptr; // a port serves while it is held
+  };
+  const auto b_server = serve(b);
+  const auto d_server = serve(d);
+  ASSERT_NE(b_server, nullptr);
+  ASSERT_NE(d_server, nullptr);
+  auto port = a.connectivity.Port(kEcho, pp::amp::BulkChannelPolicy());
+  ASSERT_NE(port, nullptr);
+  const auto registered_at = [&a](const std::string& peer, const std::string& multiaddr) {
+    const auto until = std::chrono::steady_clock::now() + 5s;
+    while (a.connectivity.Dial()->PreferredMultiaddr(peer) != multiaddr && std::chrono::steady_clock::now() < until) {
+      std::this_thread::sleep_for(10ms);
+    }
+    return a.connectivity.Dial()->PreferredMultiaddr(peer) == multiaddr;
+  };
+
+  // D: an address that answers nothing, proved. The reach's dial there fails at its handshake timeout (8 s), a miss
+  // not taken; its next dial, 1.5 s on, goes to the same address, and the open's deadline comes before it fails.
+  const std::string quiet_peer = d.host.LocalPeerId();
+  const std::string silent = "/ip4/127.0.0.1/udp/9/adp/2/p2p/" + quiet_peer;
+  ASSERT_TRUE(StoreOwnRecord(d, s, 1000, 60, {d.LoopbackMultiaddr()}));
+  ASSERT_TRUE(a.connectivity.Dial()->RegisterEndpoints(quiet_peer, {silent}));
+  ASSERT_TRUE(registered_at(quiet_peer, silent));
+  const auto quiet = OpenAndWait(*port, quiet_peer, 11s);
+  ASSERT_TRUE(quiet.has_value());
+  EXPECT_FALSE(*quiet) << "not reached inside the reach's direct budget";
+  EXPECT_EQ(a.connectivity.Dial()->PreferredMultiaddr(quiet_peer), silent) << "no miss was taken: nothing looked up";
+
+  // B: C's address under B's PeerId, proved. C answers as itself: a miss the record takes.
+  const std::string peer = b.host.LocalPeerId();
+  std::string answered_by_c = c.LoopbackMultiaddr().substr(0, c.LoopbackMultiaddr().find("/p2p/"));
+  answered_by_c += "/p2p/";
+  answered_by_c += peer;
+  ASSERT_TRUE(StoreOwnRecord(b, s, 1000, 60, {b.LoopbackMultiaddr()}));
+  ASSERT_TRUE(a.connectivity.Dial()->RegisterEndpoints(peer, {answered_by_c}));
+  ASSERT_TRUE(registered_at(peer, answered_by_c));
+  const auto started = std::chrono::steady_clock::now();
+  const auto opened = OpenAndWait(*port, peer, 20s);
+  const auto took = std::chrono::steady_clock::now() - started;
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(*opened) << opened->error().message;
+  EXPECT_LT(took, 8s) << "the reach's next dial went to the record's address; its 12 s direct budget was not spent";
+  EXPECT_EQ(a.connectivity.Dial()->PreferredMultiaddr(peer), b.LoopbackMultiaddr()) << "B's record, registered";
+  EXPECT_EQ(a.connectivity.ReachFacts(peer).state, PeerReachState::Live);
 }
 
 // Only this host's own completed dial, or its user's word, proves an address (docs/DHT.md § 6): a record the DHT

@@ -297,6 +297,26 @@ A Down peer is not dialed for a job before `retry_at`: 5 min, doubling to 30 min
 60 s (`kRetryRefusedMs`); after a version mismatch 30 min at once (M `PeerReachRecord`; an answer's hold:
 § 4.2a). Outcomes that arrive anyway (the directory refresh dials it, the peer dials us) update it at once.
 
+### 4.4 A newer record cuts a dial (v16.25.0)
+
+A DHT record registered for a peer (a lookup's answer, or a record held that a lookup after a miss registers, DHT.md
+§ 4.4) moves the peer's dial list to the addresses it names. A direct dial already in flight to an address the record
+does not name would run on to its handshake timeout, spending the reach's budget on a place the peer's own word says it
+left. The host cuts that dial when all of these hold:
+
+- The record is newer than the one a lookup's answer registered last for the peer (a higher `seq`), or none was
+  registered. An older record, or the same `seq` issued at another time, cuts nothing.
+- The dial is direct (not a relayed dial, not over a carrier), and goes to an address none of the record's names,
+  compared as IP and port, an IPv4-mapped IPv6 address read as its IPv4 one. A record that names a hostname cuts
+  nothing (it may name the same place), nor does one with no address this host reads.
+
+The dial key and, when it differs, the PeerId the record's first ADP address names are each checked. The cut is the
+host's own act: Amp's `AbortInflightDial`, then at once a fresh dial over the list just registered
+(`EnsureAssociation`). The cut dial's waiters hear `amp link: dial aborted` (a `Generic` failure) and are not joined to
+the fresh dial: a reach coordinator goes on as after any failed dial, and its next dial finds the fresh one in flight or
+its link up. Amp arms no backoff and reports no `DialFailed` for an aborted dial, so the reach record takes nothing from
+the cut: it is no failure of the peer's. The log line is `dial cut: a newer record names other addresses peer=<id>`.
+
 ## 5. Choosing seeds for a job
 
 `SelectForRole(role, n)` over the pushed candidates allowed that role:

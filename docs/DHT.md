@@ -405,6 +405,16 @@ use up the 60 s. A second lookup after a miss while the first still walks answer
 fails, and the next finds what the first registered. With nothing held it is an ordinary lookup. The floor stays on
 this host: nothing on the wire changes. The status counts `after_miss_lookups` and `after_miss_nothing_newer`.
 
+**Beside the reach (v16.25.0).** The port does not wait for the reach's whole budget when the reach record takes one of
+the reach's failed dials (PEER_REACH.md § 4.2a: a proved address was tried, and its answer or its silence counts): at
+that failure it starts the lookup after a miss, and the reach goes on meanwhile. A record the lookup registers is
+newer than what the reach dialled, so the reach's next dial goes where it says (a dial still in flight elsewhere is
+cut: PEER_REACH.md § 4.4). If the reach misses all the same, the port reaches once more, as after any lookup after a
+miss that registered a record; if it misses while the lookup still walks, the lookup's answer decides, as above. A
+miss the record does not take (only unproven addresses tried, or silence while nobody outside was heard) starts
+nothing early: the lookup follows the reach, as before. It is still the open's one lookup after a miss; one refused
+here (§ 8.4) is not, and the lookup after the reach asks again.
+
 An answered record is used only when it reads (§ 4.5a), names the target `peer_id`, is not expired (§ 4.5b), and
 verifies: when its subject answered, under the session's key (which then becomes its `public_key_b64`); otherwise
 under its own `public_key_b64`, whose raw key must derive the `peer_id`. A record from anyone but its subject with no

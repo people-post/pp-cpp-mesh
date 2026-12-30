@@ -195,6 +195,19 @@ private:
    * when that is not due (the caller answers the failure).
    */
   bool LookUpAfterMiss(const AttemptPtr& attempt, const PeerReachCoordinator::Failure& failure);
+  /** On the lane: the reach missed: look the peer up after it (LookUpAfterMiss), else answer the failure. */
+  void OnReachMissed(const AttemptPtr& attempt, const PeerReachCoordinator::Failure& failure);
+  /**
+   * On the lane, as the reach starts: watch for a failed dial to the peer that the reach record takes
+   * (MeshConnectivity::WatchTakenMiss), when this open has not looked the peer up and its policy lets it.
+   */
+  void WatchTakenMiss(const AttemptPtr& attempt);
+  /**
+   * On the lane: the reach record took a failed dial to the peer while the reach runs: the lookup after a miss starts
+   * now, beside the reach (docs/DHT.md § 4.4). Its answer, when the reach missed meanwhile, says what follows
+   * (LookUpAfterMiss).
+   */
+  void LookUpBeside(const AttemptPtr& attempt);
   /** The reach after this open's own lookup: `helper` after the other relays of its band, when the policy is Lower. */
   void RankHelperAsCarrier(const AttemptPtr& attempt, const std::string& helper) const;
   /** On the lane: the peer has no address and the app's policy allows a DHT lookup (MeshHopPolicy). */

@@ -237,6 +237,32 @@ PeerReachFacts MeshConnectivity::ReachFacts(const std::string& peer_id) const {
   return reach_record_->Facts(peer_id, NetworkGeneration());
 }
 
+std::shared_ptr<void> MeshConnectivity::WatchTakenMiss(const std::string& peer_id, std::function<void()> on_taken) {
+  if (peer_id.empty() || !on_taken) {
+    return nullptr;
+  }
+  auto watch = std::make_shared<std::function<void()>>(std::move(on_taken));
+  std::lock_guard lock(taken_miss_watchers_->mu);
+  auto& by_peer = taken_miss_watchers_->by_peer;
+  std::erase_if(by_peer, [](const auto& entry) { return entry.second.expired(); });
+  by_peer.emplace(peer_id, watch);
+  return watch;
+}
+
+std::vector<std::shared_ptr<std::function<void()>>> MeshConnectivity::TakenMissWatchers::Take(
+    const std::string& peer_id) {
+  std::vector<std::shared_ptr<std::function<void()>>> live;
+  std::lock_guard lock(mu);
+  const auto [first, last] = by_peer.equal_range(peer_id);
+  for (auto it = first; it != last; ++it) {
+    if (auto watch = it->second.lock()) {
+      live.push_back(std::move(watch));
+    }
+  }
+  by_peer.erase(first, last);
+  return live;
+}
+
 std::vector<std::string> MeshConnectivity::ChoosePeers(const std::vector<std::string>& candidates,
                                                        const size_t max) const {
   MeshHost* m = mesh();
@@ -259,11 +285,18 @@ void MeshConnectivity::WireReachRecord(MeshHost* m) {
   reach_record_amp_ = amp;
   // The listener dies with this Amp stack; it holds the record (not this) and the host, which owns
   // the stack. Link events arrive on the io lane.
-  (void)amp->Runtime().AddLinkEventListener([record = reach_record_, m](const pp::amp::LinkEvent& event) {
+  (void)amp->Runtime().AddLinkEventListener([record = reach_record_, watchers = taken_miss_watchers_,
+                                             m](const pp::amp::LinkEvent& event) {
     const std::string peer = !event.peer_id.empty() ? event.peer_id : event.dial_key;
     const uint64_t gen = m->NetworkChangeGeneration();
     const PeerReachState before = record->Facts(peer, gen).state;
+    const uint64_t taken_before = record->Stats().failures_taken;
     record->OnLinkEvent(event, PeerReachRecord::NowMs(), gen);
+    if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && record->Stats().failures_taken > taken_before) {
+      for (const auto& told : watchers->Take(peer)) {
+        (*told)();
+      }
+    }
     const PeerReachFacts after = record->Facts(peer, gen);
     if (after.state != before && (after.state == PeerReachState::Down || before == PeerReachState::Down)) {
       PeerReachLog().info << "peer " << LogKey(peer) << " " << PeerReachStateName(before) << "->"

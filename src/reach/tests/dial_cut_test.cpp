@@ -1,5 +1,5 @@
 // A direct dial is cut for a peer's newer record only where none of the record's addresses can name the address it
-// goes to (docs/PEER_REACH.md § 4.5).
+// goes to (docs/PEER_REACH.md § 4.4).
 
 #include "mesh/reach/DialCut.h"
 

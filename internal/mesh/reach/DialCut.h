@@ -1,6 +1,6 @@
 #pragma once
 
-// Internal to the mesh: the cut of a direct dial that a newer signed record leaves behind (docs/PEER_REACH.md § 4.5).
+// Internal to the mesh: the cut of a direct dial that a newer signed record leaves behind (docs/PEER_REACH.md § 4.4).
 
 #include "amp/L1/Types.h"
 

@@ -338,6 +338,12 @@ public:
   /** What the record says about `peer_id` on the current network. Any thread. */
   PeerReachFacts ReachFacts(const std::string& peer_id) const;
   /**
+   * `on_taken` once, on the io lane, when the record takes a failed dial to `peer_id` (one it counts: a proved address
+   * tried, PEER_REACH.md § 4.2a), while the returned token lives. A port's open watches its peer while its reach runs:
+   * the lookup after a miss starts then, beside the reach (docs/DHT.md § 4.4). Any thread.
+   */
+  std::shared_ptr<void> WatchTakenMiss(const std::string& peer_id, std::function<void()> on_taken);
+  /**
    * Peers for a job the app drives — directory queries, DHT lookups (docs/PEER_REACH.md § 5):
    * `candidates` in the app's order; those with a link up first, then the record's latest
    * successes, then the rest; none the record holds down; at most `max`. Any thread.
@@ -356,7 +362,7 @@ private:
    * A record the DHT found or holds: its addresses registered as RegisterPeerListenMultiaddrs does, but unproved (the
    * DHT's word proves no address; docs/DHT.md § 6). When `cut` reads true as the registration runs (a newer record than
    * the one registered last, NewerThanRegisteredOnLane), a direct dial to the peer under way at an address the
-   * registered ones cannot name is cut (IDialRegistry::CutDialNotNamed; docs/PEER_REACH.md § 4.5).
+   * registered ones cannot name is cut (IDialRegistry::CutDialNotNamed; docs/PEER_REACH.md § 4.4).
    */
   void RegisterFoundListenMultiaddrs(const std::string& peer_id, const std::vector<std::string>& multiaddrs,
                                      std::function<void(const std::string& peer_id)> on_registered,
@@ -454,6 +460,14 @@ private:
   ICircuitHopReach* test_circuit_reach_ = nullptr;
   /** Shared with the link listener, which lives as long as the Amp stack it was added to. */
   std::shared_ptr<PeerReachRecord> reach_record_ = std::make_shared<PeerReachRecord>();
+  /** WatchTakenMiss's watchers by peer; the reach record's listener holds it too (it outlives this). */
+  struct TakenMissWatchers {
+    std::mutex mu;
+    std::unordered_multimap<std::string, std::weak_ptr<std::function<void()>>> by_peer; // mu
+    /** The live watchers of `peer_id`, taken out: each is told once. */
+    std::vector<std::shared_ptr<std::function<void()>>> Take(const std::string& peer_id);
+  };
+  std::shared_ptr<TakenMissWatchers> taken_miss_watchers_ = std::make_shared<TakenMissWatchers>();
   const void* reach_record_amp_ = nullptr; // the Amp stack already feeding it (edges only)
   PunchIntroducerWalk punch_;
   CircuitRendezvousCoordinator rendezvous_;
