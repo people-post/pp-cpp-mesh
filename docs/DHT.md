@@ -185,6 +185,37 @@ hints those walks are given still name live peers there. So, taking part only, a
   (a full bucket takes none, and no entry is ever pushed out for one), the subnet share holds for candidates and
   entries alike, and at most 4 are pinged a minute.
 
+### 4.2b An entry follows its peer
+
+A peer that moved to a new address may link in to this host from it now and then, for a few seconds at a time, while
+its table entry here still names the old one: every ask outside those seconds dials the old address and fails, and
+with its mark (§ 4.2) the entry stays and stays useless. So, taking part, the link in tells the entry where its peer
+is now:
+
+- **When:** a link in (Amp's `Connected`, not a link this host dialled) from a routing-table entry or a replacement,
+  that the reach record holds down, or that came from another address than the entry's (an address that cannot be
+  compared, a relayed link's or a hostname, differs from nothing). A peer the table does not know, or an entry
+  linking in at the address it holds and not held down, is asked nothing. Held down is read as the record stood when
+  the link came up: the DHT hears each link event before anything that records it (`AmpDhtProtocol` listens from
+  when it is built, with the host's Amp, before a consumer wires the reach record).
+- **The ask:** `find_peer` for itself, sent to itself at once, over that link alone: its server answers its own
+  record (no new wire). The host's own work, not yielding; it is never dialled (the link gone, it fails at once), and
+  it holds nothing: the channel closes with the answer, or at the one timeout (`find_peer_timeout_ms`), and the link
+  idles out as it would. A slow or missing answer changes nothing.
+- **The answer:** only the subject's own record counts, checked as any found record (§ 4.4): it names the peer, and
+  its signature holds under the key the session proved. If its `seq` is above the one this host holds for the peer
+  (`Held`: stored or found), it is kept as found, its dial address is registered in the dial book unproven (the
+  peer's word; only this host's own completed dial proves it, § 6), and the entry (or the replacement) moves to that
+  address: its address only, not when it was heard nor its place in the bucket. A record at or below the `seq` held
+  (a replayed or older one) changes nothing, nor does any other answer.
+- **Bounds:** one ask a link in (a second word of the same link asks nothing), and at most 8 a minute in all
+  (`DhtClient::kUpkeepAsksPerMinute`, a sliding minute: `DhtAskBudget`). Past it the ask is dropped, not queued; the
+  next link in asks again. The ceiling is for every ask the host sends of its own accord to keep its table true, so
+  others of that kind take from the same budget.
+- **What it says:** an INFO line when an entry moves (`dht: an entry follows its peer peer=… from=… to=… seq=…`) and
+  four counts: `follow_asks`, `follow_moved`, `follow_dropped` (at the ceiling) and `follow_not_newer` in the DHT
+  stats, the status's `follow` object (`asks`, `moved`, `dropped`, `not_newer`) and `pp_dht_follow_*_total`.
+
 ### 4.3 Wire
 
 | Field | Value |
@@ -543,6 +574,11 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   peer it names: one server's names count once a peer in a walk, the retry bounds hold (3 addresses a peer, 3 retries a
   lookup), and the session proves the PeerId, so nobody answers as the peer at a wrong address. The failure there is
   unproven: the record takes nothing from it, so the peer is neither held longer nor made gone by it.
+- **An entry that follows its peer (§ 4.2b):** a peer can make this host ask it for its own record by linking in: at
+  most once a link in, and 8 a minute in all, whoever links in (past that the ask is dropped). Only its own signed
+  record moves its entry, and only one newer than the record held, so a replayed or older record changes nothing. The
+  address it names is its word, registered unproven: a lie costs only failed dials there, which the reach record does
+  not count (§ 6, addresses from other peers), and its next link in, or its next newer record, moves it again.
 - **Load:** nodes answer strangers' `find_peer`; the inbound rate limits stay, plus the per-lookup
   RPC bound.
 - **Eclipse:** v1 mitigations above; the lab measures how many hostile nodes it takes. Candidates (§ 4.2a) take

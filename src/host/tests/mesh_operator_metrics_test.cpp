@@ -157,6 +157,18 @@ pp_circuit_relay_tunnels{state="setup"}
 # HELP pp_dht_asks_refused_here_total DHT walk asks this host refused itself (link caps, help pace).
 # TYPE pp_dht_asks_refused_here_total counter
 pp_dht_asks_refused_here_total
+# HELP pp_dht_follow_asks_total DHT asks to an entry's peer for its own record when it linked in.
+# TYPE pp_dht_follow_asks_total counter
+pp_dht_follow_asks_total
+# HELP pp_dht_follow_dropped_total DHT asks to an entry's peer dropped at the minute's ceiling.
+# TYPE pp_dht_follow_dropped_total counter
+pp_dht_follow_dropped_total
+# HELP pp_dht_follow_moved_total DHT routing-table entries moved to the address of their peer's newer record.
+# TYPE pp_dht_follow_moved_total counter
+pp_dht_follow_moved_total
+# HELP pp_dht_follow_not_newer_total DHT answers of an entry's peer whose record was no newer than held.
+# TYPE pp_dht_follow_not_newer_total counter
+pp_dht_follow_not_newer_total
 # HELP pp_dht_found_records DHT records cached that lookups found, served to nobody else.
 # TYPE pp_dht_found_records gauge
 pp_dht_found_records

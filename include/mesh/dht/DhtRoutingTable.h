@@ -140,6 +140,13 @@ public:
   std::vector<DhtContact> Closest(const DhtKey& target, size_t n, const std::string& exclude_peer_id = {}) const;
   /** The contact for `peer_id`, if it is one. */
   std::optional<DhtContact> Find(const std::string& peer_id) const;
+  /** The contact or the replacement for `peer_id`, if it is either (a contact first). */
+  std::optional<DhtContact> FindKnown(const std::string& peer_id) const;
+  /**
+   * The contact or the replacement for `peer_id` is dialled at `multiaddr` from now on (its own signed record moved it,
+   * docs/DHT.md § 4.2b): its address only, not when it was heard nor its place. False when it is neither.
+   */
+  bool Readdress(const std::string& peer_id, const std::string& multiaddr);
   /** The contacts in bucket `index` (0–255). */
   std::vector<DhtContact> InBucket(int index) const;
   /** Buckets with contacts, none heard from since `older_than_ms` (refresh candidates). */

@@ -1,6 +1,6 @@
 // What the DHT does with the reach record's marks (docs/DHT.md § 4.2, Liveness): a query peer is never held down, an
 // entry leaves the table at a failure in a row a minute after its first, and a mark holds its peer at the address it
-// failed at only.
+// failed at only. And how an entry follows its peer when the peer links in from elsewhere (§ 4.2b).
 // The host under test (A) runs a DhtClient over its own routing table, its liveness wired from a real reach record
 // (WireDhtReach) that A's link events feed; every other node is a scripted DHT server on the same hub.
 #include "mesh/dht/DhtKey.h"
@@ -58,6 +58,10 @@ struct Node {
   /** find_peer asks, by the PeerId asked for. */
   std::map<std::string, size_t> asked_for;
   size_t stores = 0;
+  /** find_peer is counted and never answered. */
+  bool silent = false;
+  /** Every record is answered, whoever is asked for. */
+  bool any_records = false;
   std::vector<std::shared_ptr<pp::amp::ChannelSession>> sessions;
 };
 
@@ -75,6 +79,8 @@ public:
   AmpDhtProtocolConfig config;
   /** A's failed dials, by peer, in order. */
   std::map<std::string, std::vector<pp::amp::LinkEvent>> failed;
+  /** A's links up, in order. */
+  std::vector<pp::amp::LinkEvent> connected;
 
   ~MarksNet() {
     if (client) {
@@ -156,11 +162,14 @@ public:
               ++node.find_peer_asks;
               const std::string target = request->getString("peer_id").value_or("");
               ++node.asked_for[target];
+              if (node.silent) {
+                return true;
+              }
               answer.set("op", "find_peer_result");
               answer.set("peer_id", target);
               std::vector<common::Value> records;
               for (const PeerRoutingRecord& record : node.records) {
-                if (record.peer_id == target) {
+                if (record.peer_id == target || node.any_records) {
                   records.emplace_back(std::make_shared<common::Object>(PeerRoutingRecordToObject(record)));
                 }
               }
@@ -183,6 +192,15 @@ public:
       // zero ends as it is armed).
       c.dial_failure_backoff_initial = std::chrono::milliseconds(0);
       c.dial_failure_backoff = std::chrono::milliseconds(0);
+    });
+    // A's DHT hears each link event before the record takes it, as a host builds the DHT with its Amp (§ 4.2b).
+    (void)a->runtime->AddLinkEventListener([this](const pp::amp::LinkEvent& event) {
+      if (event.kind == pp::amp::LinkEvent::Kind::Connected) {
+        connected.push_back(event);
+      }
+      if (client) {
+        client->OnLinkEvent(event);
+      }
     });
     // The reach record takes every failed dial as one made while someone outside was heard: the network worked.
     (void)a->runtime->AddLinkEventListener([this](const pp::amp::LinkEvent& event) {
@@ -219,6 +237,21 @@ public:
   void InTable(const Node& peer, const std::string& at) {
     ASSERT_TRUE(a->runtime->RegisterEndpoint(peer.peer_id, at).isOk());
     EXPECT_NE(client->NoteHeard(peer.peer_id, at), DhtRoutingTable::Heard::Rejected);
+  }
+
+  /** `peer` dials A from where it is: A's link in from it. */
+  void LinkIn(Node& peer) {
+    ASSERT_TRUE(peer.runtime->RegisterEndpoint(a->peer_id, a->ma).isOk());
+    peer.runtime->EnsureAssociation(a->peer_id, [](pp::amp::LinkRoe) {});
+    PumpUntil([&] { return a->runtime->IsConnected(peer.peer_id); }, 2000);
+    ASSERT_TRUE(a->runtime->IsConnected(peer.peer_id));
+  }
+
+  /** `peer` drops its link to A. */
+  void LinkOut(Node& peer) {
+    (void)peer.runtime->RequestDropLink(a->peer_id);
+    PumpUntil([&] { return !a->runtime->IsConnected(peer.peer_id); }, 2000);
+    ASSERT_FALSE(a->runtime->IsConnected(peer.peer_id));
   }
 
   /** The record marks `peer` down at `at` (a failure taken there), `times` in a row. */
@@ -765,6 +798,307 @@ TEST(ReachDhtMarksTest, AWalkSeedsTheKClosestEntriesNotPassedOver) {
   for (size_t i = 3; i < 5; ++i) {
     EXPECT_GT(entries[i]->find_peer_asks, 0u) << "seeded in the place of one passed over " << i;
   }
+}
+
+/** A node that only signs (no stack): a target whose record others hold. */
+Node Signer(const uint8_t net) {
+  Node node;
+  auto keys = crypto::MlDsa::GenerateKeyPair();
+  EXPECT_TRUE(static_cast<bool>(keys));
+  node.identity.ml_dsa_secret_key = std::move(keys->secret_key);
+  node.identity.ml_dsa_public_key = std::move(keys->public_key);
+  node.peer_id = test::DeriveTestPeerId(node.identity.ml_dsa_public_key).valueOr("");
+  node.ma = pp::amp::FormatAdpMultiaddr(OutsideAddress(net), node.peer_id).valueOr("");
+  return node;
+}
+
+/** X in A's table at E, now silent there; X itself at E2, a server. */
+struct Moved {
+  Node* x_old = nullptr;
+  Node* x = nullptr;
+  std::string e;
+  std::string e2;
+};
+
+Moved MovedEntry(MarksNet& net) {
+  Moved moved;
+  moved.x_old = net.AddNode(OutsideAddress(20));
+  moved.x_old->io->SetDropRate(1.0);
+  moved.e = moved.x_old->ma;
+  net.InTable(*moved.x_old, moved.e);
+  moved.x = net.AddServer(21, moved.x_old);
+  moved.e2 = moved.x->ma;
+  return moved;
+}
+
+/** A's link to `peer` idles out (nobody sends on it). */
+void IdleOut(MarksNet& net, const Node& peer) {
+  net.PumpUntil([&] { return !net.a->runtime->IsConnected(peer.peer_id); }, 6000);
+  ASSERT_FALSE(net.a->runtime->IsConnected(peer.peer_id));
+}
+
+// X, held down at E (where A's entry holds it), links in from E2. A asks it at once, over that link, for its own
+// record: newer than the one A holds, it names E2, so the entry moves to E2, the dial book names E2 first, and the
+// record is kept as found. Once the link idles out, a walk asks X at E2 and finds what X holds.
+TEST(ReachDhtFollowTest, AnEntryHeldDownFollowsItsPeerLinkingInFromANewAddress) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  net.MakeA({q});
+  const Moved m = MovedEntry(net);
+  const std::string x_id = m.x->peer_id;
+  net.found->Put(DhtFoundRecords::kSelf, SignedRecord(*m.x, {m.e}, 1));
+  net.Mark(x_id, m.e);
+  const Node target = Signer(200);
+  m.x->records = {SignedRecord(*m.x, {m.e2}, 2), SignedRecord(target, {target.ma})};
+
+  net.LinkIn(*m.x);
+  net.PumpUntil([&] { return net.client->OutboundStats().follow_moved > 0; }, 2000);
+  const DhtClient::Stats stats = net.client->OutboundStats();
+  EXPECT_EQ(stats.follow_asks, 1u);
+  EXPECT_EQ(stats.follow_moved, 1u);
+  EXPECT_EQ(m.x->asked_for[x_id], 1u) << "asked for its own record, once";
+  ASSERT_TRUE(net.table->Find(x_id).has_value());
+  EXPECT_EQ(net.table->Find(x_id)->multiaddr, m.e2) << "the entry follows its peer";
+  EXPECT_EQ(net.a->runtime->PreferredMultiaddr(x_id).value_or(""), m.e2) << "dialled at E2 first";
+  const std::optional<PeerRoutingRecord> found = net.found->Get(DhtFoundRecords::kSelf, x_id);
+  ASSERT_TRUE(found.has_value());
+  EXPECT_EQ(found->seq, 2) << "kept as found";
+
+  IdleOut(net, *m.x);
+  const DhtFindRoe walked = net.Walk(target.peer_id);
+  ASSERT_TRUE(static_cast<bool>(walked)) << "found through X at E2";
+  EXPECT_GE(m.x->asked_for[target.peer_id], 1u);
+}
+
+// The same for X not held down: it links in from E2, another address than the entry's. With no record of X held, any
+// record of its own is newer.
+TEST(ReachDhtFollowTest, AnEntryFollowsItsPeerLinkingInFromAnotherAddress) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  net.MakeA({q});
+  const Moved m = MovedEntry(net);
+  const std::string x_id = m.x->peer_id;
+  m.x->records = {SignedRecord(*m.x, {m.e2}, 1)};
+  net.LinkIn(*m.x);
+  net.PumpUntil([&] { return net.client->OutboundStats().follow_moved > 0; }, 2000);
+  EXPECT_EQ(net.client->OutboundStats().follow_moved, 1u);
+  EXPECT_EQ(net.table->Find(x_id)->multiaddr, m.e2);
+}
+
+// X, held down at E, links in from E itself: held down is enough to ask (where the entry dials it failed). Its record
+// names E: newer, it is kept as found, and the entry has nowhere to move.
+TEST(ReachDhtFollowTest, AnEntryHeldDownLinkingInWhereItIsIsAsked) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  Node* x = net.AddServer(20);
+  net.MakeA({q});
+  net.InTable(*x, x->ma);
+  net.Mark(x->peer_id, x->ma);
+  x->records = {SignedRecord(*x, {x->ma}, 1)};
+  net.LinkIn(*x);
+  net.PumpUntil([&] { return x->asked_for[x->peer_id] > 0; }, 2000);
+  net.PumpUntil([] { return false; }, 200); // the answer settles
+  const DhtClient::Stats stats = net.client->OutboundStats();
+  EXPECT_EQ(stats.follow_asks, 1u);
+  EXPECT_EQ(x->asked_for[x->peer_id], 1u);
+  EXPECT_EQ(stats.follow_moved, 0u) << "its record names where the entry holds it";
+  EXPECT_TRUE(net.found->Get(DhtFoundRecords::kSelf, x->peer_id).has_value()) << "kept as found";
+  EXPECT_EQ(net.table->Find(x->peer_id)->multiaddr, x->ma);
+}
+
+// The new address is X's word: registered unproven. A dial that fails there takes nothing from the record.
+TEST(ReachDhtFollowTest, TheNewAddressIsRegisteredUnproven) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  net.MakeA({q});
+  const Moved m = MovedEntry(net);
+  const std::string x_id = m.x->peer_id;
+  m.x->records = {SignedRecord(*m.x, {m.e2}, 1)};
+  net.LinkIn(*m.x);
+  net.PumpUntil([&] { return net.client->OutboundStats().follow_moved > 0; }, 2000);
+  ASSERT_EQ(net.client->OutboundStats().follow_moved, 1u);
+  IdleOut(net, *m.x);
+  m.x->io->SetDropRate(1.0); // silent at E2 too
+  (void)net.Walk(MarksNet::Nobody(1));
+  ASSERT_GE(net.FailedDials(x_id), 1u) << "asked at E2";
+  for (const pp::amp::LinkEvent& event : net.failed[x_id]) {
+    EXPECT_EQ(std::count(event.proved_addresses_tried.begin(), event.proved_addresses_tried.end(), m.e2), 0)
+        << "E2 is not proved";
+  }
+}
+
+// A record no newer than the one held (a replay of it, or an older one) changes nothing: the entry, the dial book and
+// the record held stay.
+TEST(ReachDhtFollowTest, ARecordNoNewerThanHeldChangesNothing) {
+  for (const int64_t answered_seq : {int64_t{2}, int64_t{1}}) {
+    MarksNet net;
+    Node* q = net.AddServer(2);
+    net.MakeA({q});
+    const Moved m = MovedEntry(net);
+    const std::string x_id = m.x->peer_id;
+    net.found->Put(DhtFoundRecords::kSelf, SignedRecord(*m.x, {m.e}, 2));
+    m.x->records = {SignedRecord(*m.x, {m.e2}, answered_seq)};
+    net.LinkIn(*m.x);
+    net.PumpUntil([&] { return net.client->OutboundStats().follow_not_newer > 0; }, 2000);
+    const DhtClient::Stats stats = net.client->OutboundStats();
+    EXPECT_EQ(stats.follow_asks, 1u) << answered_seq;
+    EXPECT_EQ(stats.follow_not_newer, 1u) << answered_seq;
+    EXPECT_EQ(stats.follow_moved, 0u) << answered_seq;
+    EXPECT_EQ(net.table->Find(x_id)->multiaddr, m.e) << answered_seq;
+    EXPECT_NE(net.a->runtime->PreferredMultiaddr(x_id).value_or(""), m.e2) << answered_seq;
+    EXPECT_EQ(net.found->Get(DhtFoundRecords::kSelf, x_id)->multiaddrs, std::vector<std::string>{m.e}) << answered_seq;
+  }
+}
+
+// A record that is not X's own changes nothing: one naming X signed by another key, or one of another peer.
+TEST(ReachDhtFollowTest, ARecordNotItsOwnChangesNothing) {
+  for (const bool another_peer : {false, true}) {
+    MarksNet net;
+    Node* q = net.AddServer(2);
+    net.MakeA({q});
+    const Moved m = MovedEntry(net);
+    const std::string x_id = m.x->peer_id;
+    const Node y = Signer(30);
+    if (another_peer) {
+      m.x->any_records = true;
+      m.x->records = {SignedRecord(y, {y.ma}, 5)};
+    } else {
+      PeerRoutingRecord forged = SignedRecord(y, {m.e2}, 5);
+      forged.peer_id = x_id; // X's name, Y's signature
+      m.x->records = {forged};
+    }
+    net.LinkIn(*m.x);
+    net.PumpUntil([&] { return m.x->asked_for[x_id] > 0; }, 2000);
+    net.PumpUntil([] { return false; }, 200); // the answer settles
+    ASSERT_EQ(m.x->asked_for[x_id], 1u) << another_peer;
+    const DhtClient::Stats stats = net.client->OutboundStats();
+    EXPECT_EQ(stats.follow_moved, 0u) << another_peer;
+    EXPECT_EQ(stats.follow_not_newer, 0u) << another_peer;
+    EXPECT_EQ(net.table->Find(x_id)->multiaddr, m.e) << another_peer;
+    EXPECT_NE(net.a->runtime->PreferredMultiaddr(x_id).value_or(""), m.e2) << another_peer;
+    EXPECT_FALSE(net.found->Get(DhtFoundRecords::kSelf, x_id).has_value()) << another_peer;
+    EXPECT_FALSE(net.found->Get(DhtFoundRecords::kSelf, y.peer_id).has_value()) << another_peer;
+  }
+}
+
+// X never answers: one ask, one timeout, nothing changes. The ask keeps nothing warm: the link idles out by the ask's
+// timeout and the link's own idle time.
+TEST(ReachDhtFollowTest, NoAnswerIsOneTimeoutAndHoldsNoLink) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  net.MakeA({q});
+  const Moved m = MovedEntry(net);
+  const std::string x_id = m.x->peer_id;
+  m.x->silent = true;
+  const int64_t linked_at = net.Now();
+  net.LinkIn(*m.x);
+  bool warm = false;
+  net.PumpUntil(
+      [&] {
+        warm = warm || net.a->runtime->SnapshotByDialKey(x_id).keepalive_tier != pp::amp::KeepaliveTier::None;
+        return !net.a->runtime->IsConnected(x_id);
+      },
+      6000);
+  ASSERT_FALSE(net.a->runtime->IsConnected(x_id)) << "the link idled out";
+  EXPECT_FALSE(warm) << "the ask held the link warm";
+  const int64_t ask_timeout_ms = MeshDhtConfig{}.find_peer_timeout_ms;
+  EXPECT_LE(net.Now() - linked_at, ask_timeout_ms + pp::adp::kAliveTimeoutMs + 1000);
+  const DhtClient::Stats stats = net.client->OutboundStats();
+  EXPECT_EQ(stats.follow_asks, 1u);
+  EXPECT_EQ(m.x->asked_for[x_id], 1u) << "asked once";
+  EXPECT_EQ(stats.follow_moved + stats.follow_not_newer, 0u);
+  EXPECT_EQ(net.table->Find(x_id)->multiaddr, m.e);
+}
+
+// The ask goes over the link the peer came in on, and only there: with that link gone before it went out, it fails at
+// once, and nothing dials the address the entry holds.
+TEST(ReachDhtFollowTest, TheAskNeverDials) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  net.MakeA({q});
+  const Moved m = MovedEntry(net);
+  const std::string x_id = m.x->peer_id;
+  net.LinkIn(*m.x);
+  net.PumpUntil([&] { return m.x->asked_for[x_id] > 0; }, 2000);
+  ASSERT_FALSE(net.connected.empty());
+  const pp::amp::LinkEvent link_in = net.connected.back();
+  net.LinkOut(*m.x);
+  net.client->OnLinkEvent(link_in); // its word arrives after the link went
+  net.PumpUntil([] { return false; }, 1000);
+  EXPECT_EQ(net.client->OutboundStats().follow_asks, 2u);
+  EXPECT_EQ(net.FailedDials(x_id), 0u) << "nothing dialled X";
+  EXPECT_FALSE(net.a->runtime->IsConnected(x_id));
+  EXPECT_EQ(m.x->asked_for[x_id], 1u);
+}
+
+// Nothing to follow: a peer the table does not know, and an entry linking in at the address the entry holds, not held
+// down.
+TEST(ReachDhtFollowTest, NoAskForAStrangerOrAnEntryLinkingInWhereItIs) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  Node* stranger = net.AddServer(30);
+  Node* y = net.AddServer(31);
+  net.MakeA({q});
+  net.InTable(*y, y->ma);
+  net.LinkIn(*stranger);
+  net.LinkIn(*y);
+  net.PumpUntil([] { return false; }, 200);
+  EXPECT_EQ(net.client->OutboundStats().follow_asks, 0u);
+  EXPECT_EQ(stranger->find_peer_asks, 0u);
+  EXPECT_EQ(y->find_peer_asks, 0u);
+}
+
+// One ask a link-in: a second word of the same link asks nothing; another link-in asks again.
+TEST(ReachDhtFollowTest, OneAskALinkIn) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  net.MakeA({q});
+  const Moved m = MovedEntry(net);
+  const std::string x_id = m.x->peer_id;
+  net.LinkIn(*m.x);
+  net.PumpUntil([&] { return m.x->asked_for[x_id] > 0; }, 2000);
+  ASSERT_FALSE(net.connected.empty());
+  net.client->OnLinkEvent(net.connected.back()); // the same Connected again
+  net.PumpUntil([] { return false; }, 200);
+  EXPECT_EQ(net.client->OutboundStats().follow_asks, 1u);
+  EXPECT_EQ(m.x->asked_for[x_id], 1u);
+  net.LinkOut(*m.x);
+  net.LinkIn(*m.x);
+  net.PumpUntil([&] { return m.x->asked_for[x_id] > 1; }, 2000);
+  EXPECT_EQ(net.client->OutboundStats().follow_asks, 2u);
+  EXPECT_EQ(m.x->asked_for[x_id], 2u);
+}
+
+// At most kUpkeepAsksPerMinute asks a minute: the link-in past it is dropped (counted), not queued; a minute later
+// asks resume.
+TEST(ReachDhtFollowTest, TheMinutesCeilingDropsTheAskPastIt) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  net.MakeA({q});
+  const Moved m = MovedEntry(net); // X answers no record: the entry stays at E, and each link-in from E2 asks
+  const std::string x_id = m.x->peer_id;
+  const int64_t first = net.Now();
+  for (size_t i = 0; i < DhtClient::kUpkeepAsksPerMinute; ++i) {
+    net.LinkIn(*m.x);
+    net.PumpUntil([&] { return m.x->asked_for[x_id] > i; }, 2000);
+    net.LinkOut(*m.x);
+  }
+  EXPECT_EQ(net.client->OutboundStats().follow_asks, DhtClient::kUpkeepAsksPerMinute);
+  net.LinkIn(*m.x);
+  net.PumpUntil([] { return false; }, 200);
+  ASSERT_LT(net.Now() - first, DhtAskBudget::kWindowMs) << "within the minute";
+  DhtClient::Stats stats = net.client->OutboundStats();
+  EXPECT_EQ(stats.follow_asks, DhtClient::kUpkeepAsksPerMinute);
+  EXPECT_EQ(stats.follow_dropped, 1u);
+  EXPECT_EQ(m.x->asked_for[x_id], DhtClient::kUpkeepAsksPerMinute) << "dropped, not queued";
+  net.LinkOut(*m.x);
+  net.clock->Advance(DhtAskBudget::kWindowMs);
+  EXPECT_EQ(m.x->asked_for[x_id], DhtClient::kUpkeepAsksPerMinute) << "nothing waited for the minute";
+  net.LinkIn(*m.x);
+  net.PumpUntil([&] { return m.x->asked_for[x_id] > DhtClient::kUpkeepAsksPerMinute; }, 2000);
+  stats = net.client->OutboundStats();
+  EXPECT_EQ(stats.follow_asks, DhtClient::kUpkeepAsksPerMinute + 1);
+  EXPECT_EQ(stats.follow_dropped, 1u);
 }
 
 } // namespace
