@@ -147,11 +147,11 @@ rebuilt from the query peers at start). Thread-safe: the server and the client s
     object; `pp_dht_reach_*_total`). Silence is marked only when a peer outside the host's own networks was heard
     (§ 6), so on a host whose peers are all on its local networks nobody is marked: zero marks there says nothing
     could be marked, not that every peer answered.
-- **Diversity:** at most 2 entries per IPv4 /24 (or IPv6 /48) per bucket (`kMaxPerSubnet`); the share counts the
-  network an entry was last heard from on (that of the link the word came over; over a carrier, that of the link
-  beneath it, § 8.3), never an address a record or a hint names. An entry heard from on a network that holds its
-  share already leaves, and the newest replacement whose network has room moves in; nothing heard where no network
-  can be read (its link gone) admits a peer or changes an entry.
+- **Diversity:** at most 2 entries per IPv4 /24 (or IPv6 /48) per bucket (`kMaxPerSubnet`); the share counts the network
+  an entry was last heard from on (that of the link the word came over; over a carrier, that of the link beneath it,
+  § 8.3), never an address a record or a hint names. An entry heard from on a network that holds its share already
+  leaves, and the newest replacement whose network has room moves in; a replacement heard from on such a network leaves
+  the replacement list; nothing heard where no network can be read (its link gone) admits a peer or changes an entry.
 - **Bootstrap:** the query peers (`MeshHost::QueryPeerKeys`: a host's own first ones, the directory rows the host
   pushed that offer `dht`, the configured `bootstrap_peers`, and a host's last ones; docs/PEER_REACH.md § 1.1,
   § 1.1a) are the first contacts; the walk to our own key at each publish fills the table around us.

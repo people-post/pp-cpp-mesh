@@ -104,14 +104,17 @@ DhtRoutingTable::HeardResult DhtRoutingTable::NoteHeard(const std::string& peer_
                                                         const int64_t now_ms) {
   std::lock_guard lock(mutex_);
   // The address's own network: a hostname, or an address that is not an ADP one, has none (held to no share). No
-  // address: an entry keeps the one it has.
+  // address: an entry keeps the one it has, and anyone else is refused.
   std::string network = SubnetOf(multiaddr);
-  if (Bucket* bucket = multiaddr.empty() ? BucketOfLocked(peer_id) : nullptr) {
-    for (const DhtContact& c : bucket->contacts) {
-      if (c.peer_id == peer_id) {
-        network = c.network;
-      }
+  if (multiaddr.empty()) {
+    const Bucket* bucket = BucketOfLocked(peer_id);
+    const auto it = bucket ? std::find_if(bucket->contacts.begin(), bucket->contacts.end(),
+                                          [&](const DhtContact& c) { return c.peer_id == peer_id; })
+                           : std::vector<DhtContact>::const_iterator{};
+    if (!bucket || it == bucket->contacts.end()) {
+      return {};
     }
+    network = it->network;
   }
   return NoteHeardLocked(peer_id, multiaddr, network, /*network_needed=*/false, now_ms);
 }
@@ -147,11 +150,21 @@ DhtRoutingTable::HeardResult DhtRoutingTable::NoteHeardLocked(const std::string&
     result.heard = Heard::Updated;
     return result;
   }
-  if (multiaddr.empty() || NetworkFullLocked(bucket.contacts, network)) {
+  DhtContact contact{peer_id, *key, multiaddr, now_ms, network};
+  if (auto it = std::find_if(bucket.replacements.begin(), bucket.replacements.end(), same);
+      it != bucket.replacements.end()) {
+    // A replacement, by an entry's rule: on a network that holds its share it leaves the list; else it is counted
+    // under the network it is heard from on now, and keeps its address when the word names none.
+    if (multiaddr.empty()) {
+      contact.multiaddr = it->multiaddr;
+    }
+    bucket.replacements.erase(it);
+    if (NetworkFullLocked(bucket.contacts, network)) {
+      return result; // Rejected: it left
+    }
+  } else if (multiaddr.empty() || NetworkFullLocked(bucket.contacts, network)) {
     return result; // Rejected: nowhere to dial it, or its network holds its share of this bucket
   }
-  std::erase_if(bucket.replacements, same); // a replacement heard again takes what it was heard with now
-  DhtContact contact{peer_id, *key, multiaddr, now_ms, network};
   if (bucket.contacts.size() < k_) {
     bucket.contacts.push_back(std::move(contact));
     result.heard = Heard::Added;
@@ -383,9 +396,13 @@ bool DhtRoutingTable::Readdress(const std::string& peer_id, const std::string& m
     it->network = network;
     return true;
   }
-  // A replacement waits: its network's share is read when it moves in.
+  // A replacement, by the same rule: on a network that holds its share it leaves the list; else it waits there.
   if (auto it = std::find_if(bucket->replacements.begin(), bucket->replacements.end(), same);
       it != bucket->replacements.end()) {
+    if (NetworkFullLocked(bucket->contacts, network)) {
+      bucket->replacements.erase(it);
+      return false; // it left
+    }
     it->multiaddr = multiaddr;
     it->network = network;
     return true;
