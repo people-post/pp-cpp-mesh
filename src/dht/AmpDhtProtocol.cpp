@@ -46,7 +46,10 @@ void AmpDhtProtocol::ApplyServing() {
   if (serve && !server_) {
     auto server = std::make_unique<DhtServer>(
         runtime_, store_, table_,
-        [this](const std::string& peer_id, const std::string& dial_addr) { client_.NoteHeard(peer_id, dial_addr); },
+        DhtServer::NoteHeardOnLink(
+            [this](const std::string& peer_id, const pp::amp::LinkHandle link, const PeerRoutingRecord& record) {
+              client_.NoteHeard(peer_id, link, record);
+            }),
         post_worker_, clocks_);
     // A walk for an asker runs on the io lane, as the host's own lookups do; the server answers it by its deadline
     // whether or not the walk ends (docs/DHT.md § 8.2).

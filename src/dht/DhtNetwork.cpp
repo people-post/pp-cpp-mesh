@@ -30,6 +30,28 @@ std::string NetworkOfLink(const pp::amp::LinkSnapshotEx& link) {
   return endpoint ? NetworkOfEndpoint(*endpoint) : std::string();
 }
 
+std::string AddressOnLink(const std::string& peer_id, const pp::amp::LinkSnapshotEx& link,
+                          const std::vector<std::string>* record_multiaddrs) {
+  if (peer_id.empty() || link.peer_id != peer_id || link.path_kind == pp::amp::LinkPathKind::Carrier || !link.remote ||
+      (record_multiaddrs && record_multiaddrs->empty())) {
+    return {};
+  }
+  const auto on_its_ip = [&](const std::string& multiaddr, const bool port_too) {
+    const auto at = pp::amp::ParseAdpMultiaddr(multiaddr);
+    return at && !at->IsHostname() && at->peer_id == peer_id && at->endpoint.family == link.remote->family &&
+           at->endpoint.addr == link.remote->addr && (!port_too || at->endpoint.port == link.remote->port);
+  };
+  if (on_its_ip(link.base.multiaddr, /*port_too=*/true)) {
+    return link.base.multiaddr; // where the link is: the peer was reached right there
+  }
+  for (const std::string& multiaddr : record_multiaddrs ? *record_multiaddrs : std::vector<std::string>{}) {
+    if (on_its_ip(multiaddr, /*port_too=*/false)) {
+      return multiaddr;
+    }
+  }
+  return {};
+}
+
 std::string NetworkOfAddress(const std::string_view multiaddr) {
   auto parsed = pp::amp::ParseAdpMultiaddr(multiaddr);
   if (!parsed) {

@@ -116,7 +116,8 @@ TEST(DhtRoutingTableTest, AFullBucketKeepsTheOldAndQueuesTheNew) {
   EXPECT_EQ(table.Size(), 3u);
 }
 
-// One subnet gets at most two places in a bucket — many keys behind one address cannot fill it.
+// The address-only NoteHeard counts the network of the address it is given: one subnet gets at most two places in a
+// bucket.
 TEST(DhtRoutingTableTest, ASubnetGetsAtMostTwoPlacesPerBucket) {
   DhtRoutingTable table("QmSeAfNode", 20);
   const auto peers = InTopBucket(table, 4);
@@ -124,6 +125,149 @@ TEST(DhtRoutingTableTest, ASubnetGetsAtMostTwoPlacesPerBucket) {
   EXPECT_EQ(table.NoteHeard(peers[1], Ma(203, 0, 113, 2), 0).heard, DhtRoutingTable::Heard::Added);
   EXPECT_EQ(table.NoteHeard(peers[2], Ma(203, 0, 113, 3), 0).heard, DhtRoutingTable::Heard::Rejected);
   EXPECT_EQ(table.NoteHeard(peers[3], Ma(203, 0, 114, 3), 0).heard, DhtRoutingTable::Heard::Added);
+}
+
+// The share counts the network each entry was heard from on (the link's), whatever its address: three peers heard on
+// one /24 take two places, wherever their addresses are; two at addresses on one /24 heard on two networks take two.
+TEST(DhtRoutingTableTest, ABucketHoldsAtMostTwoEntriesHeardFromOnOneNetwork) {
+  using Heard = DhtRoutingTable::Heard;
+  DhtRoutingTable table("QmSeAfNode", 20);
+  const auto peers = InTopBucket(table, 6);
+  EXPECT_EQ(table.NoteHeard(peers[0], Ma(10, 60, 1, 10), "ip4:10.50.1", 0).heard, Heard::Added);
+  EXPECT_EQ(table.NoteHeard(peers[1], Ma(10, 61, 1, 10), "ip4:10.50.1", 0).heard, Heard::Added);
+  EXPECT_EQ(table.NoteHeard(peers[2], Ma(10, 62, 1, 10), "ip4:10.50.1", 0).heard, Heard::Rejected)
+      << "a third heard on one network, whatever its address";
+  EXPECT_EQ(table.NoteHeard(peers[3], Ma(10, 70, 1, 1), "ip4:10.70.2", 0).heard, Heard::Added);
+  EXPECT_EQ(table.NoteHeard(peers[4], Ma(10, 70, 1, 2), "ip4:10.70.3", 0).heard, Heard::Added);
+  EXPECT_EQ(table.NoteHeard(peers[5], Ma(10, 70, 1, 3), "ip4:10.70.4", 0).heard, Heard::Added)
+      << "addresses on one /24, heard on three networks";
+  EXPECT_EQ(table.Find(peers[0])->network, "ip4:10.50.1");
+}
+
+// No network, nothing: no newcomer, and an entry is neither refreshed nor moved. A newcomer needs an address too; an
+// entry heard with none keeps its own and takes the network.
+TEST(DhtRoutingTableTest, NoNetworkIsNoEntry) {
+  using Heard = DhtRoutingTable::Heard;
+  DhtRoutingTable table("QmSeAfNode", 20);
+  const auto peers = InTopBucket(table, 3);
+  EXPECT_EQ(table.NoteHeard(peers[0], Ma(10, 0, 0, 1), "", 0).heard, Heard::Rejected);
+  EXPECT_FALSE(table.FindKnown(peers[0]).has_value());
+  EXPECT_EQ(table.NoteHeard(peers[1], "", "ip4:10.0.0", 0).heard, Heard::Rejected) << "nowhere to dial it";
+  EXPECT_FALSE(table.FindKnown(peers[1]).has_value());
+
+  ASSERT_EQ(table.NoteHeard(peers[2], Ma(10, 0, 0, 2), "ip4:10.0.0", 1).heard, Heard::Added);
+  EXPECT_EQ(table.NoteHeard(peers[2], Ma(10, 9, 0, 2), "", 2).heard, Heard::Rejected);
+  EXPECT_EQ(table.Find(peers[2])->multiaddr, Ma(10, 0, 0, 2));
+  EXPECT_EQ(table.Find(peers[2])->last_heard_ms, 1);
+  EXPECT_EQ(table.NoteHeard(peers[2], "", "ip4:10.1.0", 3).heard, Heard::Updated);
+  EXPECT_EQ(table.Find(peers[2])->multiaddr, Ma(10, 0, 0, 2)) << "its own address";
+  EXPECT_EQ(table.Find(peers[2])->network, "ip4:10.1.0");
+  EXPECT_FALSE(table.Readdress(peers[2], Ma(10, 9, 0, 2), ""));
+  EXPECT_EQ(table.Find(peers[2])->multiaddr, Ma(10, 0, 0, 2));
+}
+
+// An entry heard from again on a network that already holds its share of the bucket leaves, and the newest replacement
+// moves in; one heard on a network with room stays, counted under it.
+TEST(DhtRoutingTableTest, AnEntryHeardFromOnAFullNetworkLeavesAndAReplacementMovesIn) {
+  using Heard = DhtRoutingTable::Heard;
+  DhtRoutingTable table("QmSeAfNode", 3);
+  const auto peers = InTopBucket(table, 4);
+  ASSERT_EQ(table.NoteHeard(peers[0], Ma(10, 1, 0, 1), "ip4:10.1.0", 0).heard, Heard::Added);
+  ASSERT_EQ(table.NoteHeard(peers[1], Ma(10, 1, 0, 2), "ip4:10.1.0", 1).heard, Heard::Added);
+  ASSERT_EQ(table.NoteHeard(peers[2], Ma(10, 2, 0, 1), "ip4:10.2.0", 2).heard, Heard::Added);
+  ASSERT_EQ(table.NoteHeard(peers[3], Ma(10, 3, 0, 1), "ip4:10.3.0", 3).heard, Heard::Pending);
+
+  EXPECT_EQ(table.NoteHeard(peers[2], Ma(10, 2, 0, 1), "ip4:10.4.0", 4).heard, Heard::Updated) << "room there";
+  EXPECT_EQ(table.Find(peers[2])->network, "ip4:10.4.0");
+  EXPECT_EQ(table.NoteHeard(peers[2], "", "ip4:10.1.0", 5).heard, Heard::Rejected) << "its address unchanged";
+  EXPECT_FALSE(table.FindKnown(peers[2]).has_value()) << "it left";
+  EXPECT_TRUE(table.Contains(peers[3])) << "the replacement moved in";
+  EXPECT_EQ(table.InBucket(255).size(), 3u);
+  // Heard on its own network again: it is that network's, not counted against itself.
+  EXPECT_EQ(table.NoteHeard(peers[0], "", "ip4:10.1.0", 6).heard, Heard::Updated);
+}
+
+// A replacement moving in is held to the share as it is then: the newest whose network has room moves in, and one
+// whose network filled since it was heard waits.
+TEST(DhtRoutingTableTest, AReplacementMovingInIsHeldToTheShareAsItIsThen) {
+  using Heard = DhtRoutingTable::Heard;
+  DhtRoutingTable table("QmSeAfNode", 3);
+  const auto peers = InTopBucket(table, 5);
+  ASSERT_EQ(table.NoteHeard(peers[0], Ma(10, 1, 0, 1), "ip4:10.1.0", 0).heard, Heard::Added);
+  ASSERT_EQ(table.NoteHeard(peers[1], Ma(10, 2, 0, 1), "ip4:10.2.0", 1).heard, Heard::Added);
+  ASSERT_EQ(table.NoteHeard(peers[2], Ma(10, 3, 0, 1), "ip4:10.3.0", 2).heard, Heard::Added);
+  ASSERT_EQ(table.NoteHeard(peers[3], Ma(10, 4, 0, 1), "ip4:10.4.0", 3).heard, Heard::Pending);
+  ASSERT_EQ(table.NoteHeard(peers[4], Ma(10, 1, 0, 2), "ip4:10.1.0", 4).heard, Heard::Pending) << "one of 10.1.0";
+  ASSERT_EQ(table.NoteHeard(peers[1], "", "ip4:10.1.0", 5).heard, Heard::Updated) << "now two of 10.1.0";
+  table.Remove(peers[2]);
+  EXPECT_TRUE(table.Contains(peers[3])) << "the newest with room";
+  EXPECT_FALSE(table.Contains(peers[4]));
+  EXPECT_TRUE(table.FindKnown(peers[4]).has_value()) << "it waits";
+}
+
+// A replacement is held to the rule an entry is: heard from on a network that holds its share of the bucket, it leaves
+// the list (and never moves in under a network it was heard from on before); heard on one with room, it takes that
+// network and waits as the newest, keeping its address when the word names none (a carried link's).
+TEST(DhtRoutingTableTest, AReplacementHeardFromOnAFullNetworkLeavesTheList) {
+  using Heard = DhtRoutingTable::Heard;
+  DhtRoutingTable table("QmSeAfNode", 2);
+  const auto peers = InTopBucket(table, 4);
+  ASSERT_EQ(table.NoteHeard(peers[0], Ma(10, 1, 0, 1), "ip4:10.1.0", 0).heard, Heard::Added);
+  ASSERT_EQ(table.NoteHeard(peers[1], Ma(10, 1, 0, 2), "ip4:10.1.0", 1).heard, Heard::Added);
+  ASSERT_EQ(table.NoteHeard(peers[2], Ma(10, 2, 0, 1), "ip4:10.2.0", 2).heard, Heard::Pending);
+  ASSERT_EQ(table.NoteHeard(peers[3], Ma(10, 3, 0, 1), "ip4:10.3.0", 3).heard, Heard::Pending);
+
+  EXPECT_EQ(table.NoteHeard(peers[2], Ma(10, 1, 0, 3), "ip4:10.1.0", 4).heard, Heard::Rejected);
+  EXPECT_FALSE(table.FindKnown(peers[2]).has_value()) << "it left the list";
+  EXPECT_EQ(table.NoteHeard(peers[3], "", "ip4:10.1.0", 5).heard, Heard::Rejected) << "no address, a full network";
+  EXPECT_FALSE(table.FindKnown(peers[3]).has_value()) << "it left the list";
+  table.Remove(peers[1]);
+  EXPECT_EQ(table.Size(), 1u) << "nobody moves in under a network it was heard from on before";
+}
+
+TEST(DhtRoutingTableTest, AReplacementHeardFromWithNoAddressTakesTheNetworkAndKeepsItsAddress) {
+  using Heard = DhtRoutingTable::Heard;
+  DhtRoutingTable table("QmSeAfNode", 2);
+  const auto peers = InTopBucket(table, 4);
+  ASSERT_EQ(table.NoteHeard(peers[0], Ma(10, 1, 0, 1), "ip4:10.1.0", 0).heard, Heard::Added);
+  ASSERT_EQ(table.NoteHeard(peers[1], Ma(10, 1, 0, 2), "ip4:10.1.0", 1).heard, Heard::Added);
+  ASSERT_EQ(table.NoteHeard(peers[2], Ma(10, 2, 0, 1), "ip4:10.2.0", 2).heard, Heard::Pending);
+  ASSERT_EQ(table.NoteHeard(peers[3], Ma(10, 3, 0, 1), "ip4:10.3.0", 3).heard, Heard::Pending);
+
+  EXPECT_EQ(table.NoteHeard(peers[2], "", "ip4:10.4.0", 4).heard, Heard::Pending);
+  ASSERT_TRUE(table.FindKnown(peers[2]).has_value());
+  EXPECT_EQ(table.FindKnown(peers[2])->multiaddr, Ma(10, 2, 0, 1));
+  EXPECT_EQ(table.FindKnown(peers[2])->network, "ip4:10.4.0");
+  EXPECT_EQ(table.FindKnown(peers[2])->last_heard_ms, 4);
+  table.Remove(peers[1]);
+  EXPECT_TRUE(table.Contains(peers[2])) << "the newest replacement moves in";
+}
+
+// An entry that follows its peer is counted under the network of the link that showed it there; on a network that
+// holds its share without it, it leaves and a replacement moves in. A replacement takes both and waits, or, on a
+// network that holds its share, leaves the list.
+TEST(DhtRoutingTableTest, ReaddressCountsTheEntryUnderItsLinksNetwork) {
+  using Heard = DhtRoutingTable::Heard;
+  DhtRoutingTable table("QmSeAfNode", 3);
+  const auto peers = InTopBucket(table, 5);
+  ASSERT_EQ(table.NoteHeard(peers[0], Ma(10, 1, 0, 1), "ip4:10.1.0", 0).heard, Heard::Added);
+  ASSERT_EQ(table.NoteHeard(peers[1], Ma(10, 1, 0, 2), "ip4:10.1.0", 1).heard, Heard::Added);
+  ASSERT_EQ(table.NoteHeard(peers[2], Ma(10, 2, 0, 1), "ip4:10.2.0", 2).heard, Heard::Added);
+  ASSERT_EQ(table.NoteHeard(peers[3], Ma(10, 3, 0, 1), "ip4:10.3.0", 3).heard, Heard::Pending);
+
+  EXPECT_TRUE(table.Readdress(peers[2], Ma(10, 5, 0, 1), "ip4:10.5.0"));
+  EXPECT_EQ(table.Find(peers[2])->multiaddr, Ma(10, 5, 0, 1));
+  EXPECT_EQ(table.Find(peers[2])->network, "ip4:10.5.0");
+  EXPECT_EQ(table.Find(peers[2])->last_heard_ms, 2) << "not when it was heard";
+  EXPECT_TRUE(table.Readdress(peers[3], Ma(10, 4, 0, 1), "ip4:10.4.0")) << "a replacement waits";
+  EXPECT_EQ(table.FindKnown(peers[3])->multiaddr, Ma(10, 4, 0, 1));
+  EXPECT_EQ(table.FindKnown(peers[3])->network, "ip4:10.4.0");
+  EXPECT_FALSE(table.Readdress(peers[3], Ma(10, 1, 0, 3), "ip4:10.1.0"));
+  EXPECT_FALSE(table.FindKnown(peers[3]).has_value()) << "a replacement on a full network leaves the list";
+
+  EXPECT_FALSE(table.Readdress(peers[2], Ma(10, 1, 0, 9), "ip4:10.1.0"));
+  EXPECT_FALSE(table.FindKnown(peers[2]).has_value()) << "it left";
+  ASSERT_EQ(table.NoteHeard(peers[4], Ma(10, 6, 0, 1), "ip4:10.6.0", 4).heard, Heard::Added);
 }
 
 TEST(DhtRoutingTableTest, ClosestIsSortedByDistance) {

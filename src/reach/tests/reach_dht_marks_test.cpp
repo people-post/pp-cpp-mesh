@@ -341,7 +341,9 @@ TEST(ReachDhtMarksTest, AnOwnOutageLeavesTheTableAndTheQueryPeersAreStillAsked) 
   ASSERT_TRUE(static_cast<bool>(net.Walk(MarksNet::Nobody(1))) == false); // nobody has it; everyone answers
   ASSERT_GT(q->find_peer_asks, 0u);
   const size_t table_before = net.table->Size();
-  ASSERT_EQ(table_before, entries.size());
+  ASSERT_EQ(table_before, entries.size() + 1)
+      << "and the query peer: it answered as a participant where it was dialled";
+  ASSERT_TRUE(net.table->Contains(q->peer_id));
 
   // The uplink goes: every link ends, and nothing A sends arrives.
   for (auto& node : net.nodes) {
@@ -1013,18 +1015,20 @@ TEST(ReachDhtFollowTest, AnEntryHeldDownFollowsItsPeerLinkingInFromANewAddress) 
 }
 
 // The same for X not held down: it links in from E2, another address than the entry's. With no record of X held, any
-// record of its own is newer.
+// record of its own is newer. The entry is counted from then on under the network of the link it came in on.
 TEST(ReachDhtFollowTest, AnEntryFollowsItsPeerLinkingInFromAnotherAddress) {
   MarksNet net;
   Node* q = net.AddServer(2);
   net.MakeA({q});
   const Moved m = MovedEntry(net);
   const std::string x_id = m.x->peer_id;
+  ASSERT_EQ(net.table->Find(x_id)->network, "ip4:203.0.20");
   m.x->records = {SignedRecord(*m.x, {m.e2}, 1)};
   net.LinkIn(*m.x);
   net.PumpUntil([&] { return net.client->OutboundStats().follow_moved > 0; }, 2000);
   EXPECT_EQ(net.client->OutboundStats().follow_moved, 1u);
   EXPECT_EQ(net.table->Find(x_id)->multiaddr, m.e2);
+  EXPECT_EQ(net.table->Find(x_id)->network, "ip4:203.0.21");
 }
 
 // X, held down at E, links in from E itself: nothing to follow, so no ask. Its link up lifts the hold, so the next walk

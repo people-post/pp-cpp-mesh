@@ -75,7 +75,8 @@ struct DhtServer::Impl {
   pp::amp::AmpRuntime* runtime = nullptr;
   DhtRecordStore* store = nullptr;
   const DhtRoutingTable* table = nullptr;
-  NoteHeard note_heard;
+  NoteHeardOnLink note_heard_on_link;
+  NoteHeard note_heard; // the address-only form
   WorkerPost post_worker;
   /** Answers say whether we take part (a peer is admitted from its answers only if it does). */
   std::atomic<bool> participate{false};
@@ -485,9 +486,11 @@ struct DhtServer::Impl {
                 if (!ok) {
                   std::lock_guard lock(stats_mutex);
                   ++stats.store_rejected;
-                } else if (note_heard) {
-                  // It publishes, so it takes part; its own record says where to dial it.
-                  if (auto stored = store->Get(remote_peer)) {
+                } else if (note_heard_on_link || note_heard) {
+                  // It publishes, so it takes part: heard over the link its store came on.
+                  if (auto stored = store->Get(remote_peer); stored && note_heard_on_link) {
+                    note_heard_on_link(remote_peer, handle, *stored);
+                  } else if (stored) {
                     note_heard(remote_peer, PeerRoutingRecordDialAddr(*stored));
                   }
                 }
@@ -515,6 +518,16 @@ struct DhtServer::Impl {
         });
   }
 };
+
+DhtServer::DhtServer(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, const DhtRoutingTable& table,
+                     NoteHeardOnLink note_heard, WorkerPost post_worker, DhtClocks clocks)
+    : impl_(std::make_unique<Impl>(std::move(clocks))), runtime_(runtime) {
+  impl_->runtime = &runtime_;
+  impl_->store = &store;
+  impl_->table = &table;
+  impl_->note_heard_on_link = std::move(note_heard);
+  impl_->post_worker = std::move(post_worker);
+}
 
 DhtServer::DhtServer(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, const DhtRoutingTable& table,
                      NoteHeard note_heard, WorkerPost post_worker, DhtClocks clocks)

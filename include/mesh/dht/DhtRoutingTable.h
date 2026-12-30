@@ -19,6 +19,12 @@ struct DhtContact {
   /** Where to dial it (an ADP multiaddr). */
   std::string multiaddr;
   int64_t last_heard_ms = 0;
+  /**
+   * The network of the link it was last heard from on (`NetworkOfLink`: a /24 or /48, of the link under a carried
+   * one), kept since: what the subnet share counts it under (docs/DHT.md § 4.2 Diversity). The address-only NoteHeard
+   * keeps its address's network instead.
+   */
+  std::string network;
 };
 
 /**
@@ -45,8 +51,10 @@ struct DhtCandidate {
  * - **Full bucket:** the oldest entry stays when it is alive; the newcomer waits in a small
  *   replacement list and the caller pings the oldest (`HeardResult::ping`). `Remove` (the record
  *   holds it down, or the ping went unanswered) lets the most recent replacement in.
- * - **Diversity:** at most `kMaxPerSubnet` entries per IPv4 /24 (IPv6 /48) per bucket, read from the parsed address
- *   (`NetworkOfEndpoint`), so another spelling of one network is that network.
+ * - **Diversity:** at most `kMaxPerSubnet` entries per IPv4 /24 (IPv6 /48) per bucket, counted by the network each
+ *   entry was last heard from on (`DhtContact::network`, the caller's `NetworkOfLink`). An entry heard from again on a
+ *   network that already holds its share of the bucket leaves, and a replacement moves in; a replacement heard from
+ *   on such a network leaves the list; a replacement moving in is held to the share as it is then.
  * - **Candidates** (§ 4.2a): peers the host's own walks were told of, at a direct address of at most
  *   `kCandidateAddrMaxBytes`; up to `kCandidates` a bucket, at most one from each hinting server and `kMaxPerSubnet`
  *   from one subnet; a full list refuses newcomers; each ages out after `kCandidateAgeMs`, pinged or not.
@@ -87,7 +95,10 @@ public:
     Updated,
     /** Bucket full: waiting as a replacement; ping `HeardResult::ping` (the bucket's oldest). */
     Pending,
-    /** Not admitted: ourselves, not a PeerId, or its subnet already fills its share of the bucket. */
+    /**
+     * Not admitted: ourselves, not a PeerId, no network or (a newcomer) no address, or its network already fills its
+     * share of the bucket; an entry heard from on such a network has left (a replacement moved in).
+     */
     Rejected,
   };
   struct HeardResult {
@@ -112,9 +123,26 @@ public:
   /** Our own key (all zero before `Reset`). */
   DhtKey SelfKey() const;
 
-  /** `peer_id` answered an authenticated DHT RPC (or sent one): admit or refresh it. */
+  /**
+   * `peer_id` answered an authenticated DHT RPC (or sent one) over a link of `network` (`NetworkOfLink`), and is
+   * dialled at `multiaddr` (`AddressOnLink`, on that link's IP): admit or refresh it, counted under `network`. A
+   * newcomer needs both, and room in its network's share of the bucket. An entry or a replacement takes `network`, and
+   * `multiaddr` when it is set (none: it keeps its address), and leaves (the table, or the replacement list) when
+   * `network` fills its share without it; a replacement that stays waits as the newest. With no `network`, nothing
+   * changes.
+   */
+  HeardResult NoteHeard(const std::string& peer_id, const std::string& multiaddr, const std::string& network,
+                        int64_t now_ms);
+  /**
+   * The address-only form, until the next major: it counts the entry under the network of `multiaddr`, an address
+   * the caller states, not one it reached it at (a hostname: under none, held to no share). With no `multiaddr`, an
+   * entry keeps its network and anyone else is refused. The mesh calls the overload above, which counts the network
+   * of the link the peer was heard from on.
+   */
   HeardResult NoteHeard(const std::string& peer_id, const std::string& multiaddr, int64_t now_ms);
-  /** Drop `peer_id` (gone, or a ping went unanswered); the bucket's newest replacement moves in. */
+  /**
+   * Drop `peer_id` (gone, or a ping went unanswered); the bucket's newest replacement whose network has room moves in.
+   */
   void Remove(const std::string& peer_id);
 
   /** A hint from `hinted_by`'s answer named `peer_id` at `multiaddr` (§ 4.2a): a candidate, if the rules allow. */
@@ -143,10 +171,13 @@ public:
   /** The contact or the replacement for `peer_id`, if it is either (a contact first). */
   std::optional<DhtContact> FindKnown(const std::string& peer_id) const;
   /**
-   * The contact or the replacement for `peer_id` is dialled at `multiaddr` from now on (its own signed record moved it,
-   * docs/DHT.md § 4.2b): its address only, not when it was heard nor its place. False when it is neither.
+   * The contact or the replacement for `peer_id` is dialled at `multiaddr` (`AddressOnLink`) from now on, and counted
+   * under `network`, the network of the link that showed it there (its own signed record moved it, docs/DHT.md
+   * § 4.2b): not when it was heard nor its place. A contact whose `network` fills its share of the bucket without it
+   * leaves instead, and a replacement moves in; a replacement on such a network leaves the list. True when it is
+   * dialled there now; false when it is neither, either is empty, or it left.
    */
-  bool Readdress(const std::string& peer_id, const std::string& multiaddr);
+  bool Readdress(const std::string& peer_id, const std::string& multiaddr, const std::string& network);
   /** The contacts in bucket `index` (0–255). */
   std::vector<DhtContact> InBucket(int index) const;
   /** Buckets with contacts, none heard from since `older_than_ms` (refresh candidates). */
@@ -162,6 +193,13 @@ private:
   };
 
   static void AgeCandidatesLocked(Bucket& bucket, int64_t now_ms);
+  /** `network` already fills its share of `contacts` (an empty one: no share; `except_peer_id` not counted). */
+  static bool NetworkFullLocked(const std::vector<DhtContact>& contacts, const std::string& network,
+                                const std::string& except_peer_id = {});
+  /** With room for one, the newest replacement whose network has room moves in (the rest wait). */
+  void MoveReplacementInLocked(Bucket& bucket) const;
+  HeardResult NoteHeardLocked(const std::string& peer_id, const std::string& multiaddr, const std::string& network,
+                              bool network_needed, int64_t now_ms);
 
   static std::string SubnetOf(const std::string& multiaddr);
   Bucket* BucketOfLocked(const std::string& peer_id, std::optional<DhtKey>* key_out = nullptr);

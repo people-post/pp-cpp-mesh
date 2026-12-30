@@ -69,22 +69,79 @@ std::string DhtRoutingTable::SubnetOf(const std::string& multiaddr) {
   return NetworkOfEndpoint(parsed->endpoint);
 }
 
+bool DhtRoutingTable::NetworkFullLocked(const std::vector<DhtContact>& contacts, const std::string& network,
+                                        const std::string& except_peer_id) {
+  if (network.empty()) {
+    return false;
+  }
+  const auto same = std::count_if(contacts.begin(), contacts.end(), [&](const DhtContact& c) {
+    return c.network == network && c.peer_id != except_peer_id;
+  });
+  return static_cast<size_t>(same) >= kMaxPerSubnet;
+}
+
+void DhtRoutingTable::MoveReplacementInLocked(Bucket& bucket) const {
+  if (bucket.contacts.size() >= k_) {
+    return;
+  }
+  // Its network's share as it is now: the entries may have moved since it was heard.
+  for (auto it = bucket.replacements.rbegin(); it != bucket.replacements.rend(); ++it) {
+    if (!NetworkFullLocked(bucket.contacts, it->network)) {
+      bucket.contacts.push_back(std::move(*it));
+      bucket.replacements.erase(std::next(it).base());
+      return;
+    }
+  }
+}
+
+DhtRoutingTable::HeardResult DhtRoutingTable::NoteHeard(const std::string& peer_id, const std::string& multiaddr,
+                                                        const std::string& network, const int64_t now_ms) {
+  std::lock_guard lock(mutex_);
+  return NoteHeardLocked(peer_id, multiaddr, network, /*network_needed=*/true, now_ms);
+}
+
 DhtRoutingTable::HeardResult DhtRoutingTable::NoteHeard(const std::string& peer_id, const std::string& multiaddr,
                                                         const int64_t now_ms) {
-  HeardResult result;
   std::lock_guard lock(mutex_);
+  // The address's own network: a hostname, or an address that is not an ADP one, has none (held to no share). No
+  // address: an entry keeps the one it has, and anyone else is refused.
+  std::string network = SubnetOf(multiaddr);
+  if (multiaddr.empty()) {
+    const Bucket* bucket = BucketOfLocked(peer_id);
+    const auto it = bucket ? std::find_if(bucket->contacts.begin(), bucket->contacts.end(),
+                                          [&](const DhtContact& c) { return c.peer_id == peer_id; })
+                           : std::vector<DhtContact>::const_iterator{};
+    if (!bucket || it == bucket->contacts.end()) {
+      return {};
+    }
+    network = it->network;
+  }
+  return NoteHeardLocked(peer_id, multiaddr, network, /*network_needed=*/false, now_ms);
+}
+
+DhtRoutingTable::HeardResult DhtRoutingTable::NoteHeardLocked(const std::string& peer_id, const std::string& multiaddr,
+                                                              const std::string& network, const bool network_needed,
+                                                              const int64_t now_ms) {
+  HeardResult result;
   std::optional<DhtKey> key;
   Bucket* found = BucketOfLocked(peer_id, &key);
-  if (!found) {
+  if (!found || (network_needed && network.empty())) {
     return result;
   }
   Bucket& bucket = *found;
   auto same = [&](const DhtContact& c) { return c.peer_id == peer_id; };
-  // Heard from itself: no longer only a hint (an entry, or a replacement, or refused for its subnet as one).
+  // Heard from itself: no longer only a hint (an entry, or a replacement, or refused for its network as one).
   std::erase_if(bucket.candidates, [&](const DhtCandidate& c) { return c.peer_id == peer_id; });
   if (auto it = std::find_if(bucket.contacts.begin(), bucket.contacts.end(), same); it != bucket.contacts.end()) {
+    // Counted under the network it is heard from on now: one that holds its share without it takes it out.
+    if (NetworkFullLocked(bucket.contacts, network, peer_id)) {
+      bucket.contacts.erase(it);
+      MoveReplacementInLocked(bucket);
+      return result; // Rejected: it left
+    }
     DhtContact contact = *it;
     contact.last_heard_ms = now_ms;
+    contact.network = network;
     if (!multiaddr.empty()) {
       contact.multiaddr = multiaddr;
     }
@@ -93,22 +150,27 @@ DhtRoutingTable::HeardResult DhtRoutingTable::NoteHeard(const std::string& peer_
     result.heard = Heard::Updated;
     return result;
   }
-  const std::string subnet = SubnetOf(multiaddr);
-  if (!subnet.empty()) {
-    const auto same_subnet = std::count_if(bucket.contacts.begin(), bucket.contacts.end(),
-                                           [&](const DhtContact& c) { return SubnetOf(c.multiaddr) == subnet; });
-    if (static_cast<size_t>(same_subnet) >= kMaxPerSubnet) {
-      return result; // Rejected: that subnet holds its share of this bucket
+  DhtContact contact{peer_id, *key, multiaddr, now_ms, network};
+  if (auto it = std::find_if(bucket.replacements.begin(), bucket.replacements.end(), same);
+      it != bucket.replacements.end()) {
+    // A replacement, by an entry's rule: on a network that holds its share it leaves the list; else it is counted
+    // under the network it is heard from on now, and keeps its address when the word names none.
+    if (multiaddr.empty()) {
+      contact.multiaddr = it->multiaddr;
     }
+    bucket.replacements.erase(it);
+    if (NetworkFullLocked(bucket.contacts, network)) {
+      return result; // Rejected: it left
+    }
+  } else if (multiaddr.empty() || NetworkFullLocked(bucket.contacts, network)) {
+    return result; // Rejected: nowhere to dial it, or its network holds its share of this bucket
   }
-  DhtContact contact{peer_id, *key, multiaddr, now_ms};
   if (bucket.contacts.size() < k_) {
     bucket.contacts.push_back(std::move(contact));
     result.heard = Heard::Added;
     return result;
   }
   // Full: keep the long-lived entries; the newcomer waits, the oldest gets pinged.
-  std::erase_if(bucket.replacements, same);
   bucket.replacements.push_back(std::move(contact));
   if (bucket.replacements.size() > kReplacements) {
     bucket.replacements.erase(bucket.replacements.begin());
@@ -129,9 +191,8 @@ void DhtRoutingTable::Remove(const std::string& peer_id) {
   const auto before = bucket.contacts.size();
   std::erase_if(bucket.contacts, same);
   std::erase_if(bucket.replacements, same);
-  if (bucket.contacts.size() < before && !bucket.replacements.empty() && bucket.contacts.size() < k_) {
-    bucket.contacts.push_back(std::move(bucket.replacements.back()));
-    bucket.replacements.pop_back();
+  if (bucket.contacts.size() < before) {
+    MoveReplacementInLocked(bucket);
   }
 }
 
@@ -318,19 +379,33 @@ std::optional<DhtContact> DhtRoutingTable::FindKnown(const std::string& peer_id)
   return std::nullopt;
 }
 
-bool DhtRoutingTable::Readdress(const std::string& peer_id, const std::string& multiaddr) {
+bool DhtRoutingTable::Readdress(const std::string& peer_id, const std::string& multiaddr, const std::string& network) {
   std::lock_guard lock(mutex_);
   Bucket* bucket = BucketOfLocked(peer_id);
-  if (!bucket || multiaddr.empty()) {
+  if (!bucket || multiaddr.empty() || network.empty()) {
     return false;
   }
-  for (std::vector<DhtContact>* list : {&bucket->contacts, &bucket->replacements}) {
-    for (DhtContact& c : *list) {
-      if (c.peer_id == peer_id) {
-        c.multiaddr = multiaddr;
-        return true;
-      }
+  const auto same = [&](const DhtContact& c) { return c.peer_id == peer_id; };
+  if (auto it = std::find_if(bucket->contacts.begin(), bucket->contacts.end(), same); it != bucket->contacts.end()) {
+    if (NetworkFullLocked(bucket->contacts, network, peer_id)) {
+      bucket->contacts.erase(it);
+      MoveReplacementInLocked(*bucket);
+      return false; // it left: its network holds its share without it
     }
+    it->multiaddr = multiaddr;
+    it->network = network;
+    return true;
+  }
+  // A replacement, by the same rule: on a network that holds its share it leaves the list; else it waits there.
+  if (auto it = std::find_if(bucket->replacements.begin(), bucket->replacements.end(), same);
+      it != bucket->replacements.end()) {
+    if (NetworkFullLocked(bucket->contacts, network)) {
+      bucket->replacements.erase(it);
+      return false; // it left
+    }
+    it->multiaddr = multiaddr;
+    it->network = network;
+    return true;
   }
   return false;
 }
