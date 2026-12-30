@@ -189,8 +189,8 @@ hints those walks are given still name live peers there. So, taking part only, a
 
 A peer that moved to a new address may link in to this host from it now and then, for a few seconds at a time, while
 its table entry here still names the old one: every ask outside those seconds dials the old address and fails, and
-with its mark (§ 4.2) the entry stays and stays useless. So, taking part, the link in tells the entry where its peer
-is now:
+with its mark (§ 4.2) the entry stays and stays useless. So, taking part (v16.18.0), the link in tells the entry
+where its peer is now:
 
 - **When:** a link in (Amp's `Connected`) from a routing-table entry or a replacement, from another address than the
   entry's (an address that cannot be compared, a relayed link's or a hostname, differs from nothing). Not a link this
@@ -311,13 +311,13 @@ all k it must store at.)
 - **Seeds:** the query peers, plus — taking part — the table's k closest to the key that are not passed over. Peers
   in soft reputation cooldown are passed over, and table entries held down at their address (a host's own walk seeds
   one where a signed record it holds names it elsewhere, § 4.2 Liveness; a helped walk passes over any held down);
-  each one passed over leaves its place to the next closest, until k are seeded or the table runs out. So a target
-  whose closest entries are all held down still walks from k entries, not from the query peers alone. A query peer's
-  own table entry (by its PeerId, or for an alias key by the PeerId its link proved) takes no place, and its address
-  there is kept as one to try again at: the next closest takes the place, and if the query peer's own dial fails, it is
-  asked again at that address (a retry, as a hint's address is; under an alias key the entry is asked as one of its
-  own). Beyond the k, a lookup for a record keeps up to α more entries, judged the same way, as its reserve, and
-  counts the held-down entries it passed over nearer than its last seed.
+  each one passed over leaves its place to the next closest (v16.18.0), until k are seeded or the table runs out. So a
+  target whose closest entries are all held down still walks from k entries, not from the query peers alone. A query
+  peer's own table entry (by its PeerId, or for an alias key by the PeerId its link proved) takes no place, and its
+  address there is kept as one to try again at: the next closest takes the place, and if the query peer's own dial
+  fails, it is asked again at that address (a retry, as a hint's address is; under an alias key the entry is asked as
+  one of its own). Beyond the k, a lookup for a record keeps up to α more entries, judged the same way, as its reserve,
+  and counts the held-down entries it passed over nearer than its last seed.
 - **Walk:** a shortlist ordered by XOR distance to the key; α = 3 asks in flight to the closest not yet asked; an
   ask still unanswered 1.5 s after it went (`DhtLookup::kSlowAskMs`, its dial included) is slow: it gives up its place
   among the k closest and its slot among the α, and the next is asked beside it, while its answer, when it comes,
