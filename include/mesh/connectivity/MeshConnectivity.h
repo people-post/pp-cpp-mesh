@@ -397,14 +397,21 @@ private:
   /** The relays peers name, by PeerId (state lane); at most kMaxPeerRelaysBook peers. */
   std::unordered_map<std::string, std::vector<std::string>> peer_relays_;
   static constexpr size_t kMaxPeerRelaysBook = 4096;
+  /** Which of a peer's DHT records: its `seq` and its issue time (`issued_at`). */
+  struct RegisteredRecord {
+    int64_t seq = 0;
+    int64_t issued_at = 0;
+    bool operator==(const RegisteredRecord&) const = default;
+  };
   /**
-   * The `seq` of the newest DHT record a lookup's answer registered for each peer (state lane); at most
-   * kMaxPeerRelaysBook peers, emptied when full. A lookup after a miss looks past the record held only when it is one
-   * of these: one never registered was not what the reach failed at, so it is registered first (docs/DHT.md § 4.4).
+   * The DHT record a lookup's answer registered last for each peer (state lane); at most kMaxPeerRelaysBook peers,
+   * emptied when full. A lookup after a miss looks past the record held only when it is this one: any other (a lower
+   * or a higher `seq`, or the same `seq` issued at another time) was not what the reach failed at, so it is registered
+   * first (docs/DHT.md § 4.4).
    */
-  std::unordered_map<std::string, int64_t> dht_registered_seq_;
-  void NoteDhtRegisteredOnLane(const std::string& peer_id, int64_t seq);
-  bool DhtRegisteredOnLane(const std::string& peer_id, int64_t seq) const;
+  std::unordered_map<std::string, RegisteredRecord> dht_registered_;
+  void NoteDhtRegisteredOnLane(const std::string& peer_id, RegisteredRecord record);
+  bool DhtRegisteredOnLane(const std::string& peer_id, RegisteredRecord record) const;
   void RegisterPeerRelaysOnLane(const std::string& peer_id, const std::vector<std::string>& relays);
   /** LookUpPeerFound and LookUpPeerAfterMiss. */
   void LookUpPeerIn(const std::string& peer_id, bool after_miss, std::function<void(PeerLookUp)> done);
