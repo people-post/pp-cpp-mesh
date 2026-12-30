@@ -31,31 +31,38 @@ struct DhtTableSeeds {
 /**
  * Seeds a walk from its table's entries `closest` to the target, nearest first: the first `k` that `seat` says to
  * ask (one passed over leaves its place to the next), then up to `reserve_max` more as the reserve. An entry for one
- * of `query_peer_ids` (seeded already as a query peer) takes no place and is not judged. The held-down ones met before
- * the last seed are the reserve's `passed_over`. `seat` may change a contact's address (a held-down peer asked where a
- * record names it).
+ * of `query_peer_ids` (seeded already as a query peer) takes no place, among the seeds or in the reserve: it goes with
+ * the seeds beside them, so the lookup keeps its address there as one to ask the query peer again at. The held-down
+ * ones met before the last seed are the reserve's `passed_over`. `seat` may change a contact's address (a held-down
+ * peer asked where a record names it).
  */
 inline DhtTableSeeds DhtSeedFromTable(std::vector<DhtContact> closest,
                                       const std::unordered_set<std::string>& query_peer_ids, const size_t k,
                                       const size_t reserve_max, const std::function<DhtTableSeat(DhtContact&)>& seat) {
   DhtTableSeeds out;
+  size_t seeded = 0; // table seeds that took a place
   for (DhtContact& contact : closest) {
-    const bool seeding = out.seeds.size() < k;
+    const bool seeding = seeded < k;
     if (!seeding && out.reserve.entries.size() >= reserve_max) {
       break;
     }
-    if (query_peer_ids.contains(contact.peer_id)) {
-      continue;
-    }
+    const bool query_peer = query_peer_ids.contains(contact.peer_id);
     const DhtTableSeat verdict = seat(contact);
-    if (verdict == DhtTableSeat::HeldDown && seeding) {
+    if (verdict == DhtTableSeat::HeldDown && seeding && !query_peer) {
       ++out.reserve.passed_over;
     }
     if (verdict != DhtTableSeat::Ask) {
       continue;
     }
     DhtLookupCandidate candidate{std::move(contact.peer_id), contact.key, std::move(contact.multiaddr)};
-    (seeding ? out.seeds : out.reserve.entries).push_back(std::move(candidate));
+    if (query_peer) {
+      out.seeds.push_back(std::move(candidate)); // no place taken
+    } else if (seeding) {
+      out.seeds.push_back(std::move(candidate));
+      ++seeded;
+    } else {
+      out.reserve.entries.push_back(std::move(candidate));
+    }
   }
   return out;
 }

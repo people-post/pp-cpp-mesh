@@ -313,9 +313,11 @@ all k it must store at.)
   one where a signed record it holds names it elsewhere, § 4.2 Liveness; a helped walk passes over any held down);
   each one passed over leaves its place to the next closest, until k are seeded or the table runs out. So a target
   whose closest entries are all held down still walks from k entries, not from the query peers alone. A query peer's
-  own table entry takes no place either (it is seeded once, as a query peer: by its PeerId, or for an alias key by the
-  PeerId its link proved); the next closest takes it. Beyond the k, a lookup for a record keeps up to α more entries,
-  judged the same way, as its reserve, and counts the held-down entries it passed over nearer than its last seed.
+  own table entry (by its PeerId, or for an alias key by the PeerId its link proved) takes no place, and its address
+  there is kept as one to try again at: the next closest takes the place, and if the query peer's own dial fails, it is
+  asked again at that address (a retry, as a hint's address is; under an alias key the entry is asked as one of its
+  own). Beyond the k, a lookup for a record keeps up to α more entries, judged the same way, as its reserve, and
+  counts the held-down entries it passed over nearer than its last seed.
 - **Walk:** a shortlist ordered by XOR distance to the key; α = 3 asks in flight to the closest not yet asked; an
   ask still unanswered 1.5 s after it went (`DhtLookup::kSlowAskMs`, its dial included) is slow: it gives up its place
   among the k closest and its slot among the α, and the next is asked beside it, while its answer, when it comes,

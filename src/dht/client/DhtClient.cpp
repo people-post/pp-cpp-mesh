@@ -1483,8 +1483,9 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
   const bool note_table = walked_for == DhtFoundRecords::kSelf;
   // Seeds: the query peers, never held down (in this host's own outage they bring it back), and (taking part) the
   // routing table's k closest to the target that are not passed over: one passed over leaves its place to the next
-  // closest, so a target whose closest are all held down still walks from k entries (docs/DHT.md § 4.4). A query peer
-  // is seeded once: its table entry takes no place. Beyond them, a walk for a record keeps up to alpha more as its
+  // closest, so a target whose closest are all held down still walks from k entries (docs/DHT.md § 4.4). A query peer's
+  // own table entry takes no place, and goes with the seeds: the lookup keeps its address there as one to ask the
+  // query peer again at. Beyond them, a walk for a record keeps up to alpha more as its
   // reserve, drawn for the near peers that give it no answer.
   std::vector<DhtLookupCandidate> seeds;
   std::unordered_set<std::string> query_peer_ids;

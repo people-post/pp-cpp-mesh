@@ -47,13 +47,16 @@ struct World {
     std::vector<DhtCloserPeer> names;
     /** Its record gives the asker no way to the target (its owner's judgement). */
     bool no_way_here = false;
+    /** Set: it answers only when asked at this address (elsewhere, nobody does). */
+    std::string only_at;
   };
 
   int64_t now = 0;
   std::multimap<int64_t, std::function<void()>> timers;
   std::map<std::string, Peer> peers;
   std::string target;
-  std::vector<std::pair<int64_t, std::string>> asks; // when, whom
+  std::vector<std::pair<int64_t, std::string>> asks;         // when, whom
+  std::vector<std::pair<std::string, std::string>> asked_at; // whom, at which address (empty: its dial key's own)
   size_t inflight = 0;
   size_t max_inflight = 0;
   size_t done_calls = 0;
@@ -86,10 +89,12 @@ struct World {
 
   void Ask(const DhtLookupCandidate& asked, const DhtLookup::AnswerCb& answer) {
     asks.emplace_back(now, asked.peer_key);
+    asked_at.emplace_back(asked.peer_key, asked.hint_addr);
     ++inflight;
     max_inflight = std::max(max_inflight, inflight);
     const auto it = peers.find(asked.peer_key);
-    const Peer peer = it == peers.end() ? Peer{kNever, true, std::nullopt, {}} : it->second;
+    Peer peer = it == peers.end() ? Peer{kNever, true, std::nullopt, {}} : it->second;
+    peer.fails = peer.fails || (!peer.only_at.empty() && asked.hint_addr != peer.only_at);
     After(peer.delay_ms, [this, peer, answer] {
       --inflight;
       if (peer.fails) {
@@ -225,8 +230,12 @@ TEST(DhtLookupSlowAskTest, NearPeersThatGaveNoAnswerDrawTheReserveAndTheWalkFind
   MovedPeer moved(/*older_delay_ms=*/2500);
   World& world = moved.world;
   DhtTableSeeds seeded = moved.Seeded();
-  ASSERT_EQ(seeded.seeds.size(), 4u) << "the query peer, and three table entries: its own entry took no place";
-  EXPECT_EQ(seeded.seeds[1].peer_key, moved.near[0]);
+  std::vector<std::string> seeds;
+  for (const DhtLookupCandidate& seed : seeded.seeds) {
+    seeds.push_back(seed.peer_key);
+  }
+  EXPECT_EQ(seeds, (std::vector<std::string>{moved.query, moved.query, moved.near[0], moved.near[1], moved.near[2]}))
+      << "the query peer, its own table entry beside it (no place taken), and three table entries";
   EXPECT_EQ(seeded.reserve.passed_over, 1u) << "the target where it was";
   ASSERT_EQ(seeded.reserve.entries.size(), 2u);
   EXPECT_EQ(seeded.reserve.entries[0].peer_key, moved.older);
@@ -499,20 +508,56 @@ TEST(DhtLookupSlowAskTest, ATableOfDeadEntriesEndsByTheBudget) {
   EXPECT_EQ(world.done_at, 7500 + 6300);
 }
 
+// A query peer's own table entry takes no seed place, but its address there reaches the lookup: when the query peer's
+// configured dial fails, it is asked again at the table's address.
+TEST(DhtTableSeedsTest, AQueryPeersTableAddressIsKeptToAskItAgainAt) {
+  World world;
+  world.target = Pid(7);
+  const std::vector<std::string> ids = NearestFirst(world.target, 4);
+  const std::string& query = ids[0];
+  const std::string at_table = Ma(query, 2);
+  world.peers[query] = World::Peer{100, false, 3, {}, false, at_table}; // answers only where the table names it
+  for (size_t i = 1; i < 4; ++i) {
+    for (size_t j = 1; j < 4; ++j) {
+      world.peers[ids[i]].names.push_back({ids[j], Ma(ids[j], 1)});
+    }
+  }
+  std::vector<DhtContact> table;
+  for (const std::string& id : ids) {
+    table.push_back({id, *DhtKeyOfPeerId(id), id == query ? at_table : Ma(id, 1), 0});
+  }
+  DhtTableSeeds seeded = DhtSeedFromTable(table, {query}, 3, 0, [](const DhtContact&) { return DhtTableSeat::Ask; });
+  seeded.seeds.insert(seeded.seeds.begin(), DhtLookupCandidate{query, std::nullopt, {}}); // as Walk seeds it
+  ASSERT_EQ(seeded.seeds.size(), 5u) << "the query peer, its table entry beside it, and three that took a place";
+  world.Run(std::move(seeded.seeds), world.Limits(3, 3));
+  world.RunUntil(20'000);
+  ASSERT_EQ(world.done_calls, 1u);
+  std::vector<std::string> query_asked_at;
+  for (const auto& [who, at] : world.asked_at) {
+    if (who == query) {
+      query_asked_at.push_back(at);
+    }
+  }
+  EXPECT_EQ(query_asked_at, (std::vector<std::string>{"", at_table}))
+      << "its configured dial, then (once that failed) the table's address";
+  ASSERT_TRUE(world.outcome->record.has_value()) << "it answered there";
+  EXPECT_EQ(world.outcome->record->seq, 3);
+}
+
 // A walk's table seeds (docs/DHT.md § 4.4): an entry passed over leaves its place to the next; a held-down one met
 // before the last seed counts as a near peer that gave no answer; the reserve is the next ones, up to its size.
 TEST(DhtTableSeedsTest, PassedOverEntriesLeaveTheirPlaceAndHeldDownOnesNearTheTargetAreCounted) {
   const std::string target = Pid(7);
-  const std::vector<std::string> ids = NearestFirst(target, 10);
+  const std::vector<std::string> ids = NearestFirst(target, 11);
   std::vector<DhtContact> table;
   for (const std::string& id : ids) {
     table.push_back({id, *DhtKeyOfPeerId(id), Ma(id, 1), 0});
   }
-  // 0 held down, 1 a query peer (seeded as one already), 2 asked elsewhere, 3 seeded, 4 held down, 5 in cooldown, 6
-  // seeded; then the reserve: 7 held down (beyond the seeds: not counted), 8 and 9.
+  // 0 held down, 1 a query peer (seeded as one already: beside the seeds, no place taken), 2 asked elsewhere, 3
+  // seeded, 4 held down, 5 in cooldown, 6 seeded; then the reserve: 7 held down (beyond the seeds: not counted), 8 a
+  // query peer (beside the seeds, no place in the reserve taken), 9 and 10.
   const auto seat = [&ids](DhtContact& contact) {
     const size_t at = static_cast<size_t>(std::find(ids.begin(), ids.end(), contact.peer_id) - ids.begin());
-    EXPECT_NE(at, 1u) << "a query peer's entry is not judged";
     if (at == 0 || at == 4 || at == 7) {
       return DhtTableSeat::HeldDown;
     }
@@ -524,20 +569,23 @@ TEST(DhtTableSeedsTest, PassedOverEntriesLeaveTheirPlaceAndHeldDownOnesNearTheTa
     }
     return DhtTableSeat::Ask;
   };
-  const std::unordered_set<std::string> query_peers{ids[1]};
+  const std::unordered_set<std::string> query_peers{ids[1], ids[8]};
   const DhtTableSeeds seeded = DhtSeedFromTable(table, query_peers, 3, 2, seat);
-  ASSERT_EQ(seeded.seeds.size(), 3u);
-  EXPECT_EQ(seeded.seeds[0].peer_key, ids[2]);
-  EXPECT_EQ(seeded.seeds[0].hint_addr, Ma(ids[2], 2)) << "asked where the judge said";
-  EXPECT_EQ(seeded.seeds[1].peer_key, ids[3]);
-  EXPECT_EQ(seeded.seeds[2].peer_key, ids[6]);
+  ASSERT_EQ(seeded.seeds.size(), 5u);
+  EXPECT_EQ(seeded.seeds[0].peer_key, ids[1]);
+  EXPECT_EQ(seeded.seeds[0].hint_addr, Ma(ids[1], 1)) << "its table address, for the lookup to keep";
+  EXPECT_EQ(seeded.seeds[1].peer_key, ids[2]);
+  EXPECT_EQ(seeded.seeds[1].hint_addr, Ma(ids[2], 2)) << "asked where the judge said";
+  EXPECT_EQ(seeded.seeds[2].peer_key, ids[3]);
+  EXPECT_EQ(seeded.seeds[3].peer_key, ids[6]);
+  EXPECT_EQ(seeded.seeds[4].peer_key, ids[8]);
   EXPECT_EQ(seeded.reserve.passed_over, 2u) << "held down near the target; not the one in cooldown";
   ASSERT_EQ(seeded.reserve.entries.size(), 2u);
-  EXPECT_EQ(seeded.reserve.entries[0].peer_key, ids[8]);
-  EXPECT_EQ(seeded.reserve.entries[1].peer_key, ids[9]);
+  EXPECT_EQ(seeded.reserve.entries[0].peer_key, ids[9]);
+  EXPECT_EQ(seeded.reserve.entries[1].peer_key, ids[10]);
 
   const DhtTableSeeds no_reserve = DhtSeedFromTable(table, query_peers, 3, 0, seat);
-  EXPECT_EQ(no_reserve.seeds.size(), 3u);
+  EXPECT_EQ(no_reserve.seeds.size(), 4u) << "the query peer's entry, and three that took a place";
   EXPECT_TRUE(no_reserve.reserve.entries.empty()) << "a walk to the closest keeps none";
 }
 
