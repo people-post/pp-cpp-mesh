@@ -34,6 +34,11 @@ struct DhtLookupAnswer {
   std::optional<PeerRoutingRecord> record;
   /** The record came from its own subject (beats any other at any seq). */
   bool self_answer = false;
+  /**
+   * The record gives the asker no way to its subject: every way it names is held down there (its owner judges it).
+   * It does not end the walk, as one at or below `seq_floor` does not, and is the outcome only if no other record came.
+   */
+  bool no_way_here = false;
   std::vector<DhtCloserPeer> closer;
 };
 
@@ -72,26 +77,27 @@ struct DhtLookupReserve {
 };
 
 /**
- * One iterative Kademlia lookup (docs/DHT.md § 4.4): a shortlist ordered by XOR distance to the
- * target; `alpha` asks in flight to the closest not yet asked; `closer_peers` hints join the
- * shortlist (deduplicated, minus `skip`; a peer that failed is asked again at an address a hint gives that it was
- * not asked at, `kRetriesPerLookup` such asks a lookup, beside `max_asks` and after the peers never asked).
+ * One iterative Kademlia lookup (docs/DHT.md § 4.4): a shortlist ordered by XOR distance to the target; `alpha` asks in
+ * flight to the closest not yet asked; `closer_peers` hints join the shortlist (deduplicated, minus `skip`; a peer that
+ * failed is asked again at an address a hint gives that it was not asked at, `kRetriesPerLookup` such asks a lookup,
+ * beside `max_asks` and after the peers never asked).
  *
  * A slow ask (unanswered kSlowAskMs after it went) gives up its place: it no longer counts among the k closest, nor
  * among the `alpha` in flight, so the next is asked beside it. Its answer, when it comes, counts in full and once, as
- * any answer does. A wake (`Limits::post_after`) at each ask looks again when it turns slow.
+ * any answer does. A wake (`Limits::post_after`) at each batch of asks looks again when they turn slow.
  *
- * The reserve (DhtLookupReserve), in a lookup for a record (`stop_at_record`): for each near peer that gave the walk no answer
- * (a table entry passed over as held down, an ask that failed, a slow ask), one more entry of the reserve is asked,
- * nearest first, up to `alpha` in all a lookup. One is drawn when the k closest have all been asked and a slot is free,
- * so a walk whose near peers all answer draws none. Its answers' hints join the shortlist as any do.
+ * The reserve (DhtLookupReserve), in a lookup for a record (`stop_at_record`): for each near peer that gave the walk no
+ * answer (a table entry passed over as held down, an ask that failed, a slow ask), one more entry of the reserve is
+ * asked, nearest first, up to `alpha` in all a lookup. One is drawn when the k closest have all been asked and a slot
+ * is free, so a walk whose near peers all answer draws none. Its answers' hints join the shortlist as any do.
  *
- * It stops issuing once a valid record has arrived (unless `stop_at_record` is off — a walk to the k closest, for
- * publishing and refresh), the k closest known have all answered or failed (or were not asked:
- * DhtLookupReply::NotAsked) and nothing is left to draw from the reserve, `max_asks` were sent, or `budget` has passed —
- * and finishes when the asks in flight settle (with a record, those not slow: a slow ask then is let go), with the best
- * record (a self answer first, else the highest seq) and the k closest that answered. A reserve ask counts toward
- * `max_asks`, as a first ask does.
+ * It stops issuing once a valid record has arrived (one its owner marks `no_way_here` does not count: it is kept, and
+ * is the outcome if no other comes; with `stop_at_record` off, none does — a walk to the k closest, for publishing and
+ * refresh), when the k closest known have all answered or failed (or were not asked: DhtLookupReply::NotAsked) and
+ * nothing is left to draw from the reserve, when `max_asks` were sent, or when `budget` has passed. It finishes when
+ * the asks in flight settle (with a record, those not slow: a slow ask then is let go), with the best record (a self
+ * answer first, else the highest seq) and the k closest that answered. A reserve ask counts toward `max_asks`, as a
+ * first ask does.
  *
  * Transport-free: `ask` does the RPC and the checks. It may answer inline. Thread-safe.
  */
@@ -168,6 +174,8 @@ public:
      * not a miss (docs/DHT.md § 4.4).
      */
     bool not_looked = false;
+    /** `record` is one with no way here (DhtLookupAnswer::no_way_here): no other came. */
+    bool no_way_here = false;
   };
   using AnswerCb = std::function<void(DhtLookupReply)>;
   using Ask = std::function<void(const DhtLookupCandidate&, AnswerCb)>;
@@ -245,6 +253,9 @@ private:
   size_t reserve_drawn_ = 0; // reserve entries asked, held to alpha and to the near peers that gave no answer
   std::optional<PeerRoutingRecord> best_self_;
   std::optional<PeerRoutingRecord> best_other_;
+  /** The best record with no way here (a self answer first, else the highest seq): it ends nothing. */
+  std::optional<PeerRoutingRecord> best_no_way_;
+  bool best_no_way_self_ = false;
   bool finished_ = false;
 };
 

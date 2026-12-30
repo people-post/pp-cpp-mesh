@@ -8,6 +8,7 @@
 #include "mesh/dht/DhtKey.h"
 #include "mesh/dht/DhtNetwork.h"
 #include "mesh/dht/DhtRecordCodec.h"
+#include "mesh/dht/client/DhtRecordWays.h"
 #include "mesh/dht/client/DhtTableSeeds.h"
 #include "common/LogText.h"
 #include "common/Logger.h"
@@ -821,6 +822,13 @@ bool DhtClient::HeldDownAt(const std::string& peer_id, const std::string& addres
   return mark && HoldsAt(*mark, address);
 }
 
+bool DhtClient::NoWayHere(const PeerRoutingRecord& record) const {
+  return DhtRecordNoWayHere(record, [this](const std::string& peer_id, const std::string& address) {
+    const std::optional<DhtReachMark> mark = MarkOf(peer_id);
+    return mark && (address.empty() || HoldsAt(*mark, address));
+  });
+}
+
 bool DhtClient::Gone(const std::string& peer_id) const {
   const auto& gone = config_.reach_gone ? config_.reach_gone : config_.reach_held_down;
   return gone && gone(peer_id) && !runtime_.IsConnected(peer_id);
@@ -1171,6 +1179,12 @@ void DhtClient::FindPeerIn(const DhtLookupMode mode, const std::string& target_p
         inflight_lookups_.fetch_sub(1, std::memory_order_acq_rel);
         if (outcome.record) {
           found_.Put(DhtFoundRecords::kSelf, *outcome.record);
+          if (outcome.no_way_here && !seq_floor) {
+            // Its every way held down here, the walk asked on past it to its end, as a lookup after a miss does: the
+            // one after the dial to it misses answers at once, with no second walk inside the minute (§ 4.4).
+            std::lock_guard lock(not_found_mutex_);
+            after_miss_until_ms_.insert_or_assign(target_peer_id, clocks_.SteadyMs() + kNotFoundCacheMs);
+          }
           DhtFindPeerResult result;
           result.peer_id = target_peer_id;
           result.record = std::move(*outcome.record);
@@ -1521,6 +1535,11 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
   // NotFound is only a full answer's (FindPeerIn's own): a walk none of whose asks ended says no more than that.
   last_failure->second = Failure::Of(Err::Generic, "find_peer: no ask ended");
   auto refused = std::make_shared<std::atomic<size_t>>(0);
+  // A record whose every way this host holds down does not end the host's own walk: it is kept and the walk asks on
+  // (docs/DHT.md § 4.4). A helped walk's record is for its asker, who dials it from its own place, and this host's
+  // marks say only that this host cannot reach those ways: a helped walk ends on the first valid record. With the
+  // reach record unwired nothing is held down.
+  const bool judge_ways = note_table && limits.stop_at_record && static_cast<bool>(config_.reach_held_down);
   limits.follow_hints = limits.follow_hints && from_table;
   limits.budget = budget;
   limits.clocks = clocks_;
@@ -1530,15 +1549,16 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
   };
   DhtLookup::RunSkippingAt(
       target_peer_id, std::move(seeds), limits,
-      [this, target_peer_id, last_failure, refused, note_table](const DhtLookupCandidate& candidate,
-                                                                DhtLookup::AnswerCb answer) {
+      [this, target_peer_id, last_failure, refused, note_table, judge_ways](const DhtLookupCandidate& candidate,
+                                                                            DhtLookup::AnswerCb answer) {
         if (!note_table) {
           std::lock_guard lock(stats_mutex_);
           ++help_asks_;
         }
         AskForPeer(candidate, target_peer_id, note_table,
-                   [this, last_failure, refused, answer, note_table](CodedRoe<DhtLookupAnswer, Err> asked) {
+                   [this, last_failure, refused, answer, note_table, judge_ways](CodedRoe<DhtLookupAnswer, Err> asked) {
                      if (asked) {
+                       asked->no_way_here = judge_ways && asked->record && NoWayHere(*asked->record);
                        answer(std::move(*asked));
                        return;
                      }

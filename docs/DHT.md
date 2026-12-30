@@ -342,6 +342,17 @@ all k it must store at.)
   asks count among the 30, and a walk to the closest (publishing, refresh) has no reserve. A walk finishes when the
   asks in flight settle; one that holds a record does not wait on its slow asks, and lets them go. The best record
   wins: a self answer (the subject answering for itself) over any other at any `seq`, else the highest `seq`.
+- **A record with no way here:** a record whose every way this host holds down (each direct address, and each relay
+  way, held down by the reach record) does not end a host's own walk: the walk asks on to its normal end and keeps
+  the newest record seen; so for a peer that is simply down while its record lives, the walk does not stop at the
+  first holder. A way is a direct address in `multiaddrs` (naming the subject) the mark on the subject does not hold, a
+  relayed address (`/p2p-circuit`) whose relay is not held down there, or a relay the relays entry names that is not
+  held down; a subject not held down is reached as any. A record with a way ends the walk as any does, and is answered
+  before one kept with none. With the reach record unwired nothing is held down, so every record ends the walk. The
+  lookup after the dial to such a record misses runs no second walk inside the minute (`FindPeerAfterMiss` answers
+  `nothing_newer` at once): the walk already went past it. A helped walk ends on the first valid record whatever the
+  helper holds down: the record is for its asker, who dials it from its own place, and the helper's marks say only
+  that the helper cannot reach it.
 - **Result:** a record is kept with the records this host found (§ 4.8: answered to its own lookups, never served
   to others) and answered. A lookup that someone answered and nobody had a record for is
   `NotFound`, and asking for that PeerId again answers `NotFound` at once for 60 s (`kNotFoundCacheMs`, the negative

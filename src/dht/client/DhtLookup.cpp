@@ -224,6 +224,10 @@ void DhtLookup::Pump() {
     if (to_ask.empty() && (inflight_ == 0 || (record_held && open == 0))) {
       finished_ = finish = true;
       outcome.record = best_self_ ? best_self_ : best_other_;
+      if (!outcome.record && best_no_way_) {
+        outcome.record = best_no_way_;
+        outcome.no_way_here = true;
+      }
       outcome.asked = asked_ + asked_again_;
       outcome.answered = answered_;
       outcome.not_asked = not_asked_;
@@ -291,9 +295,19 @@ void DhtLookup::OnAnswer(const std::string& peer_key, DhtLookupReply reply) {
     if (answer) {
       ++answered_;
       if (answer->record && (!limits_.seq_floor || answer->record->seq > *limits_.seq_floor)) {
-        std::optional<PeerRoutingRecord>& slot = answer->self_answer ? best_self_ : best_other_;
-        if (!slot || answer->record->seq > slot->seq) {
-          slot = std::move(answer->record);
+        if (answer->no_way_here) {
+          // Kept, and ends nothing: the walk asks on for a record that gives a way.
+          const bool self = answer->self_answer;
+          if (!best_no_way_ || (self && !best_no_way_self_) ||
+              (self == best_no_way_self_ && answer->record->seq > best_no_way_->seq)) {
+            best_no_way_ = std::move(answer->record);
+            best_no_way_self_ = self;
+          }
+        } else {
+          std::optional<PeerRoutingRecord>& slot = answer->self_answer ? best_self_ : best_other_;
+          if (!slot || answer->record->seq > slot->seq) {
+            slot = std::move(answer->record);
+          }
         }
       }
       if (limits_.follow_hints) {

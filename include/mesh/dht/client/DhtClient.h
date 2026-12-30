@@ -372,6 +372,11 @@ private:
   static bool HoldsAt(const DhtReachMark& mark, const std::string& address);
   /** HeldDown, and held at `address` (HoldsAt). */
   bool HeldDownAt(const std::string& peer_id, const std::string& address) const;
+  /**
+   * Every way `record` names to its subject is held down here (DhtRecordNoWayHere; a relay of its relays entry held
+   * down at all): it does not end the host's own walk (docs/DHT.md § 4.4).
+   */
+  bool NoWayHere(const PeerRoutingRecord& record) const;
   /** `reach_gone` (else `reach_held_down`) says so and no link is up: it leaves the table. */
   bool Gone(const std::string& peer_id) const;
   /**

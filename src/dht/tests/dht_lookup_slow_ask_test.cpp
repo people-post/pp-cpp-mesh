@@ -45,6 +45,8 @@ struct World {
     bool fails = false;
     std::optional<int64_t> record_seq;
     std::vector<DhtCloserPeer> names;
+    /** Its record gives the asker no way to the target (its owner's judgement). */
+    bool no_way_here = false;
   };
 
   int64_t now = 0;
@@ -99,6 +101,7 @@ struct World {
         out.record = PeerRoutingRecord{};
         out.record->peer_id = target;
         out.record->seq = *peer.record_seq;
+        out.no_way_here = peer.no_way_here;
       }
       out.closer = peer.names;
       answer(std::move(out));
@@ -182,7 +185,8 @@ struct MovedPeer {
       }
     }
     world.peers[query] = World::Peer{9000, true, std::nullopt, {}}; // its dial outlasts the budget
-    world.peers[older] = World::Peer{older_delay_ms, false, 1, {{world.target, old_addr}}};
+    // Its record names the target only where it is held down: no way here.
+    world.peers[older] = World::Peer{older_delay_ms, false, 1, {{world.target, old_addr}}, true};
     world.peers[pointer] = World::Peer{100, false, std::nullopt, {{holder, Ma(holder, 3)}}};
     world.peers[holder] = World::Peer{100, false, 2, {}};
   }
@@ -239,6 +243,48 @@ TEST(DhtLookupSlowAskTest, NearPeersThatGaveNoAnswerDrawTheReserveAndTheWalkFind
   EXPECT_EQ(world.outcome->asked, 7u) << "the four seeds, two from the reserve, and the holder";
   for (const std::string& id : {lab.query, lab.near[0], lab.near[1], lab.near[2], lab.older, lab.pointer, lab.holder}) {
     EXPECT_EQ(world.AsksOf(id), 1u) << id;
+  }
+}
+
+// The older record first: its holder answers at once, long before the holder of the newer one is found. Its every
+// way is held down here, so it does not end the walk, which goes on to the newer record.
+TEST(DhtLookupSlowAskTest, AnOlderRecordWithNoWayHereFirstDoesNotEndTheWalk) {
+  MovedPeer lab(/*older_delay_ms=*/100);
+  World& world = lab.world;
+  DhtTableSeeds seeded = lab.Seeded();
+  world.Run(std::move(seeded.seeds), world.Limits(3, 3), std::move(seeded.reserve), lab.Skip());
+  world.RunUntil(20'000);
+  ASSERT_EQ(world.done_calls, 1u);
+  ASSERT_TRUE(world.outcome->record.has_value());
+  EXPECT_EQ(world.outcome->record->seq, 2) << "the newer record; done at " << world.done_at;
+  EXPECT_EQ(world.done_at, DhtLookup::kSlowAskMs + 200);
+}
+
+// A record with no way here is kept, the newest of them, and is the outcome when no other comes; one with a way ends
+// the walk and is the outcome, whatever the seq of those kept.
+TEST(DhtLookupSlowAskTest, ARecordWithNoWayHereIsKeptAndOneWithAWayEndsTheWalk) {
+  for (const bool with_way : {false, true}) {
+    World world;
+    world.target = Pid(7);
+    const std::vector<std::string> ids = NearestFirst(world.target, 6);
+    for (const std::string& id : ids) {
+      for (const std::string& other : ids) {
+        world.peers[id].names.push_back({other, Ma(other, 1)});
+      }
+    }
+    world.peers[ids[0]].record_seq = 3;
+    world.peers[ids[0]].no_way_here = !with_way;
+    world.peers[ids[1]].record_seq = 4; // answers later, newer
+    world.peers[ids[1]].no_way_here = true;
+    world.peers[ids[1]].delay_ms = 300;
+    world.Run({TableEntry(ids[0], 1), TableEntry(ids[1], 1), TableEntry(ids[2], 1)}, world.Limits(4, 3));
+    world.RunUntil(20'000);
+    ASSERT_EQ(world.done_calls, 1u);
+    ASSERT_TRUE(world.outcome->record.has_value());
+    EXPECT_EQ(world.outcome->record->seq, with_way ? 3 : 4) << "with a way, the one with a way; else the newest";
+    EXPECT_EQ(world.outcome->no_way_here, !with_way);
+    EXPECT_EQ(world.AsksOf(ids[3]), with_way ? 0u : 1u) << "a record with a way ends the walk; one with none does not";
+    EXPECT_EQ(world.done_at, 300);
   }
 }
 
