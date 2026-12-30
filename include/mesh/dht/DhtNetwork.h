@@ -28,9 +28,9 @@ std::string NetworkOfLink(const pp::amp::LinkSnapshotEx& link);
  * Where a peer whose word came over `link` is dialled (docs/DHT.md § 4.2): an ADP address naming `peer_id` on the
  * link's remote IP (family and IP), the IP the peer was just seen at. The dial book's address for the link's key
  * (`base.multiaddr`, where a dial of it goes) when it is the link's remote endpoint itself, IP and port; else the first
- * of `record_multiaddrs` (its own signed record's, null when none is held) on that IP, at its port; else the dial
- * book's address when it is on that IP. Empty when none is, when its record names no address (it publishes relays
- * only), when the link is not `peer_id`'s, and for a carried link, which has no remote IP of the peer's.
+ * of `record_multiaddrs` (its own signed record's, null when none is held) on that IP, at its port. Empty when
+ * neither is, when its record names no address (it publishes relays only), when the link is not `peer_id`'s, and
+ * for a carried link, which has no remote IP of the peer's.
  */
 std::string AddressOnLink(const std::string& peer_id, const pp::amp::LinkSnapshotEx& link,
                           const std::vector<std::string>* record_multiaddrs);

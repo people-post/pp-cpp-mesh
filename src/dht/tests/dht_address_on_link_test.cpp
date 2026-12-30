@@ -49,11 +49,12 @@ TEST(DhtAddressOnLinkTest, TheDialBooksAddressWhenItIsTheLinksOwnEndpoint) {
   EXPECT_EQ(AddressOnLink(kPeer, Direct(V4(203, 0, 113, 7, 4001), book), &record), book);
 }
 
-TEST(DhtAddressOnLinkTest, ElseTheDialBooksAddressOnTheLinksIp) {
+TEST(DhtAddressOnLinkTest, TheDialBooksAddressAtAnotherPortOfTheLinksIpIsNoAddress) {
+  // The book names the link's IP but not the endpoint the link is at: no address, with or without a record held.
   const std::string book = At(V4(203, 0, 113, 7, 4001));
   const std::vector<std::string> elsewhere = {At(V4(198, 51, 100, 1, 4001))};
-  EXPECT_EQ(AddressOnLink(kPeer, Direct(V4(203, 0, 113, 7, 50000), book), &elsewhere), book);
-  EXPECT_EQ(AddressOnLink(kPeer, Direct(V4(203, 0, 113, 7, 50000), book), nullptr), book) << "no record held";
+  EXPECT_EQ(AddressOnLink(kPeer, Direct(V4(203, 0, 113, 7, 50000), book), &elsewhere), "");
+  EXPECT_EQ(AddressOnLink(kPeer, Direct(V4(203, 0, 113, 7, 50000), book), nullptr), "") << "no record held";
 }
 
 TEST(DhtAddressOnLinkTest, NoneOnTheLinksIpIsNoAddress) {

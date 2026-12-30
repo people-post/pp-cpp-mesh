@@ -49,7 +49,7 @@ std::string AddressOnLink(const std::string& peer_id, const pp::amp::LinkSnapsho
       return multiaddr;
     }
   }
-  return on_its_ip(link.base.multiaddr, /*port_too=*/false) ? link.base.multiaddr : std::string();
+  return {};
 }
 
 std::string NetworkOfAddress(const std::string_view multiaddr) {

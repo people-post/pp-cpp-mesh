@@ -309,7 +309,7 @@ public:
   /**
    * A DHT participant was heard from over an authenticated exchange on `link` (the one its answer or its store came
    * over): admit or refresh it, counted under the link's network (`NetworkOfLink`) and dialled at an address on the
-   * link's IP (`AddressOnLink`: its own signed `record`'s there, else the dial book's), as DhtRoutingTable::NoteHeard
+   * link's IP (`AddressOnLink`: the link's own endpoint, else its own signed `record`'s there), as DhtRoutingTable::NoteHeard
    * says. A full bucket's oldest, quiet long enough, is pinged (§ 4.2). What the table did; `Rejected` when the link
    * is gone or is not `peer_id`'s. Every way into the table goes through it.
    */

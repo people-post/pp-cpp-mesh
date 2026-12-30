@@ -104,12 +104,12 @@ rebuilt from the query peers at start). Thread-safe: the server and the client s
   (§ 4.2a), its `pong` said so. A `closer_peers` entry is a *hint* to ask, never a table entry by itself. The peer is
   heard over the link the word came on (the RPC's, or the `store`'s), and its dial address is on that link's IP
   (`AddressOnLink`): the dial book's address for the peer when it is that link's own remote endpoint; else the first
-  address on that IP of the peer's own signed record (the one its `store` or its answer carried, else the one held),
-  at the record's port; else the dial book's address on that IP. A record that names no address (relays only, § 8.5)
-  gives none. A link over a carrier (§ 8.3) gives none: a newcomer heard only there is not admitted, and an entry
-  heard there keeps its address. So a query peer whose record we do not hold yet is admitted where it was dialled;
-  while taking part, the client looks those records up all the same (checked every 15 s; one nobody has is asked
-  about after 1 min, then twice as long each time, at most 30 min; `kWarmSeconds`, `kWarmMissFirstMs`,
+  address on that IP of the peer's own signed record (the one its `store` or its answer carried, else the one held), at
+  the record's port; else none, and it is not admitted. A record that names no address (relays only, § 8.5) gives none.
+  A link over a carrier (§ 8.3) gives none: a newcomer heard only there is not admitted, and an entry heard there keeps
+  its address. So a query peer whose record we do not hold yet is admitted where it was dialled (the link's own
+  endpoint); while taking part, the client looks those records up all the same (checked every 15 s; one nobody has is
+  asked about after 1 min, then twice as long each time, at most 30 min; `kWarmSeconds`, `kWarmMissFirstMs`,
   `kWarmMissMaxMs`).
 - **Full bucket:** the oldest entry stays; the newcomer waits in a replacement list (8, newest kept). When the oldest
   has not been heard from for 15 min (`kQuietBeforePingMs`) it gets a `ping`: it stays if it answers `pong` with its
@@ -219,12 +219,12 @@ is now:
   book unproven (the peer's word; only this host's own completed dial proves it, § 6); one at the `seq` held (its STORE
   here, or a lookup of this host's own, came first) is neither, and moves the entry all the same. The entry (or the
   replacement) moves only to an address on the IP the link came from, by § 4.2's rule (`AddressOnLink`: the record's
-  first there, at the record's port, unless the dial book holds that link's own endpoint, else the dial book's address
-  on that IP): its address and the network it is counted under (§ 4.2 Diversity: on a network that holds its share
-  already, it leaves), not when it was heard nor its place in the bucket. A record that names no address on that IP,
-  with none in the dial book there either, moves nothing (a host whose source IP is not one it names, such as a
-  multi-homed one, or one behind a NAT that names only its LAN address, stays where it was, moved as before by the
-  host's own asks). A record below the `seq` held (an older one) changes nothing, nor does any other answer.
+  first there, at the record's port, unless the dial book holds that link's own endpoint): its address and the network
+  it is counted under (§ 4.2 Diversity: on a network that holds its share already, it leaves), not when it was heard nor
+  its place in the bucket. A record that names no address on that IP moves nothing (a host whose source IP is not one it
+  names, such as a multi-homed one, or one behind a NAT that names only its LAN address, stays where it was, moved as
+  before by the host's own asks). A record below the `seq` held (an older one) changes nothing, nor does any other
+  answer.
 - **Bounds:** after an ask a peer is held, however often it links in and from wherever: a link in within its hold
   asks nothing. The hold starts when the ask goes, a minute at first (`DhtClient::kFollowAskPerPeerMs`); each answer
   that moved nothing (an older record, no address on the link's IP, the address the entry holds, or no record of its
@@ -610,10 +610,11 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   RPC bound.
 - **Eclipse:** v1 mitigations above; the lab measures how many hostile nodes it takes. The subnet share counts the
   network an entry was last heard from on (§ 4.2 Diversity), and a record cannot point an entry at an IP its peer was
-  not heard from on: every way in takes its address on the IP of the link the word came over. Candidates (§ 4.2a) take
-  hints from the host's own walks only, at most one a bucket from each server at a time and 2 from one subnet, picked at
-  random, and admit only a peer whose own pong says it takes part. They fill only a bucket's room: a full bucket takes
-  none and no entry is pushed out for one, the subnet share holds, and at most 4 are pinged a minute.
+  not heard from on: every way in takes its address on the IP of the link the word came over, at the link's own endpoint
+  or at a port the peer's own signed record names there, never one a hint or another peer names. Candidates (§ 4.2a)
+  take hints from the host's own walks only, at most one a bucket from each server at a time and 2 from one subnet,
+  picked at random, and admit only a peer whose own pong says it takes part. They fill only a bucket's room: a full
+  bucket takes none and no entry is pushed out for one, the subnet share holds, and at most 4 are pinged a minute.
 - **Helping (§ 8):** a helper sees whom each asker looks for. The cover that many askers give one another grows with
   a helper's volume and is promised nowhere. `ByTarget` limits each helper to a share of an asker's targets; `InTurn`
   spreads load and lets each learn all of them in time (§ 8.4). Neither hides a target from the helper asked. Step 1
