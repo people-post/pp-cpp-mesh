@@ -114,10 +114,12 @@ the query peers at start). Thread-safe: the server and the client share one tabl
 - **Liveness (D5):** the reach record marks a peer Down when a dial to it fails or its link is lost (PEER_REACH.md
   § 4.2a says which failures count). The host wires three reads of it (`WireDhtReach` over
   `MeshConnectivity::ReachFacts` does all three): `reach_held_down` (held down until its retry time, 5 min after a
-  first failure), `reach_gone` (held down at its second failure in a row or later, `ReachGone`) and `reach_mark` (the
-  failures in a row, and the addresses the last was taken at). A peer with a link up is neither held down nor gone
-  here. A query peer is never held down: in this host's own outage every peer it dials fails, and the query peers,
-  still asked, are what bring it back (its table entry can be gone like any other).
+  first failure), `reach_gone` (held down, with a second failure at least a minute after the first, a failure in a
+  row: `ReachGone`, `kReachGoneSpanMs`) and `reach_mark` (the failures in a row, and the addresses the last was taken
+  at). One reach takes its failures within seconds (a redial in its budget, a dial still out when it ends), as do two
+  jobs dialing at once; a minute between them says the peer stayed away. A peer with a link up is neither held down
+  nor gone here. A query peer is never held down: in this host's own outage every peer it dials fails, and the query
+  peers, still asked, are what bring it back (its table entry can be gone like any other).
   - **Held down, not gone:** not dialled, not stored at, at the addresses its mark names; its table entry stays,
     passed over by walks (as a seed and as a hint) and by a full bucket's ping (the newcomer waits as a replacement)
     until the retry time, then asked again.
@@ -130,8 +132,8 @@ the query peers at start). Thread-safe: the server and the client share one tabl
     over unless a held record names it elsewhere. A helped walk passes a held-down peer over wherever it is named:
     an asker's target is no reason to dial it.
   - **Stated limit:** an outage of this host's own that lasts past the retry time, while its query peers stay
-    reachable, can take a second failure from entries dialled twice in it; those are gone, and the query peers' answers
-    refill the table.
+    reachable, can take a second failure, minutes after the first, from entries dialled twice in it; those are gone,
+    and the query peers' answers refill the table.
   - **What it says:** an INFO line each time the DHT acts on a mark (`dht: acted on a reach mark peer=… at=…
     fails_in_row=… outcome=held_down|gone`; a held-down peer once per failure count in 5 min) and three counts
     (`reach_marks_acted_on`, `reach_gone_removed`, `reach_held_asked_elsewhere` in the DHT stats; the status's `reach`

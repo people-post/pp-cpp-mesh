@@ -340,8 +340,8 @@ struct AmpDhtProtocolConfig {
    * The held-down peer has failed often enough to leave the routing table (docs/DHT.md § 4.2): SweepHeldDown, and a
    * full bucket's oldest due a ping, remove it. A peer held down and not gone stays in the table, passed over where its
    * mark holds it until the record lets it be dialled again. Unset: `reach_held_down` (a peer held down leaves at
-   * once). As WireDhtReach wires it: held down after two failures in a row (ReachGone,
-   * include/mesh/reach/PeerReachSelect.h).
+   * once). As WireDhtReach wires it: held down, with a second failure at least a minute after the first (a failure in
+   * a row; ReachGone, include/mesh/reach/PeerReachSelect.h).
    */
   std::function<bool(const std::string& peer_id)> reach_gone;
   /** The mark on a peer `reach_held_down` names (DhtReachMark). Unset: none known, the peer held at every address. */

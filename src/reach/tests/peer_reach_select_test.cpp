@@ -54,17 +54,35 @@ TEST(PeerReachSelectTest, APeerHeldDownIsNotDialedUntilItsRetryTime) {
   EXPECT_TRUE(due.down.empty());
 }
 
-// The DHT's table lets a held-down peer go at its second failure in a row (docs/DHT.md § 4.2); past its retry time it
-// is neither held nor gone.
+// The DHT's table lets a held-down peer go at a second failure in a row a minute or more after the first
+// (docs/DHT.md § 4.2); past its retry time it is neither held nor gone.
 TEST(PeerReachSelectTest, APeerIsGoneWhenHeldDownAtItsSecondFailureInARow) {
   ReachCandidate once = Down("x", kNow + 1);
   once.facts.fails_in_row = 1;
+  once.facts.down_since_ms = kNow - kReachGoneSpanMs;
+  once.facts.last_fail_ms = once.facts.down_since_ms;
   EXPECT_TRUE(ReachHeldDown(once.facts, kNow));
   EXPECT_FALSE(ReachGone(once.facts, kNow)) << "one failure: passed over, kept";
   ReachCandidate twice = once;
   twice.facts.fails_in_row = 2;
+  twice.facts.last_fail_ms = kNow;
   EXPECT_TRUE(ReachGone(twice.facts, kNow));
   EXPECT_FALSE(ReachGone(twice.facts, kNow + 1)) << "past its retry time: dialled again";
+}
+
+// Gone needs the row's last failure a minute after its first: 59.999 s is not enough, 60 s is.
+TEST(PeerReachSelectTest, APeerIsGoneOnlyWhenItsFailuresSpanAMinute) {
+  EXPECT_EQ(kReachGoneSpanMs, 60'000);
+  ReachCandidate x = Down("x", kNow + 1);
+  x.facts.fails_in_row = 2;
+  x.facts.down_since_ms = kNow - 60'000;
+  x.facts.last_fail_ms = kNow - 1;
+  EXPECT_FALSE(ReachGone(x.facts, kNow)) << "59.999 s apart";
+  x.facts.last_fail_ms = kNow;
+  EXPECT_TRUE(ReachGone(x.facts, kNow)) << "60 s apart";
+  x.facts.fails_in_row = 5;
+  x.facts.last_fail_ms = kNow - 1;
+  EXPECT_FALSE(ReachGone(x.facts, kNow)) << "however many failures within the minute";
 }
 
 // WireDhtReach reads each answer from the facts at the record's clock.
@@ -83,6 +101,9 @@ TEST(PeerReachSelectTest, TheDhtsLivenessIsWiredFromTheFacts) {
   EXPECT_EQ(config.reach_mark("x").fails_in_row, 1);
   EXPECT_EQ(config.reach_mark("x").failed_at, x.facts.failed_at);
   x.facts.fails_in_row = 2;
+  EXPECT_FALSE(config.reach_gone("x")) << "both failures at once";
+  x.facts.down_since_ms = kNow - kReachGoneSpanMs;
+  x.facts.last_fail_ms = kNow;
   EXPECT_TRUE(config.reach_gone("x"));
   now = kNow + 1;
   EXPECT_FALSE(config.reach_held_down("x"));

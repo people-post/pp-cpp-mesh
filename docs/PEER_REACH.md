@@ -123,8 +123,9 @@ Built to docs/DHT.md (its § 7 has the steps):
   `Warm` look a peer with no address up (`MeshHopPolicy::dht_lookup`, `Early` by default; DHT.md § 8.4).
 - Liveness is the reach record's (`reach_held_down`, `reach_gone`, `reach_mark`, wired by the host;
   `WireDhtReach` wires all three from `MeshConnectivity::ReachFacts`): a peer it holds down is not
-  asked at the addresses it failed at and is passed over until its retry time; at its second failure
-  in a row it is gone and leaves the table. A query peer is never held down there (DHT.md § 4.2).
+  asked at the addresses it failed at and is passed over until its retry time; at a second failure
+  at least a minute after the first (a failure in a row) it is gone and leaves the table. A query
+  peer is never held down there (DHT.md § 4.2).
   The soft reputation counts only malformed or wrongly signed answers.
 - Consumers: hop lists (`DhtDiscovered` affinity), peer lookups before an open. DHT hops are scoped
   Public (§ 6).

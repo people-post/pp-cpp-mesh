@@ -1,5 +1,6 @@
 // What the DHT does with the reach record's marks (docs/DHT.md § 4.2, Liveness): a query peer is never held down, an
-// entry leaves the table at its second failure in a row, and a mark holds its peer at the address it failed at only.
+// entry leaves the table at a failure in a row a minute after its first, and a mark holds its peer at the address it
+// failed at only.
 // The host under test (A) runs a DhtClient over its own routing table, its liveness wired from a real reach record
 // (WireDhtReach) that A's link events feed; every other node is a scripted DHT server on the same hub.
 #include "mesh/dht/DhtKey.h"
@@ -334,7 +335,8 @@ TEST(ReachDhtMarksTest, AnOwnOutageLeavesTheTableAndTheQueryPeersAreStillAsked) 
   EXPECT_EQ(net.table->Size(), table_before) << "the table is as it was";
 }
 
-// SweepHeldDown keeps an entry after one failure and removes it after two in a row.
+// SweepHeldDown keeps an entry after one failure, and after a second one second later (one reach's redial); it removes
+// it at a failure in a row a minute after the first.
 TEST(ReachDhtMarksTest, TheSweepRemovesAnEntryAtItsSecondFailureInARow) {
   MarksNet net;
   Node* q = net.AddServer(2);
@@ -344,16 +346,37 @@ TEST(ReachDhtMarksTest, TheSweepRemovesAnEntryAtItsSecondFailureInARow) {
   net.Mark(x->peer_id, x->ma);
   net.client->SweepHeldDown();
   EXPECT_TRUE(net.table->Contains(x->peer_id)) << "held down once: passed over, kept";
+  net.clock->Advance(1000);
+  net.Mark(x->peer_id, x->ma);
+  ASSERT_EQ(net.record.Facts(x->peer_id, 0).fails_in_row, 2);
+  net.client->SweepHeldDown();
+  EXPECT_TRUE(net.table->Contains(x->peer_id)) << "two failures a second apart: kept";
   EXPECT_EQ(net.client->OutboundStats().reach_gone_removed, 0u);
+  net.clock->Advance(kReachGoneSpanMs - 1000);
   net.Mark(x->peer_id, x->ma);
   net.client->SweepHeldDown();
-  EXPECT_FALSE(net.table->Contains(x->peer_id)) << "the second failure in a row: gone";
+  EXPECT_FALSE(net.table->Contains(x->peer_id)) << "a failure in a row a minute after the first: gone";
   EXPECT_EQ(net.client->OutboundStats().reach_gone_removed, 1u);
-  EXPECT_EQ(net.client->OutboundStats().reach_marks_acted_on, 1u);
+}
+
+// Two failures a minute apart, with nothing between them: the sweep removes the entry.
+TEST(ReachDhtMarksTest, TheSweepRemovesAnEntryFailedTwiceAMinuteApart) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  Node* x = net.AddServer(20);
+  net.MakeA({q});
+  net.InTable(*x, x->ma);
+  net.Mark(x->peer_id, x->ma);
+  net.clock->Advance(kReachGoneSpanMs);
+  net.Mark(x->peer_id, x->ma);
+  net.client->SweepHeldDown();
+  EXPECT_FALSE(net.table->Contains(x->peer_id)) << "gone";
+  EXPECT_EQ(net.client->OutboundStats().reach_gone_removed, 1u);
 }
 
 // A full bucket's oldest, due a ping (quiet for 15 min) when a newcomer is heard: held down once, it is passed over
-// (not pinged, it stays, the newcomer waits as a replacement); gone, it leaves and the newcomer moves in.
+// (not pinged, it stays, the newcomer waits as a replacement), and again after a second failure a second later; gone (a
+// failure in a row a minute after the first), it leaves and the newcomer moves in.
 TEST(ReachDhtMarksTest, AFullBucketsOldestHeldDownOnceStaysAndLeavesWhenGone) {
   MarksNet net;
   Node* q = net.AddServer(2);
@@ -386,6 +409,15 @@ TEST(ReachDhtMarksTest, AFullBucketsOldestHeldDownOnceStaysAndLeavesWhenGone) {
   EXPECT_EQ(oldest->find_peer_asks, oldest_asks);
   EXPECT_EQ(net.client->OutboundStats().reach_marks_acted_on, 1u) << "passed over: once a mark";
 
+  net.clock->Advance(1000);
+  net.Mark(oldest->peer_id, oldest->ma);
+  ASSERT_EQ(net.record.Facts(oldest->peer_id, 0).fails_in_row, 2);
+  EXPECT_EQ(net.client->NoteHeard(newcomer->peer_id, newcomer->ma), DhtRoutingTable::Heard::Pending);
+  EXPECT_TRUE(net.table->Contains(oldest->peer_id)) << "two failures seconds apart: passed over, it stays";
+  EXPECT_FALSE(net.table->Contains(newcomer->peer_id));
+  EXPECT_EQ(net.FailedDials(oldest->peer_id), 0u) << "not pinged";
+
+  net.clock->Advance(kReachGoneSpanMs);
   net.Mark(oldest->peer_id, oldest->ma);
   EXPECT_EQ(net.client->NoteHeard(newcomer->peer_id, newcomer->ma), DhtRoutingTable::Heard::Pending);
   EXPECT_FALSE(net.table->Contains(oldest->peer_id)) << "gone: it leaves";

@@ -49,13 +49,20 @@ inline bool ReachHeldDown(const PeerReachFacts& facts, const int64_t now_ms) {
 
 /** Failures in a row a held-down peer has before it is gone from the DHT's table (ReachGone). */
 inline constexpr int kReachGoneFailsInRow = 2;
+/**
+ * How long after the row's first failure its last must be for the peer to be gone (ReachGone): the shortest hold.
+ * One reach (its redials, a dial it left out) or two jobs dialing at once take their failures within seconds.
+ */
+inline constexpr int64_t kReachGoneSpanMs = PeerReachRecord::kRetryRefusedMs;
 
 /**
- * Held down at its second failure in a row or later: the DHT's table lets it go (AmpDhtProtocolConfig::reach_gone,
- * docs/DHT.md § 4.2). One failure only passes it over until its retry time.
+ * Held down, with a second failure in a row at least kReachGoneSpanMs after the row's first: the DHT's table lets it
+ * go (AmpDhtProtocolConfig::reach_gone, docs/DHT.md § 4.2). Failures closer together only pass it over until its
+ * retry time.
  */
 inline bool ReachGone(const PeerReachFacts& facts, const int64_t now_ms) {
-  return ReachHeldDown(facts, now_ms) && facts.fails_in_row >= kReachGoneFailsInRow;
+  return ReachHeldDown(facts, now_ms) && facts.fails_in_row >= kReachGoneFailsInRow &&
+         facts.last_fail_ms - facts.down_since_ms >= kReachGoneSpanMs;
 }
 
 /**
