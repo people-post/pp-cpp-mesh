@@ -479,7 +479,10 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   self record, checked against the device's public key before it goes out); the capabilities to publish;
   `reach_held_down`, `reach_gone` and `reach_mark` (the reach record, D5; `WireDhtReach` wires them, § 4.2); the
   tunables (`MeshDhtConfig`, below). The host fills in what is left unset: the query peers (kept current as the seeds
-  and the directory change), the published addresses and relays, and the gate.
+  and the directory change), the published addresses and relays, and the gate. A client (it takes no part and serves
+  nothing) is configured by `ConfigureDhtClient` (README, "The host methods"): its query peers, `reach_held_down`, the
+  tunables, and the asker's side of § 8.4 (`lookup`: `QueryPeers` unless `Helped`; `helpers`, `helper_order`,
+  `helper_order_secret`); `participate` off, no DHT served.
 - **Serve** (`MeshHostConfig::services.dht`, a ServingNode; `MeshHost::RefreshAmpDhtHosting` changes it live).
 - **Look up**: a mesh port's open and `Warm` look a peer with no known address up themselves
   (`MeshHopPolicy::dht_lookup`, `Early` by default; a consumer turns it to `AfterMiss` or `Off`, § 8.4);
@@ -490,7 +493,9 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   `DhtDiscovered` affinity, scoped Public (§ 2).
 - **Status**: `MeshHost::DhtOpsStatusJson` / `DhtOpsStats` — started, participate, cached records (a PeerId once; `found_records`
   of them found by its lookups), routing contacts, inbound and outbound counts, soft-reputation skips,
-  `records_update_needed`, `records_older`, `publish_backoff_seconds`, `publish_settle_seconds`.
+  `records_update_needed`, `records_older`, `publish_backoff_seconds`, `publish_settle_seconds`; `reach`: `wired`
+  (v16.17.0; true when `reach_held_down` is set, so the reach record holds peers down; false, the DHT holds none down)
+  and the counts of what it did with the marks (§ 4.2).
 
 `MeshDhtConfig` (pp-cpp-mesh-types `MeshConfigTypes.h`):
 
@@ -504,6 +509,9 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
 | `inbound_rate_window_seconds` | 60 | that window |
 | `soft_reputation_penalty_threshold` | 3 | bad answers before a peer's cooldown |
 | `soft_reputation_cooldown_seconds` | 300 | the cooldown |
+
+A client reads `find_peer_timeout_ms`, `max_concurrent_lookups`, `k_bucket_size` and the two `soft_reputation_*`;
+`record_ttl_seconds` is read at a publish (a host that takes part) and the two `inbound_*` by a server.
 
 ### 4.8 Limits
 
