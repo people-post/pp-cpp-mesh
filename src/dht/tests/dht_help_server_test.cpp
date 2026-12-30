@@ -9,6 +9,8 @@
 #include "amp/link/InboundReply.h"
 #include "amp/link/LinkEvents.h"
 #include "amp/link/PeerId.h"
+#include "common/Utilities.h"
+#include "crypto/MlDsa.h"
 
 #include <gtest/gtest.h>
 
@@ -869,6 +871,113 @@ TEST(DhtHelpServerTest, AHelpedWalkLeavesTheDialBookAsItFoundIt) {
   EXPECT_TRUE(own_dialled) << "the host's own lookup dialled the hint";
   EXPECT_FALSE(h.runtime_b->GetLinkSnapshot(kNobodyElse).has_endpoint)
       << "nobody answered there: the host's own lookup took it back too";
+}
+
+/** A peer nobody runs: its own record, signed with its key, naming one address where nobody answers. */
+struct Absent {
+  std::string peer_id;
+  std::string address;
+  crypto::MlDsaKeyPair keys;
+
+  static Absent Make() {
+    Absent out;
+    auto keys = crypto::MlDsa::GenerateKeyPair();
+    EXPECT_TRUE(static_cast<bool>(keys));
+    out.keys = keys.valueOr(crypto::MlDsaKeyPair{});
+    out.peer_id = pp::amp::PeerIdFromIdentityKey(out.keys.public_key);
+    out.address = pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(10, 0, 9, 9, 9), out.peer_id).valueOr("");
+    EXPECT_FALSE(out.address.empty());
+    return out;
+  }
+
+  PeerRoutingRecord Record(const int64_t seq) const {
+    PeerRoutingRecord record;
+    record.peer_id = peer_id;
+    record.seq = seq;
+    record.issued_at = util::NowUnixMs() / 1000;
+    record.multiaddrs = {address};
+    record.public_key_b64 = PeerRoutingPublicKeyB64(keys.public_key).valueOr("");
+    auto signed_record = SignPeerRoutingRecord(std::move(record), keys.secret_key);
+    EXPECT_TRUE(static_cast<bool>(signed_record));
+    return signed_record.valueOr(PeerRoutingRecord{});
+  }
+
+  /** B's reach record holds it down at its address (wired, or with only the mark given when `wired` is off). */
+  std::function<void(AmpDhtProtocolConfig&)> HeldDownOnB(const bool wired = true) const {
+    return [id = peer_id, at = address, wired](AmpDhtProtocolConfig& cfg) {
+      if (wired) {
+        cfg.reach_held_down = [id](const std::string& peer_id) { return peer_id == id; };
+      }
+      cfg.reach_mark = [at](const std::string&) { return DhtReachMark{2, {at}}; };
+    };
+  }
+};
+
+/** B's own lookup of `target`, after a miss or not, settled. */
+AmpDhtProtocol::FindPeerRoe OwnLookup(Helper& helper, const std::string& target, const bool after_miss) {
+  SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+  auto done = [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); };
+  if (after_miss) {
+    helper.b->FindPeerAfterMiss(target, done);
+  } else {
+    helper.b->FindPeer(target, done);
+  }
+  helper.h->PumpUntil([&] { return wait.IsSettled(); }, 20'000);
+  EXPECT_TRUE(wait.IsSettled());
+  return wait.Wait(std::chrono::seconds(1), AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::Timeout, "unsettled"));
+}
+
+// A record whose every way this host holds down does not end its own walk, which asks on to its end and keeps it
+// (docs/DHT.md § 4.4). That walk was the one a lookup after a miss would run: the lookup after the dial to it misses
+// answers at once, with no second walk.
+TEST(DhtHelpServerTest, AWalkPastARecordWithNoWayHereRunsNoSecondWalkAfterTheMiss) {
+  const Absent x = Absent::Make();
+  Helper helper = Helper::Make(true, x.HeldDownOnB());
+  helper.RNames({}, {x.Record(5)});
+  const uint64_t issued = helper.b->Stats().find_peer_issued;
+
+  const auto found = OwnLookup(helper, x.peer_id, false);
+  ASSERT_TRUE(static_cast<bool>(found)) << found.error().message;
+  EXPECT_EQ(found->record.seq, 5) << "kept, and answered: the newest record seen";
+  EXPECT_EQ(helper.b->Stats().find_peer_issued, issued + 1);
+
+  const auto after = OwnLookup(helper, x.peer_id, true);
+  ASSERT_TRUE(static_cast<bool>(after)) << after.error().message;
+  EXPECT_TRUE(after->nothing_newer);
+  EXPECT_EQ(helper.b->Stats().find_peer_issued, issued + 1) << "one walk";
+  EXPECT_EQ(helper.b->Stats().after_miss_lookups, 0u);
+}
+
+// With the reach record unwired nothing is held down: the record ends the walk as any does, and the lookup after a
+// miss walks past it.
+TEST(DhtHelpServerTest, WithTheReachRecordUnwiredARecordEndsTheWalkAsAnyDoes) {
+  const Absent x = Absent::Make();
+  Helper helper = Helper::Make(true, x.HeldDownOnB(/*wired=*/false));
+  helper.RNames({}, {x.Record(5)});
+  const uint64_t issued = helper.b->Stats().find_peer_issued;
+
+  const auto found = OwnLookup(helper, x.peer_id, false);
+  ASSERT_TRUE(static_cast<bool>(found)) << found.error().message;
+  EXPECT_EQ(found->record.seq, 5);
+  const auto after = OwnLookup(helper, x.peer_id, true);
+  ASSERT_TRUE(static_cast<bool>(after)) << after.error().message;
+  EXPECT_TRUE(after->nothing_newer);
+  EXPECT_EQ(helper.b->Stats().after_miss_lookups, 1u) << "a lookup after a miss, walked";
+  EXPECT_EQ(helper.b->Stats().find_peer_issued, issued + 2);
+}
+
+// A helped walk's record is for its asker, who dials it from its own place: the helper's marks say only that the
+// helper cannot reach it. The walk ends on the first valid record, as any helped walk does (docs/DHT.md § 4.4).
+TEST(DhtHelpServerTest, AHelpedWalkEndsOnTheFirstValidRecordWhateverTheHelperHoldsDown) {
+  const Absent x = Absent::Make();
+  Helper helper = Helper::Make(true, x.HeldDownOnB());
+  helper.RNames(helper.NamedAtR(3), {x.Record(5)}); // and peers that would be asked next, if the walk went on
+  const uint64_t asks = helper.b->Stats().help_asks;
+
+  const common::Object walked = helper.FindPeer(x.peer_id, common::Value(true));
+  EXPECT_EQ(RecordsIn(walked), 1u) << common::DumpJson(walked);
+  EXPECT_TRUE(walked.getIf<bool>("walked").value_or(false));
+  EXPECT_EQ(helper.b->Stats().help_asks, asks + 1) << "R alone: the walk ended on its record";
 }
 
 } // namespace

@@ -14,9 +14,12 @@ void DhtLookup::Run(const std::string& target_peer_id, std::vector<DhtLookupCand
 }
 
 void DhtLookup::RunSkippingAt(const std::string& target_peer_id, std::vector<DhtLookupCandidate> seeds,
-                              const Limits limits, Ask ask, SkipAt skip, Done done) {
+                              const Limits limits, Ask ask, SkipAt skip, Done done, DhtLookupReserve reserve) {
   auto lookup = std::make_shared<DhtLookup>(target_peer_id, limits, std::move(ask), Skip{}, std::move(done));
   lookup->skip_ = std::move(skip);
+  if (limits.stop_at_record) {
+    lookup->reserve_ = std::move(reserve); // a walk to the k closest looks for no record: it draws none
+  }
   {
     std::lock_guard lock(lookup->mutex_);
     for (DhtLookupCandidate& seed : seeds) {
@@ -115,6 +118,49 @@ bool DhtLookup::StopIssuingLocked() const {
          limits_.clocks.SteadyMs() >= deadline_ms_;
 }
 
+bool DhtLookup::SlowLocked(const Entry& entry, const int64_t now_ms) {
+  return entry.state == State::Asking && now_ms - entry.asked_at_ms >= kSlowAskMs;
+}
+
+bool DhtLookup::GaveNoAnswerLocked(const Entry& entry, const int64_t now_ms) {
+  return entry.state == State::Failed || (entry.state == State::Fresh && entry.candidate.after_failure) ||
+         SlowLocked(entry, now_ms);
+}
+
+void DhtLookup::DrawReserveLocked(const int64_t now_ms, size_t& open, std::vector<DhtLookupCandidate>& to_ask) {
+  if (reserve_next_ >= reserve_.entries.size() || reserve_drawn_ >= limits_.alpha) {
+    return;
+  }
+  // One entry for each near peer that gave no answer: those passed over at seeding, and each asked one that failed or
+  // is slow. Every peer asked is at or nearer than the farthest asked, so all of them count; each one once, whatever
+  // it went through (slow, then failed). At most alpha in all.
+  size_t no_answer = reserve_.passed_over;
+  for (const Entry& entry : shortlist_) {
+    no_answer += GaveNoAnswerLocked(entry, now_ms) ? 1 : 0;
+  }
+  const size_t due = std::min(no_answer, limits_.alpha);
+  while (reserve_drawn_ < due && reserve_next_ < reserve_.entries.size() && open < limits_.alpha &&
+         asked_ < limits_.max_asks) {
+    DhtLookupCandidate& candidate = reserve_.entries[reserve_next_++];
+    const std::string key = candidate.peer_key;
+    if (!seen_.contains(key)) {
+      AddLocked(std::move(candidate)); // a hint that named it already keeps its own address
+    }
+    const auto it =
+        std::find_if(shortlist_.begin(), shortlist_.end(), [&](const Entry& e) { return e.candidate.peer_key == key; });
+    if (it == shortlist_.end() || it->state != State::Fresh || it->candidate.after_failure) {
+      continue; // asked already (a hint named it): the next one takes its turn
+    }
+    it->state = State::Asking;
+    it->asked_at_ms = now_ms;
+    ++inflight_;
+    ++open;
+    ++asked_;
+    ++reserve_drawn_;
+    to_ask.push_back(it->candidate);
+  }
+}
+
 void DhtLookup::Pump() {
   std::vector<DhtLookupCandidate> to_ask;
   bool finish = false;
@@ -124,40 +170,64 @@ void DhtLookup::Pump() {
     if (finished_) {
       return;
     }
+    const int64_t now_ms = limits_.clocks.SteadyMs();
+    // The asks in flight that are not slow: held to alpha. A slow one keeps no slot, so the next goes beside it.
+    size_t open = 0;
+    for (const Entry& entry : shortlist_) {
+      open += entry.state == State::Asking && !SlowLocked(entry, now_ms) ? 1 : 0;
+    }
+    const auto send = [&](Entry& entry) {
+      entry.state = State::Asking;
+      entry.asked_at_ms = now_ms;
+      ++inflight_;
+      ++open;
+      to_ask.push_back(entry.candidate);
+    };
     if (!StopIssuingLocked()) {
-      // The k closest that have not failed, a peer due to be asked again not among them (it takes no one's place);
-      // ask the fresh ones, closest first. Then, with the slots left, the peers due to be asked again.
+      // The k closest that have not failed and are not slow, a peer due to be asked again not among them (it takes no
+      // one's place); ask the fresh ones, closest first. Then, with the slots left, the peers due to be asked again.
       const auto due_again = [](const Entry& e) { return e.state == State::Fresh && e.candidate.after_failure; };
       size_t considered = 0;
+      bool window_left = false; // a fresh one among the k closest, not asked yet
       for (size_t i = 0; i < shortlist_.size() && considered < limits_.k; ++i) {
         Entry& entry = shortlist_[i];
-        if (entry.state == State::Failed || entry.state == State::NotAsked || due_again(entry)) {
+        if (entry.state == State::Failed || entry.state == State::NotAsked || due_again(entry) ||
+            SlowLocked(entry, now_ms)) {
           continue;
         }
         ++considered;
-        if (entry.state != State::Fresh || inflight_ >= limits_.alpha || asked_ >= limits_.max_asks) {
+        if (entry.state != State::Fresh) {
           continue;
         }
-        entry.state = State::Asking;
-        ++inflight_;
+        if (open >= limits_.alpha || asked_ >= limits_.max_asks) {
+          window_left = true;
+          continue;
+        }
+        send(entry);
         ++asked_;
-        to_ask.push_back(entry.candidate);
       }
       for (Entry& entry : shortlist_) {
-        if (inflight_ >= limits_.alpha) {
+        if (open >= limits_.alpha) {
           break;
         }
         if (due_again(entry)) {
-          entry.state = State::Asking;
-          ++inflight_;
+          send(entry);
           ++asked_again_;
-          to_ask.push_back(entry.candidate);
         }
       }
+      if (!window_left) {
+        DrawReserveLocked(now_ms, open, to_ask);
+      }
     }
-    if (to_ask.empty() && inflight_ == 0) {
+    // With a record, the walk asks nobody new: it ends once the asks not slow settle (a slow one is let go).
+    const bool record_held = limits_.stop_at_record && (best_self_ || best_other_);
+    if (to_ask.empty() && (inflight_ == 0 || (record_held && open == 0))) {
       finished_ = finish = true;
       outcome.record = best_self_ ? best_self_ : best_other_;
+      if (!outcome.record && best_no_way_) {
+        outcome.record = best_no_way_;
+        outcome.no_way_here = true;
+      }
       outcome.asked = asked_ + asked_again_;
       outcome.answered = answered_;
       outcome.not_asked = not_asked_;
@@ -184,7 +254,18 @@ void DhtLookup::Pump() {
     }
     return;
   }
+  if (to_ask.empty()) {
+    return;
+  }
   auto self = shared_from_this();
+  if (limits_.post_after) {
+    // Looked at again when these turn slow: the next may then be asked beside them.
+    limits_.post_after(std::chrono::milliseconds(kSlowAskMs), [weak = std::weak_ptr<DhtLookup>(self)] {
+      if (const auto lookup = weak.lock()) {
+        lookup->Pump();
+      }
+    });
+  }
   for (const DhtLookupCandidate& candidate : to_ask) {
     ask_(candidate, [self, key = candidate.peer_key](DhtLookupReply reply) { self->OnAnswer(key, std::move(reply)); });
   }
@@ -214,9 +295,28 @@ void DhtLookup::OnAnswer(const std::string& peer_key, DhtLookupReply reply) {
     if (answer) {
       ++answered_;
       if (answer->record && (!limits_.seq_floor || answer->record->seq > *limits_.seq_floor)) {
-        std::optional<PeerRoutingRecord>& slot = answer->self_answer ? best_self_ : best_other_;
-        if (!slot || answer->record->seq > slot->seq) {
-          slot = std::move(answer->record);
+        const int64_t seq = answer->record->seq;
+        if (answer->no_way_here) {
+          // Kept, and ends nothing: the walk asks on for a record that gives a way. A record older than the newest
+          // the walk has seen gives no way, whatever it names (its subject has said otherwise since): one with a way
+          // held that is older than this is dropped, so this is the outcome and the walk asks on. A self answer stays
+          // first at any seq.
+          newest_no_way_seq_ = std::max(newest_no_way_seq_.value_or(seq), seq);
+          if (best_other_ && best_other_->seq < seq) {
+            best_other_.reset();
+          }
+          const bool self = answer->self_answer;
+          if (!best_no_way_ || (self && !best_no_way_self_) || (self == best_no_way_self_ && seq > best_no_way_->seq)) {
+            best_no_way_ = std::move(answer->record);
+            best_no_way_self_ = self;
+          }
+        } else if (answer->self_answer || !newest_no_way_seq_ || seq >= *newest_no_way_seq_) {
+          // With a way, and not older than a record with no way seen (an older one is not taken: it ends nothing and
+          // is not the outcome).
+          std::optional<PeerRoutingRecord>& slot = answer->self_answer ? best_self_ : best_other_;
+          if (!slot || seq > slot->seq) {
+            slot = std::move(answer->record);
+          }
         }
       }
       if (limits_.follow_hints) {
