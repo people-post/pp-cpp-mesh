@@ -343,12 +343,6 @@ public:
   /** What the record says about `peer_id` on the current network. Any thread. */
   PeerReachFacts ReachFacts(const std::string& peer_id) const;
   /**
-   * `on_taken` once, on the io lane, when the record takes a failed dial to `peer_id` (one it counts: a proved address
-   * tried, PEER_REACH.md § 4.2a), while the returned token lives. A port's open watches its peer while its reach runs:
-   * the lookup after a miss starts then, beside the reach (docs/DHT.md § 4.4). Any thread.
-   */
-  std::shared_ptr<void> WatchTakenMiss(const std::string& peer_id, std::function<void()> on_taken);
-  /**
    * Peers for a job the app drives — directory queries, DHT lookups (docs/PEER_REACH.md § 5):
    * `candidates` in the app's order; those with a link up first, then the record's latest
    * successes, then the rest; none the record holds down; at most `max`. Any thread.
@@ -356,6 +350,14 @@ public:
   std::vector<std::string> ChoosePeers(const std::vector<std::string>& candidates, size_t max) const;
 
 private:
+  friend class MeshPort; // WatchTakenMiss: the port's, not API
+
+  /**
+   * `on_taken` once, on the io lane, when the record takes a failed dial to `peer_id` (one it counts: a proved address
+   * tried, PEER_REACH.md § 4.2a), while the returned token lives. A port's open watches its peer while its reach runs:
+   * the lookup after a miss starts then, beside the reach (docs/DHT.md § 4.4). Any thread.
+   */
+  std::shared_ptr<void> WatchTakenMiss(const std::string& peer_id, std::function<void()> on_taken);
   MeshHost* mesh() const { return deps_.mesh ? deps_.mesh() : nullptr; }
   std::shared_ptr<pp::SerialExecutor> StateLane() const;
   void SetStateLane(std::shared_ptr<pp::SerialExecutor> lane);
