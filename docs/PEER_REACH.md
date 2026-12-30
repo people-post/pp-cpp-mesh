@@ -187,6 +187,7 @@ One record per PeerId, owned by `MeshConnectivity`, living on the mesh I/O lane,
 | `down_since`, `retry_at` | when it went Down and when it may be tried again |
 | `fails_in_row` | for the retry backoff |
 | `failed_at` | where the last counted failure was: the proved addresses tried, or the lost link's (§ 4.2a) |
+| `unanswered_at` | when a proved address last went unanswered, nobody outside heard: a fact, not a verdict (§ 4.2a) |
 
 Facts only: no addresses to dial (the dial book has them; `failed_at` says only where a failure was), nothing a peer
 reports about itself or others.
@@ -285,6 +286,13 @@ lost link's address when this host dialled it (none for a link the peer dialled)
 failures taken (`failures_taken`; of them, proved answers: `failures_taken_answers`) and those not taken: no proved
 address tried (`failures_not_taken_unproven`), silence while no outside peer was heard
 (`failures_not_taken_nobody_heard`), and a carried link's loss (`failures_not_taken_carried`).
+
+`PeerReachFacts::unanswered_at_ms` keeps when a dial at a proved address last went unanswered while nobody outside was
+heard (a dial that would have been taken had someone outside been heard; one that tried only unproven addresses, a
+carried one, a yielding one and a lost dual dial never set it): a fact for ordering, never a verdict — it sets no state
+and no retry time, the peer is not held down by it and is still dialled; a connect (either way) or a network change
+clears it (like a Down mark, it belongs to the network it was set on, and reads 0 on another). A dial that sets it
+keeps the peer in the record like any other event (same bound, oldest dropped first); a failure taken leaves it alone.
 
 ### 4.3 Retry
 

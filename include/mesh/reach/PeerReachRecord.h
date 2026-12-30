@@ -61,6 +61,13 @@ struct PeerReachFacts {
    * dialled it; empty when not known.
    */
   std::vector<std::string> failed_at;
+  /**
+   * When (the record's clock, ms) a dial at a proved address last went unanswered while nobody outside was heard
+   * (failures_not_taken_nobody_heard; a dial that tried only unproven addresses, or a carried one, never sets it); 0
+   * when none. A fact for ordering, never a verdict: it sets no state and no retry time, and the peer is still dialled.
+   * Any Connected clears it; it belongs to the network it was set on (after a local network change it reads 0).
+   */
+  int64_t unanswered_at_ms = 0;
 };
 
 /** Failures the record was told of, and why some were not taken (docs/PEER_REACH.md § 4). */
@@ -106,7 +113,7 @@ public:
   /** Apply an Amp link event (posted on the mesh io lane). */
   void OnLinkEvent(const pp::amp::LinkEvent& event, int64_t now_ms, uint64_t network_gen);
 
-  /** As of `network_gen`: a Down mark from an earlier network reads Unknown. */
+  /** As of `network_gen`: a Down mark from an earlier network reads Unknown, an unanswered_at_ms from one 0. */
   PeerReachFacts Facts(const std::string& peer_id, uint64_t network_gen) const;
   /** Not Down, or Down past its retry time. */
   bool MayDial(const std::string& peer_id, int64_t now_ms, uint64_t network_gen) const;
@@ -117,15 +124,21 @@ private:
   struct Entry {
     PeerReachFacts facts;
     uint64_t down_network_gen = 0;
+    uint64_t unanswered_network_gen = 0;
     int64_t touched_ms = 0;
   };
+
+  /** Why a failure event is not taken; None when it says something of its peer. */
+  enum class NotTaken : uint8_t { None, Unproven, Carried, NobodyHeard };
 
   Entry& Touch(const std::string& peer_id, int64_t now_ms);
   /** NoteFailed; `answer`: the failure is a proved address's answer (counted in failures_taken_answers). */
   void Take(const std::string& peer_id, PeerReachFailure failure, int64_t now_ms, uint64_t network_gen,
             std::vector<std::string> failed_at, bool answer);
-  /** Whether a failure event says anything of its peer; counts the reason when not. */
-  bool Says(const pp::amp::LinkEvent& event);
+  /** A failed dial at a proved address, not carried, not taken because nobody outside was heard. */
+  void NoteUnanswered(const std::string& peer_id, int64_t now_ms, uint64_t network_gen);
+  /** Whether a failure event says anything of its peer (None); counts the reason when not. */
+  NotTaken Says(const pp::amp::LinkEvent& event);
   static PeerReachFacts AsOf(const Entry& entry, uint64_t network_gen);
 
   mutable std::mutex mu_;
