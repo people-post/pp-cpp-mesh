@@ -133,10 +133,15 @@ public:
   using AnswerCb = std::function<void(DhtLookupReply)>;
   using Ask = std::function<void(const DhtLookupCandidate&, AnswerCb)>;
   using Skip = std::function<bool(const std::string& peer_id)>;
+  /** A hint left out, by the peer and the address it names (a peer may be held at one address and asked at another). */
+  using SkipAt = std::function<bool(const std::string& peer_id, const std::string& address)>;
   using Done = std::function<void(Outcome)>;
 
   static void Run(const std::string& target_peer_id, std::vector<DhtLookupCandidate> seeds, Limits limits, Ask ask,
                   Skip skip, Done done);
+  /** As Run, its hints judged by the peer and the address each names. */
+  static void RunSkippingAt(const std::string& target_peer_id, std::vector<DhtLookupCandidate> seeds, Limits limits,
+                            Ask ask, SkipAt skip, Done done);
 
   /** Use `Run`. */
   DhtLookup(const std::string& target_peer_id, Limits limits, Ask ask, Skip skip, Done done);
@@ -155,7 +160,7 @@ private:
     };
     /** Other addresses hints named it at, not yet asked (kHintedPerPeer), in order of arrival. */
     std::vector<Hinted> hinted;
-    /** The servers whose hints named it at an address: each counts once. */
+    /** The servers whose hints named it at an address (its first one too): each counts once. */
     std::vector<std::string> hinted_by;
   };
 
@@ -170,7 +175,7 @@ private:
   std::optional<DhtKey> target_key_;
   Limits limits_;
   Ask ask_;
-  Skip skip_;
+  SkipAt skip_;
   Done done_;
   /** Steady ms: the start, plus the budget. */
   int64_t deadline_ms_ = 0;

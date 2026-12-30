@@ -68,7 +68,7 @@ public:
   bool IsServing() const { return serving_.load(std::memory_order_acquire); }
 
   /** Periodic, on the io lane: publish the self record when due, refresh stale buckets, ping the routing table's
-   * candidates (docs/DHT.md § 4.2a), and drop contacts the reach record holds down. */
+   * candidates (docs/DHT.md § 4.2a), and drop contacts the reach record says are gone. */
   void Tick() {
     client_.PublishSelfIfDue();
     client_.RefreshIfDue();
@@ -80,7 +80,7 @@ public:
    * down contacts; never while stopped or doing neither (AmpRuntime::kIoTickIdle). Io lane.
    */
   std::chrono::milliseconds TickInterval() const {
-    if (!client_.IsStarted() || (!config_.participate && !config_.reach_held_down)) {
+    if (!client_.IsStarted() || (!config_.participate && !config_.reach_held_down && !config_.reach_gone)) {
       return pp::amp::AmpRuntime::kIoTickIdle;
     }
     return std::chrono::milliseconds(DhtClient::kGateCheckMs);
@@ -106,7 +106,7 @@ public:
   DhtLookupMode Lookup() const { return client_.Lookup(); }
   DhtHelperOrder HelperOrder() const { return client_.HelperOrder(); }
 
-  /** Drop routing contacts the reach record holds down now (Tick does it every 30 s). */
+  /** Drop routing contacts the reach record says are gone now (Tick does it every 30 s; DhtClient::SweepHeldDown). */
   void SweepHeldDown() { client_.SweepHeldDown(); }
   /** The peer's row changed what it offers: a "serves no DHT" hold on it ends (DhtClient::ForgetNotServed). */
   void ForgetNotServed(const std::string& peer_id) { client_.ForgetNotServed(peer_id); }

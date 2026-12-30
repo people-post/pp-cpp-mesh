@@ -811,8 +811,9 @@ TEST(DhtHelpServerTest, ARefusedAskHoldsNoLink) {
 }
 
 // What an asker can make a helper dial it cannot make the helper keep (§ 8.2): R answers B's ask with a hint naming a
-// peer B has no address for. B's helped walk dials it there and, when that ask ends, forgets the address; B's own
-// lookup, given the same hint, keeps it as it always has.
+// peer B has no address for. B's helped walk dials it there and, when that ask ends, forgets the address. B's own
+// lookup, given the same hint, dials it there too; nobody answers there, so it forgets it as well: an address nobody
+// answered at is not left first for the host's other jobs (docs/DHT.md § 4.2).
 TEST(DhtHelpServerTest, AHelpedWalkLeavesTheDialBookAsItFoundIt) {
   Helper helper = Helper::Make(true);
   test::AmpMeshTripleHarness& h = *helper.h;
@@ -857,9 +858,17 @@ TEST(DhtHelpServerTest, AHelpedWalkLeavesTheDialBookAsItFoundIt) {
 
   SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
   helper.b->FindPeer(kNobody, [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
-  helper.h->PumpUntil([&] { return wait.IsSettled(); }, 20'000);
+  bool own_dialled = false;
+  helper.h->PumpUntil(
+      [&] {
+        own_dialled = own_dialled || h.runtime_b->GetLinkSnapshot(kNobodyElse).has_endpoint;
+        return wait.IsSettled();
+      },
+      20'000);
   ASSERT_TRUE(wait.IsSettled());
-  EXPECT_TRUE(h.runtime_b->GetLinkSnapshot(kNobodyElse).has_endpoint) << "the host's own lookup keeps what it dialled";
+  EXPECT_TRUE(own_dialled) << "the host's own lookup dialled the hint";
+  EXPECT_FALSE(h.runtime_b->GetLinkSnapshot(kNobodyElse).has_endpoint)
+      << "nobody answered there: the host's own lookup took it back too";
 }
 
 } // namespace

@@ -132,6 +132,14 @@ void WriteServices(MetricsRegistry& r, const MeshOperatorSnapshot& snap) {
     r.Counter("pp_dht_lookups_total", "DHT find_peer lookups issued.").Mirror(ops.find_peer_issued);
     r.Counter("pp_dht_asks_refused_here_total", "DHT walk asks this host refused itself (link caps, help pace).")
         .Mirror(ops.asks_refused_here);
+    r.Counter("pp_dht_reach_marks_acted_on_total",
+              "DHT acts on reach marks: a held-down peer passed over, or removed as gone.")
+        .Mirror(ops.reach_marks_acted_on);
+    r.Counter("pp_dht_reach_gone_removed_total", "DHT routing-table entries removed as gone.")
+        .Mirror(ops.reach_gone_removed);
+    r.Counter("pp_dht_reach_held_asked_elsewhere_total",
+              "DHT asks to a held-down peer at an address it did not fail at.")
+        .Mirror(ops.reach_held_asked_elsewhere);
     if (ops.help) {
       const char* walks = "DHT walks run for askers, by what the consumer said of the asker.";
       r.Counter("pp_dht_help_walks_total", walks, {{"asker", "known"}}).Mirror(ops.help_walks_known);

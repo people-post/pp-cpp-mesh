@@ -111,8 +111,33 @@ the query peers at start). Thread-safe: the server and the client share one tabl
   has not been heard from for 15 min (`kQuietBeforePingMs`) it gets a `ping`: it stays if it answers `pong` with its
   PeerId, else it leaves and the newest replacement moves in. A ping this host did not send (refused here: its own
   link caps, `ConcurrencyLimit`; or the client stopped) is no word on the entry, which stays.
-- **Liveness (D5):** a peer the reach record holds down (`reach_held_down`, wired by the host) and with no link up is
-  not dialled, not stored at, and leaves the table (swept every 30 s, `SweepHeldDown`).
+- **Liveness (D5):** the reach record marks a peer Down when a dial to it fails or its link is lost (PEER_REACH.md
+  § 4.2a says which failures count). The host wires three reads of it (`WireDhtReach` over
+  `MeshConnectivity::ReachFacts` does all three): `reach_held_down` (held down until its retry time, 5 min after a
+  first failure), `reach_gone` (held down at its second failure in a row or later, `ReachGone`) and `reach_mark` (the
+  failures in a row, and the addresses the last was taken at). A peer with a link up is neither held down nor gone
+  here. A query peer is never held down: in this host's own outage every peer it dials fails, and the query peers,
+  still asked, are what bring it back (its table entry can be gone like any other).
+  - **Held down, not gone:** not dialled, not stored at, at the addresses its mark names; its table entry stays,
+    passed over by walks (as a seed and as a hint) and by a full bucket's ping (the newcomer waits as a replacement)
+    until the retry time, then asked again.
+  - **Gone:** it leaves the table (swept every 30 s, `SweepHeldDown`, and at once when a full bucket would ping it);
+    a replacement moves in. With `reach_gone` unset, held down is gone.
+  - **Moved:** the host's own walks ask a held-down peer where a hint, or a signed record the host holds, names it at
+    an address its mark does not name: dialled there alone and unproven, as the host's own work (never yielding).
+    A handshake completed there makes it Live; a failure there takes nothing from the record (the address is
+    unproven), and the dial book is put back as it was known. A table seed held down at its entry's address is passed
+    over unless a held record names it elsewhere. A helped walk passes a held-down peer over wherever it is named:
+    an asker's target is no reason to dial it.
+  - **Stated limit:** an outage of this host's own that lasts past the retry time, while its query peers stay
+    reachable, can take a second failure from entries dialled twice in it; those are gone, and the query peers' answers
+    refill the table.
+  - **What it says:** an INFO line each time the DHT acts on a mark (`dht: acted on a reach mark peer=… at=…
+    fails_in_row=… outcome=held_down|gone`; a held-down peer once per failure count in 5 min) and three counts
+    (`reach_marks_acted_on`, `reach_gone_removed`, `reach_held_asked_elsewhere` in the DHT stats; the status's `reach`
+    object; `pp_dht_reach_*_total`). Silence is marked only when a peer outside the host's own networks was heard
+    (§ 6), so on a host whose peers are all on its local networks nobody is marked: zero marks there says nothing
+    could be marked, not that every peer answered.
 - **Diversity:** at most 2 entries per IPv4 /24 (or IPv6 /48) per bucket (`kMaxPerSubnet`), read from the parsed
   address (another spelling of one network is that network).
 - **Bootstrap:** the query peers (`MeshHost::QueryPeerKeys`: a host's own first ones, the directory rows the host
@@ -236,10 +261,12 @@ all k it must store at.)
 `DhtClient::FindPeer(peer_id, cb)` answers a record or a failure, once. A record in the local store answers at once
 (`from_cache`); otherwise one iterative lookup (`DhtLookup`) runs:
 
-- **Seeds:** the query peers, plus — taking part — the table's k closest to the key. Peers held down or in soft
-  reputation cooldown are skipped.
+- **Seeds:** the query peers, plus — taking part — the table's k closest to the key. Peers in soft reputation
+  cooldown are skipped, and table entries held down at their address (a host's own walk seeds one where a signed record
+  it holds names it elsewhere, § 4.2 Liveness).
 - **Walk:** a shortlist ordered by XOR distance to the key; α = 3 asks in flight to the closest not yet asked;
-  `closer_peers` hints join the shortlist (once each; not ourselves, not held down, not in cooldown). A host that does
+  `closer_peers` hints join the shortlist (once each; not ourselves, not in cooldown, not held down at the hint's
+  address, and in a helped walk not held down at all). A host that does
   not take part follows no hints (D2). A peer whose ask fails is asked again at an address a hint named it at and it was
   not asked at, whether the hint came before or after the failure (it may have moved; the table and older hints still
   name where it was). A lookup keeps at most 3 such addresses a peer (`kHintedPerPeer`), in order of arrival and at most
@@ -247,10 +274,11 @@ all k it must store at.)
   one the most servers named, the earliest on a tie. At most 3 such asks a lookup (`DhtLookup::kRetriesPerLookup`),
   counted apart from the 30 and sent only with the slots the peers never asked leave free, so they take no one's turn.
   Such an ask dials the hint's address first unless the peer is connected; if nobody answers there, the address it was
-  dialled at first before is dialled first again. A hint is not signed, so a lying server chooses those addresses: it
-  can make a host dial at most 3 addresses of its choosing a lookup, each for a PeerId the lookup already asked, and the
-  session proves the PeerId, so a wrong address yields no answer. One that answers first, alone in naming each, can
-  spend the 3 on its own addresses; the lookup then ends as it did before retries.
+  dialled at first before is dialled first again, and one the ask registered where none was known is taken back. A
+  hint is not signed, so a lying server chooses those addresses: it can make a host dial at most 3 addresses of its
+  choosing a lookup, each for a PeerId the lookup already asked, and the session proves the PeerId, so a wrong address
+  yields no answer. One that answers first, alone in naming each, can spend the 3 on its own addresses; the lookup then
+  ends as it did before retries.
 - **Stop:** no new asks once a valid record arrived, the k closest seen have all answered or failed, 30 asks were
   sent, or 8 s (`kLookupBudgetMs`) passed; it finishes when the asks in flight settle. The best record wins: a self
   answer (the subject answering for itself) over any other at any `seq`, else the highest `seq`.
@@ -436,9 +464,10 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
 
 - **Configure** (`MeshHost::ConfigureAmpDht`, `AmpDhtProtocolConfig`): `participate`; the device's signing keys
   (`device_signing_secret`, `device_signing_public`), which a host leaves unset (v16.1: its device signer signs the
-  self record, checked against the device's public key before it goes out); the capabilities to publish; `reach_held_down` (the reach
-  record, D5); the tunables (`MeshDhtConfig`, below). The host fills in what is left unset: the query peers (kept
-  current as the seeds and the directory change), the published addresses and relays, and the gate.
+  self record, checked against the device's public key before it goes out); the capabilities to publish;
+  `reach_held_down`, `reach_gone` and `reach_mark` (the reach record, D5; `WireDhtReach` wires them, § 4.2); the
+  tunables (`MeshDhtConfig`, below). The host fills in what is left unset: the query peers (kept current as the seeds
+  and the directory change), the published addresses and relays, and the gate.
 - **Serve** (`MeshHostConfig::services.dht`, a ServingNode; `MeshHost::RefreshAmpDhtHosting` changes it live).
 - **Look up**: a mesh port's open and `Warm` look a peer with no known address up themselves
   (`MeshHopPolicy::dht_lookup`, `Early` by default; a consumer turns it to `AfterMiss` or `Off`, § 8.4);
@@ -505,6 +534,11 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   the dial or since the lost link last heard its peer, so when every peer is on the host's local networks nobody is
   marked for silence; a carried link's loss proves nothing. The host's networks are those
   of its last interface listing; when the interfaces cannot be read, Amp's fixed local ranges judge alone.
+- **A held-down peer named elsewhere:** a hint is not signed, so a lying server can name a held-down peer at an
+  address of its choosing, and the host's own walk dials it there (§ 4.2 Liveness). It buys one dial a walk for each
+  peer it names: one server's names count once a peer in a walk, the retry bounds hold (3 addresses a peer, 3 retries a
+  lookup), and the session proves the PeerId, so nobody answers as the peer at a wrong address. The failure there is
+  unproven: the record takes nothing from it, so the peer is neither held longer nor made gone by it.
 - **Load:** nodes answer strangers' `find_peer`; the inbound rate limits stay, plus the per-lookup
   RPC bound.
 - **Eclipse:** v1 mitigations above; the lab measures how many hostile nodes it takes. Candidates (§ 4.2a) take
@@ -537,10 +571,10 @@ Status: steps 1–6 done — `DhtKey`, `DhtRoutingTable` (thread-safe, shared by
 the server fills `closer_peers` (never the asker) and admits accepted `store` senders; the client
 admits participants that answer and pings a full bucket's oldest when it has been quiet 15 min;
 `FindPeer` is the iterative `DhtLookup` with the negative cache; publishing walks to the k closest
-behind the gate and follows address changes; stale buckets are refreshed; `reach_held_down`
-(the reach record, wired by the host) keeps held-down peers out of walks, stores and the table
-(swept every 30 s); the soft reputation counts only malformed or wrongly signed answers (an
-expired record is skipped, not held against its server).
+behind the gate and follows address changes; stale buckets are refreshed; the reach record (wired
+by the host, § 4.2 Liveness) keeps held-down peers out of walks and stores at the addresses they
+failed at and gone ones out of the table (swept every 30 s); the soft reputation counts only
+malformed or wrongly signed answers (an expired record is skipped, not held against its server).
 
 1. Key256, XOR, buckets, admission / eviction / diversity — pure, unit-tested.
 2. `closer_peers` filled by the server from the table; the table fed by authenticated RPCs.

@@ -23,6 +23,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <map>
 #include <sodium.h>
 
 #include <ctime>
@@ -55,12 +56,20 @@ struct HelpingHost {
   Node r;
   Node x;
   std::vector<DhtCloserPeer> named;
+  /** What R names for a target given here, in place of `named`. */
+  std::map<std::string, std::vector<DhtCloserPeer>> named_for;
+  /** M: a DHT server H has never met, which answers every find_peer (`m_asks`); attached when `with_m`. */
+  bool with_m = false;
+  Node m;
+  size_t m_asks = 0;
+  /** Set: H's DHT takes its liveness from this record instead (WireDhtReach). */
+  PeerReachRecord* marks = nullptr;
   /** Off while H starts (its own lookups there would name them too, and fill its dials). */
   bool r_names = false;
   size_t r_asked = 0;
   /** R answers a lookup of itself with its own signed record (so H admits it to its table). */
   bool r_serves_own_record = false;
-  /** H's table drops what its reach record holds down, as a consumer wires it. */
+  /** H's DHT takes its liveness from its reach record, as a consumer wires it (WireDhtReach). */
   bool wire_reach_held_down = false;
   /** H's yielding dials wait out the whole dial_timeout too (Amp gives a silent address up at 800 ms otherwise). */
   bool h_waits_out_dials = false;
@@ -98,8 +107,34 @@ struct HelpingHost {
         c.dial_attempt_timeout = c.dial_timeout;
       }
     };
-    if (!Attach(h, 1, small_cap) || !Attach(r, 2) || !Attach(x, 3)) {
+    if (!Attach(h, 1, small_cap) || !Attach(r, 2) || !Attach(x, 3) || (with_m && !Attach(m, 4))) {
       return false;
+    }
+    if (with_m) {
+      m.Runtime().SetProtocolHandler(kDhtProtocolId, [this](pp::amp::LinkHandle, const std::string& remote,
+                                                            const uint32_t channel_id) {
+        auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
+        *holder = m.Runtime().BindChannel(
+            remote, channel_id, pp::amp::ControlJsonChannelPolicy(), [this, holder](Roe<std::vector<uint8_t>> frame) {
+              if (!frame || !*holder) {
+                return false;
+              }
+              ++m_asks;
+              const auto request = common::TryParseObject(std::string(frame->begin(), frame->end()));
+              common::Object answer;
+              answer.set("op", "find_peer_result");
+              answer.set("req_id", request ? request->getString("req_id").value_or("") : "");
+              answer.set("version", int64_t{kDhtWireVersion});
+              answer.set("peer_id", request ? request->getString("peer_id").value_or("") : "");
+              answer.set("records", common::makeArray({}));
+              answer.set("closer_peers", DhtCloserPeersToArray({}));
+              answer.set("participant", true);
+              const std::string body = common::DumpJson(answer);
+              (void)(*holder)->Send(std::vector<uint8_t>(body.begin(), body.end()));
+              return true;
+            });
+        r_sessions.push_back(*holder);
+      });
     }
     for (uint8_t i = 1; i <= 20; ++i) { // nobody listens there: each dial to them stays in flight until it times out
       const std::string peer_id = pp::amp::PeerIdFromIdentityKey(pp::amp::ByteVector(1952, i));
@@ -137,7 +172,10 @@ struct HelpingHost {
                   }
                 }
                 answer.set("records", common::makeArray(std::move(records)));
-                answer.set("closer_peers", DhtCloserPeersToArray(r_names ? named : std::vector<DhtCloserPeer>{}));
+                const std::string target = request ? request->getString("peer_id").value_or("") : "";
+                const auto names_it = named_for.find(target);
+                const std::vector<DhtCloserPeer>& names = names_it != named_for.end() ? names_it->second : named;
+                answer.set("closer_peers", DhtCloserPeersToArray(r_names ? names : std::vector<DhtCloserPeer>{}));
                 answer.set("participant", true);
                 const std::string body = common::DumpJson(answer);
                 (void)(*holder)->Send(std::vector<uint8_t>(body.begin(), body.end()));
@@ -164,11 +202,13 @@ struct HelpingHost {
     config.query_peer_keys = {r.peer_id};
     config.participate = true;
     config.help = true;
-    if (wire_reach_held_down) {
-      // As a consumer wires it: the table drops contacts the host's reach record holds down (SweepHeldDown).
-      config.reach_held_down = [this](const std::string& peer_id) {
-        return connectivity && ReachHeldDown(connectivity->ReachFacts(peer_id), PeerReachRecord::NowMs());
-      };
+    if (marks) {
+      WireDhtReach(config, [this](const std::string& peer_id) { return marks->Facts(peer_id, 0); });
+    } else if (wire_reach_held_down) {
+      // As a consumer wires it: the DHT's liveness from the host's reach record (held down, gone, the mark).
+      WireDhtReach(config, [this](const std::string& peer_id) {
+        return connectivity ? connectivity->ReachFacts(peer_id) : PeerReachFacts{};
+      });
     }
     h.host->ConfigureAmpDht(std::move(config));
     return true;
@@ -178,6 +218,9 @@ struct HelpingHost {
     h.host->Tick();
     r.host->Tick();
     x.host->Tick();
+    if (with_m) {
+      m.host->Tick();
+    }
     clock->Advance(10);
   }
 
@@ -191,6 +234,9 @@ struct HelpingHost {
 
   ~HelpingHost() {
     r.Runtime().RemoveProtocolHandler(kDhtProtocolId);
+    if (with_m) {
+      m.Runtime().RemoveProtocolHandler(kDhtProtocolId);
+    }
     r_sessions.clear();
     if (connectivity) {
       connectivity->Clear();
@@ -198,6 +244,9 @@ struct HelpingHost {
     x.host->Stop();
     r.host->Stop();
     h.host->Stop();
+    if (with_m) {
+      m.host->Stop();
+    }
   }
 };
 
@@ -254,6 +303,87 @@ TEST(MeshHostDhtHelpTest, AHelpedWalksLinksStayYieldingAndTheHostsOwnLookupIsNev
   EXPECT_EQ(caps.dials_refused_at_cap, 0u) << "the host's own dials were never refused at the cap";
   EXPECT_EQ(caps.dials_refused_table_full, 0u);
   EXPECT_FALSE(net.HToR().yielding) << "the host's own lookup asked R: the link is its own now";
+}
+
+// At a full help load (the helped walk's yielding dials at their headroom), the host's own walk still asks M, a peer it
+// has never met, held down in its reach record at an address M is not at, where R names it now: the ask is the
+// host's own work, never refused for the walk's, and M answers there (docs/DHT.md § 4.2).
+TEST(MeshHostDhtHelpTest, AnOwnWalkAtAFullHelpLoadAsksAHeldDownPeerWhereItIsNamed) {
+  ASSERT_GE(sodium_init(), 0);
+  PeerReachRecord marks;
+  HelpingHost net;
+  net.h_waits_out_dials = true;
+  net.with_m = true;
+  net.marks = &marks;
+  ASSERT_TRUE(net.Make());
+  const std::string m_was_at = *pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(10, 0, 8, 4, 1000), net.m.peer_id);
+  marks.NoteFailed(net.m.peer_id, PeerReachFailure::NoAnswer, PeerReachRecord::NowMs(), 0, {m_was_at});
+  net.named_for[kNobodyElse] = {{net.m.peer_id, net.m.ma}};
+  net.PumpUntil([&] { return net.r_asked > 0; });
+  net.r_names = true;
+
+  std::optional<MeshHost::PeerRecordRoe> own;
+  int rounds_since_answer = 0;
+  const size_t r_asked_before = net.r_asked;
+  common::Object request;
+  request.set("op", "find_peer");
+  request.set("peer_id", kNobody);
+  request.set("walk", true);
+  request.set("req_id", "q");
+  request.set("version", int64_t{kDhtWireVersion});
+  const test::RawJsonReplies replies = test::RawJsonExchange(
+      net.x.Runtime(),
+      [&] {
+        net.Pump();
+        if (net.r_asked > r_asked_before && rounds_since_answer++ == 100) {
+          net.h.host->FindPeerRecord(kNobodyElse, [&own](MeshHost::PeerRecordRoe result) { own = std::move(result); });
+        }
+      },
+      net.h.peer_id, kDhtProtocolId, {common::DumpJson(request)}, 1, 3000,
+      pp::amp::ControlJsonChannelPolicy(std::chrono::milliseconds(kHelpedAskTimeoutMs)));
+  ASSERT_EQ(replies.frames.size(), 1u);
+  net.PumpUntil([&] { return own.has_value(); }, 10000);
+  ASSERT_TRUE(own.has_value()) << "H's own lookup settled";
+  EXPECT_GT(net.h.Runtime().CapStats().yielding_dials_refused, 0u) << "the walk's dials met their headroom";
+  EXPECT_GT(net.m_asks, 0u) << "the host's own walk asked M where R named it";
+  AmpDhtProtocol* dht = MeshHostInternal::AmpDht(*net.h.host);
+  ASSERT_NE(dht, nullptr);
+  EXPECT_EQ(dht->Stats().reach_held_asked_elsewhere, 1u);
+}
+
+// A helped walk passes a held-down peer over wherever it is named: R names M, held down at an address M is not at, for
+// the asker's target, and M is not asked (an asker's target is no reason to dial it; docs/DHT.md § 4.2).
+TEST(MeshHostDhtHelpTest, AHelpedWalkPassesAHeldDownPeerOverWhereverItIsNamed) {
+  ASSERT_GE(sodium_init(), 0);
+  PeerReachRecord marks;
+  HelpingHost net;
+  net.with_m = true;
+  net.marks = &marks;
+  ASSERT_TRUE(net.Make());
+  const std::string m_was_at = *pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(10, 0, 8, 4, 1000), net.m.peer_id);
+  marks.NoteFailed(net.m.peer_id, PeerReachFailure::NoAnswer, PeerReachRecord::NowMs(), 0, {m_was_at});
+  net.named_for[kNobody] = {{net.m.peer_id, net.m.ma}};
+  net.PumpUntil([&] { return net.r_asked > 0; });
+  net.r_names = true;
+
+  const size_t r_asked_before = net.r_asked;
+  common::Object request;
+  request.set("op", "find_peer");
+  request.set("peer_id", kNobody);
+  request.set("walk", true);
+  request.set("req_id", "q");
+  request.set("version", int64_t{kDhtWireVersion});
+  const test::RawJsonReplies replies = test::RawJsonExchange(
+      net.x.Runtime(), [&] { net.Pump(); }, net.h.peer_id, kDhtProtocolId, {common::DumpJson(request)}, 1, 3000,
+      pp::amp::ControlJsonChannelPolicy(std::chrono::milliseconds(kHelpedAskTimeoutMs)));
+  ASSERT_EQ(replies.frames.size(), 1u);
+  EXPECT_GT(net.r_asked, r_asked_before) << "the helped walk asked R, which named M";
+  net.PumpUntil([] { return false; }, 300);
+  EXPECT_EQ(net.m_asks, 0u) << "M, held down, was not asked for the asker";
+  AmpDhtProtocol* dht = MeshHostInternal::AmpDht(*net.h.host);
+  ASSERT_NE(dht, nullptr);
+  EXPECT_EQ(dht->Stats().reach_held_asked_elsewhere, 0u);
+  EXPECT_GT(dht->Stats().reach_marks_acted_on, 0u) << "passed over";
 }
 
 // A candidate's ping refused by this host's own caps says nothing of the peer (docs/DHT.md § 4.2a): the candidate stays

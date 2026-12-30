@@ -54,6 +54,41 @@ TEST(PeerReachSelectTest, APeerHeldDownIsNotDialedUntilItsRetryTime) {
   EXPECT_TRUE(due.down.empty());
 }
 
+// The DHT's table lets a held-down peer go at its second failure in a row (docs/DHT.md § 4.2); past its retry time it
+// is neither held nor gone.
+TEST(PeerReachSelectTest, APeerIsGoneWhenHeldDownAtItsSecondFailureInARow) {
+  ReachCandidate once = Down("x", kNow + 1);
+  once.facts.fails_in_row = 1;
+  EXPECT_TRUE(ReachHeldDown(once.facts, kNow));
+  EXPECT_FALSE(ReachGone(once.facts, kNow)) << "one failure: passed over, kept";
+  ReachCandidate twice = once;
+  twice.facts.fails_in_row = 2;
+  EXPECT_TRUE(ReachGone(twice.facts, kNow));
+  EXPECT_FALSE(ReachGone(twice.facts, kNow + 1)) << "past its retry time: dialled again";
+}
+
+// WireDhtReach reads each answer from the facts at the record's clock.
+TEST(PeerReachSelectTest, TheDhtsLivenessIsWiredFromTheFacts) {
+  ReachCandidate x = Down("x", kNow + 1);
+  x.facts.fails_in_row = 1;
+  x.facts.failed_at = {"/ip4/203.0.113.9/udp/4001/adp/2/p2p/x"};
+  int64_t now = kNow;
+  AmpDhtProtocolConfig config;
+  WireDhtReach(
+      config, [&x](const std::string& peer_id) { return peer_id == "x" ? x.facts : PeerReachFacts{}; },
+      [&now] { return now; });
+  EXPECT_TRUE(config.reach_held_down("x"));
+  EXPECT_FALSE(config.reach_held_down("y"));
+  EXPECT_FALSE(config.reach_gone("x"));
+  EXPECT_EQ(config.reach_mark("x").fails_in_row, 1);
+  EXPECT_EQ(config.reach_mark("x").failed_at, x.facts.failed_at);
+  x.facts.fails_in_row = 2;
+  EXPECT_TRUE(config.reach_gone("x"));
+  now = kNow + 1;
+  EXPECT_FALSE(config.reach_held_down("x"));
+  EXPECT_FALSE(config.reach_gone("x"));
+}
+
 TEST(PeerReachSelectTest, ColdDialsAreCappedAndNoneOnceConnectedMeetTheTarget) {
   const auto capped = SelectForRole({Unknown("a"), Unknown("b"), Unknown("c"), Unknown("d")}, kNow,
                                     kRendezvousLiveTarget, kReachMaxColdDialsPerRound);

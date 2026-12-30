@@ -31,7 +31,7 @@ File references (**M**) are this repo's.
 | Circuit reach relays | M `src/reach/AmpCircuitHopReach.cpp` (`PutAdvertisedRelaysFirst`, `OrderCircuitRelayAttempts`, `CircuitRelayRefusals`) | the relays the target advertised (`PeerReachRequest::advertised_relays`: a call's accept names where the callee is parked), in its order; then sticky R1, Connected, the rest; a relay that refused a circuit in the last 10 min goes behind all but the advertised | 4 bridges in a 14 s envelope, two at once; a `not registered` or timed-out miss retries once only on an advertised relay (a timed-out one after the untried relays), a fast miss on the sticky R1 once, and no relay more than once a reach | `EnsureViaCircuit` |
 | `MeshHopPolicy::Introducers()` | the app's candidate list, role `kReachRoleIntroducer` | contacts, then the others (seeds); Connected first in each | walk with a tried set; ≤3 cold dials per walk | cold punch (M `src/reach/PunchIntroducerWalk.cpp`) |
 | Directory query peers | M `MeshHost::DirectoryQueryPeerKeys` | a host's first ones (`AddQueryPeers`: its directory providers), the configured seeds, a host's last ones; no directory node (§ 1.1a); a list asks the ones `choose_query_peers` picks (§ 5) | every 300 s | directory refresh |
-| DHT query peers | M `MeshHost::QueryPeerKeys` | a host's first ones, the directory's nodes whose row offers `dht`, the configured seeds, a host's last ones (§ 1.1a) | per lookup; held-down ones skipped (§ 2); one that said it serves no DHT held 1–30 min (docs/DHT.md § 4.3) | DHT store / find_peer |
+| DHT query peers | M `MeshHost::QueryPeerKeys` | a host's first ones, the directory's nodes whose row offers `dht`, the configured seeds, a host's last ones (§ 1.1a) | per lookup; never held down (§ 2); one that said it serves no DHT held 1–30 min (docs/DHT.md § 4.3) | DHT store / find_peer |
 | Reachability probe seed | M `src/reachability/ReachabilityEngine.cpp` (`FirstAdpBootstrap`) | first ADP addr of config `bootstrap_peers` | Node at start; any role on network change | sets `seed_dial_ok` |
 | Media hops | the app | the same merge, ranked by capacity × affinity, filtered by media_relay ads | per call | calls, soft migration |
 
@@ -121,9 +121,11 @@ Built to docs/DHT.md (its § 7 has the steps):
   query peers, behind the publish gate (a dialable address; not Blocked, unless relayed).
   A Client runs lookups too, asking its query peers only (DHT.md D2): a mesh port's open and
   `Warm` look a peer with no address up (`MeshHopPolicy::dht_lookup`, `Early` by default; DHT.md § 8.4).
-- Liveness is the reach record's (`reach_held_down`, wired by the host): a peer it holds down is
-  not asked and leaves the table. The soft reputation counts only malformed or wrongly signed
-  answers.
+- Liveness is the reach record's (`reach_held_down`, `reach_gone`, `reach_mark`, wired by the host;
+  `WireDhtReach` wires all three from `MeshConnectivity::ReachFacts`): a peer it holds down is not
+  asked at the addresses it failed at and is passed over until its retry time; at its second failure
+  in a row it is gone and leaves the table. A query peer is never held down there (DHT.md § 4.2).
+  The soft reputation counts only malformed or wrongly signed answers.
 - Consumers: hop lists (`DhtDiscovered` affinity), peer lookups before an open. DHT hops are scoped
   Public (§ 6).
 
@@ -414,8 +416,9 @@ Rules built on it:
   `MeshConnectivity::ChoosePeers(candidates, max)` — up peers first, then the record's latest
   successes, then the rest in the app's order, none held down. The directory client takes it as
   `AmpDirectoryProtocolConfig::choose_query_peers` (a list asks only the chosen peers; none
-  worth asking answers at once, and the app falls back to HTTP). The DHT reads the record itself:
-  a query peer or table entry it holds down is not asked (`reach_held_down`, § 2). `ReachFacts(peer_id)`
+  worth asking answers at once, and the app falls back to HTTP). The DHT reads the record itself
+  (§ 2): a table entry it holds down is not asked at the addresses its mark names, and leaves the
+  table once gone; its query peers are always asked. `ReachFacts(peer_id)`
   is the published view (media ranking's `recently_failed`).
 - **Probe:** left as it is. It runs at mesh start (the record is empty) and right after a network
   change (every Down mark reads Unknown then) — the record has nothing to say at either moment.
@@ -463,7 +466,8 @@ host's `PeerLoadBook`.
 ## 6. Where the DHT fits
 
 - DHT RPCs are dials, so their outcomes feed the record, and the record's Down marks keep peers out
-  of DHT walks, stores and the routing table (§ 2). Its records stay a candidate **source** (§3.2)
+  of DHT walks and stores at the addresses they failed at, and out of the routing table once gone
+  (§ 2). Its records stay a candidate **source** (§3.2)
   — signed self-records of reachable nodes. DHT hops are scoped **Public** (strangers): media
   ranking offers them only to consumers that take Public hops.
 - Completing it — keys and XOR distance, a routing table, `closer_peers`, iterative lookup,

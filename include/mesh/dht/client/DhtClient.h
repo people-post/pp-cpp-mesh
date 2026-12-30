@@ -109,6 +109,10 @@ public:
     /** DhtOpsStats::candidate_pings, candidates_admitted. */
     uint64_t candidate_pings = 0;
     uint64_t candidates_admitted = 0;
+    /** DhtOpsStats::reach_marks_acted_on, reach_gone_removed, reach_held_asked_elsewhere. */
+    uint64_t reach_marks_acted_on = 0;
+    uint64_t reach_gone_removed = 0;
+    uint64_t reach_held_asked_elsewhere = 0;
   };
 
   /** Map immediate link-manager failure → DHT Err (never inspect ADP/PeerLink codes). */
@@ -169,6 +173,10 @@ public:
   static constexpr int64_t kStaleBucketMs = 60 * 60 * 1000;
   static constexpr int kMaxRefreshesPerHour = 3;
   static constexpr int kSweepSeconds = 30;
+  /** A held-down peer passed over is logged once a mark: again when its failures in a row change, or after this. */
+  static constexpr int64_t kMarkLogAgainMs = 5 * 60 * 1000;
+  /** The peers it remembers logging so: past this many, those older than kMarkLogAgainMs go (all, if none is). */
+  static constexpr size_t kMarksLoggedMax = 1024;
   /** A whole lookup stops asking after this long (the asks in flight still settle). */
   static constexpr int64_t kLookupBudgetMs = 8000;
   /** A lookup that someone answered and nobody had a record for is not repeated this soon. */
@@ -228,7 +236,7 @@ public:
   void PingCandidatesIfDue();
   /** `SweepHeldDown` every kSweepSeconds. */
   void SweepIfDue();
-  /** Contacts the reach record holds down (and not linked) leave the routing table (D5). */
+  /** Contacts the reach record says are gone (`reach_gone`) and not linked leave the routing table (D5). */
   void SweepHeldDown();
   /**
    * The record for `target_peer_id`: held, else looked up as `Lookup()` says (docs/DHT.md § 4.4, § 8.4). `on_done`
@@ -311,8 +319,25 @@ private:
   void WarmQueryPeersIfDue(int64_t now_steady_ms);
   /** A warm-up lookup of `peer_key` answered: found clears its backoff, a miss doubles it. */
   void NoteWarmResult(const std::string& peer_key, bool found);
-  /** `reach_held_down` says so and no link is up: not dialled, not kept. */
+  /** A configured query peer, by its dial key or the PeerId an alias key's link proved: never held down. */
+  bool IsQueryPeer(const std::string& peer_id) const;
+  /** `reach_held_down` says so, no link is up, and it is no query peer: not dialled where its mark holds it. */
   bool HeldDown(const std::string& peer_id) const;
+  /** The mark on a peer HeldDown names (`reach_mark`; none known when unset); nullopt when it is not held down. */
+  std::optional<DhtReachMark> MarkOf(const std::string& peer_id) const;
+  /** `mark` holds its peer at `address`: one of the addresses it failed at, or any when those are not known. */
+  static bool HoldsAt(const DhtReachMark& mark, const std::string& address);
+  /** HeldDown, and held at `address` (HoldsAt). */
+  bool HeldDownAt(const std::string& peer_id, const std::string& address) const;
+  /** `reach_gone` (else `reach_held_down`) says so and no link is up: it leaves the table. */
+  bool Gone(const std::string& peer_id) const;
+  /**
+   * Log and count acting on a peer's mark at `address` (docs/DHT.md § 4.2): `gone` (removed) each time, `held_down`
+   * (passed over) once a mark (kMarkLogAgainMs).
+   */
+  void NoteMarkActedOn(const std::string& peer_id, const std::string& address, bool gone);
+  /** Remove a gone contact from the table, logged and counted. */
+  void RemoveGone(const DhtContact& contact);
   struct RpcOptions {
     /** Yielding for a helped walk's ask (its dial and channel give way to the host's own; Amp's LinkWork). */
     pp::amp::LinkWork work = pp::amp::LinkWork::Own;
@@ -457,8 +482,18 @@ private:
   std::unordered_set<std::string> pinging_;
   /** Which candidate is pinged: the io lane's (Tick). */
   std::mt19937_64 candidate_random_{std::random_device{}()};
-  uint64_t candidate_pings_ = 0;     // stats_mutex_
-  uint64_t candidates_admitted_ = 0; // stats_mutex_
+  uint64_t candidate_pings_ = 0;            // stats_mutex_
+  uint64_t candidates_admitted_ = 0;        // stats_mutex_
+  uint64_t reach_marks_acted_on_ = 0;       // stats_mutex_
+  uint64_t reach_gone_removed_ = 0;         // stats_mutex_
+  uint64_t reach_held_asked_elsewhere_ = 0; // stats_mutex_
+  /** Held-down peers passed over and logged: the mark's failures in a row, and when (NoteMarkActedOn). */
+  struct MarkLogged {
+    int fails_in_row = 0;
+    int64_t at_ms = 0;
+  };
+  std::mutex mark_log_mutex_;
+  std::unordered_map<std::string, MarkLogged> marks_logged_;
 
   /** Timers a helped lookup posts: no-ops once this client is gone. Last, so it goes first. */
   pp::Lifetime timers_;

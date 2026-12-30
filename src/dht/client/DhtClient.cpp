@@ -3,6 +3,7 @@
 
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/L3/ChannelSession.h"
+#include "amp/link/AdpMultiaddr.h"
 #include "amp/link/PeerId.h"
 #include "mesh/dht/DhtKey.h"
 #include "mesh/dht/DhtNetwork.h"
@@ -30,6 +31,18 @@ constexpr pp::amp::AddressProof kNotProved = pp::amp::AddressProof::Unproven;
 logging::Logger& DhtLog() {
   static logging::Logger logger = logging::getLogger("MeshDht");
   return logger;
+}
+
+/** `a` and `b` name the same address: the same text, or the same peer at the same IP endpoint. */
+bool SameAddress(const std::string& a, const std::string& b) {
+  if (a == b) {
+    return true;
+  }
+  const auto pa = pp::amp::ParseAdpMultiaddr(a);
+  const auto pb = pp::amp::ParseAdpMultiaddr(b);
+  return pa && pb && !pa->IsHostname() && !pb->IsHostname() && pa->peer_id == pb->peer_id &&
+         pa->endpoint.family == pb->endpoint.family && pa->endpoint.addr == pb->endpoint.addr &&
+         pa->endpoint.port == pb->endpoint.port;
 }
 
 std::vector<uint8_t> JsonToBody(const std::string& json_utf8) {
@@ -255,8 +268,14 @@ DhtClient::PingHeard DhtClient::PingHeardOf(const RpcRoe& answer, const std::str
 }
 
 void DhtClient::PingContact(const DhtContact& contact) {
+  // The record already knows: no ping needed. Gone, it leaves for a replacement; held down after one failure, it is
+  // passed over and stays, the newcomer waiting as a replacement (docs/DHT.md § 4.2).
+  if (Gone(contact.peer_id)) {
+    RemoveGone(contact);
+    return;
+  }
   if (HeldDown(contact.peer_id)) {
-    table_.Remove(contact.peer_id); // the record already knows: no ping needed
+    NoteMarkActedOn(contact.peer_id, contact.multiaddr, /*gone=*/false);
     return;
   }
   {
@@ -671,7 +690,8 @@ void DhtClient::WarmQueryPeersIfDue(const int64_t now) {
   const int64_t now_sec = clocks_.WallSeconds();
   const int64_t now_ms = clocks_.SteadyMs();
   for (const std::string& peer_key : FilteredQueryPeerKeys()) {
-    if (peer_key.empty() || peer_key == config_.local_peer_id || HeldDown(peer_key)) {
+    // A query peer is never held down: in this host's own outage it is what brings the host back.
+    if (peer_key.empty() || peer_key == config_.local_peer_id) {
       continue;
     }
     if (auto hit = Held(peer_key); hit && !PeerRoutingRecordExpired(*hit, now_sec)) {
@@ -738,13 +758,85 @@ bool DhtClient::NotServedHeld(const std::string& peer_id) const {
   return it != not_served_.end() && clocks_.SteadyMs() < it->second.until_ms;
 }
 
+bool DhtClient::IsQueryPeer(const std::string& peer_id) const {
+  if (peer_id.empty() || !config_.query_peer_keys) {
+    return false;
+  }
+  for (const std::string& key : *config_.query_peer_keys) {
+    // An alias key (it carries a scheme) names its peer by the PeerId its link proved.
+    if (key == peer_id || (key.find(':') != std::string::npos && runtime_.SnapshotByDialKey(key).peer_id == peer_id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool DhtClient::HeldDown(const std::string& peer_id) const {
-  return config_.reach_held_down && config_.reach_held_down(peer_id) && !runtime_.IsConnected(peer_id);
+  return config_.reach_held_down && config_.reach_held_down(peer_id) && !runtime_.IsConnected(peer_id) &&
+         !IsQueryPeer(peer_id);
+}
+
+std::optional<DhtReachMark> DhtClient::MarkOf(const std::string& peer_id) const {
+  if (!HeldDown(peer_id)) {
+    return std::nullopt;
+  }
+  return config_.reach_mark ? config_.reach_mark(peer_id) : DhtReachMark{};
+}
+
+bool DhtClient::HoldsAt(const DhtReachMark& mark, const std::string& address) {
+  return mark.failed_at.empty() || std::any_of(mark.failed_at.begin(), mark.failed_at.end(),
+                                               [&](const std::string& at) { return SameAddress(at, address); });
+}
+
+bool DhtClient::HeldDownAt(const std::string& peer_id, const std::string& address) const {
+  const std::optional<DhtReachMark> mark = MarkOf(peer_id);
+  return mark && HoldsAt(*mark, address);
+}
+
+bool DhtClient::Gone(const std::string& peer_id) const {
+  const auto& gone = config_.reach_gone ? config_.reach_gone : config_.reach_held_down;
+  return gone && gone(peer_id) && !runtime_.IsConnected(peer_id);
+}
+
+void DhtClient::NoteMarkActedOn(const std::string& peer_id, const std::string& address, const bool gone) {
+  const int fails_in_row = config_.reach_mark ? config_.reach_mark(peer_id).fails_in_row : 0;
+  if (!gone) {
+    // Passed over: once a mark, not at every walk that meets it.
+    const int64_t now_ms = clocks_.SteadyMs();
+    std::lock_guard lock(mark_log_mutex_);
+    if (const auto it = marks_logged_.find(peer_id); it != marks_logged_.end() &&
+                                                     it->second.fails_in_row == fails_in_row &&
+                                                     now_ms - it->second.at_ms < kMarkLogAgainMs) {
+      return;
+    }
+    if (marks_logged_.size() >= kMarksLoggedMax) {
+      std::erase_if(marks_logged_, [&](const auto& entry) { return now_ms - entry.second.at_ms >= kMarkLogAgainMs; });
+      if (marks_logged_.size() >= kMarksLoggedMax) {
+        marks_logged_.clear();
+      }
+    }
+    marks_logged_[peer_id] = MarkLogged{fails_in_row, now_ms};
+  }
+  {
+    std::lock_guard lock(stats_mutex_);
+    ++reach_marks_acted_on_;
+    reach_gone_removed_ += gone ? 1 : 0;
+  }
+  DhtLog().info << "dht: acted on a reach mark peer=" << logging::LogId(peer_id)
+                << " at=" << logging::LogAddress(address) << " fails_in_row=" << fails_in_row
+                << " outcome=" << (gone ? "gone" : "held_down");
+}
+
+void DhtClient::RemoveGone(const DhtContact& contact) {
+  if (table_.Contains(contact.peer_id)) {
+    table_.Remove(contact.peer_id);
+    NoteMarkActedOn(contact.peer_id, contact.multiaddr, /*gone=*/true);
+  }
 }
 
 void DhtClient::SweepIfDue() {
   const int64_t now = clocks_.SteadyMs();
-  if (!IsStarted() || !config_.reach_held_down || now < next_sweep_ms_) {
+  if (!IsStarted() || (!config_.reach_held_down && !config_.reach_gone) || now < next_sweep_ms_) {
     return;
   }
   next_sweep_ms_ = now + int64_t{kSweepSeconds} * 1000;
@@ -752,13 +844,14 @@ void DhtClient::SweepIfDue() {
 }
 
 void DhtClient::SweepHeldDown() {
-  if (!config_.reach_held_down) {
+  if (!config_.reach_held_down && !config_.reach_gone) {
     return;
   }
-  // Entries the reach record holds down leave the table (a replacement moves in) — D5.
+  // Entries the reach record says are gone leave the table (a replacement moves in) — D5. One held down and not gone
+  // stays, passed over by the walks until the record lets it be dialled again (docs/DHT.md § 4.2).
   for (const DhtContact& contact : table_.Closest(table_.SelfKey(), table_.Size())) {
-    if (HeldDown(contact.peer_id)) {
-      table_.Remove(contact.peer_id);
+    if (Gone(contact.peer_id)) {
+      RemoveGone(contact);
     }
   }
 }
@@ -1217,19 +1310,41 @@ std::string DhtClient::AskerMissKey(const std::string& asker, const std::string&
 void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits, std::function<void(WalkOutcome)> done,
                      const std::string& walked_for, const std::chrono::milliseconds budget, const bool wide) {
   const bool from_table = wide && config_.participate;
-  // Seeds: the query peers, and (taking part) the routing table's closest to the target.
+  // Only the host's own walks teach its table: an asker chooses a helped walk's target, so it would choose what the
+  // table learns (docs/DHT.md § 8.2).
+  const bool note_table = walked_for == DhtFoundRecords::kSelf;
+  // Seeds: the query peers, never held down (in this host's own outage they bring it back), and (taking part) the
+  // routing table's closest to the target.
   std::vector<DhtLookupCandidate> seeds;
   for (const std::string& peer_key : FilteredQueryPeerKeys()) {
-    if (!HeldDown(peer_key)) {
-      seeds.push_back({peer_key, std::nullopt, {}});
-    }
+    seeds.push_back({peer_key, std::nullopt, {}});
   }
   if (from_table) {
     if (const auto target_key = DhtKeyOfPeerId(target_peer_id)) {
       for (DhtContact& contact : table_.Closest(*target_key, table_.K())) {
-        if (SoftReputationAllows(contact.peer_id) && !HeldDown(contact.peer_id)) {
-          seeds.push_back({std::move(contact.peer_id), contact.key, std::move(contact.multiaddr)});
+        if (!SoftReputationAllows(contact.peer_id)) {
+          continue;
         }
+        if (const std::optional<DhtReachMark> mark = MarkOf(contact.peer_id);
+            mark && HoldsAt(*mark, contact.multiaddr)) {
+          // Held down at the entry's address. The host's own walk asks it where a signed record it holds names it, if
+          // that is elsewhere (a peer that moved); else it is passed over (docs/DHT.md § 4.2).
+          std::string elsewhere;
+          if (const std::optional<PeerRoutingRecord> held = note_table ? Held(contact.peer_id) : std::nullopt) {
+            for (const std::string& at : held->multiaddrs) {
+              if (pp::amp::PeerIdFromMultiaddr(at) == contact.peer_id && !HoldsAt(*mark, at)) {
+                elsewhere = at;
+                break;
+              }
+            }
+          }
+          if (elsewhere.empty()) {
+            NoteMarkActedOn(contact.peer_id, contact.multiaddr, /*gone=*/false);
+            continue;
+          }
+          contact.multiaddr = std::move(elsewhere);
+        }
+        seeds.push_back({std::move(contact.peer_id), contact.key, std::move(contact.multiaddr)});
       }
     }
   }
@@ -1240,10 +1355,7 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
   limits.follow_hints = limits.follow_hints && from_table;
   limits.budget = budget;
   limits.clocks = clocks_;
-  // Only the host's own walks teach its table: an asker chooses a helped walk's target, so it would choose what the
-  // table learns (docs/DHT.md § 8.2).
-  const bool note_table = walked_for == DhtFoundRecords::kSelf;
-  DhtLookup::Run(
+  DhtLookup::RunSkippingAt(
       target_peer_id, std::move(seeds), limits,
       [this, target_peer_id, last_failure, refused, note_table](const DhtLookupCandidate& candidate,
                                                                 DhtLookup::AnswerCb answer) {
@@ -1277,8 +1389,18 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
                      answer(std::nullopt);
                    });
       },
-      [this](const std::string& peer_id) {
-        return peer_id == config_.local_peer_id || !SoftReputationAllows(peer_id) || HeldDown(peer_id);
+      // A held-down peer named at an address it did not fail at is asked there by the host's own walks (a peer that
+      // moved); a helped walk passes it over wherever it is named (docs/DHT.md § 4.2).
+      [this, note_table](const std::string& peer_id, const std::string& address) {
+        if (peer_id == config_.local_peer_id || !SoftReputationAllows(peer_id)) {
+          return true;
+        }
+        const std::optional<DhtReachMark> mark = MarkOf(peer_id);
+        if (!mark || (note_table && !HoldsAt(*mark, address))) {
+          return false;
+        }
+        NoteMarkActedOn(peer_id, address, /*gone=*/false);
+        return true;
       },
       [last_failure, refused, done = std::move(done)](DhtLookup::Outcome outcome) {
         WalkOutcome out;
@@ -1366,7 +1488,29 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
   // Where a hint's address is dialled, the session proves the PeerId: at a wrong address nobody answers as it.
   std::string preferred_before; // a retry's: put back first if nobody answered at the hint's address
   bool registered = false;      // none was known for the peer
-  if (!candidate.hint_addr.empty()) {
+  // A held-down peer the host's own walk asks at an address it did not fail at (a hint's, or a record's: a peer that
+  // moved): dialled there alone, unproven, so a failure there tries no address the mark stands on and the record takes
+  // nothing from it, while a handshake completed there makes it Live. If nobody answers, the dial book is put back as
+  // it was known: the address dialled first before, then those the mark failed at (docs/DHT.md § 4.2).
+  std::optional<std::vector<std::string>> put_back;
+  if (note_table && !candidate.hint_addr.empty()) {
+    if (const std::optional<DhtReachMark> mark = MarkOf(peer_key); mark && !HoldsAt(*mark, candidate.hint_addr)) {
+      put_back.emplace();
+      if (std::optional<std::string> before = runtime_.PreferredMultiaddr(peer_key)) {
+        put_back->push_back(std::move(*before));
+      }
+      for (const std::string& at : mark->failed_at) {
+        if (std::find(put_back->begin(), put_back->end(), at) == put_back->end()) {
+          put_back->push_back(at);
+        }
+      }
+      std::erase(*put_back, candidate.hint_addr);
+      (void)runtime_.RegisterEndpoints(peer_key, {candidate.hint_addr}, kNotProved);
+      std::lock_guard lock(stats_mutex_);
+      ++reach_held_asked_elsewhere_;
+    }
+  }
+  if (!candidate.hint_addr.empty() && !put_back) {
     const pp::amp::PeerLinkSnapshot link = runtime_.GetLinkSnapshot(peer_key);
     if (!link.has_endpoint) {
       (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr, kNotProved);
@@ -1408,13 +1552,24 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
   request.set("peer_id", target_peer_id);
   Rpc(
       peer_key, request,
-      [this, peer_key, target_peer_id, note_table, reached_at = candidate.hint_addr, preferred_before,
-       done = std::move(done)](RpcRoe resp) {
+      [this, peer_key, target_peer_id, note_table, reached_at = candidate.hint_addr, preferred_before, registered,
+       put_back, done = std::move(done)](RpcRoe resp) {
         if (!resp) {
-          // Only while the hint's address is still first: an address registered since (a record found) stays.
-          if (!preferred_before.empty() && !runtime_.IsConnected(peer_key) &&
-              runtime_.GetLinkSnapshot(peer_key).multiaddr == reached_at) {
+          // Nobody answered at the hint's address: it does not stay the peer's first for the host's other jobs. Only
+          // while it is still first: an address registered since (a record found) stays. A helped walk's ask puts the
+          // book back on any end (above).
+          const bool hint_first =
+              !runtime_.IsConnected(peer_key) && runtime_.PreferredMultiaddr(peer_key).value_or("") == reached_at;
+          if (hint_first && put_back) {
+            if (put_back->empty()) {
+              runtime_.UnregisterEndpoint(peer_key);
+            } else {
+              (void)runtime_.RegisterEndpoints(peer_key, *put_back, kNotProved);
+            }
+          } else if (hint_first && !preferred_before.empty()) {
             (void)runtime_.RegisterEndpoint(peer_key, preferred_before, kNotProved);
+          } else if (hint_first && registered && note_table) {
+            runtime_.UnregisterEndpoint(peer_key);
           }
           done(CodedRoe<DhtLookupAnswer, Err>::error(resp.error()));
           return;
@@ -1461,6 +1616,9 @@ DhtClient::Stats DhtClient::OutboundStats() const {
     stats.help_asks_refused_here = help_asks_refused_here_;
     stats.helped_asks = helped_asks_;
     stats.helped_lookups_out_of_time = helped_lookups_out_of_time_;
+    stats.reach_marks_acted_on = reach_marks_acted_on_;
+    stats.reach_gone_removed = reach_gone_removed_;
+    stats.reach_held_asked_elsewhere = reach_held_asked_elsewhere_;
   }
   stats.lookup = Lookup();
   stats.helper_order = HelperOrder();

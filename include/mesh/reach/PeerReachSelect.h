@@ -1,11 +1,14 @@
 #pragma once
 
+#include "mesh/dht/DhtTypes.h"
 #include "mesh/reach/PeerReachRecord.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pp::mesh {
@@ -42,6 +45,32 @@ struct ReachSelection {
 /** The record says not to dial it for a job now. */
 inline bool ReachHeldDown(const PeerReachFacts& facts, const int64_t now_ms) {
   return facts.state == PeerReachState::Down && now_ms < facts.retry_at_ms;
+}
+
+/** Failures in a row a held-down peer has before it is gone from the DHT's table (ReachGone). */
+inline constexpr int kReachGoneFailsInRow = 2;
+
+/**
+ * Held down at its second failure in a row or later: the DHT's table lets it go (AmpDhtProtocolConfig::reach_gone,
+ * docs/DHT.md § 4.2). One failure only passes it over until its retry time.
+ */
+inline bool ReachGone(const PeerReachFacts& facts, const int64_t now_ms) {
+  return ReachHeldDown(facts, now_ms) && facts.fails_in_row >= kReachGoneFailsInRow;
+}
+
+/**
+ * The DHT's liveness from the reach record (docs/DHT.md § 4.2): `reach_held_down` (ReachHeldDown), `reach_gone`
+ * (ReachGone) and `reach_mark` (the failures in a row and where the last was taken), each read from `facts` (as
+ * MeshConnectivity::ReachFacts gives them) at `now`, the record's clock.
+ */
+inline void WireDhtReach(AmpDhtProtocolConfig& config, std::function<PeerReachFacts(const std::string&)> facts,
+                         std::function<int64_t()> now = &PeerReachRecord::NowMs) {
+  config.reach_held_down = [facts, now](const std::string& peer_id) { return ReachHeldDown(facts(peer_id), now()); };
+  config.reach_gone = [facts, now](const std::string& peer_id) { return ReachGone(facts(peer_id), now()); };
+  config.reach_mark = [facts = std::move(facts)](const std::string& peer_id) {
+    PeerReachFacts f = facts(peer_id);
+    return DhtReachMark{f.fails_in_row, std::move(f.failed_at)};
+  };
 }
 
 /**

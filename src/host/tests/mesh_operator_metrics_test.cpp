@@ -170,6 +170,15 @@ pp_dht_inbound_requests_total{op="store"}
 # HELP pp_dht_lookups_total DHT find_peer lookups issued.
 # TYPE pp_dht_lookups_total counter
 pp_dht_lookups_total
+# HELP pp_dht_reach_gone_removed_total DHT routing-table entries removed as gone.
+# TYPE pp_dht_reach_gone_removed_total counter
+pp_dht_reach_gone_removed_total
+# HELP pp_dht_reach_held_asked_elsewhere_total DHT asks to a held-down peer at an address it did not fail at.
+# TYPE pp_dht_reach_held_asked_elsewhere_total counter
+pp_dht_reach_held_asked_elsewhere_total
+# HELP pp_dht_reach_marks_acted_on_total DHT acts on reach marks: a held-down peer passed over, or removed as gone.
+# TYPE pp_dht_reach_marks_acted_on_total counter
+pp_dht_reach_marks_acted_on_total
 # HELP pp_dht_records DHT records cached.
 # TYPE pp_dht_records gauge
 pp_dht_records
