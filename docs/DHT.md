@@ -135,9 +135,10 @@ rebuilt from the query peers at start). Thread-safe: the server and the client s
   - **Moved:** the host's own walks ask a held-down peer where a hint, or a signed record the host holds, names it at
     an address its mark does not name: dialled there alone and unproven, as the host's own work (never yielding).
     A handshake completed there makes it Live; a failure there takes nothing from the record (the address is
-    unproven), and the dial book is put back as it was known. A table seed held down at its entry's address is passed
-    over unless a held record names it elsewhere. A helped walk passes a held-down peer over wherever it is named:
-    an asker's target is no reason to dial it.
+    unproven), and the dial book is put back as it was known, unless a record held for the peer names that address:
+    the peer's own word made it the one to try, and it stays first. A table seed held down at its entry's address is
+    passed over unless a held record names it elsewhere. A helped walk passes a held-down peer over wherever it is
+    named: an asker's target is no reason to dial it.
   - **Stated limit:** an outage of this host's own that lasts past the retry time, while its query peers stay
     reachable, can take a second failure, minutes after the first, from entries dialled twice in it; those are gone,
     and the query peers' answers refill the table.
@@ -199,8 +200,8 @@ hints those walks are given still name live peers there. So, taking part only, a
 
 A peer that moved to a new address may link in to this host from it now and then, for a few seconds at a time, while
 its table entry here still names the old one: every ask outside those seconds dials the old address and fails, and
-with its mark (§ 4.2) the entry stays and stays useless. So, taking part, the link in tells the entry where its peer
-is now:
+with its mark (§ 4.2) the entry stays and stays useless. So, taking part (v16.18.0), the link in tells the entry
+where its peer is now:
 
 - **When:** a link in (Amp's `Connected`) from a routing-table entry or a replacement, from another address than the
   entry's (an address that cannot be compared, a relayed link's or a hostname, differs from nothing). Not a link this
@@ -297,7 +298,7 @@ first that fails:
 | its signature holds under the sender's session key | `bad_signature` (`invalid_record` for other failures) |
 | no unknown critical extension | `bad_version` |
 | its `public_key_b64`, if any, is the sender's key | `bad_key` |
-| its `seq` is not below the stored one's | `seq_regression` |
+| its `seq` is not below the stored one's (a live one: an expired one refuses nothing, v16.15.0) | `seq_regression` |
 | the store takes it (§ 4.8) | `store_failed` |
 
 An accepted record is stored with the sender's session key as its `public_key_b64`, so anyone it is served to can
@@ -323,26 +324,57 @@ all k it must store at.)
 - **Seeds:** the query peers, plus — taking part — the table's k closest to the key that are not passed over. Peers
   in soft reputation cooldown are passed over, and table entries held down at their address (a host's own walk seeds
   one where a signed record it holds names it elsewhere, § 4.2 Liveness; a helped walk passes over any held down);
-  each one passed over leaves its place to the next closest, until k are seeded or the table runs out. So a target
-  whose closest entries are all held down still walks from k entries, not from the query peers alone.
-- **Walk:** a shortlist ordered by XOR distance to the key; α = 3 asks in flight to the closest not yet asked;
-  `closer_peers` hints join the shortlist (once each; not ourselves, not in cooldown, not held down at the hint's
-  address, and in a helped walk not held down at all). A host that does
-  not take part follows no hints (D2). A peer whose ask fails is asked again at an address a hint named it at and it was
+  each one passed over leaves its place to the next closest (v16.18.0), until k are seeded or the table runs out. So a
+  target whose closest entries are all held down still walks from k entries, not from the query peers alone. A query
+  peer's own table entry (by its PeerId, or for an alias key by the PeerId its link proved) takes no place, and its
+  address there is kept as one to try again at: the next closest takes the place, and if the query peer's own dial
+  fails, it is asked again at that address (a retry, as a hint's address is; under an alias key the entry is asked as
+  one of its own). Beyond the k, a lookup for a record keeps up to α more entries, judged the same way, as its reserve,
+  and counts the held-down entries it passed over nearer than its last seed. The query
+  peer's own entry, the reserve and a record with no way here (below): v16.20.0.
+- **Walk:** a shortlist ordered by XOR distance to the key; α = 3 asks in flight to the closest not yet asked; an
+  ask still unanswered 1.5 s after it went (`DhtLookup::kSlowAskMs`, its dial included) is slow: it gives up its place
+  among the k closest and its slot among the α, and the next is asked beside it, while its answer, when it comes,
+  still counts in full and once. A first ask to a peer with no link takes about three round trips with its dial and
+  handshake, so an honest one turns slow at a round trip of about 500 ms (about 250 ms one way); on such paths the
+  walk asks more peers. `closer_peers` hints join the shortlist (once each; not ourselves, not in cooldown, not held
+  down at the hint's address, and in a helped walk not held down at all). A host that does not take part
+  follows no hints (D2). A peer whose ask fails is asked again at an address a hint named it at and it was
   not asked at, whether the hint came before or after the failure (it may have moved; the table and older hints still
   name where it was). A lookup keeps at most 3 such addresses a peer (`kHintedPerPeer`), in order of arrival and at most
   one from each server that answered, so one server cannot fill them; later ones are dropped. A retry asks first at the
   one the most servers named, the earliest on a tie. At most 3 such asks a lookup (`DhtLookup::kRetriesPerLookup`),
   counted apart from the 30 and sent only with the slots the peers never asked leave free, so they take no one's turn.
   Such an ask dials the hint's address first unless the peer is connected; if nobody answers there, the address it was
-  dialled at first before is dialled first again, and one the ask registered where none was known is taken back. A
+  dialled at first before is dialled first again, and one the ask registered where none was known is taken back,
+  unless a record held for the peer names the hint's address (v16.20.0). A
   hint is not signed, so a lying server chooses those addresses: it can make a host dial at most 3 addresses of its
   choosing a lookup, each for a PeerId the lookup already asked, and the session proves the PeerId, so a wrong address
   yields no answer. One that answers first, alone in naming each, can spend the 3 on its own addresses; the lookup then
   ends as it did before retries.
-- **Stop:** no new asks once a valid record arrived, the k closest seen have all answered or failed, 30 asks were
-  sent, or 8 s (`kLookupBudgetMs`) passed; it finishes when the asks in flight settle. The best record wins: a self
-  answer (the subject answering for itself) over any other at any `seq`, else the highest `seq`.
+- **Stop:** a walk ends when it holds a record, when the k closest it knows that have not failed have answered (an
+  ask slower than `kSlowAskMs` (v16.20.0) gives up its place but may still answer), or at its asks (30) or time (8 s,
+  `kLookupBudgetMs`); for each peer near the target that gave it no answer, it first asks one more entry of its own
+  table, nearest first, up to α. A peer that gave no answer is a table entry passed over as held down nearer than its
+  last seed, an ask that failed, or a slow one, each counted once; one is drawn from the reserve when the k closest
+  have all been asked and a slot is free, so a walk whose near peers all answer asks its reserve nothing. Reserve
+  asks count among the 30, and a walk to the closest (publishing, refresh) has no reserve. A walk finishes when the
+  asks in flight settle; one that holds a record does not wait on its slow asks, and lets them go. The best record
+  wins: a self answer (the subject answering for itself) over any other at any `seq`, else the highest `seq`.
+- **A record with no way here:** a record whose every way this host holds down (each direct address, and each relay
+  way, held down by the reach record) does not end a host's own walk: the walk asks on to its normal end and keeps
+  the newest record seen; so for a peer that is simply down while its record lives, the walk does not stop at the
+  first holder. A way is a direct address in `multiaddrs` (naming the subject) the mark on the subject does not hold, a
+  relayed address (`/p2p-circuit`) whose relay is not held down there, or a relay the relays entry names that is not
+  held down; a subject not held down is reached as any. A record with a way ends the walk as any does, and is answered
+  before one kept with none. A record older than the newest one the walk has seen gives no way, whatever it names:
+  its subject has said otherwise since. So it is not taken, and a newer record with none that comes before the walk
+  ends takes the place of an older one with a way, and the walk asks on; a self answer still comes first at any
+  `seq`. With the reach record unwired nothing is held down, so every record ends the walk. The
+  lookup after the dial to such a record misses runs no second walk inside the minute (`FindPeerAfterMiss` answers
+  `nothing_newer` at once): the walk already went past it. A helped walk ends on the first valid record whatever the
+  helper holds down: the record is for its asker, who dials it from its own place, and the helper's marks say only
+  that the helper cannot reach it.
 - **Result:** a record is kept with the records this host found (§ 4.8: answered to its own lookups, never served
   to others) and answered. A lookup that someone answered and nobody had a record for is
   `NotFound`, and asking for that PeerId again answers `NotFound` at once for 60 s (`kNotFoundCacheMs`, the negative
@@ -385,7 +417,7 @@ dial-worthy); they are looked at no more than once a second (`kGateCheckMs`). Di
 beside a public one: a LAN address in a global record is a dial nobody outside can use, and private topology in
 public. A LAN peer finds the node by mDNS; where mDNS does not
 cross (subnets, VLANs, container networks), LAN peers reach each other at the public address or through a relay. A
-node with no public address still publishes its LAN one. Then: sign a record with the next `seq`, `ttl_seconds` =
+node with no public address still publishes its LAN one. Then: sign a record with its `seq` (below), `ttl_seconds` =
 `MeshDhtConfig::record_ttl_seconds` (3600), `issued_at` = now, the capabilities the host publishes
 (`publish_circuit_relay`, `publish_media_relay`) and its public key; walk to our own key
 (`DhtLookup::Limits::WalkToClosest`: past any record, up to 3k asks); STORE our record at the (up to) k closest that
@@ -400,6 +432,13 @@ link, cost at most one more publish per wait. One that finds the same closest se
 the status shows the wait (0: settled); only a heard publish sets it. The publisher does this, not the nodes that hold
 its record: a record need not reach peers that joined after its publisher left, because it names addresses that nobody
 answers at.
+
+A record's `seq` (v16.15.0) is the publisher's wall time in ms since the Unix epoch, or one above its last `seq` if
+that is not above it (`DhtClient::NextSelfSeq`). Its publishes are at least a second apart (`kGateCheckMs`), so on a
+clock that did not step back, a record signed after a restart is above any signed before it: stores take it at once (§
+4.3), and a lookup past the old one (§ 4.4) finds it. The `seq` stays an order, nothing more (§ 4.5b). A limit: across
+a restart with the clock set back, the new records are below the last one signed before, so a store that holds that
+one refuses them (`seq_regression`) and lookups keep to it, until the host's clock passes its `seq` or it expires.
 Nothing in the DHT pauses it while a host is in the background: taking part is for always-on nodes (§ 2).
 
 A relayed host's record names its relays (`current_relays` — `MeshHost::AdvertisedRelays`, those it is parked on while
@@ -463,10 +502,13 @@ record type.
 - `multiaddrs`: at least one (none only in version 3, § 8.5), and each names the record's `peer_id`
   (`/p2p/<peer_id>`); otherwise the record is malformed. A publisher puts in only ADP addresses (§ 4.5). A reader registers them ranked for dialling, skipping
   likely undialable LAN ones (`MeshConnectivity::RegisterPeerListenMultiaddrs`).
+- `seq` orders one subject's records, the higher the newer; no reader takes a time from it (`issued_at` is the
+  record's time). How a publisher picks it: § 4.5.
 - `seq`, `ttl_seconds`, `issued_at` (Unix seconds): a record is expired once now > `issued_at` + `ttl_seconds` +
   60 s of clock grace, and at once when `ttl_seconds` or `issued_at` is not positive (`PeerRoutingRecordExpired`).
   An expired record is not stored, not served and not used; it is not held against whoever served it. A store keeps
-  the highest `seq` per PeerId and holds a record at most 24 h whatever its `ttl_seconds` (§ 4.8).
+  the highest `seq` per PeerId and holds a record at most its `ttl_seconds`, capped at 24 h, from the earlier of its
+  `issued_at` and when the store took it (v16.16.0, § 4.8).
 - `capabilities` (optional, signed): the relay services the publisher offers, the same vocabulary as a directory
   row's; present only when one is on. A reader maps a record to a directory-shaped node
   (`MeshDirectoryNodeFromDhtRecord`: addresses, caps, named relays) for its hop candidates
@@ -528,7 +570,10 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   self record, checked against the device's public key before it goes out); the capabilities to publish;
   `reach_held_down`, `reach_gone` and `reach_mark` (the reach record, D5; `WireDhtReach` wires them, § 4.2); the
   tunables (`MeshDhtConfig`, below). The host fills in what is left unset: the query peers (kept current as the seeds
-  and the directory change), the published addresses and relays, and the gate.
+  and the directory change), the published addresses and relays, and the gate. A client (it takes no part and serves
+  nothing) is configured by `ConfigureDhtClient` (README, "The host methods"): its query peers, `reach_held_down`, the
+  tunables, and the asker's side of § 8.4 (`lookup`: `QueryPeers` unless `Helped`; `helpers`, `helper_order`,
+  `helper_order_secret`); `participate` off, no DHT served.
 - **Serve** (`MeshHostConfig::services.dht`, a ServingNode; `MeshHost::RefreshAmpDhtHosting` changes it live).
 - **Look up**: a mesh port's open and `Warm` look a peer with no known address up themselves
   (`MeshHopPolicy::dht_lookup`, `Early` by default; a consumer turns it to `AfterMiss` or `Off`, § 8.4);
@@ -539,7 +584,9 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   `DhtDiscovered` affinity, scoped Public (§ 2).
 - **Status**: `MeshHost::DhtOpsStatusJson` / `DhtOpsStats` — started, participate, cached records (a PeerId once; `found_records`
   of them found by its lookups), routing contacts, inbound and outbound counts, soft-reputation skips,
-  `records_update_needed`, `records_older`, `publish_backoff_seconds`, `publish_settle_seconds`.
+  `records_update_needed`, `records_older`, `publish_backoff_seconds`, `publish_settle_seconds`; `reach`: `wired`
+  (v16.17.0; true when `reach_held_down` is set, so the reach record holds peers down; false, the DHT holds none down)
+  and the counts of what it did with the marks (§ 4.2).
 
 `MeshDhtConfig` (pp-cpp-mesh-types `MeshConfigTypes.h`):
 
@@ -554,16 +601,19 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
 | `soft_reputation_penalty_threshold` | 3 | bad answers before a peer's cooldown |
 | `soft_reputation_cooldown_seconds` | 300 | the cooldown |
 
+A client reads `find_peer_timeout_ms`, `max_concurrent_lookups`, `k_bucket_size` and the two `soft_reputation_*`;
+`record_ttl_seconds` is read at a publish (a host that takes part) and the two `inbound_*` by a server.
+
 ### 4.8 Limits
 
 | Control | Behaviour |
 |---------|-----------|
 | Inbound rate | per remote PeerId, a sliding window over `find_peer` and `store` (`DhtRateLimiter`): over it, `rate_limited` |
-| Store | the records their subjects STOREd, and the host's own; one record per PeerId, the highest `seq`; at most 4096 records (full of live ones: `store_failed`); held at most 24 h whatever the TTL. `find_peer` answers from it alone |
-| Found records | the records the host's lookups found, kept for whom they were found (§ 8.6); the highest `seq` per PeerId; at most 2048, the least recently used evicted; held at most 24 h. Answered to the host's own lookups, served to nobody else (v16.4.0; servers before it serve them to anyone) |
+| Store | the records their subjects STOREd, and the host's own; one record per PeerId, the highest `seq`; at most 4096 records (full of live ones: `store_failed`); held at most its TTL, capped at 24 h, from the earlier of its `issued_at` and when it was taken. `find_peer` answers from it alone |
+| Found records | the records the host's lookups found, kept for whom they were found (§ 8.6); the highest `seq` per PeerId; at most 2048, the least recently used evicted; held at most its TTL, capped at 24 h, from the earlier of its `issued_at` and when it was found. Answered to the host's own lookups, served to nobody else (v16.4.0; servers before it serve them to anyone) |
 | Soft reputation | an answer with a malformed record (step 2), a record for another PeerId, one with no key from someone not its subject, or one that does not verify (step 4) counts against the peer that answered; 3 such and it is skipped for 300 s. Expired records and version refusals do not count |
 | Concurrency | at most `max_concurrent_lookups` lookups in flight; more answer `ConcurrencyLimit` (a store hit does not count) |
-| One lookup | α = 3 in flight, 30 asks (a walk to publish or refresh: 3k), 8 s of asking |
+| One lookup | α = 3 in flight not slow (`kSlowAskMs`), 18 open at most; 30 asks (publish, refresh: 3k); 8 s of asking |
 | Negative cache | 60 s per PeerId after a lookup someone answered without a record, every one of its k closest asked |
 
 ## 5. Tests and the lab
@@ -584,6 +634,8 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
 ## 6. Risks
 
 - **Privacy:** a lookup reveals its target to the nodes asked (D2 keeps hosts that do not take part out of walks).
+  A walk tells its target to each peer it asks: the k closest it knows that answer, and, where near peers gave no
+  answer, up to α more of its own table.
   Records publish a node's addresses to anyone — that is what taking part means (opt-in, default off).
 - **Addresses from other peers:** every address the DHT registers in Amp's dial book is another peer's word, and is
   registered unproven (`AddressProof::Unproven`): a hint's or a candidate's address it pings or asks at, a table
@@ -608,6 +660,11 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   dial address is its word, registered unproven: failed dials there are not counted by the reach record (§ 6,
   addresses from other peers). Peers that keep linking in, answering or not, can keep the ceiling used; that costs
   this rule only, and entries then move as before it, by the host's own asks.
+- **Hints naming peers that never answer:** a lying server can name, near the target, peers that never answer. An
+  ask to each turns slow after 1.5 s (`kSlowAskMs`) and the next is asked beside it, so such a walk opens α more asks
+  every 1.5 s: up to 18 open at once in its 8 s, and 30 asks (and 3 retries) in all, as any walk. Each peer it names
+  is asked once, and their silence draws at most α entries of the host's own table. Amp's dial caps bound the dials in
+  flight at once, and a helped walk's dials keep their pace (dials from helping, below).
 - **Load:** nodes answer strangers' `find_peer`; the inbound rate limits stay, plus the per-lookup
   RPC bound.
 - **Eclipse:** v1 mitigations above; the lab measures how many hostile nodes it takes. The subnet share counts the
@@ -741,7 +798,8 @@ own dial to that peer is never refused for it.
 **A helped walk and the dial book.** For the same reason a helped walk leaves Amp's dial book as it found it. An
 address it registers to dial a hint's peer (the host knew none for it) is taken back when that ask ends, answered or
 not. When it asks a peer again at a hint's address after a failure (§ 4.4), the address dialled first before is put
-back, answered or not. Neither happens if another address was registered for the peer meanwhile. A link a helped
+back, answered or not. Neither happens if another address was registered for the peer meanwhile, or if a record the
+host holds for the peer names the hint's address. A link a helped
 walk made stays, as Amp's rule is for any link, and goes when idle as any link does. The host's own walks keep what
 they dialled, as before. A helped walk's dials are paced per network (§ 6). For a peer registered only for the ask,
 taking the address back also clears Amp's yielding backoff for it, so there the pace, not that backoff, bounds how
@@ -1015,11 +1073,11 @@ splits it (v16.4.0 for the host's own lookups; the parts for askers come with he
 | Found-record cache (`DhtFoundRecords`) | records lookups found, each with whom it was found for: the host itself, or the asker a helped walk was for | `FindPeer` for the host's own; a helped asker's `find_peer` for its own, within 60 s of being found (§ 8.2) | 2048 | evicts the least recently used |
 
 The negative cache (§ 4.4) is keyed the same way: a miss walked for one asker answers only that asker. So what a
-server answers at once tells an asker nothing about anyone else's lookups; another asker after the same target gets
-a walk of its own. Both parts keep the highest `seq` per PeerId and a record at most its TTL (at most 24 h). Where
-both hold a record for one PeerId, the higher `seq` is the one used, as one store kept it: both are signed by the
-subject, and the newer is its later word; on a tie, the STOREd one. The status counts each, and `cached_records` a
-PeerId held in both once.
+server answers at once tells an asker nothing about anyone else's lookups; another asker after the same target gets a
+walk of its own. Both parts keep the highest `seq` per PeerId and a record at most its TTL (at most 24 h) from when
+they took it at the latest. Where both hold a record for one PeerId, the higher `seq` is the one used, as one store
+kept it: both are signed by the subject, and the newer is its later word; on a tie, the STOREd one. The status counts
+each, and `cached_records` a PeerId held in both once.
 
 This changes what every server serves, helping or not: from v16.4.0, records it found for itself are no longer
 served to others; servers before it still serve them to anyone. Records are served where their subjects STOREd

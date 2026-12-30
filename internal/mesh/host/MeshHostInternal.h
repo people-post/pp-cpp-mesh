@@ -8,6 +8,8 @@
 #include "common/Error.h"
 #include "mesh/host/ChatPeerLinks.h"
 #include "mesh/host/MeshHost.h"
+#include "mesh/l4/media_relay/serve/MediaRelayServer.h"
+#include "common/metrics/MetricsRegistry.h"
 
 #include <memory>
 #include <optional>
@@ -35,6 +37,16 @@ public:
   static AmpPunchCoordinator* AmpPunch(MeshHost& host) { return host.AmpPunch(); }
   static AmpDhtProtocol* AmpDht(MeshHost& host) { return host.AmpDht(); }
   static AmpDirectoryProtocol* AmpDirectory(MeshHost& host) { return host.AmpDirectory(); }
+
+  /**
+   * The media relay server a host makes (in EnsureAmpL4Coordinators, before its hosting starts it): it takes no work
+   * until its host says so (the services a Start or AttachAmpStack applies, SetMediaRelayServeInbound).
+   */
+  static std::unique_ptr<MediaRelayServer> NewMediaRelayServer(pp::amp::AmpRuntime& runtime, MetricsRegistry& metrics) {
+    auto server = std::make_unique<MediaRelayServer>(runtime, metrics);
+    server->SetServeInbound(false); // its host says whether it takes work, as the circuit server
+    return server;
+  }
 
   /** Run `host` on a stack the caller built; `own_driver`: its own driver thread and executors (a product's Start). */
   static Roe<void> AttachAmpStack(MeshHost& host, std::unique_ptr<pp::amp::AmpStack> stack,

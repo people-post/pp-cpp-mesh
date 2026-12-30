@@ -3,6 +3,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -36,6 +38,12 @@ ReachCandidate Down(const std::string& id, const int64_t retry_at_ms,
 }
 
 using Ids = std::vector<std::string>;
+
+// A dial at a proved address went unanswered `ago_ms` before kNow while nobody outside was heard.
+ReachCandidate Unanswered(ReachCandidate c, const int64_t ago_ms) {
+  c.facts.unanswered_at_ms = kNow - ago_ms;
+  return c;
+}
 
 TEST(PeerReachSelectTest, LiveFirstLatestSuccessFirstThenTheRestInPolicyOrder) {
   const auto pick = SelectForRole({Unknown("u1"), Live("old", 100), Unknown("u2"), Live("new", 900)}, kNow,
@@ -156,6 +164,65 @@ TEST(PeerReachSelectTest, AJobGetsUpPeersThenRecentSuccessesWithinItsCap) {
       {Unknown("u1"), Down("gone", kNow + 1), Live("old", 1), Connected("up"), Live("new", 9), Unknown("u2")}, kNow, 4);
   EXPECT_EQ(picked, (Ids{"up", "new", "old", "u1"}));
   EXPECT_TRUE(ChooseForJob({Down("gone", kNow + 1)}, kNow, 3).empty()) << "nothing worth asking";
+}
+
+// A room with no way out: its node is listed after three relays that do not answer, and none is held down (nobody
+// outside was heard). The first round dials the three; the second reaches the fourth (docs/PEER_REACH.md § 5).
+TEST(PeerReachSelectTest, TheSecondRoundReachesAPeerBehindThreeUnanswered) {
+  const auto first = SelectForRole({Unknown("d1"), Unknown("d2"), Unknown("d3"), Unknown("node")}, kNow, 2,
+                                   kReachMaxColdDialsPerRound);
+  EXPECT_EQ(first.cold, (Ids{"d1", "d2", "d3"}));
+  const auto second = SelectForRole({Unanswered(Unknown("d1"), 1'000), Unanswered(Unknown("d2"), 1'000),
+                                     Unanswered(Unknown("d3"), 1'000), Unknown("node")},
+                                    kNow, 2, kReachMaxColdDialsPerRound);
+  EXPECT_EQ(second.cold, (Ids{"node", "d1", "d2"})) << "the unanswered ones go last, still dialled within the cap";
+  EXPECT_TRUE(second.down.empty()) << "an order, never a hold";
+}
+
+TEST(PeerReachSelectTest, ALivePeerUnansweredLatelyGoesAfterTheRest) {
+  const auto pick = SelectForRole({Unanswered(Live("was", 900), 1'000), Unknown("u"), Live("ok", 100)}, kNow, 2, 3);
+  EXPECT_EQ(pick.cold, (Ids{"ok", "u", "was"}));
+}
+
+TEST(PeerReachSelectTest, WhenEveryCandidateWasUnansweredTheOrderIsAsWithout) {
+  const auto pick = SelectForRole({Unanswered(Unknown("u1"), 10), Unanswered(Live("old", 100), 20),
+                                   Unanswered(Unknown("u2"), 30), Unanswered(Live("new", 900), 40)},
+                                  kNow, 2, 4);
+  EXPECT_EQ(pick.cold, (Ids{"new", "old", "u1", "u2"}));
+}
+
+TEST(PeerReachSelectTest, AnUnansweredMustDialRelayStillLeads) {
+  const auto pick = SelectForRole({Unknown("u"), Unanswered(Unknown("sticky"), 1'000)}, kNow, 2, 3, "sticky");
+  EXPECT_EQ(pick.cold, (Ids{"sticky", "u"}));
+}
+
+TEST(PeerReachSelectTest, OnlyAnUnansweredDialYoungerThanTheAgeOrders) {
+  const auto order = [](const int64_t unanswered_at_ms) {
+    ReachCandidate c = Unknown("x");
+    c.facts.unanswered_at_ms = unanswered_at_ms;
+    return SelectForRole({c, Unknown("u")}, kNow, 2, 3).cold;
+  };
+  EXPECT_EQ(order(kNow - kReachUnansweredLatelyMs + 1), (Ids{"u", "x"})) << "just inside the age";
+  EXPECT_EQ(order(kNow), (Ids{"u", "x"})) << "now";
+  EXPECT_EQ(order(kNow - kReachUnansweredLatelyMs), (Ids{"x", "u"})) << "as old as the age: nothing";
+  EXPECT_EQ(order(0), (Ids{"x", "u"})) << "0 is none";
+  {
+    // Early on the clock 0 is still none: beside a candidate whose time says nothing either (later than now), the
+    // policy's order stands.
+    ReachCandidate zero = Unknown("x");
+    ReachCandidate later = Unknown("u");
+    later.facts.unanswered_at_ms = 1'001;
+    EXPECT_EQ(SelectForRole({zero, later}, 1'000, 2, 3).cold, (Ids{"x", "u"})) << "0 is none, early on the clock too";
+  }
+  EXPECT_EQ(order(kNow + 1), (Ids{"x", "u"})) << "later than now: nothing";
+  EXPECT_EQ(order(std::numeric_limits<int64_t>::max()), (Ids{"x", "u"})) << "the type's most: nothing";
+  EXPECT_EQ(kReachUnansweredLatelyMs, PeerReachRecord::kRetryFirstMs)
+      << "no longer than a counted failure's first hold";
+}
+
+TEST(PeerReachSelectTest, AJobAsksPeersUnansweredLatelyLast) {
+  EXPECT_EQ(ChooseForJob({Unanswered(Unknown("q1"), 1'000), Unknown("q2"), Connected("c")}, kNow, 3),
+            (Ids{"c", "q2", "q1"}));
 }
 
 } // namespace

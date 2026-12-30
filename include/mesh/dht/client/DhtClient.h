@@ -146,6 +146,11 @@ public:
   static constexpr int kPublishSettleFirstSeconds = 60;
   /** The wait after another change of the closest: the first, then doubling, at most ttl / 2. */
   static int64_t NextPublishSettleSeconds(int64_t previous_seconds, int ttl_seconds);
+  /**
+   * The seq of the host's next own record (docs/DHT.md § 4.5): the wall time in ms, or one above the last if that is
+   * not above it. A record signed after a restart is above any signed before it, on a clock that did not step back.
+   */
+  static int64_t NextSelfSeq(int64_t last_seq, int64_t wall_ms);
   /** An ask that failed this way is a refusal, not silence: the peer answered that it cannot serve us. */
   static bool IsRefusal(Err code) { return code == Err::VersionMismatch || code == Err::NotServed; }
   /**
@@ -285,6 +290,8 @@ public:
    * § 8.6): the higher seq when both hold one, the stored one on a tie.
    */
   std::optional<PeerRoutingRecord> Held(const std::string& peer_id) const;
+  /** The record Held for `peer_id` names `address` among its multiaddrs (the same address, as HoldsAt compares). */
+  bool HeldNames(const std::string& peer_id, const std::string& address) const;
   /** What a walk for `asker` already found for `target_peer_id` or missed (docs/DHT.md § 8.6): that asker's only. */
   struct HelpHeld {
     /** Empty: a miss still in this asker's negative cache. */
@@ -377,6 +384,11 @@ private:
   static bool HoldsAt(const DhtReachMark& mark, const std::string& address);
   /** HeldDown, and held at `address` (HoldsAt). */
   bool HeldDownAt(const std::string& peer_id, const std::string& address) const;
+  /**
+   * Every way `record` names to its subject is held down here (DhtRecordNoWayHere; a relay of its relays entry held
+   * down at all): it does not end the host's own walk (docs/DHT.md § 4.4).
+   */
+  bool NoWayHere(const PeerRoutingRecord& record) const;
   /** `reach_gone` (else `reach_held_down`) says so and no link is up: it leaves the table. */
   bool Gone(const std::string& peer_id) const;
   /**
@@ -460,6 +472,7 @@ private:
   MeshDeviceSigner device_signer_;
   std::vector<uint8_t> device_public_;
   std::atomic<bool> started_{false};
+  /** The last self record's seq (NextSelfSeq): touched only in PublishSelfIfDue, as its schedule below is. */
   int64_t self_seq_ = 0;
   DhtClocks clocks_;
   // Its schedule, in steady ms.

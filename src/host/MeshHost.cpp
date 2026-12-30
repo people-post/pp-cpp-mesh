@@ -3,6 +3,7 @@
 #include "mesh/reachability/AmpObservedAddrs.h"
 #include "mesh/reachability/Reachability.h"
 #include "mesh/host/MeshHost.h"
+#include "mesh/host/MeshHostInternal.h"
 #include "mesh/host/MeshOperatorMetrics.h"
 
 #include "common/ValueJson.h"
@@ -693,7 +694,7 @@ void MeshHost::EnsureAmpL4Coordinators() {
     amp_circuit_client_ = std::make_unique<CircuitClientCoordinator>(amp_->Runtime());
   }
   if (!amp_media_relay_server_) {
-    amp_media_relay_server_ = std::make_unique<MediaRelayServer>(amp_->Runtime(), metrics_);
+    amp_media_relay_server_ = MeshHostInternal::NewMediaRelayServer(amp_->Runtime(), metrics_); // serving nothing yet
   }
   if (!amp_media_relay_client_) {
     amp_media_relay_client_ =

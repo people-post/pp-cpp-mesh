@@ -36,6 +36,7 @@ struct PeerRoutingCapabilities {
 
 struct PeerRoutingRecord {
   std::string peer_id;
+  /** Orders one subject's records, the higher the newer (docs/DHT.md § 4.5b); no reader takes a time from it. */
   int64_t seq = 0;
   int64_t ttl_seconds = 3600;
   int64_t issued_at = 0;
@@ -245,6 +246,8 @@ struct DhtOpsStats {
   uint64_t follow_dropped = 0;
   uint64_t follow_not_newer = 0;
   uint64_t follow_not_there = 0;
+  /** The reach record is wired: the configuration's `reach_held_down` is set. Unwired, the DHT holds no peer down. */
+  bool reach_wired = false;
 };
 
 /** What the reach record holds against a peer it holds down (docs/DHT.md § 4.2, Liveness). */

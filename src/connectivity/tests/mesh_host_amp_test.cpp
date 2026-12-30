@@ -117,6 +117,41 @@ TEST(MeshHostAmpTest, AttachAmpStackParallelNoMeshHost) {
   EXPECT_TRUE(host.AmpListenMultiaddr().empty());
 }
 
+TEST(MeshHostAmpTest, AMediaRelayServerAHostMakesTakesNoWorkUntilItsHostSaysSo) {
+  ASSERT_GE(sodium_init(), 0);
+
+  auto clock = std::make_shared<pp::adp::VirtualClock>(1'000'000);
+  auto hub = pp::adp::MemoryDatagramIo::MakeHub();
+  const auto addr = pp::adp::IpEndpoint::V4(10, 0, 0, 3, 1002);
+  auto io = std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr);
+  std::string peer_id;
+  auto stack = MakeTestAmpStack(clock, io, &peer_id);
+  ASSERT_NE(stack, nullptr);
+  auto ma = pp::amp::FormatAdpMultiaddr(addr, peer_id);
+  ASSERT_TRUE(static_cast<bool>(ma));
+  MetricsRegistry metrics;
+  MeshHost host{MeshExecutors{}, metrics}; // manual drive: L4 work inline
+  ASSERT_TRUE(static_cast<bool>(MeshHostInternal::AttachAmpStack(host, std::move(stack), *ma)));
+
+  {
+    // As made, before any hosting starts it: no work taken until the host says so.
+    auto made = MeshHostInternal::NewMediaRelayServer(MeshHostInternal::Amp(host)->Runtime(), metrics);
+    ASSERT_NE(made, nullptr);
+    EXPECT_FALSE(made->IsStarted());
+    EXPECT_FALSE(made->ServeInbound());
+  }
+  // The host's own, started on every host: serving only as its host chose.
+  MediaRelayServer* server = MeshHostInternal::AmpMediaRelayServer(host);
+  ASSERT_NE(server, nullptr);
+  EXPECT_TRUE(server->IsStarted());
+  EXPECT_FALSE(server->ServeInbound());
+  EXPECT_FALSE(host.Serving().media_relay);
+  ASSERT_TRUE(host.SetMediaRelayServeInbound(true));
+  EXPECT_TRUE(host.Serving().media_relay);
+
+  host.Stop();
+}
+
 TEST(MeshHostAmpTest, AmpL4CoordinatorsShareIoTickWithoutOverwrite) {
   ASSERT_GE(sodium_init(), 0);
 

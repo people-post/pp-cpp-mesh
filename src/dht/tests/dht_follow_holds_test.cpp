@@ -56,7 +56,13 @@ TEST(DhtFollowHoldsTest, AnswersThatMoveNothingDoubleTheHoldUpToTheTopAndAMoveEn
 TEST(DhtFollowHoldsTest, PastTheBoundThePeerAskedLongestAgoIsForgottenItsHoldEnded) {
   DhtFollowHolds holds = ClientsHolds();
   DhtAskBudget ceiling(DhtClient::kUpkeepAsksPerMinute);
-  const auto peer = [](const size_t i) { return "p" + std::to_string(i); };
+  // Built by appending: GCC 12 at -O2 and up warns falsely (-Wrestrict, inside the standard library) on "p" + a
+  // temporary std::string.
+  const auto peer = [](const size_t i) {
+    std::string name = "p";
+    name += std::to_string(i);
+    return name;
+  };
   const auto ask_at = [](const size_t i) {
     return kStart + static_cast<int64_t>(i / DhtClient::kUpkeepAsksPerMinute) * DhtAskBudget::kWindowMs;
   };

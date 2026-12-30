@@ -35,7 +35,8 @@ struct ReachSelection {
   std::vector<std::string> connected;
   /**
    * To dial, best first: `must_dial`, then the record's Live (latest success first), then the rest
-   * in policy order. At most `max_cold`; only `must_dial` once `connected` meets the target.
+   * in policy order, then those unanswered lately (ReachUnansweredLately; Live, then the rest, the same way).
+   * At most `max_cold`; only `must_dial` once `connected` meets the target.
    */
   std::vector<std::string> cold;
   /** Down before their retry time: not dialed for the job. */
@@ -45,6 +46,18 @@ struct ReachSelection {
 /** The record says not to dial it for a job now. */
 inline bool ReachHeldDown(const PeerReachFacts& facts, const int64_t now_ms) {
   return facts.state == PeerReachState::Down && now_ms < facts.retry_at_ms;
+}
+
+/** How long a dial unanswered while nobody outside was heard orders its peer last: a counted failure's first hold. */
+inline constexpr int64_t kReachUnansweredLatelyMs = PeerReachRecord::kRetryFirstMs;
+
+/**
+ * A dial at a proved address went unanswered, while nobody outside was heard, less than kReachUnansweredLatelyMs ago
+ * (PeerReachFacts::unanswered_at_ms): an order, never a hold. A time of 0 (none) or later than `now_ms` says nothing.
+ */
+inline bool ReachUnansweredLately(const PeerReachFacts& facts, const int64_t now_ms) {
+  return facts.unanswered_at_ms > 0 && facts.unanswered_at_ms <= now_ms &&
+         now_ms - facts.unanswered_at_ms < kReachUnansweredLatelyMs;
 }
 
 /** Failures in a row a held-down peer has before it is gone from the DHT's table (ReachGone). */
@@ -82,7 +95,8 @@ inline void WireDhtReach(AmpDhtProtocolConfig& config, std::function<PeerReachFa
 
 /**
  * `must_dial` (e.g. the relay a call chose) leads the cold list whatever the target, unless it is
- * held down. A link that is up counts whatever the record says.
+ * held down. A link that is up counts whatever the record says. Those unanswered lately go after the others, in the
+ * same order among themselves, so the cap reaches the others first; when all are, the order is as without it.
  */
 inline ReachSelection SelectForRole(const std::vector<ReachCandidate>& ordered, const int64_t now_ms,
                                     const std::size_t live_target, const std::size_t max_cold,
@@ -90,6 +104,8 @@ inline ReachSelection SelectForRole(const std::vector<ReachCandidate>& ordered, 
   ReachSelection out;
   std::vector<const ReachCandidate*> live;
   std::vector<const ReachCandidate*> rest;
+  std::vector<const ReachCandidate*> live_unanswered;
+  std::vector<const ReachCandidate*> rest_unanswered;
   const ReachCandidate* first = nullptr;
   for (const ReachCandidate& c : ordered) {
     if (c.peer_id.empty()) {
@@ -102,21 +118,23 @@ inline ReachSelection SelectForRole(const std::vector<ReachCandidate>& ordered, 
     } else if (!must_dial.empty() && c.peer_id == must_dial) {
       first = &c;
     } else if (c.facts.state == PeerReachState::Live) {
-      live.push_back(&c);
+      (ReachUnansweredLately(c.facts, now_ms) ? live_unanswered : live).push_back(&c);
     } else {
-      rest.push_back(&c);
+      (ReachUnansweredLately(c.facts, now_ms) ? rest_unanswered : rest).push_back(&c);
     }
   }
-  std::stable_sort(live.begin(), live.end(), [](const ReachCandidate* a, const ReachCandidate* b) {
+  const auto latest_first = [](const ReachCandidate* a, const ReachCandidate* b) {
     return a->facts.last_ok_ms > b->facts.last_ok_ms;
-  });
+  };
+  std::stable_sort(live.begin(), live.end(), latest_first);
+  std::stable_sort(live_unanswered.begin(), live_unanswered.end(), latest_first);
   if (first) {
     out.cold.push_back(first->peer_id);
   }
   if (out.connected.size() >= live_target) {
     return out;
   }
-  for (const auto* band : {&live, &rest}) {
+  for (const auto* band : {&live, &rest, &live_unanswered, &rest_unanswered}) {
     for (const ReachCandidate* c : *band) {
       if (out.cold.size() >= max_cold) {
         return out;
@@ -129,7 +147,8 @@ inline ReachSelection SelectForRole(const std::vector<ReachCandidate>& ordered, 
 
 /**
  * Peers for a job the app drives (directory queries, DHT lookups): up ones first, then the
- * record's latest successes, then the rest in the app's order — none held down — at most `max`.
+ * record's latest successes, then the rest in the app's order, those unanswered lately last — none held down — at
+ * most `max`.
  */
 inline std::vector<std::string> ChooseForJob(const std::vector<ReachCandidate>& ordered, const int64_t now_ms,
                                              const std::size_t max) {

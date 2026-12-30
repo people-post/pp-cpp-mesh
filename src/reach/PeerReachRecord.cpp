@@ -144,6 +144,7 @@ void PeerReachRecord::NoteConnected(const std::string& peer_id, const PeerLinkKi
   f.down_since_ms = 0;
   f.retry_at_ms = 0;
   f.fails_in_row = 0;
+  f.unanswered_at_ms = 0;
 }
 
 void PeerReachRecord::NoteFailed(const std::string& peer_id, const PeerReachFailure failure, const int64_t now_ms,
@@ -203,7 +204,12 @@ void PeerReachRecord::OnLinkEvent(const pp::amp::LinkEvent& event, const int64_t
         Take(peer, FailureOfAnswer(*event.proved_answer), now_ms, network_gen, {event.proved_answer->address}, true);
         return;
       }
-      if (!Says(event)) {
+      const NotTaken not_taken = Says(event);
+      if (not_taken == NotTaken::NobodyHeard) {
+        // Exactly a dial that would have been taken had someone outside been heard: kept as a fact, not a verdict.
+        NoteUnanswered(peer, now_ms, network_gen);
+      }
+      if (not_taken != NotTaken::None) {
         return;
       }
       NoteFailed(peer, FailureOfSilence(event), now_ms, network_gen, event.proved_addresses_tried);
@@ -214,7 +220,7 @@ void PeerReachRecord::OnLinkEvent(const pp::amp::LinkEvent& event, const int64_t
         return;
       }
       const PeerReachFailure failure = LossFailure(event);
-      if (event.peer_id.empty() || failure == PeerReachFailure::None || !Says(event)) {
+      if (event.peer_id.empty() || failure == PeerReachFailure::None || Says(event) != NotTaken::None) {
         return;
       }
       NoteFailed(event.peer_id, failure, now_ms, network_gen, LostAt(event));
@@ -225,27 +231,34 @@ void PeerReachRecord::OnLinkEvent(const pp::amp::LinkEvent& event, const int64_t
   }
 }
 
-bool PeerReachRecord::Says(const pp::amp::LinkEvent& event) {
+void PeerReachRecord::NoteUnanswered(const std::string& peer_id, const int64_t now_ms, const uint64_t network_gen) {
+  std::lock_guard lock(mu_);
+  Entry& entry = Touch(peer_id, now_ms);
+  entry.facts.unanswered_at_ms = now_ms;
+  entry.unanswered_network_gen = network_gen;
+}
+
+PeerReachRecord::NotTaken PeerReachRecord::Says(const pp::amp::LinkEvent& event) {
   // A dial at addresses nobody proved for the peer may have gone to the wrong host: it says nothing of the peer.
   if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && event.proved_addresses_tried.empty()) {
     std::lock_guard lock(mu_);
     ++stats_.failures_not_taken_unproven;
-    return false;
+    return NotTaken::Unproven;
   }
   // A carried link's loss says nothing of the peer: the carrier, or its link, may be what went.
   if (event.path_kind == pp::amp::LinkPathKind::Carrier) {
     std::lock_guard lock(mu_);
     ++stats_.failures_not_taken_carried;
-    return false;
+    return NotTaken::Carried;
   }
   // Silence, or an error of this host's, while it heard nobody outside its own networks: its own way out may be what
   // failed.
   if (!event.heard_outside) {
     std::lock_guard lock(mu_);
     ++stats_.failures_not_taken_nobody_heard;
-    return false;
+    return NotTaken::NobodyHeard;
   }
-  return true;
+  return NotTaken::None;
 }
 
 PeerReachFacts PeerReachRecord::AsOf(const Entry& entry, const uint64_t network_gen) {
@@ -253,6 +266,9 @@ PeerReachFacts PeerReachRecord::AsOf(const Entry& entry, const uint64_t network_
   if (f.state == PeerReachState::Down && entry.down_network_gen != network_gen) {
     f.state = PeerReachState::Unknown; // judged on another network
     f.retry_at_ms = 0;
+  }
+  if (entry.unanswered_network_gen != network_gen) {
+    f.unanswered_at_ms = 0; // set on another network
   }
   return f;
 }
