@@ -131,9 +131,10 @@ struct MeshPort::Attempt {
   /**
    * The lane's: the lookup after a miss started beside the reach, at a failed dial the reach record took (docs/DHT.md
    * § 4.4). The watch lives while the reach runs; then the lookup is Pending until it answers: Found (it registered a
-   * record) or Spent. The reach's failure is kept while it is Pending: the lookup's answer says what follows.
+   * record), NothingNewer (the record held is all there is: the open's failure says so), or Spent. The reach's failure
+   * is kept while it is Pending: the lookup's answer says what follows.
    */
-  enum class Beside { None, Pending, Found, Spent };
+  enum class Beside { None, Pending, Found, NothingNewer, Spent };
   std::shared_ptr<void> miss_watch;
   Beside beside = Beside::None;
   std::optional<PeerReachCoordinator::Failure> failed_meanwhile;
@@ -610,8 +611,11 @@ void MeshPort::OnReachMissed(const AttemptPtr& attempt, const PeerReachCoordinat
     return; // the addresses and relays given failed: one lookup for a fresh record, then one more reach
   }
   Forget(attempt);
+  // The lookup beside the reach found nothing newer: said as the lookup after the reach says it (LookUpAfterMiss).
+  const bool nothing_newer = attempt->beside == Attempt::Beside::NothingNewer;
   (void)attempt->Answer(
-      Fail(PortOpenErrOf(failure.GetCode()), failure.message + " [" + PeerReachErrName(failure.GetCode()) + "]"));
+      Fail(PortOpenErrOf(failure.GetCode()), failure.message + " [" + PeerReachErrName(failure.GetCode()) + "]" +
+                                                 (nothing_newer ? " (the DHT holds nothing newer)" : "")));
 }
 
 void MeshPort::WatchTakenMiss(const AttemptPtr& attempt) {
@@ -669,7 +673,9 @@ void MeshPort::LookUpBeside(const AttemptPtr& attempt) {
           attempt->looked_up = false; // refused here: no lookup for this open yet (docs/DHT.md § 8.4)
           attempt->beside = Attempt::Beside::None;
         } else {
-          attempt->beside = found.known ? Attempt::Beside::Found : Attempt::Beside::Spent;
+          attempt->beside = found.known           ? Attempt::Beside::Found
+                            : found.nothing_newer ? Attempt::Beside::NothingNewer
+                                                  : Attempt::Beside::Spent;
           if (found.known) {
             self->RankHelperAsCarrier(attempt, found.helper);
           }

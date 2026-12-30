@@ -410,7 +410,8 @@ the reach's failed dials (PEER_REACH.md § 4.2a: a proved address was tried, and
 that failure it starts the lookup after a miss, and the reach goes on meanwhile. A record the lookup registers is
 newer than what the reach dialled, so the reach's next dial goes where it says (a dial still in flight elsewhere is
 cut: PEER_REACH.md § 4.4). If the reach misses all the same, the port reaches once more, as after any lookup after a
-miss that registered a record; if it misses while the lookup still walks, the lookup's answer decides, as above. A
+miss that registered a record; if it misses while the lookup still walks, the lookup's answer decides, as above. One
+that found nothing newer leaves the open with the reach's failure, which says so, as the lookup after the reach does. A
 miss the record does not take (only unproven addresses tried, or silence while nobody outside was heard) starts
 nothing early: the lookup follows the reach, as before. It is still the open's one lookup after a miss; one refused
 here (§ 8.4) is not, and the lookup after the reach asks again.

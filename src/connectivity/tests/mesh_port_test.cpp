@@ -1913,6 +1913,34 @@ TEST_F(MeshPortTest, AReachThatMissesAfterTheLookupBesideItFoundARecordReachesOn
   EXPECT_LT(took, 50s) << "two reaches of about 18 s each, and the lookup";
 }
 
+// The lookup beside the reach finds nothing newer than the record a lookup registered (B's, naming the address that
+// fails: C's, under B's PeerId): the reach misses, and the open's failure says the DHT holds nothing newer, as the
+// lookup after the reach says it (docs/DHT.md § 4.4). One lookup after the miss, and one reach.
+TEST_F(MeshPortTest, AnOpenWhoseLookupBesideTheReachFoundNothingNewerSaysSo) {
+  BesideTheReach net;
+  ASSERT_TRUE(net.Start());
+  net.port->SetReachDialBudgetMsForTest(2000);
+  ASSERT_TRUE(StoreOwnRecord(net.b, net.s, 1000, 60, {net.answered_by_c}));
+  auto registered = std::make_shared<std::promise<bool>>();
+  net.a.connectivity.LookUpPeer(net.peer, [registered](bool known) { registered->set_value(known); });
+  ASSERT_TRUE(registered->get_future().get()) << "B's record, registered by a lookup";
+  ASSERT_TRUE(net.a.connectivity.Dial()->RegisterEndpoints(net.peer, {net.answered_by_c}));
+  ASSERT_TRUE(net.RegisteredAt(net.answered_by_c));
+  auto lookups = std::make_shared<std::atomic<int>>(0);
+  net.a.connectivity.HoldLookUpsAfterMissForTest([lookups](const std::function<void()>& go) {
+    ++*lookups;
+    go();
+  });
+  const auto opened = OpenAndWait(*net.port, net.peer, 60s);
+  net.a.connectivity.HoldLookUpsAfterMissForTest({});
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_FALSE(*opened);
+  EXPECT_NE(opened->error().message.find("(the DHT holds nothing newer)"), std::string::npos)
+      << opened->error().message;
+  EXPECT_EQ(lookups->load(), 1) << "the lookup beside the reach";
+  EXPECT_EQ(net.port->ReachesStartedForTest(), 1U) << "nothing newer: no reach more";
+}
+
 // B on this host's LAN, dialled there, and its newer record names no address on the LAN (a publisher leaves them out
 // beside a public one; B's loopback address stands in for that here): the LAN address stays in the list beside the
 // record's, first, and B is reached there (docs/PEER_REACH.md § 4.4).
