@@ -226,6 +226,26 @@ struct DhtOpsStats {
   uint64_t helped_asks = 0;
   uint64_t helped_lookups_out_of_time = 0;
   size_t helpers_held = 0;
+  /**
+   * What the DHT did with the reach record's marks (docs/DHT.md § 4.2, Liveness): each INFO line it logged on acting on
+   * one (a held-down peer passed over, once a mark; or a table entry removed as gone); the table entries removed as
+   * gone; and the asks this host's own walks sent to a held-down peer at an address other than where it failed.
+   */
+  uint64_t reach_marks_acted_on = 0;
+  uint64_t reach_gone_removed = 0;
+  uint64_t reach_held_asked_elsewhere = 0;
+};
+
+/** What the reach record holds against a peer it holds down (docs/DHT.md § 4.2, Liveness). */
+struct DhtReachMark {
+  /** Failures taken in a row (the record's `fails_in_row`). */
+  int fails_in_row = 0;
+  /**
+   * The addresses the last one was taken at (the record's `failed_at`): the mark holds the peer at these, and a hint or
+   * a record naming it elsewhere is asked there (a peer that moved). Empty: not known, and it holds the peer at every
+   * address.
+   */
+  std::vector<std::string> failed_at;
 };
 
 /** What `help_priority` says of an asker (docs/DHT.md § 8.3): one the consumer knows, or a stranger. */
@@ -310,10 +330,22 @@ struct AmpDhtProtocolConfig {
   /** The publish gate's reachability half: false while reachability is Blocked. Unset: open. */
   std::function<bool()> may_publish;
   /**
-   * Liveness (docs/DHT.md D5): the reach record holds this peer down — not dialled for a lookup,
-   * and out of the routing table. A peer whose link is up counts as alive whatever it says.
+   * Liveness (docs/DHT.md § 4.2, D5): the reach record holds this peer down. Not dialled for a lookup or a store at the
+   * addresses its mark names (`reach_mark`), and passed over in the routing table until it is `reach_gone`. A peer
+   * whose link is up counts as alive whatever it says, and a query peer (`query_peer_keys`) is never held down: in
+   * this host's own outage every dial fails, and the query peers are what bring it back.
    */
   std::function<bool(const std::string& peer_id)> reach_held_down;
+  /**
+   * The held-down peer has failed often enough to leave the routing table (docs/DHT.md § 4.2): SweepHeldDown, and a
+   * full bucket's oldest due a ping, remove it. A peer held down and not gone stays in the table, passed over where its
+   * mark holds it until the record lets it be dialled again. Unset: `reach_held_down` (a peer held down leaves at
+   * once). As WireDhtReach wires it: held down, with a second failure at least a minute after the first (a failure in
+   * a row; ReachGone, include/mesh/reach/PeerReachSelect.h).
+   */
+  std::function<bool(const std::string& peer_id)> reach_gone;
+  /** The mark on a peer `reach_held_down` names (DhtReachMark). Unset: none known, the peer held at every address. */
+  std::function<DhtReachMark(const std::string& peer_id)> reach_mark;
   /**
    * The self record's signing key pair (ML-DSA-65). Not read when the protocol has a device signer
    * (AmpDhtProtocol::SetDeviceSigner), which MeshHost::Start gives it from the host's identity (MeshIdentityConfig).

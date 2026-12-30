@@ -1,11 +1,14 @@
 #pragma once
 
+#include "mesh/dht/DhtTypes.h"
 #include "mesh/reach/PeerReachRecord.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pp::mesh {
@@ -42,6 +45,39 @@ struct ReachSelection {
 /** The record says not to dial it for a job now. */
 inline bool ReachHeldDown(const PeerReachFacts& facts, const int64_t now_ms) {
   return facts.state == PeerReachState::Down && now_ms < facts.retry_at_ms;
+}
+
+/** Failures in a row a held-down peer has before it is gone from the DHT's table (ReachGone). */
+inline constexpr int kReachGoneFailsInRow = 2;
+/**
+ * How long after the row's first failure its last must be for the peer to be gone (ReachGone): the shortest hold.
+ * One reach (its redials, a dial it left out) or two jobs dialing at once take their failures within seconds.
+ */
+inline constexpr int64_t kReachGoneSpanMs = PeerReachRecord::kRetryRefusedMs;
+
+/**
+ * Held down, with a second failure in a row at least kReachGoneSpanMs after the row's first: the DHT's table lets it
+ * go (AmpDhtProtocolConfig::reach_gone, docs/DHT.md § 4.2). Failures closer together only pass it over until its
+ * retry time.
+ */
+inline bool ReachGone(const PeerReachFacts& facts, const int64_t now_ms) {
+  return ReachHeldDown(facts, now_ms) && facts.fails_in_row >= kReachGoneFailsInRow &&
+         facts.last_fail_ms - facts.down_since_ms >= kReachGoneSpanMs;
+}
+
+/**
+ * The DHT's liveness from the reach record (docs/DHT.md § 4.2): `reach_held_down` (ReachHeldDown), `reach_gone`
+ * (ReachGone) and `reach_mark` (the failures in a row and where the last was taken), each read from `facts` (as
+ * MeshConnectivity::ReachFacts gives them) at `now`, the record's clock.
+ */
+inline void WireDhtReach(AmpDhtProtocolConfig& config, std::function<PeerReachFacts(const std::string&)> facts,
+                         std::function<int64_t()> now = &PeerReachRecord::NowMs) {
+  config.reach_held_down = [facts, now](const std::string& peer_id) { return ReachHeldDown(facts(peer_id), now()); };
+  config.reach_gone = [facts, now](const std::string& peer_id) { return ReachGone(facts(peer_id), now()); };
+  config.reach_mark = [facts = std::move(facts)](const std::string& peer_id) {
+    PeerReachFacts f = facts(peer_id);
+    return DhtReachMark{f.fails_in_row, std::move(f.failed_at)};
+  };
 }
 
 /**

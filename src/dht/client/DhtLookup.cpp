@@ -6,7 +6,17 @@ namespace pp::mesh {
 
 void DhtLookup::Run(const std::string& target_peer_id, std::vector<DhtLookupCandidate> seeds, const Limits limits,
                     Ask ask, Skip skip, Done done) {
-  auto lookup = std::make_shared<DhtLookup>(target_peer_id, limits, std::move(ask), std::move(skip), std::move(done));
+  SkipAt skip_at;
+  if (skip) {
+    skip_at = [skip = std::move(skip)](const std::string& peer_id, const std::string&) { return skip(peer_id); };
+  }
+  RunSkippingAt(target_peer_id, std::move(seeds), limits, std::move(ask), std::move(skip_at), std::move(done));
+}
+
+void DhtLookup::RunSkippingAt(const std::string& target_peer_id, std::vector<DhtLookupCandidate> seeds,
+                              const Limits limits, Ask ask, SkipAt skip, Done done) {
+  auto lookup = std::make_shared<DhtLookup>(target_peer_id, limits, std::move(ask), Skip{}, std::move(done));
+  lookup->skip_ = std::move(skip);
   {
     std::lock_guard lock(lookup->mutex_);
     for (DhtLookupCandidate& seed : seeds) {
@@ -20,9 +30,11 @@ DhtLookup::DhtLookup(const std::string& target_peer_id, const Limits limits, Ask
     : target_key_(DhtKeyOfPeerId(target_peer_id)),
       limits_(limits),
       ask_(std::move(ask)),
-      skip_(std::move(skip)),
       done_(std::move(done)),
       deadline_ms_(0) {
+  if (skip) {
+    skip_ = [skip = std::move(skip)](const std::string& peer_id, const std::string&) { return skip(peer_id); };
+  }
   deadline_ms_ = limits_.clocks.SteadyMs() + limits_.budget.count();
   limits_.alpha = std::max<size_t>(limits_.alpha, 1);
   limits_.k = std::max<size_t>(limits_.k, 1);
@@ -74,6 +86,9 @@ void DhtLookup::AddLocked(DhtLookupCandidate candidate, const std::string& from)
   Entry entry{std::move(candidate)};
   if (!entry.candidate.hint_addr.empty()) {
     entry.addresses.push_back(entry.candidate.hint_addr);
+  }
+  if (!from.empty()) {
+    entry.hinted_by.push_back(from); // its first address is this server's one name for it
   }
   shortlist_.insert(at, std::move(entry));
 }
@@ -206,7 +221,7 @@ void DhtLookup::OnAnswer(const std::string& peer_key, DhtLookupReply reply) {
       }
       if (limits_.follow_hints) {
         for (DhtCloserPeer& hint : answer->closer) {
-          if (skip_ && skip_(hint.peer_id)) {
+          if (skip_ && skip_(hint.peer_id, hint.multiaddr)) {
             continue;
           }
           AddLocked(DhtLookupCandidate{hint.peer_id, std::nullopt, std::move(hint.multiaddr)}, peer_key);

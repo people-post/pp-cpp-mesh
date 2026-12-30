@@ -599,5 +599,62 @@ TEST(DhtLookupTest, EachServerKeepsAtMostOneAddressForAPeer) {
   EXPECT_EQ(target_asks, (std::vector<std::string>{addr(0), addr(9)})) << "the most named first, before the liar's";
 }
 
+// A peer the walk first meets in one server's answer is that server's one name for it: the same answer naming it at a
+// second address keeps no retry there, so a server that names a peer nobody answers for costs one ask a walk.
+TEST(DhtLookupTest, APeerFirstNamedByAServerIsAskedOnceForItsNames) {
+  const std::string target = Pid(7);
+  const std::string server = Pid(20);
+  const std::string named = Pid(30);
+  const auto addr = [&](int i) { return "/ip4/10.9.9." + std::to_string(i) + "/udp/1/adp/2/p2p/" + named; };
+  std::vector<std::string> named_asks;
+  std::optional<DhtLookup::Outcome> outcome;
+  DhtLookup::Run(
+      target, {{server, DhtKeyOfPeerId(server), "/ip4/10.1.1.1/udp/1/adp/2/p2p/" + server}}, DhtLookup::Limits{},
+      [&](const DhtLookupCandidate& asked, const DhtLookup::AnswerCb& answer) {
+        if (asked.peer_key == server) {
+          DhtLookupAnswer hints;
+          hints.closer = {{named, addr(1)}, {named, addr(2)}};
+          answer(std::move(hints));
+          return;
+        }
+        named_asks.push_back(asked.hint_addr);
+        answer(std::nullopt); // nobody there
+      },
+      {}, [&](DhtLookup::Outcome done) { outcome = std::move(done); });
+  ASSERT_TRUE(outcome.has_value());
+  EXPECT_EQ(named_asks, std::vector<std::string>{addr(1)}) << "its second name from the same server is not asked";
+}
+
+// A hint is judged by the peer and the address it names (RunSkippingAt): a peer held at one address is left out there
+// and asked where another answer names it.
+TEST(DhtLookupTest, AHintIsSkippedByThePeerAndTheAddressItNames) {
+  const std::string target = Pid(7);
+  const std::vector<std::string> servers{Pid(20), Pid(21)};
+  const std::string held = Pid(30);
+  const auto addr = [&](int i) { return "/ip4/10.9.9." + std::to_string(i) + "/udp/1/adp/2/p2p/" + held; };
+  std::vector<std::string> held_asks;
+  std::optional<DhtLookup::Outcome> outcome;
+  std::vector<DhtLookupCandidate> seeds;
+  for (const std::string& id : servers) {
+    seeds.push_back({id, DhtKeyOfPeerId(id), "/ip4/10.1.1.1/udp/1/adp/2/p2p/" + id});
+  }
+  DhtLookup::RunSkippingAt(
+      target, std::move(seeds), DhtLookup::Limits{},
+      [&](const DhtLookupCandidate& asked, const DhtLookup::AnswerCb& answer) {
+        if (asked.peer_key == held) {
+          held_asks.push_back(asked.hint_addr);
+          answer(DhtLookupAnswer{});
+          return;
+        }
+        DhtLookupAnswer hints;
+        hints.closer = {{held, addr(asked.peer_key == servers[0] ? 1 : 2)}};
+        answer(std::move(hints));
+      },
+      [&](const std::string& peer_id, const std::string& address) { return peer_id == held && address == addr(1); },
+      [&](DhtLookup::Outcome done) { outcome = std::move(done); });
+  ASSERT_TRUE(outcome.has_value());
+  EXPECT_EQ(held_asks, std::vector<std::string>{addr(2)}) << "left out where it is held, asked where it is not";
+}
+
 } // namespace
 } // namespace pp::mesh

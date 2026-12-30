@@ -562,8 +562,10 @@ TEST(DhtHelpServerTest, AHelpedWalksDialsToOneNetworkArePaced) {
   EXPECT_GT(helper.b->RoutingTable().CandidateCount(), 0u) << "the host's own lookup's hints are";
 
   // A minute on, the network's pace has room again (all twenty would be paced otherwise; R itself, its link gone
-  // idle meanwhile, may be one of the twelve dials).
+  // idle meanwhile, may be one of the twelve dials). A's link to B went idle too: it ends before A asks again, so the
+  // ask dials afresh rather than open a channel on a link about to end.
   h.clock->Advance(60'000);
+  h.PumpUntil([&] { return !h.runtime_a->IsConnected(h.peer_id_b); }, 200);
   const common::Object later = helper.Ask(Helper::FindPeerRequest(kNobodyElse, common::Value(true)), 20'000);
   EXPECT_EQ(later.getString("op").value_or(""), "find_peer_result") << common::DumpJson(later);
   const uint64_t paced_later = helper.b->Stats().help_dials_paced - paced;
@@ -809,8 +811,9 @@ TEST(DhtHelpServerTest, ARefusedAskHoldsNoLink) {
 }
 
 // What an asker can make a helper dial it cannot make the helper keep (§ 8.2): R answers B's ask with a hint naming a
-// peer B has no address for. B's helped walk dials it there and, when that ask ends, forgets the address; B's own
-// lookup, given the same hint, keeps it as it always has.
+// peer B has no address for. B's helped walk dials it there and, when that ask ends, forgets the address. B's own
+// lookup, given the same hint, dials it there too; nobody answers there, so it forgets it as well: an address nobody
+// answered at is not left first for the host's other jobs (docs/DHT.md § 4.2).
 TEST(DhtHelpServerTest, AHelpedWalkLeavesTheDialBookAsItFoundIt) {
   Helper helper = Helper::Make(true);
   test::AmpMeshTripleHarness& h = *helper.h;
@@ -855,9 +858,17 @@ TEST(DhtHelpServerTest, AHelpedWalkLeavesTheDialBookAsItFoundIt) {
 
   SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
   helper.b->FindPeer(kNobody, [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
-  helper.h->PumpUntil([&] { return wait.IsSettled(); }, 20'000);
+  bool own_dialled = false;
+  helper.h->PumpUntil(
+      [&] {
+        own_dialled = own_dialled || h.runtime_b->GetLinkSnapshot(kNobodyElse).has_endpoint;
+        return wait.IsSettled();
+      },
+      20'000);
   ASSERT_TRUE(wait.IsSettled());
-  EXPECT_TRUE(h.runtime_b->GetLinkSnapshot(kNobodyElse).has_endpoint) << "the host's own lookup keeps what it dialled";
+  EXPECT_TRUE(own_dialled) << "the host's own lookup dialled the hint";
+  EXPECT_FALSE(h.runtime_b->GetLinkSnapshot(kNobodyElse).has_endpoint)
+      << "nobody answered there: the host's own lookup took it back too";
 }
 
 } // namespace

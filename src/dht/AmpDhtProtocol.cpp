@@ -210,6 +210,9 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.helpers_held = outbound.helpers_held;
   stats.candidate_pings = outbound.candidate_pings;
   stats.candidates_admitted = outbound.candidates_admitted;
+  stats.reach_marks_acted_on = outbound.reach_marks_acted_on;
+  stats.reach_gone_removed = outbound.reach_gone_removed;
+  stats.reach_held_asked_elsewhere = outbound.reach_held_asked_elsewhere;
   return stats;
 }
 
@@ -235,6 +238,13 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
   object.set("last_publish_targets", static_cast<int64_t>(stats.last_publish_targets));
   object.set("soft_reputation_skips", static_cast<int64_t>(stats.soft_reputation_skips));
   object.set("asks_refused_here", static_cast<int64_t>(stats.asks_refused_here));
+  {
+    common::Object reach; // what the DHT did with the reach record's marks (docs/DHT.md § 4.2), counts only
+    reach.set("marks_acted_on", static_cast<int64_t>(stats.reach_marks_acted_on));
+    reach.set("gone_removed", static_cast<int64_t>(stats.reach_gone_removed));
+    reach.set("held_asked_elsewhere", static_cast<int64_t>(stats.reach_held_asked_elsewhere));
+    object.set("reach", std::move(reach));
+  }
   object.set("soft_reputation_penalized_peers", static_cast<int64_t>(stats.soft_reputation_penalized_peers));
   object.set("records_update_needed", static_cast<int64_t>(stats.records_update_needed));
   object.set("records_older", static_cast<int64_t>(stats.records_older));
