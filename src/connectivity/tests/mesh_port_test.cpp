@@ -943,8 +943,7 @@ TEST_F(MeshPortTest, LookUpPeerKnowsAPeerByTheRelaysItsRecordNamesAlone) {
   pp::amp::AmpStack* c_amp = MeshHostInternal::Amp(c.host);
   ASSERT_NE(c_amp, nullptr);
   const test::RawJsonReplies replies =
-      test::RawJsonExchange(c_amp->Runtime(), [] { std::this_thread::sleep_for(5ms); }, s.host.LocalPeerId(),
-                            kDhtProtocolId, {common::DumpJson(store)});
+      test::RawJsonExchangeOnLane(c_amp->Runtime(), s.host.LocalPeerId(), kDhtProtocolId, {common::DumpJson(store)});
   ASSERT_EQ(replies.frames.size(), 1u) << "opened=" << replies.opened;
   EXPECT_NE(replies.frames[0].find("store_result"), std::string::npos) << replies.frames[0];
 
@@ -1325,9 +1324,8 @@ std::optional<PeerRoutingRecord> StoreOwnRecord(Node& subject, Node& server, con
   // A channel that did not open is asked again: the link idles out between stores, and the server's own dial to the
   // subject (its table's ping) can meet the subject's, which drops one of the two.
   for (int attempt = 0; attempt < 3; ++attempt) {
-    const test::RawJsonReplies replies =
-        test::RawJsonExchange(amp->Runtime(), [] { std::this_thread::sleep_for(5ms); }, server.host.LocalPeerId(),
-                              kDhtProtocolId, {common::DumpJson(store)});
+    const test::RawJsonReplies replies = test::RawJsonExchangeOnLane(amp->Runtime(), server.host.LocalPeerId(),
+                                                                     kDhtProtocolId, {common::DumpJson(store)});
     if (replies.opened) {
       if (replies.frames.size() != 1 || replies.frames[0].find("store_result") == std::string::npos) {
         return std::nullopt;
@@ -1760,9 +1758,8 @@ TEST_F(MeshPortTest, UnderLowerTheReachAfterTheLookupWalksTheHelperLastInItsBand
   store.set("req_id", "v3");
   store.set("version", int64_t{1});
   store.set("record", PeerRoutingRecordToObject(*signed_record));
-  const test::RawJsonReplies replies =
-      test::RawJsonExchange(MeshHostInternal::Amp(c.host)->Runtime(), [] { std::this_thread::sleep_for(5ms); },
-                            s.host.LocalPeerId(), kDhtProtocolId, {common::DumpJson(store)});
+  const test::RawJsonReplies replies = test::RawJsonExchangeOnLane(
+      MeshHostInternal::Amp(c.host)->Runtime(), s.host.LocalPeerId(), kDhtProtocolId, {common::DumpJson(store)});
   ASSERT_EQ(replies.frames.size(), 1u) << "opened=" << replies.opened;
   ASSERT_NE(replies.frames[0].find("store_result"), std::string::npos) << replies.frames[0];
 

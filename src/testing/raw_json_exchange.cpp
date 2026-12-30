@@ -3,7 +3,9 @@
 #include "amp/L3/ChannelSession.h"
 
 #include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <optional>
 
 namespace pp::mesh::test {
@@ -71,6 +73,103 @@ RawJsonReplies RawJsonExchange(pp::amp::AmpRuntime& links, const std::function<v
   pump_until([&] { return state->replies.frames.size() >= want_frames || state->replies.closed; });
   RawJsonReplies out = state->replies;
   session->Close();
+  return out;
+}
+
+RawJsonReplies RawJsonExchangeOnLane(pp::amp::AmpRuntime& runtime, const std::string& peer_key,
+                                     const std::string& protocol_id, const std::vector<std::string>& requests,
+                                     const size_t want_frames, const std::chrono::milliseconds within,
+                                     pp::amp::ChannelPolicy policy) {
+  // Written on the lane, read here: all under `mu`. The session is the lane's alone (ChannelSession is io-thread
+  // affine): made, used and closed there.
+  struct State {
+    std::mutex mu;
+    std::condition_variable cv;
+    RawJsonReplies replies;
+    bool failed = false;
+    /** The caller stopped waiting: a channel that opens after it is not bound. */
+    bool done = false;
+    bool closed_here = false;
+    std::shared_ptr<pp::amp::ChannelSession> session;
+  };
+  auto state = std::make_shared<State>();
+  const auto note = [state](const std::function<void(State&)>& change) {
+    std::lock_guard lock(state->mu);
+    change(*state);
+    state->cv.notify_all();
+  };
+  policy.read_once = false;
+  const auto bind = [&runtime, state, note, peer_key, policy, requests](const uint32_t channel_id) {
+    {
+      std::lock_guard lock(state->mu);
+      if (state->done) {
+        return;
+      }
+    }
+    state->session = runtime.BindChannel(
+        peer_key, channel_id, policy,
+        [note](Roe<std::vector<uint8_t>> frame) {
+          if (!frame) {
+            note([](State& s) { s.replies.closed = true; });
+            return false;
+          }
+          std::string text(frame->begin(), frame->end());
+          note([&text](State& s) { s.replies.frames.push_back(std::move(text)); });
+          return true;
+        },
+        [note](const auto&) { note([](State& s) { s.replies.closed = true; }); });
+    if (!state->session) {
+      note([](State& s) { s.failed = true; });
+      return;
+    }
+    note([](State& s) { s.replies.opened = true; });
+    for (const std::string& request : requests) {
+      (void)state->session->Send(std::vector<uint8_t>(request.begin(), request.end()));
+    }
+  };
+  runtime.PostToIo([&runtime, note, bind, peer_key, protocol_id, policy, within] {
+    runtime.EnsureAssociation(peer_key, [&runtime, note, bind, peer_key, protocol_id, policy,
+                                         within](const pp::amp::LinkRoe& assoc) {
+      if (!assoc) {
+        note([](State& s) { s.failed = true; });
+        return;
+      }
+      runtime.OpenChannel(
+          peer_key, protocol_id, policy, [&runtime, note, bind, peer_key, within](const pp::amp::ChannelRoe& channel) {
+            if (!channel) {
+              note([](State& s) { s.failed = true; });
+              return;
+            }
+            runtime.AwaitChannelOpen(peer_key, *channel, within,
+                                     [note, bind, id = *channel](const pp::amp::ChannelOpenRoe& opened) {
+                                       if (!opened) {
+                                         note([](State& s) { s.failed = true; });
+                                         return;
+                                       }
+                                       bind(id);
+                                     });
+          });
+    });
+  });
+  RawJsonReplies out;
+  {
+    std::unique_lock lock(state->mu);
+    state->cv.wait_for(lock, within, [&] {
+      return state->failed || state->replies.closed || state->replies.frames.size() >= want_frames;
+    });
+    out = state->replies;
+    state->done = true;
+  }
+  // Closed and let go on the lane, and waited for: nothing of the exchange outlives this call off the lane.
+  runtime.PostToIo([state, note] {
+    if (state->session) {
+      state->session->Close();
+      state->session.reset();
+    }
+    note([](State& s) { s.closed_here = true; });
+  });
+  std::unique_lock lock(state->mu);
+  state->cv.wait_for(lock, std::chrono::seconds(5), [&] { return state->closed_here; });
   return out;
 }
 
