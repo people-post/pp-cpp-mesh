@@ -128,8 +128,8 @@ public:
   }
 
   void Serve(Node& node) {
-    node.runtime->SetProtocolHandler(kDhtProtocolId, [this, &node](pp::amp::LinkHandle, const std::string& remote,
-                                                                   const uint32_t channel_id) {
+    node.runtime->SetProtocolHandler(kDhtProtocolId, [&node](pp::amp::LinkHandle, const std::string& remote,
+                                                             const uint32_t channel_id) {
       auto holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
       *holder = node.runtime->BindChannel(
           remote, channel_id, pp::amp::ControlJsonChannelPolicy(), [&node, holder](Roe<std::vector<uint8_t>> frame) {
