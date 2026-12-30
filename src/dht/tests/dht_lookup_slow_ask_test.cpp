@@ -222,26 +222,27 @@ struct MovedPeer {
 // as soon as a slot frees, the second when the query peer turns slow. The second names the holder of the newer
 // record, found well inside the budget. The older record answers after it (its holder is slow): it is let go.
 TEST(DhtLookupSlowAskTest, NearPeersThatGaveNoAnswerDrawTheReserveAndTheWalkFindsTheRecord) {
-  MovedPeer lab(/*older_delay_ms=*/2500);
-  World& world = lab.world;
-  DhtTableSeeds seeded = lab.Seeded();
+  MovedPeer moved(/*older_delay_ms=*/2500);
+  World& world = moved.world;
+  DhtTableSeeds seeded = moved.Seeded();
   ASSERT_EQ(seeded.seeds.size(), 4u) << "the query peer, and three table entries: its own entry took no place";
-  EXPECT_EQ(seeded.seeds[1].peer_key, lab.near[0]);
+  EXPECT_EQ(seeded.seeds[1].peer_key, moved.near[0]);
   EXPECT_EQ(seeded.reserve.passed_over, 1u) << "the target where it was";
   ASSERT_EQ(seeded.reserve.entries.size(), 2u);
-  EXPECT_EQ(seeded.reserve.entries[0].peer_key, lab.older);
-  world.Run(std::move(seeded.seeds), world.Limits(3, 3), std::move(seeded.reserve), lab.Skip());
+  EXPECT_EQ(seeded.reserve.entries[0].peer_key, moved.older);
+  world.Run(std::move(seeded.seeds), world.Limits(3, 3), std::move(seeded.reserve), moved.Skip());
   world.RunUntil(20'000);
   ASSERT_EQ(world.done_calls, 1u);
   ASSERT_TRUE(world.outcome->record.has_value());
   EXPECT_EQ(world.outcome->record->seq, 2) << "the newer record";
-  EXPECT_EQ(world.FirstAskOf(lab.older), 100) << "drawn for the entry passed over, as the first answer freed a slot";
-  EXPECT_EQ(world.FirstAskOf(lab.near[2]), DhtLookup::kSlowAskMs) << "asked beside the slow one";
-  EXPECT_EQ(world.FirstAskOf(lab.pointer), DhtLookup::kSlowAskMs) << "drawn for the query peer, slow";
+  EXPECT_EQ(world.FirstAskOf(moved.older), 100) << "drawn for the entry passed over, as the first answer freed a slot";
+  EXPECT_EQ(world.FirstAskOf(moved.near[2]), DhtLookup::kSlowAskMs) << "asked beside the slow one";
+  EXPECT_EQ(world.FirstAskOf(moved.pointer), DhtLookup::kSlowAskMs) << "drawn for the query peer, slow";
   EXPECT_EQ(world.done_at, DhtLookup::kSlowAskMs + 200) << "two ask times after the query peer turned slow";
   EXPECT_LT(world.done_at, DhtLookup::Limits{}.budget.count());
   EXPECT_EQ(world.outcome->asked, 7u) << "the four seeds, two from the reserve, and the holder";
-  for (const std::string& id : {lab.query, lab.near[0], lab.near[1], lab.near[2], lab.older, lab.pointer, lab.holder}) {
+  for (const std::string& id :
+       {moved.query, moved.near[0], moved.near[1], moved.near[2], moved.older, moved.pointer, moved.holder}) {
     EXPECT_EQ(world.AsksOf(id), 1u) << id;
   }
 }
@@ -249,10 +250,10 @@ TEST(DhtLookupSlowAskTest, NearPeersThatGaveNoAnswerDrawTheReserveAndTheWalkFind
 // The older record first: its holder answers at once, long before the holder of the newer one is found. Its every
 // way is held down here, so it does not end the walk, which goes on to the newer record.
 TEST(DhtLookupSlowAskTest, AnOlderRecordWithNoWayHereFirstDoesNotEndTheWalk) {
-  MovedPeer lab(/*older_delay_ms=*/100);
-  World& world = lab.world;
-  DhtTableSeeds seeded = lab.Seeded();
-  world.Run(std::move(seeded.seeds), world.Limits(3, 3), std::move(seeded.reserve), lab.Skip());
+  MovedPeer moved(/*older_delay_ms=*/100);
+  World& world = moved.world;
+  DhtTableSeeds seeded = moved.Seeded();
+  world.Run(std::move(seeded.seeds), world.Limits(3, 3), std::move(seeded.reserve), moved.Skip());
   world.RunUntil(20'000);
   ASSERT_EQ(world.done_calls, 1u);
   ASSERT_TRUE(world.outcome->record.has_value());
