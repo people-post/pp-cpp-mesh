@@ -1,0 +1,413 @@
+// A lookup on a test clock (docs/DHT.md § 4.4): a slow ask gives up its place, and near peers that gave no answer
+// draw one more slice of the asker's own table.
+#include "mesh/dht/client/DhtLookup.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace pp::mesh {
+namespace {
+
+std::string Pid(int i) {
+  static const std::string alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  std::string id = "QmWay"; // base58: every id a PeerId has a key
+  do {
+    id += alphabet[static_cast<size_t>(i % 58)];
+    i /= 58;
+  } while (i > 0);
+  return id;
+}
+
+std::string Ma(const std::string& peer_id, const int net) {
+  std::string ma = "/ip4/10.7." + std::to_string(net) + ".1/udp/1/adp/2/p2p/";
+  ma += peer_id;
+  return ma;
+}
+
+constexpr int64_t kNever = 1'000'000; // answers long after any budget
+
+/** A network of scripted peers on a test clock, with the timers a lookup sets. */
+struct World {
+  struct Peer {
+    int64_t delay_ms = 100;
+    /** Fails (no answer) after `delay_ms` instead of answering. */
+    bool fails = false;
+    std::optional<int64_t> record_seq;
+    std::vector<DhtCloserPeer> names;
+  };
+
+  int64_t now = 0;
+  std::multimap<int64_t, std::function<void()>> timers;
+  std::map<std::string, Peer> peers;
+  std::string target;
+  std::vector<std::pair<int64_t, std::string>> asks; // when, whom
+  size_t inflight = 0;
+  size_t max_inflight = 0;
+  size_t done_calls = 0;
+  int64_t done_at = -1;
+  std::optional<DhtLookup::Outcome> outcome;
+
+  void After(const int64_t ms, std::function<void()> fn) { timers.emplace(now + ms, std::move(fn)); }
+
+  /** Runs every timer due up to `until`, in order. */
+  void RunUntil(const int64_t until) {
+    while (!timers.empty() && timers.begin()->first <= until) {
+      auto it = timers.begin();
+      now = std::max(now, it->first);
+      std::function<void()> fn = std::move(it->second);
+      timers.erase(it);
+      fn();
+    }
+    now = std::max(now, until);
+  }
+
+  DhtLookup::Limits Limits(const size_t k, const size_t alpha) {
+    DhtLookup::Limits limits = DhtLookup::Limits::ForK(k);
+    limits.alpha = alpha;
+    limits.clocks.steady_ms = [this] { return now; };
+    limits.post_after = [this](const std::chrono::milliseconds delay, std::function<void()> wake) {
+      After(delay.count(), std::move(wake));
+    };
+    return limits;
+  }
+
+  void Ask(const DhtLookupCandidate& asked, const DhtLookup::AnswerCb& answer) {
+    asks.emplace_back(now, asked.peer_key);
+    ++inflight;
+    max_inflight = std::max(max_inflight, inflight);
+    const auto it = peers.find(asked.peer_key);
+    const Peer peer = it == peers.end() ? Peer{kNever, true, std::nullopt, {}} : it->second;
+    After(peer.delay_ms, [this, peer, answer] {
+      --inflight;
+      if (peer.fails) {
+        answer(std::nullopt);
+        return;
+      }
+      DhtLookupAnswer out;
+      if (peer.record_seq) {
+        out.record = PeerRoutingRecord{};
+        out.record->peer_id = target;
+        out.record->seq = *peer.record_seq;
+      }
+      out.closer = peer.names;
+      answer(std::move(out));
+    });
+  }
+
+  void Run(std::vector<DhtLookupCandidate> seeds, const DhtLookup::Limits& limits, DhtLookupReserve reserve = {},
+           DhtLookup::SkipAt skip = {}) {
+    DhtLookup::RunSkippingAt(
+        target, std::move(seeds), limits,
+        [this](const DhtLookupCandidate& c, const DhtLookup::AnswerCb& answer) { Ask(c, answer); }, std::move(skip),
+        [this](DhtLookup::Outcome o) {
+          ++done_calls;
+          done_at = now;
+          outcome = std::move(o);
+        },
+        std::move(reserve));
+  }
+
+  size_t AsksOf(const std::string& peer) const {
+    return static_cast<size_t>(
+        std::count_if(asks.begin(), asks.end(), [&](const auto& ask) { return ask.second == peer; }));
+  }
+  int64_t FirstAskOf(const std::string& peer) const {
+    for (const auto& [at, who] : asks) {
+      if (who == peer) {
+        return at;
+      }
+    }
+    return -1;
+  }
+};
+
+/** `n` peer ids, nearest `target` first. */
+std::vector<std::string> NearestFirst(const std::string& target, const int n, const int from = 100) {
+  std::vector<std::string> ids;
+  for (int i = from; i < from + n; ++i) {
+    ids.push_back(Pid(i));
+  }
+  const DhtKey key = *DhtKeyOfPeerId(target);
+  std::sort(ids.begin(), ids.end(), [&](const std::string& a, const std::string& b) {
+    return DhtCloser(key, *DhtKeyOfPeerId(a), *DhtKeyOfPeerId(b));
+  });
+  return ids;
+}
+
+DhtLookupCandidate TableEntry(const std::string& id, const int net) {
+  return {id, DhtKeyOfPeerId(id), Ma(id, net)};
+}
+
+/**
+ * The shape a walk for a peer that moved meets: the target's own entry held down where it was (passed over at
+ * seeding); a query peer seeded that never answers; three entries that answer no record and name only one another,
+ * the query peer and the target where it was; beyond the seeds, an entry with the target's older record (whose only
+ * address is the one held down) and one that names a peer holding the newer record, which the asker's table lacks.
+ */
+struct MovedPeer {
+  World world;
+  std::string old_addr;
+  std::string query;
+  std::vector<std::string> near; // the three seeded from the table
+  std::string older;             // reserve: holds the older record
+  std::string pointer;           // reserve: names `holder`
+  std::string holder;            // holds the newer record; not in the table
+
+  explicit MovedPeer(const int64_t older_delay_ms) {
+    world.target = Pid(7);
+    old_addr = Ma(world.target, 0);
+    const std::vector<std::string> ids = NearestFirst(world.target, 7);
+    holder = ids[0];
+    query = ids[1];
+    near = {ids[2], ids[3], ids[4]};
+    older = ids[5];
+    pointer = ids[6];
+    for (const std::string& id : near) {
+      World::Peer& peer = world.peers[id];
+      peer.names.push_back({world.target, old_addr});
+      peer.names.push_back({query, Ma(query, 1)});
+      for (const std::string& other : near) {
+        peer.names.push_back({other, Ma(other, 2)});
+      }
+    }
+    world.peers[query] = World::Peer{9000, true, std::nullopt, {}}; // its dial outlasts the budget
+    world.peers[older] = World::Peer{older_delay_ms, false, 1, {{world.target, old_addr}}};
+    world.peers[pointer] = World::Peer{100, false, std::nullopt, {{holder, Ma(holder, 3)}}};
+    world.peers[holder] = World::Peer{100, false, 2, {}};
+  }
+
+  std::vector<DhtLookupCandidate> Seeds() const {
+    return {{query, std::nullopt, {}}, TableEntry(near[0], 2), TableEntry(near[1], 2), TableEntry(near[2], 2)};
+  }
+  DhtLookupReserve Reserve() const { return {{TableEntry(older, 2), TableEntry(pointer, 2)}, 1}; }
+  /** The target is held down where it was. */
+  DhtLookup::SkipAt Skip() const {
+    return [target = world.target, at = old_addr](const std::string& peer_id, const std::string& address) {
+      return peer_id == target && address == at;
+    };
+  }
+};
+
+// The slow query peer gives up its place at kSlowAskMs and the last near entry is asked beside it; the two near peers
+// that gave no answer (the target's own entry passed over, the slow query peer) draw two reserve entries: the first
+// as soon as a slot frees, the second when the query peer turns slow. The second names the holder of the newer
+// record, found well inside the budget. The older record answers after it (its holder is slow): it is let go.
+TEST(DhtLookupSlowAskTest, NearPeersThatGaveNoAnswerDrawTheReserveAndTheWalkFindsTheRecord) {
+  MovedPeer lab(/*older_delay_ms=*/2500);
+  World& world = lab.world;
+  lab.world.Run(lab.Seeds(), world.Limits(3, 3), lab.Reserve(), lab.Skip());
+  world.RunUntil(20'000);
+  ASSERT_EQ(world.done_calls, 1u);
+  ASSERT_TRUE(world.outcome->record.has_value());
+  EXPECT_EQ(world.outcome->record->seq, 2) << "the newer record";
+  EXPECT_EQ(world.FirstAskOf(lab.older), 100) << "drawn for the entry passed over, as the first answer freed a slot";
+  EXPECT_EQ(world.FirstAskOf(lab.near[2]), DhtLookup::kSlowAskMs) << "asked beside the slow one";
+  EXPECT_EQ(world.FirstAskOf(lab.pointer), DhtLookup::kSlowAskMs) << "drawn for the query peer, slow";
+  EXPECT_EQ(world.done_at, DhtLookup::kSlowAskMs + 200) << "two ask times after the query peer turned slow";
+  EXPECT_LT(world.done_at, DhtLookup::Limits{}.budget.count());
+  EXPECT_EQ(world.outcome->asked, 7u) << "the four seeds, two from the reserve, and the holder";
+  for (const std::string& id : {lab.query, lab.near[0], lab.near[1], lab.near[2], lab.older, lab.pointer, lab.holder}) {
+    EXPECT_EQ(world.AsksOf(id), 1u) << id;
+  }
+}
+
+// Near peers that all answer give the reserve nothing to cover: the walk asks its k-window and no more.
+TEST(DhtLookupSlowAskTest, AWalkWhoseNearPeersAllAnswerDrawsNothingFromTheReserve) {
+  World world;
+  world.target = Pid(7);
+  const std::vector<std::string> ids = NearestFirst(world.target, 6);
+  for (size_t i = 0; i < 3; ++i) {
+    for (size_t j = 0; j < 3; ++j) {
+      world.peers[ids[i]].names.push_back({ids[j], Ma(ids[j], 1)});
+    }
+  }
+  world.Run({TableEntry(ids[0], 1), TableEntry(ids[1], 1), TableEntry(ids[2], 1)}, world.Limits(3, 3),
+            {{TableEntry(ids[3], 1), TableEntry(ids[4], 1), TableEntry(ids[5], 1)}, 0});
+  world.RunUntil(20'000);
+  ASSERT_EQ(world.done_calls, 1u);
+  EXPECT_FALSE(world.outcome->record.has_value());
+  EXPECT_EQ(world.outcome->asked, 3u) << "the k-window, and nothing more";
+  EXPECT_EQ(world.asks.size(), 3u);
+  EXPECT_EQ(world.done_at, 100);
+  EXPECT_FALSE(world.outcome->not_looked);
+}
+
+// One reserve entry for each near peer that gave no answer, alpha at most however many gave none.
+TEST(DhtLookupSlowAskTest, EachNearPeerThatGaveNoAnswerDrawsOneReserveEntryUpToAlpha) {
+  struct Case {
+    size_t passed_over;
+    size_t failing; // of the three seeds
+    size_t drawn;
+  };
+  for (const Case c : {Case{0, 0, 0}, Case{1, 0, 1}, Case{0, 1, 1}, Case{1, 1, 2}, Case{0, 3, 3}, Case{2, 3, 3}}) {
+    World world;
+    world.target = Pid(7);
+    const std::vector<std::string> ids = NearestFirst(world.target, 9);
+    for (size_t i = 0; i < ids.size(); ++i) {
+      world.peers[ids[i]].fails = i < c.failing;
+    }
+    std::vector<DhtLookupCandidate> reserve;
+    for (size_t i = 3; i < 9; ++i) {
+      reserve.push_back(TableEntry(ids[i], 1));
+    }
+    world.Run({TableEntry(ids[0], 1), TableEntry(ids[1], 1), TableEntry(ids[2], 1)}, world.Limits(3, 3),
+              {reserve, c.passed_over});
+    world.RunUntil(20'000);
+    ASSERT_EQ(world.done_calls, 1u);
+    EXPECT_EQ(world.outcome->asked, 3 + c.drawn) << "passed over " << c.passed_over << ", failing " << c.failing;
+    for (size_t i = 3; i < 9; ++i) {
+      EXPECT_EQ(world.AsksOf(ids[i]), i < 3 + c.drawn ? 1u : 0u) << "nearest first; " << i;
+    }
+  }
+}
+
+// A slow ask's answer counts when it comes, in full and once: its record ends the walk, and its hints, its place
+// among the closest and its count are taken once.
+TEST(DhtLookupSlowAskTest, ASlowAsksLateAnswerCountsOnce) {
+  for (const bool stop_at_record : {true, false}) {
+    World world;
+    world.target = Pid(7);
+    const std::vector<std::string> ids = NearestFirst(world.target, 5);
+    const std::string& slow = ids[0];
+    const std::string& named = ids[1]; // only the slow one names it
+    const std::vector<std::string> near(ids.begin() + 2, ids.end());
+    world.peers[named] = World::Peer{};
+    for (const std::string& id : near) {
+      for (const std::string& other : near) {
+        world.peers[id].names.push_back({other, Ma(other, 1)});
+      }
+    }
+    world.peers[slow] = World::Peer{3000, false, 5, {{named, Ma(named, 1)}, {near[0], Ma(near[0], 1)}}};
+    DhtLookup::Limits limits = world.Limits(3, 3);
+    limits.stop_at_record = stop_at_record;
+    world.Run({TableEntry(slow, 1), TableEntry(near[0], 1), TableEntry(near[1], 1), TableEntry(near[2], 1)}, limits);
+    world.RunUntil(20'000);
+    ASSERT_EQ(world.done_calls, 1u) << "stop at record " << stop_at_record;
+    EXPECT_EQ(world.FirstAskOf(near[2]), DhtLookup::kSlowAskMs) << "asked beside the slow one";
+    ASSERT_TRUE(world.outcome->record.has_value()) << "its late record counts";
+    EXPECT_EQ(world.outcome->record->seq, 5);
+    EXPECT_EQ(std::count(world.outcome->closest.begin(), world.outcome->closest.end(), slow), 1);
+    EXPECT_EQ(world.outcome->closest.front(), slow) << "the nearest that answered";
+    EXPECT_EQ(world.outcome->answered, stop_at_record ? 4u : 5u);
+    EXPECT_EQ(world.AsksOf(named), stop_at_record ? 0u : 1u) << "its hint, followed once (a walk to the closest)";
+    EXPECT_EQ(world.done_at, stop_at_record ? 3000 : 3100);
+  }
+}
+
+// The walk's end (its outcome, and what its caller then keeps, such as a miss) comes once, after the reserve asks
+// settled.
+TEST(DhtLookupSlowAskTest, TheWalkEndsOnceAfterTheReserveAsksSettle) {
+  World world;
+  world.target = Pid(7);
+  const std::vector<std::string> ids = NearestFirst(world.target, 6);
+  for (size_t i = 0; i < 3; ++i) {
+    world.peers[ids[i]].fails = true;
+  }
+  for (size_t i = 3; i < 6; ++i) {
+    world.peers[ids[i]].delay_ms = 700;
+  }
+  std::vector<DhtLookupCandidate> reserve;
+  for (size_t i = 3; i < 6; ++i) {
+    reserve.push_back(TableEntry(ids[i], 1));
+  }
+  world.Run({TableEntry(ids[0], 1), TableEntry(ids[1], 1), TableEntry(ids[2], 1)}, world.Limits(3, 3), {reserve, 0});
+  world.RunUntil(20'000);
+  EXPECT_EQ(world.done_calls, 1u);
+  EXPECT_EQ(world.done_at, 800) << "after the reserve's answers, not at the seeds' failures";
+  EXPECT_FALSE(world.outcome->record.has_value());
+  EXPECT_EQ(world.outcome->answered, 3u);
+  EXPECT_EQ(world.outcome->asked, 6u);
+}
+
+// A server whose answers name many peers near the target that never answer: each turns slow and the next goes beside
+// it, but the walk stays within max_asks and the budget, and the reserve within alpha.
+TEST(DhtLookupSlowAskTest, HintsNamingDeadPeersStayWithinTheBounds) {
+  for (const bool dead_fail_fast : {false, true}) {
+    World world;
+    world.target = Pid(7);
+    const std::vector<std::string> ids = NearestFirst(world.target, 40);
+    // Nearer than everyone else; fewer when they fail at once, so max_asks leaves the reserve its alpha.
+    const std::vector<std::string> dead(ids.begin(), ids.begin() + (dead_fail_fast ? 20 : 25));
+    const std::string& liar = ids[30];
+    const std::vector<std::string> honest{ids[31], ids[32]};
+    for (const std::string& id : dead) {
+      world.peers[liar].names.push_back({id, Ma(id, 9)});
+      world.peers[id] = World::Peer{dead_fail_fast ? 100 : 6300, true, std::nullopt, {}};
+    }
+    for (const std::string& id : honest) {
+      world.peers[id].names = {{liar, Ma(liar, 1)}, {honest[0], Ma(honest[0], 1)}, {honest[1], Ma(honest[1], 1)}};
+    }
+    std::vector<DhtLookupCandidate> reserve;
+    for (size_t i = 33; i < 40; ++i) {
+      reserve.push_back(TableEntry(ids[i], 1));
+      world.peers[ids[i]] = World::Peer{}; // answers, naming nobody
+    }
+    const DhtLookup::Limits limits = world.Limits(3, 3);
+    world.Run({TableEntry(liar, 1), TableEntry(honest[0], 1), TableEntry(honest[1], 1)}, limits, {reserve, 0});
+    world.RunUntil(100'000);
+    ASSERT_EQ(world.done_calls, 1u) << "dead fail fast " << dead_fail_fast;
+    EXPECT_LE(world.outcome->asked, limits.max_asks + DhtLookup::kRetriesPerLookup);
+    for (const auto& [at, who] : world.asks) {
+      EXPECT_LT(at, limits.budget.count()) << who << " asked past the budget";
+    }
+    size_t reserve_asked = 0;
+    for (size_t i = 33; i < 40; ++i) {
+      reserve_asked += world.AsksOf(ids[i]);
+    }
+    if (dead_fail_fast) {
+      // Each fails at once: the walk goes through them alpha at a time, then draws alpha from the reserve, no more.
+      EXPECT_EQ(world.asks.size(), 3u + 20u + 3u);
+      EXPECT_EQ(reserve_asked, 3u) << "20 gave no answer: alpha are drawn";
+      EXPECT_EQ(world.max_inflight, 3u);
+    } else {
+      // Each hangs as a dial to an address nobody answers at (about 6.3 s): alpha more every kSlowAskMs, to the budget.
+      EXPECT_EQ(world.asks.size(), 3u + 18u) << "the seeds, then alpha at 0.1, 1.6, 3.1, 4.6, 6.1 and 7.6 s";
+      EXPECT_EQ(reserve_asked, 0u) << "the dead ones are never all asked: the window always holds one fresh";
+      EXPECT_EQ(world.max_inflight, 15u) << "five rounds of alpha open at once before the first settles";
+      EXPECT_EQ(world.done_at, 7600 + 6300) << "the last asks settle";
+    }
+  }
+}
+
+// A table of dead entries: alpha more every kSlowAskMs, at most max_asks, none past the budget.
+TEST(DhtLookupSlowAskTest, ATableOfDeadEntriesEndsByTheBudget) {
+  World world;
+  world.target = Pid(7);
+  const std::vector<std::string> ids = NearestFirst(world.target, 30);
+  std::vector<DhtLookupCandidate> seeds;
+  for (size_t i = 0; i < 20; ++i) {
+    seeds.push_back(TableEntry(ids[i], 1));
+  }
+  std::vector<DhtLookupCandidate> reserve;
+  for (size_t i = 20; i < 23; ++i) {
+    reserve.push_back(TableEntry(ids[i], 1));
+  }
+  for (const std::string& id : ids) {
+    world.peers[id] = World::Peer{6300, true, std::nullopt, {}};
+  }
+  const DhtLookup::Limits limits = world.Limits(20, 3);
+  world.Run(std::move(seeds), limits, {reserve, 0});
+  world.RunUntil(100'000);
+  ASSERT_EQ(world.done_calls, 1u);
+  EXPECT_FALSE(world.outcome->record.has_value());
+  EXPECT_EQ(world.outcome->answered, 0u);
+  EXPECT_LE(world.outcome->asked, limits.max_asks);
+  EXPECT_EQ(world.outcome->asked, 18u) << "alpha at 0, 1.5, 3, 4.5, 6 and 7.5 s";
+  EXPECT_EQ(world.max_inflight, 15u);
+  for (const auto& [at, who] : world.asks) {
+    EXPECT_LT(at, limits.budget.count()) << who;
+  }
+  EXPECT_EQ(world.done_at, 7500 + 6300);
+}
+
+} // namespace
+} // namespace pp::mesh
