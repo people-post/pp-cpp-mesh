@@ -376,8 +376,9 @@ for the peer is what that reach just failed at, if it is the record a lookup's a
 (`MeshConnectivity` keeps its `seq` and `issued_at`, per peer): then it does not answer, nor does a miss in the negative
 cache. Any other record held (a STORE taken here, a walk of the DHT's own; a lower `seq` held once a higher one
 registered expired, or the same `seq` issued at another time) was not dialled: it is registered and dialled first, with
-no walk and no turn of the minute spent. Two lookups' answers registered out of order cost at most one such dial. The
-lookup runs with a `seq` floor, the held record's
+no walk and no turn of the minute spent, unless every way it names is one the reach record holds down (a record with
+no way here, as the walk judges it): that one was reached for all the same, and the lookup looks past it. Two lookups'
+answers registered out of order cost at most one such dial. The lookup runs with a `seq` floor, the held record's
 (`DhtLookup::Limits::seq_floor`): a record at or below it is nothing found, and the walk goes on (helped: the next
 helper is asked, § 8.4). A newer record answers as any record does. If none turns up, the held record answers with
 `nothing_newer`: it stays held, no miss is kept, and the port does not dial it again (`LookUpPeerAfterMiss` answers
