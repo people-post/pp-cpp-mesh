@@ -292,6 +292,12 @@ public:
   std::optional<PeerRoutingRecord> Held(const std::string& peer_id) const;
   /** The record Held for `peer_id` names `address` among its multiaddrs (the same address, as HoldsAt compares). */
   bool HeldNames(const std::string& peer_id, const std::string& address) const;
+  /**
+   * Every way `record` names to its subject is held down here (DhtRecordNoWayHere; a relay of its relays entry held
+   * down at all): it does not end the host's own walk, and after a miss it is not dialled again with no walk
+   * (docs/DHT.md § 4.4). Never with the reach record unwired.
+   */
+  bool NoWayHere(const PeerRoutingRecord& record) const;
   /** What a walk for `asker` already found for `target_peer_id` or missed (docs/DHT.md § 8.6): that asker's only. */
   struct HelpHeld {
     /** Empty: a miss still in this asker's negative cache. */
@@ -374,11 +380,6 @@ private:
   static bool HoldsAt(const DhtReachMark& mark, const std::string& address);
   /** HeldDown, and held at `address` (HoldsAt). */
   bool HeldDownAt(const std::string& peer_id, const std::string& address) const;
-  /**
-   * Every way `record` names to its subject is held down here (DhtRecordNoWayHere; a relay of its relays entry held
-   * down at all): it does not end the host's own walk (docs/DHT.md § 4.4).
-   */
-  bool NoWayHere(const PeerRoutingRecord& record) const;
   /** `reach_gone` (else `reach_held_down`) says so and no link is up: it leaves the table. */
   bool Gone(const std::string& peer_id) const;
   /**

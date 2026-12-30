@@ -773,14 +773,15 @@ void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after
       return;
     }
     if (after_miss) {
-      // The record held is what the reach failed at only if a lookup registered it. One never registered (a STORE
-      // taken here, a walk of the DHT's own) is registered now and dialled, with no walk (docs/DHT.md § 4.4).
+      // The record held is what the reach failed at only if it is the one a lookup registered last. Another (a STORE
+      // taken here, a walk of the DHT's own) is registered now and dialled, with no walk, unless every way it names is
+      // one the reach record holds down: then it was dialled in effect, and the walk looks past it (docs/DHT.md § 4.4).
       if (std::optional<PeerRoutingRecord> held = dht->LocalRecord(peer_id);
-          held && !DhtRegisteredOnLane(peer_id, held->seq)) {
+          held && !DhtRegisteredOnLane(peer_id, {held->seq, held->issued_at}) && !dht->NoWayHere(*held)) {
         const std::vector<std::string> relays = PeerRoutingRecordRelays(*held);
         if (!held->multiaddrs.empty() || !relays.empty()) {
           log().info << "DHT lookup after a miss: the record held was not dialled yet peer=" << logging::LogId(peer_id);
-          NoteDhtRegisteredOnLane(peer_id, held->seq);
+          NoteDhtRegisteredOnLane(peer_id, {held->seq, held->issued_at});
           RegisterPeerRelaysOnLane(peer_id, relays);
           if (held->multiaddrs.empty()) {
             tell(known(true));
@@ -837,18 +838,18 @@ void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after
           }
         }
       }
-      const int64_t seq = found.value().record.seq;
+      const RegisteredRecord registered{found.value().record.seq, found.value().record.issued_at};
       if (found.value().record.multiaddrs.empty()) { // a record with relays alone (docs/DHT.md § 8.5)
-        Post([this, peer_id, relays, seq, tell, known, helper]() {
+        Post([this, peer_id, relays, registered, tell, known, helper]() {
           RegisterPeerRelaysOnLane(peer_id, relays);
-          NoteDhtRegisteredOnLane(peer_id, seq);
+          NoteDhtRegisteredOnLane(peer_id, registered);
           tell(known(true, helper));
         });
         return;
       }
-      Post([this, peer_id, relays, seq]() {
+      Post([this, peer_id, relays, registered]() {
         RegisterPeerRelaysOnLane(peer_id, relays);
-        NoteDhtRegisteredOnLane(peer_id, seq);
+        NoteDhtRegisteredOnLane(peer_id, registered);
       });
       RegisterFoundListenMultiaddrs(
           peer_id, found.value().record.multiaddrs,
@@ -867,17 +868,18 @@ void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after
   });
 }
 
-void MeshConnectivity::NoteDhtRegisteredOnLane(const std::string& peer_id, const int64_t seq) {
-  if (dht_registered_seq_.size() >= kMaxPeerRelaysBook && !dht_registered_seq_.contains(peer_id)) {
-    dht_registered_seq_.clear(); // its peers' next lookup after a miss registers the held record once more
+void MeshConnectivity::NoteDhtRegisteredOnLane(const std::string& peer_id, const RegisteredRecord record) {
+  if (dht_registered_.size() >= kMaxPeerRelaysBook && !dht_registered_.contains(peer_id)) {
+    dht_registered_.clear(); // its peers' next lookup after a miss registers the held record once more
   }
-  int64_t& kept = dht_registered_seq_[peer_id];
-  kept = std::max(kept, seq);
+  // The last one registered, whatever its seq: one held later at a lower seq (the higher expired) is another record.
+  // Two lookups' answers posted out of order cost at most one more dial: the held record, registered then.
+  dht_registered_[peer_id] = record;
 }
 
-bool MeshConnectivity::DhtRegisteredOnLane(const std::string& peer_id, const int64_t seq) const {
-  const auto it = dht_registered_seq_.find(peer_id);
-  return it != dht_registered_seq_.end() && it->second >= seq;
+bool MeshConnectivity::DhtRegisteredOnLane(const std::string& peer_id, const RegisteredRecord record) const {
+  const auto it = dht_registered_.find(peer_id);
+  return it != dht_registered_.end() && it->second == record;
 }
 
 bool MeshConnectivity::PeerLanConfirmed(const std::string& peer_id) const {

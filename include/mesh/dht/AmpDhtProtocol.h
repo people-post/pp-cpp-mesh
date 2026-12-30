@@ -118,6 +118,11 @@ public:
 
   /** A record held for this host's use, STOREd here (or its own) or found by its own lookups: DhtClient::Held. */
   std::optional<PeerRoutingRecord> LocalRecord(const std::string& peer_id) const { return client_.Held(peer_id); }
+  /**
+   * Every way `record` names is held down here by the reach record (DhtClient::NoWayHere). On the io lane: it reads the
+   * client's config, which Configure sets there.
+   */
+  bool NoWayHere(const PeerRoutingRecord& record) const { return client_.NoWayHere(record); }
   const DhtRoutingTable& RoutingTable() const { return table_; }
   /** The records LocalRecord answers, one per peer_id. */
   std::vector<PeerRoutingRecord> SnapshotRecords() const;

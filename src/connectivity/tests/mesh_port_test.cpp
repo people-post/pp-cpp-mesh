@@ -10,6 +10,8 @@
 #include "common/ValueJson.h"
 #include "mesh/dht/DhtRecordCodec.h"
 #include "mesh/host/MeshHost.h"
+#include "mesh/reach/PeerReachRecord.h"
+#include "mesh/reach/PeerReachSelect.h"
 #include "mesh/testing/raw_json_exchange.h"
 
 #include <gtest/gtest.h>
@@ -1294,6 +1296,285 @@ TEST_F(MeshPortTest, AfterAMissARecordHeldButNeverDialledIsDialledWithNoWalk) {
   const DhtOpsStats after = dht->Stats();
   EXPECT_EQ(after.find_peer_issued, before.find_peer_issued) << "no walk past a record never dialled";
   EXPECT_EQ(after.after_miss_lookups, before.after_miss_lookups);
+}
+
+/**
+ * `subject` STOREs a record of its own at `server` by hand: `seq`, issued now, for `ttl_seconds`, at `addrs`, naming
+ * `relays` (none: no relays entry).
+ */
+std::optional<PeerRoutingRecord> StoreOwnRecord(Node& subject, Node& server, const int64_t seq,
+                                                const int64_t ttl_seconds, std::vector<std::string> addrs,
+                                                const std::vector<std::string>& relays = {}) {
+  PeerRoutingRecord record;
+  record.peer_id = subject.host.LocalPeerId();
+  record.seq = seq;
+  record.ttl_seconds = ttl_seconds;
+  record.issued_at = static_cast<int64_t>(std::time(nullptr));
+  record.multiaddrs = std::move(addrs);
+  SetPeerRoutingRecordRelays(record, relays);
+  auto signed_record = SignPeerRoutingRecord(record, subject.secret_key);
+  pp::amp::AmpStack* amp = MeshHostInternal::Amp(subject.host);
+  if (!signed_record || !amp) {
+    return std::nullopt;
+  }
+  common::Object store;
+  store.set("op", "store");
+  store.set("req_id", "own-" + std::to_string(seq));
+  store.set("version", int64_t{1});
+  store.set("record", PeerRoutingRecordToObject(*signed_record));
+  // A channel that did not open is asked again: the link idles out between stores, and the server's own dial to the
+  // subject (its table's ping) can meet the subject's, which drops one of the two.
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    const test::RawJsonReplies replies =
+        test::RawJsonExchange(amp->Runtime(), [] { std::this_thread::sleep_for(5ms); }, server.host.LocalPeerId(),
+                              kDhtProtocolId, {common::DumpJson(store)});
+    if (replies.opened) {
+      if (replies.frames.size() != 1 || replies.frames[0].find("store_result") == std::string::npos) {
+        return std::nullopt;
+      }
+      return *signed_record;
+    }
+  }
+  return std::nullopt;
+}
+
+/** Wait until `dht` holds no live record for `peer` (the one it held expired). */
+bool WaitNothingHeld(const AmpDhtProtocol& dht, const std::string& peer) {
+  for (int i = 0; i < 150; ++i) {
+    if (!dht.LocalRecord(peer)) {
+      return true;
+    }
+    std::this_thread::sleep_for(100ms);
+  }
+  return false;
+}
+
+/** A lookup of the DHT's own (not a port's: it registers nothing); true when it found a record. */
+bool DhtFinds(AmpDhtProtocol& dht, const std::string& peer) {
+  auto found = std::make_shared<std::promise<bool>>();
+  dht.FindPeer(peer, [found](const AmpDhtProtocol::FindPeerRoe& roe) { found->set_value(static_cast<bool>(roe)); });
+  auto answer = found->get_future();
+  return answer.wait_for(10s) == std::future_status::ready && answer.get();
+}
+
+// The record a lookup registered is the one a reach failed at, and no other (docs/DHT.md § 4.4). B's record at a high
+// seq, at an address nobody answers, is registered and expires; B's record at a lower seq, at its address, comes to be
+// held by a walk of the DHT's own. The open's reach misses at the old address, and the record held is dialled after
+// the miss, with no walk: it was never registered, though a higher seq was.
+TEST_F(MeshPortTest, AfterAMissALowerRecordHeldOnceTheRegisteredOneExpiredIsDialledWithNoWalk) {
+  auto served = std::make_shared<Served>();
+  Node s;
+  Node a;
+  Node b;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(a, {s.host.LocalPeerId()}, false);
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  const std::string peer = b.host.LocalPeerId();
+  AmpDhtProtocol* dht = MeshHostInternal::AmpDht(a.host);
+  ASSERT_NE(dht, nullptr);
+
+  // Seq 2000, for 5 s, at an address nobody answers: a port's lookup registers it.
+  ASSERT_TRUE(StoreOwnRecord(b, s, 2000, 5, {"/ip4/127.0.0.1/udp/9/adp/2/p2p/" + peer}));
+  FoundAnswers registered;
+  a.connectivity.LookUpPeerFound(peer, registered.Fn());
+  const auto first = registered.Wait(10s);
+  ASSERT_TRUE(first.has_value());
+  ASSERT_TRUE(first->known);
+  ASSERT_TRUE(WaitNothingHeld(*dht, peer)) << "seq 2000 expires";
+
+  // Seq 1000, at B's address: S takes it (the higher one expired), and A's DHT finds it on its own.
+  ASSERT_TRUE(StoreOwnRecord(b, s, 1000, 3600, {b.LoopbackMultiaddr()}));
+  ASSERT_TRUE(DhtFinds(*dht, peer));
+  ASSERT_EQ(dht->LocalRecord(peer).value_or(PeerRoutingRecord{}).seq, 1000);
+
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  const DhtOpsStats before = dht->Stats();
+  const auto opened = OpenAndWait(*port, peer, 40s); // the old address's dials time out (~16 s), then the held one
+  ASSERT_TRUE(opened.has_value());
+  EXPECT_TRUE(*opened) << opened->error().message;
+  const DhtOpsStats after = dht->Stats();
+  EXPECT_EQ(after.find_peer_issued, before.find_peer_issued) << "no walk past a record never dialled";
+  EXPECT_EQ(after.after_miss_lookups, before.after_miss_lookups);
+  if (*opened) {
+    EXPECT_EQ(served->WaitFor(1, 5s), 1u);
+    auto session = opened->value().channel.session;
+    a.host.RunOnLane([&session]() { session.reset(); });
+  }
+}
+
+// A lookup after a miss reads the record held as dialled only when it is the record a lookup registered last, by its
+// seq and its issue time (docs/DHT.md § 4.4): a higher one registered later takes its place, and a record held at a
+// lower seq, or at the same seq issued at another time, was never dialled. B stores its records at S by hand; A only
+// looks B up, so A never links to B and each lookup after a miss answers what the rule says.
+TEST_F(MeshPortTest, AfterAMissOnlyTheRecordALookupRegisteredLastReadsAsDialled) {
+  Node s;
+  Node a;
+  Node b;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(a, {s.host.LocalPeerId()}, false);
+  const std::string peer = b.host.LocalPeerId();
+  const auto at = [&peer](const int port) {
+    return "/ip4/127.0.0.1/udp/" + std::to_string(port) + "/adp/2/p2p/" + peer;
+  };
+  AmpDhtProtocol* dht = MeshHostInternal::AmpDht(a.host);
+  ASSERT_NE(dht, nullptr);
+  const auto after_miss = [&a, &peer]() {
+    auto answers = std::make_shared<FoundAnswers>();
+    a.connectivity.LookUpPeerAfterMiss(
+        peer, [answers](MeshConnectivity::PeerLookUp found) { answers->Fn()(std::move(found)); });
+    return answers->Wait(10s);
+  };
+  // Dialled with no walk: known, and the DHT issued no lookup. Read as dialled: nothing newer.
+  const auto dialled_with_no_walk = [dht, &after_miss](const char* what) {
+    const uint64_t walks = dht->Stats().find_peer_issued;
+    const auto found = after_miss();
+    ASSERT_TRUE(found.has_value()) << what;
+    EXPECT_TRUE(found->known) << what;
+    EXPECT_FALSE(found->nothing_newer) << what;
+    EXPECT_EQ(dht->Stats().find_peer_issued, walks) << what;
+  };
+  const auto read_as_dialled = [&after_miss](const char* what) {
+    const auto found = after_miss();
+    ASSERT_TRUE(found.has_value()) << what;
+    EXPECT_FALSE(found->known) << what;
+    EXPECT_TRUE(found->nothing_newer) << what;
+  };
+
+  // Nothing held: the lookup walks and registers seq 1000.
+  ASSERT_TRUE(StoreOwnRecord(b, s, 1000, 3600, {at(9)}));
+  const auto walked = after_miss();
+  ASSERT_TRUE(walked.has_value());
+  ASSERT_TRUE(walked->known);
+
+  // Seq 1000 reads as dialled: the lookup walks past it, finds seq 3000, and registers that in its place.
+  ASSERT_TRUE(StoreOwnRecord(b, s, 3000, 5, {at(19)}));
+  const uint64_t walks_before = dht->Stats().find_peer_issued;
+  const auto newer = after_miss();
+  ASSERT_TRUE(newer.has_value());
+  ASSERT_TRUE(newer->known);
+  EXPECT_EQ(dht->Stats().find_peer_issued, walks_before + 1) << "a walk past seq 1000";
+  ASSERT_EQ(dht->LocalRecord(peer).value_or(PeerRoutingRecord{}).seq, 3000);
+  read_as_dialled("seq 3000, registered after seq 1000");
+
+  // Seq 3000 expires; seq 2000 comes to be held by a walk of the DHT's own: below what was registered, never dialled.
+  ASSERT_TRUE(WaitNothingHeld(*dht, peer));
+  ASSERT_TRUE(StoreOwnRecord(b, s, 2000, 5, {at(29)}));
+  ASSERT_TRUE(DhtFinds(*dht, peer));
+  dialled_with_no_walk("seq 2000, held below seq 3000 registered");
+  read_as_dialled("seq 2000, registered");
+
+  // Seq 2000 expires; seq 2000 again, issued later, comes to be held the same way: another record, never dialled.
+  ASSERT_TRUE(WaitNothingHeld(*dht, peer));
+  const auto again = StoreOwnRecord(b, s, 2000, 3600, {at(39)});
+  ASSERT_TRUE(again.has_value());
+  ASSERT_TRUE(DhtFinds(*dht, peer));
+  ASSERT_EQ(dht->LocalRecord(peer).value_or(PeerRoutingRecord{}).issued_at, again->issued_at);
+  dialled_with_no_walk("seq 2000 issued later");
+  read_as_dialled("seq 2000 issued later, registered");
+}
+
+// A record held that no lookup registered is dialled with no walk, unless every way it names is one the reach record
+// holds down (docs/DHT.md § 4.4): then the reach failed at it all the same, and the lookup after the miss looks past
+// it. One way not held down is enough to dial it. A record naming relays alone counts its relays. B stores its records
+// at S by hand; A only looks B up, and its DHT reads a reach record of the test's own.
+TEST_F(MeshPortTest, AfterAMissARecordHeldWhoseEveryWayIsHeldDownIsLookedPast) {
+  Node s;
+  Node a;
+  Node b;
+  Node c; // a relay B names, never dialled here
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  ASSERT_TRUE(c.Start());
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  auto marks = std::make_shared<PeerReachRecord>();
+  ConfigureDht(a, {s.host.LocalPeerId()}, false, [marks](AmpDhtProtocolConfig& config) {
+    WireDhtReach(config, [marks](const std::string& peer_id) { return marks->Facts(peer_id, 0); });
+  });
+  const std::string peer = b.host.LocalPeerId();
+  const std::string relay = c.host.LocalPeerId();
+  const auto at = [&peer](const int port) {
+    return "/ip4/127.0.0.1/udp/" + std::to_string(port) + "/adp/2/p2p/" + peer;
+  };
+  const auto hold = [&marks](const std::string& id, std::vector<std::string> failed_at) {
+    marks->NoteFailed(id, PeerReachFailure::NoAnswer, PeerReachRecord::NowMs(), 0, std::move(failed_at));
+  };
+  AmpDhtProtocol* dht = MeshHostInternal::AmpDht(a.host);
+  ASSERT_NE(dht, nullptr);
+  const auto after_miss = [&a, &peer]() {
+    auto answers = std::make_shared<FoundAnswers>();
+    a.connectivity.LookUpPeerAfterMiss(
+        peer, [answers](MeshConnectivity::PeerLookUp found) { answers->Fn()(std::move(found)); });
+    return answers->Wait(10s);
+  };
+  // Each record lives 5 s: the one held expires, then the next comes to be held by a walk of the DHT's own (a lookup
+  // answers from a record held, and registers nothing here).
+  const auto comes_to_be_held = [&](const int64_t seq, std::vector<std::string> addrs,
+                                    const std::vector<std::string>& relays = {}) {
+    ASSERT_TRUE(WaitNothingHeld(*dht, peer));
+    ASSERT_TRUE(StoreOwnRecord(b, s, seq, 5, std::move(addrs), relays));
+    ASSERT_TRUE(DhtFinds(*dht, peer));
+    ASSERT_EQ(dht->LocalRecord(peer).value_or(PeerRoutingRecord{}).seq, seq);
+  };
+
+  // A lookup before any miss registers seq 1000.
+  ASSERT_TRUE(StoreOwnRecord(b, s, 1000, 5, {at(9)}));
+  FoundAnswers registered;
+  a.connectivity.LookUpPeerFound(peer, registered.Fn());
+  const auto first = registered.Wait(10s);
+  ASSERT_TRUE(first.has_value());
+  ASSERT_TRUE(first->known);
+
+  // Seq 2000 at two addresses, B held down at one of them: the other is a way, so it is dialled with no walk.
+  comes_to_be_held(2000, {at(19), at(29)});
+  hold(peer, {at(19)});
+  const DhtOpsStats before_way = dht->Stats();
+  const auto with_a_way = after_miss();
+  ASSERT_TRUE(with_a_way.has_value());
+  EXPECT_TRUE(with_a_way->known) << "one way not held down";
+  EXPECT_FALSE(with_a_way->nothing_newer);
+  EXPECT_EQ(dht->Stats().after_miss_lookups, before_way.after_miss_lookups) << "no walk";
+
+  // Seq 3000 at an address B is held down at: no way here, so the lookup looks past it and finds nothing newer.
+  comes_to_be_held(3000, {at(39)});
+  hold(peer, {at(39)});
+  const DhtOpsStats before_none = dht->Stats();
+  const auto no_way = after_miss();
+  ASSERT_TRUE(no_way.has_value());
+  EXPECT_FALSE(no_way->known) << "not dialled again";
+  EXPECT_TRUE(no_way->nothing_newer);
+  EXPECT_EQ(dht->Stats().after_miss_lookups, before_none.after_miss_lookups + 1) << "the walk looks past it";
+
+  // Seq 4000 names relay C alone; B and C held down: no way here either (the minute's walk is spent: nothing newer).
+  comes_to_be_held(4000, {}, {relay});
+  hold(relay, {});
+  const auto relays_held = after_miss();
+  ASSERT_TRUE(relays_held.has_value());
+  EXPECT_FALSE(relays_held->known) << "its relay held down: not taken as dialled-to";
+  EXPECT_TRUE(relays_held->nothing_newer);
+
+  // Seq 5000 names relay S alone, never held down (A's query peer): a way, so it is taken with no walk.
+  comes_to_be_held(5000, {}, {s.host.LocalPeerId()});
+  const DhtOpsStats before_relay = dht->Stats();
+  const auto relay_way = after_miss();
+  ASSERT_TRUE(relay_way.has_value());
+  EXPECT_TRUE(relay_way->known) << "a relay not held down is a way";
+  EXPECT_EQ(dht->Stats().after_miss_lookups, before_relay.after_miss_lookups) << "no walk";
 }
 
 // Only this host's own completed dial, or its user's word, proves an address (docs/DHT.md § 6): a record the DHT
