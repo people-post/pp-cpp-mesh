@@ -74,6 +74,11 @@ public:
   static constexpr int64_t kCandidateAgeMs = 60LL * 60 * 1000;
   /** Candidate pings handed out a minute, all buckets together. */
   static constexpr size_t kCandidatePingsPerMinute = 4;
+  /**
+   * Entries pinged a minute because every ask of a walk of the host's own to them failed (§ 4.2), all buckets
+   * together; a minute of their own, apart from the candidates'.
+   */
+  static constexpr size_t kFailedAskPingsPerMinute = 8;
   /** A candidate's address is at most this long (an ADP address is about 120). */
   static constexpr size_t kCandidateAddrMaxBytes = 256;
 
@@ -178,6 +183,12 @@ public:
    * dialled there now; false when it is neither, either is empty, or it left.
    */
   bool Readdress(const std::string& peer_id, const std::string& multiaddr, const std::string& network);
+  /**
+   * The entries among `peer_ids` (a walk's failed asks, DhtLookup::Outcome::failed) to ping now, in that order: none
+   * once `kFailedAskPingsPerMinute` were handed out in the minute from the first. A peer that is no entry (a
+   * replacement, or not in the table) is passed over and counts nothing.
+   */
+  std::vector<DhtContact> TakeFailedAskPings(const std::vector<std::string>& peer_ids, int64_t now_ms);
   /** The contacts in bucket `index` (0–255). */
   std::vector<DhtContact> InBucket(int index) const;
   /** Buckets with contacts, none heard from since `older_than_ms` (refresh candidates). */
@@ -212,6 +223,9 @@ private:
   /** The minute `kCandidatePingsPerMinute` counts in: from its first ping handed out. */
   int64_t ping_minute_start_ms_ = 0;
   size_t pings_this_minute_ = 0;
+  /** The minute `kFailedAskPingsPerMinute` counts in: from its first ping handed out. */
+  int64_t failed_ping_minute_start_ms_ = 0;
+  size_t failed_pings_this_minute_ = 0;
 };
 
 } // namespace pp::mesh

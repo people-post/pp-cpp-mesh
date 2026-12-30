@@ -221,6 +221,7 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.helpers_held = outbound.helpers_held;
   stats.candidate_pings = outbound.candidate_pings;
   stats.candidates_admitted = outbound.candidates_admitted;
+  stats.failed_ask_pings = outbound.failed_ask_pings;
   stats.reach_marks_acted_on = outbound.reach_marks_acted_on;
   stats.reach_gone_removed = outbound.reach_gone_removed;
   stats.reach_held_asked_elsewhere = outbound.reach_held_asked_elsewhere;
@@ -244,6 +245,7 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
   object.set("routing_candidates", static_cast<int64_t>(stats.routing_candidates)); // counts only, never a peer
   object.set("candidate_pings", static_cast<int64_t>(stats.candidate_pings));
   object.set("candidates_admitted", static_cast<int64_t>(stats.candidates_admitted));
+  object.set("failed_ask_pings", static_cast<int64_t>(stats.failed_ask_pings));
   object.set("inbound_find_peer", static_cast<int64_t>(stats.inbound_find_peer));
   object.set("inbound_store", static_cast<int64_t>(stats.inbound_store));
   object.set("inbound_rate_limited", static_cast<int64_t>(stats.inbound_rate_limited));
