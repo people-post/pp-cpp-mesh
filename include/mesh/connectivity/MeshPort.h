@@ -203,13 +203,14 @@ private:
   /** On the lane: the reach missed: look the peer up after it (LookUpAfterMiss), else answer the failure. */
   void OnReachMissed(const AttemptPtr& attempt, const PeerReachCoordinator::Failure& failure);
   /**
-   * On the lane, as the reach starts: watch for a failed dial to the peer that the reach record takes
-   * (MeshConnectivity::WatchTakenMiss), when this open has not looked the peer up and its policy lets it.
+   * On the lane, as the reach starts: watch for a dial to the peer that fails at a proved address
+   * (MeshConnectivity::WatchDialMiss), when this open has not looked the peer up and its policy lets it.
    */
-  void WatchTakenMiss(const AttemptPtr& attempt);
+  void WatchDialMiss(const AttemptPtr& attempt);
   /**
-   * On the lane: the reach record took a failed dial to the peer while the reach runs: the lookup after a miss starts
-   * now, beside the reach (docs/DHT.md § 4.4). Its answer, when the reach missed meanwhile, says what follows
+   * On the lane: a dial to the peer failed at a proved address while the reach runs: the lookup after a miss starts
+   * now, beside the reach (docs/DHT.md § 4.4). Refused here, or answered by nobody, it hands the open's lookup back,
+   * once: the one at the reach's end walks. Its answer, when the reach missed meanwhile, says what follows
    * (LookUpAfterMiss).
    */
   void LookUpBeside(const AttemptPtr& attempt);

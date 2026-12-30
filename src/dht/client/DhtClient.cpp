@@ -539,7 +539,7 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
             channel_id, policy,
             [finish](Roe<std::vector<uint8_t>> frame) {
               if (!frame) {
-                finish(RpcRoe::error(Failure::Of(Err::ProtocolError, "dht response read failed")));
+                finish(RpcRoe::error(Failure::Of(Err::ChannelFailed, "dht response read failed")));
                 return false;
               }
               auto root = common::TryParseObject(std::string(frame->begin(), frame->end()));
@@ -561,7 +561,7 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
           return;
         }
         if (!(*session_holder)->Send(JsonToBody(request_json))) {
-          finish(RpcRoe::error(Failure::Of(Err::ProtocolError, "dht request send failed")));
+          finish(RpcRoe::error(Failure::Of(Err::ChannelFailed, "dht request send failed")));
           return;
         }
         if (hold_link) {
@@ -1245,6 +1245,8 @@ void DhtClient::FindPeerIn(const DhtLookupMode mode, const std::string& target_p
         }
         on_done(FindPeerRoe::error(outcome.asked == 0
                                        ? Failure::Of(Err::InvalidRequest, "no dht query peers configured")
+                                   : outcome.answered == 0 && outcome.said == 0 && outcome.asked > outcome.not_asked
+                                       ? Failure::Of(Err::NobodyAnswered, outcome.last_failure.message)
                                        : outcome.last_failure));
       },
       DhtFoundRecords::kSelf, std::chrono::milliseconds(kLookupBudgetMs), wide);
@@ -1259,6 +1261,8 @@ struct DhtClient::HelpedLookup {
   bool settled = false;
   /** Why no helper had it: what the last one asked answered, or that none could be asked. */
   Failure last = Failure::Of(Err::NoHelpers, "dht: no helper to ask");
+  /** A helper replied, whatever it said (io lane): without one, a lookup whose asks left fails `NobodyAnswered`. */
+  bool replied = false;
   std::function<void(FindPeerRoe)> done;
   /** Lets go of the ask in flight (RpcOptions::let_go). */
   std::shared_ptr<std::function<void()>> let_go;
@@ -1291,7 +1295,10 @@ void DhtClient::FindPeerHelped(const std::string& target_peer_id, std::function<
         ++helped_asks_; // the ask in flight, let go: it may have reached its helper
       }
     }
-    FinishHelped(lookup, FindPeerRoe::error(Failure::Of(Err::Timeout, "dht: helped lookup out of time")));
+    // Asks left (one reached, or the one let go) and no helper replied: nobody answered (Err::NobodyAnswered).
+    const bool nobody = !lookup->replied && (lookup->round.Asked() > 0 || let_go);
+    FinishHelped(lookup, FindPeerRoe::error(Failure::Of(nobody ? Err::NobodyAnswered : Err::Timeout,
+                                                        "dht: helped lookup out of time")));
     if (let_go && *let_go) {
       (*let_go)();
     }
@@ -1316,7 +1323,8 @@ void DhtClient::AskNextHelper(const std::shared_ptr<HelpedLookup>& lookup) {
   }
   FinishHelped(lookup, FindPeerRoe::error(lookup->round.Asked() == 0
                                               ? Failure::Of(Err::NoHelpers, "dht: no helper could be asked now")
-                                              : lookup->last));
+                                          : lookup->replied ? lookup->last
+                                                            : Failure::Of(Err::NobodyAnswered, lookup->last.message)));
 }
 
 void DhtClient::AskHelper(const std::shared_ptr<HelpedLookup>& lookup, const std::string& helper) {
@@ -1355,9 +1363,11 @@ void DhtClient::OnHelperAnswer(const std::shared_ptr<HelpedLookup>& lookup, cons
   }
   lookup->round.Reached();
   if (!answer) {
+    lookup->replied = lookup->replied || IsPeersWord(answer.error().GetCode()); // a refusal or a reply it cannot use
     pass_on(answer.error());
     return;
   }
+  lookup->replied = true;
   const common::Object& response = *answer;
   if (response.getString("op").value_or("") != "find_peer_result") {
     if (response.getString("code").value_or("") == "rate_limited") {
@@ -1578,6 +1588,7 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
   // NotFound is only a full answer's (FindPeerIn's own): a walk none of whose asks ended says no more than that.
   last_failure->second = Failure::Of(Err::Generic, "find_peer: no ask ended");
   auto refused = std::make_shared<std::atomic<size_t>>(0);
+  auto said = std::make_shared<std::atomic<size_t>>(0);
   // A record whose every way this host holds down does not end the host's own walk: it is kept and the walk asks on
   // (docs/DHT.md § 4.4). A helped walk's record is for its asker, who dials it from its own place, and this host's
   // marks say only that this host cannot reach those ways: a helped walk ends on the first valid record. With the
@@ -1592,38 +1603,42 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
   };
   DhtLookup::RunSkippingAt(
       target_peer_id, std::move(seeds), limits,
-      [this, target_peer_id, last_failure, refused, note_table, judge_ways](const DhtLookupCandidate& candidate,
-                                                                            DhtLookup::AnswerCb answer) {
+      [this, target_peer_id, last_failure, refused, said, note_table, judge_ways](const DhtLookupCandidate& candidate,
+                                                                                  DhtLookup::AnswerCb answer) {
         if (!note_table) {
           std::lock_guard lock(stats_mutex_);
           ++help_asks_;
         }
-        AskForPeer(candidate, target_peer_id, note_table,
-                   [this, last_failure, refused, answer, note_table, judge_ways](CodedRoe<DhtLookupAnswer, Err> asked) {
-                     if (asked) {
-                       asked->no_way_here = judge_ways && asked->record && NoWayHere(*asked->record);
-                       answer(std::move(*asked));
-                       return;
-                     }
-                     if (IsRefusal(asked.error().GetCode())) {
-                       refused->fetch_add(1, std::memory_order_acq_rel);
-                     }
-                     {
-                       std::lock_guard lock(last_failure->first);
-                       last_failure->second = asked.error();
-                     }
-                     if (IsLocalRefusal(asked.error().GetCode())) {
-                       // Refused here, before anything reached the peer: no fact about it (docs/DHT.md § 8.2).
-                       {
-                         std::lock_guard lock(stats_mutex_);
-                         ++asks_refused_here_;
-                         help_asks_refused_here_ += note_table ? 0 : 1;
-                       }
-                       answer(DhtLookupReply::NotAsked());
-                       return;
-                     }
-                     answer(std::nullopt);
-                   });
+        AskForPeer(
+            candidate, target_peer_id, note_table,
+            [this, last_failure, refused, said, answer, note_table, judge_ways](CodedRoe<DhtLookupAnswer, Err> asked) {
+              if (asked) {
+                asked->no_way_here = judge_ways && asked->record && NoWayHere(*asked->record);
+                answer(std::move(*asked));
+                return;
+              }
+              if (IsRefusal(asked.error().GetCode())) {
+                refused->fetch_add(1, std::memory_order_acq_rel);
+              }
+              if (IsPeersWord(asked.error().GetCode())) {
+                said->fetch_add(1, std::memory_order_acq_rel);
+              }
+              {
+                std::lock_guard lock(last_failure->first);
+                last_failure->second = asked.error();
+              }
+              if (IsLocalRefusal(asked.error().GetCode())) {
+                // Refused here, before anything reached the peer: no fact about it (docs/DHT.md § 8.2).
+                {
+                  std::lock_guard lock(stats_mutex_);
+                  ++asks_refused_here_;
+                  help_asks_refused_here_ += note_table ? 0 : 1;
+                }
+                answer(DhtLookupReply::NotAsked());
+                return;
+              }
+              answer(std::nullopt);
+            });
       },
       // A held-down peer named at an address it did not fail at is asked there by the host's own walks (a peer that
       // moved); a helped walk passes it over wherever it is named (docs/DHT.md § 4.2).
@@ -1638,7 +1653,7 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
         NoteMarkActedOn(peer_id, address, /*gone=*/false);
         return true;
       },
-      [last_failure, refused, done = std::move(done)](DhtLookup::Outcome outcome) {
+      [last_failure, refused, said, done = std::move(done)](DhtLookup::Outcome outcome) {
         WalkOutcome out;
         static_cast<DhtLookup::Outcome&>(out) = std::move(outcome);
         {
@@ -1646,6 +1661,7 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
           out.last_failure = last_failure->second;
         }
         out.refused = refused->load(std::memory_order_acquire);
+        out.said = said->load(std::memory_order_acquire);
         done(std::move(out));
       },
       std::move(reserve));

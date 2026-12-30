@@ -360,6 +360,22 @@ TEST_F(DhtVersionCompatTest, ASeedsBadVersionIsAVersionMismatchNotAProtocolError
   h_->runtime_b->RemoveProtocolHandler(kDhtProtocolId);
 }
 
+// A query peer's error reply is its answer: the walk fails as it said, never NobodyAnswered (docs/DHT.md § 8.4).
+TEST_F(DhtVersionCompatTest, AWalkWhoseOnlyPeerRepliedWithAnErrorFailsAsItSaid) {
+  FakeSeed([](const common::Object& request) {
+    return R"({"op":"error","req_id":")" + request.getString("req_id").value_or("") +
+           R"(","version":1,"code":"busy","message":"busy"})";
+  });
+  AmpDhtProtocol client(*h_->runtime_a);
+  client.Configure(ClientConfig(false));
+  client.Start();
+  auto found = Find(client, "QmSomeone");
+  ASSERT_FALSE(static_cast<bool>(found));
+  EXPECT_EQ(found.error().GetCode(), DhtClient::Err::ProtocolError) << found.error().message;
+  client.Stop();
+  h_->runtime_b->RemoveProtocolHandler(kDhtProtocolId);
+}
+
 TEST_F(DhtVersionCompatTest, APeerThatServesNoDhtIsNotServed) {
   h_->runtime_b->SetRefuseUnhandledOpens(true); // as a product host does: no handler, OpenAck "no handler"
   AmpDhtProtocol client(*h_->runtime_a);

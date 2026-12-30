@@ -130,10 +130,11 @@ struct MeshPort::Attempt {
   /** The lane's: `request.advertised_relays` came from the relays the mesh knows for the peer (refreshed on a retry). */
   bool relays_from_book = false;
   /**
-   * The lane's: the lookup after a miss started beside the reach, at a failed dial the reach record took (docs/DHT.md
-   * § 4.4). The watch lives while the reach runs; then the lookup is Pending until it answers: Found (it registered a
-   * record), NothingNewer (the record held is all there is: the open's failure says so), or Spent. The reach's failure
-   * is kept while it is Pending: the lookup's answer says what follows.
+   * The lane's: the lookup after a miss started beside the reach, at a dial that failed at a proved address
+   * (docs/DHT.md § 4.4). The watch lives while the reach runs; then the lookup is Pending until it answers: Found (it
+   * registered a record), NothingNewer (the record held is all there is: the open's failure says so), Spent, or None
+   * again (handed back: refused here, or nobody answered). The reach's failure is kept while it is Pending: the
+   * lookup's answer says what follows.
    */
   enum class Beside { None, Pending, Found, NothingNewer, Spent };
   std::shared_ptr<void> miss_watch;
@@ -614,7 +615,7 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
       });
   if (!attempt->reached && !attempt->answered.load(std::memory_order_acquire)) {
     attempt->reach_id = id;
-    WatchTakenMiss(attempt);
+    WatchDialMiss(attempt);
   }
 }
 
@@ -630,7 +631,7 @@ void MeshPort::OnReachMissed(const AttemptPtr& attempt, const PeerReachCoordinat
                                                  (nothing_newer ? " (the DHT holds nothing newer)" : "")));
 }
 
-void MeshPort::WatchTakenMiss(const AttemptPtr& attempt) {
+void MeshPort::WatchDialMiss(const AttemptPtr& attempt) {
   MeshConnectivity* connectivity = nullptr;
   {
     std::lock_guard lock(mu_);
@@ -642,7 +643,7 @@ void MeshPort::WatchTakenMiss(const AttemptPtr& attempt) {
   }
   // Told on the io lane: the lookup starts on this one, if the reach still runs then.
   // The attempt holds the watch: the watch holds the attempt weakly.
-  attempt->miss_watch = connectivity->WatchTakenMiss(
+  attempt->miss_watch = connectivity->WatchDialMiss(
       attempt->peer_id, [weak = weak_from_this(), watched = std::weak_ptr<Attempt>(attempt)]() {
         if (auto self = weak.lock()) {
           self->lane_->Post([weak = std::weak_ptr<MeshPort>(self), watched]() {
@@ -683,8 +684,9 @@ void MeshPort::LookUpBeside(const AttemptPtr& attempt) {
           (void)attempt->Answer(Gone());
           return;
         }
-        if (found.not_looked) {
-          attempt->looked_up = false; // refused here: no lookup for this open yet (docs/DHT.md § 8.4)
+        if (found.not_looked || found.nobody_answered) {
+          // Refused here (docs/DHT.md § 8.4), or answered by nobody (this host's own way out may be what failed):
+          attempt->looked_up = false; // handed back, once (the watch is gone): the lookup at the reach's end walks
           attempt->beside = Attempt::Beside::None;
         } else {
           attempt->beside = found.known           ? Attempt::Beside::Found

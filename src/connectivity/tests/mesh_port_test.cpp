@@ -1794,9 +1794,9 @@ TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneD
 
 // A failed dial the reach record takes starts the open's lookup after a miss at once, beside the reach (docs/DHT.md
 // § 4.4): B's proved address now answers as another host (C), the record takes that, the lookup finds B's record at its
-// own address, and the reach's next dial goes there, long before the reach's own budget is spent. A miss the record
-// does not take (D's proved address answers nothing, and nobody outside this host's networks was heard) starts
-// nothing early: D's record, at its own address, is not looked up before the open's deadline.
+// own address, and the reach's next dial goes there, long before the reach's own budget is spent. A miss at unproven
+// addresses only (D's, registered unproven, answers nothing) starts nothing early: D's record, at its own address, is
+// not looked up before the open's deadline.
 TEST_F(MeshPortTest, AMissTheReachRecordTakesStartsTheLookupBesideTheReach) {
   Node s;
   Node a;
@@ -1837,17 +1837,19 @@ TEST_F(MeshPortTest, AMissTheReachRecordTakesStartsTheLookupBesideTheReach) {
     return a.connectivity.Dial()->PreferredMultiaddr(peer) == multiaddr;
   };
 
-  // D: an address that answers nothing, proved. The reach's dial there fails at its handshake timeout (8 s), a miss
-  // not taken; its next dial, 1.5 s on, goes to the same address, and the open's deadline comes before it fails.
+  // D: an address that answers nothing, unproven. The reach's dial there fails at its handshake timeout (8 s), a miss
+  // that says nothing of D; its next dial, 1.5 s on, goes to the same address, and the open's deadline comes before it
+  // fails.
   const std::string quiet_peer = d.host.LocalPeerId();
   const std::string silent = "/ip4/127.0.0.1/udp/9/adp/2/p2p/" + quiet_peer;
   ASSERT_TRUE(StoreOwnRecord(d, s, 1000, 60, {d.LoopbackMultiaddr()}));
-  ASSERT_TRUE(a.connectivity.Dial()->RegisterEndpoints(quiet_peer, {silent}));
+  ASSERT_TRUE(static_cast<bool>(
+      MeshHostInternal::Amp(a.host)->Runtime().RegisterEndpoint(quiet_peer, silent, pp::amp::AddressProof::Unproven)));
   ASSERT_TRUE(registered_at(quiet_peer, silent));
   const auto quiet = OpenAndWait(*port, quiet_peer, 11s);
   ASSERT_TRUE(quiet.has_value());
   EXPECT_FALSE(*quiet) << "not reached inside the reach's direct budget";
-  EXPECT_EQ(a.connectivity.Dial()->PreferredMultiaddr(quiet_peer), silent) << "no miss was taken: nothing looked up";
+  EXPECT_EQ(a.connectivity.Dial()->PreferredMultiaddr(quiet_peer), silent) << "unproven only: nothing looked up";
 
   // B: C's address under B's PeerId, proved. C answers as itself: a miss the record takes.
   const std::string peer = b.host.LocalPeerId();
@@ -1898,13 +1900,16 @@ struct BesideTheReach {
   /** C's address under B's PeerId: C answers as itself, a miss the reach record takes. */
   std::string answered_by_c;
 
-  bool Start() {
+  /** `a_hears_nobody`: A knows S only at an address where nothing answers, so none of A's DHT asks is answered. */
+  bool Start(const bool a_hears_nobody = false) {
     if (!s.Start() || !a.Start() || !b.Start() || !c.Start()) {
       return false;
     }
     ConfigureDht(s, {}, true);
+    const std::string s_for_a =
+        a_hears_nobody ? "/ip4/127.0.0.1/udp/9/adp/2/p2p/" + s.host.LocalPeerId() : s.LoopbackMultiaddr();
     if (!b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()) ||
-        !a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr())) {
+        !a.host.RegisterEndpoint(s.host.LocalPeerId(), s_for_a)) {
       return false;
     }
     ConfigureDht(a, {s.host.LocalPeerId()}, false);
@@ -2030,9 +2035,10 @@ TEST_F(MeshPortTest, AnOpenWhoseLookupBesideTheReachFoundNothingNewerSaysSo) {
 
 // A lone open (one asker, no other open to the peer) after B moved: A is dialled at B's old address, and its DHT holds
 // B's old record there, found by a walk of its own (registered by no lookup). Nobody outside is heard (loopback), so
-// the reach record takes nothing and no lookup starts beside the reach. The reach misses; the lookup after the miss
-// reads the record held as dialled in effect (it names only what the reach tried), walks past it and finds B's new
-// record, and the open reaches B once more (docs/DHT.md § 4.4).
+// the reach record takes nothing; the dial failed at a proved address all the same, and the lookup starts beside the
+// reach. It reads the record held as dialled in effect (it names only what the dial tried), walks past it and finds
+// B's new record, and the reach's next dial reaches B there (docs/DHT.md § 4.4). Without the walk past it, the lookup
+// would answer nothing newer, and the open would fail.
 TEST_F(MeshPortTest, ALoneOpenThatMissedWhereTheRecordHeldSaysWalksPastItAndReaches) {
   BesideTheReach net;
   ASSERT_TRUE(net.Start());
@@ -2055,8 +2061,61 @@ TEST_F(MeshPortTest, ALoneOpenThatMissedWhereTheRecordHeldSaysWalksPastItAndReac
   ASSERT_TRUE(opened.has_value());
   ASSERT_TRUE(*opened) << opened->error().message;
   EXPECT_EQ(lookups->load(), 1) << "one lookup after the miss";
-  EXPECT_EQ(net.port->ReachesStartedForTest(), 2U) << "the reach that missed, and one more at the new record";
+  EXPECT_EQ(net.port->ReachesStartedForTest(), 1U) << "the reach that dialled the old address reaches B";
   EXPECT_EQ(net.a.connectivity.Dial()->PreferredMultiaddr(net.peer), net.b.LoopbackMultiaddr());
+}
+
+// A lone open after B moved, at B's old address, proved, where nothing answers now; nobody outside is heard (loopback),
+// so the record does not take the dial's silence. A dial that failed at a proved address starts the lookup beside the
+// reach all the same (docs/DHT.md § 4.4): the walk finds B's new record, and the reach's next dial goes there. One
+// reach and one lookup, well inside the reach's direct budget (12 s).
+TEST_F(MeshPortTest, ALoneOpenWhoseDialAtAProvedAddressWentUnheardWalksBesideTheReach) {
+  BesideTheReach net;
+  ASSERT_TRUE(net.Start());
+  auto lookups = std::make_shared<std::atomic<int>>(0);
+  net.a.connectivity.HoldLookUpsAfterMissForTest([lookups](const std::function<void()>& go) {
+    ++*lookups;
+    go();
+  });
+  const std::string old = "/ip4/127.0.0.1/udp/9/adp/2/p2p/" + net.peer;
+  ASSERT_TRUE(StoreOwnRecord(net.b, net.s, 2000, 60, {net.b.LoopbackMultiaddr()}));
+  ASSERT_TRUE(net.a.connectivity.Dial()->RegisterEndpoints(net.peer, {old}));
+  ASSERT_TRUE(net.RegisteredAt(old));
+  const auto started = std::chrono::steady_clock::now();
+  const auto opened = OpenAndWait(*net.port, net.peer, 30s);
+  const auto took = std::chrono::steady_clock::now() - started;
+  net.a.connectivity.HoldLookUpsAfterMissForTest({});
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(*opened) << opened->error().message;
+  EXPECT_LT(took, 12s) << "the dial's silence (8 s), the walk, and the next dial at the new address";
+  EXPECT_EQ(lookups->load(), 1) << "the lookup beside the reach";
+  EXPECT_EQ(net.port->ReachesStartedForTest(), 1U) << "the reach that dialled the old address reaches B";
+  EXPECT_EQ(net.a.connectivity.Dial()->PreferredMultiaddr(net.peer), net.b.LoopbackMultiaddr());
+  EXPECT_NE(net.a.connectivity.ReachFacts(net.peer).state, PeerReachState::Down) << "nothing taken against B";
+}
+
+// The lookup beside the reach that nobody answered (A's query peer S is known to it at an address where nothing
+// answers) is handed back once: the reach goes on, every later failed dial of it starts nothing, and the lookup at the
+// reach's end walks again (docs/DHT.md § 4.4). Two walks, each answered by nobody, and the open fails with the reach's
+// failure. C answers as itself at B's proved address, at once on every dial: a miss the record takes, again and again.
+TEST_F(MeshPortTest, ALookupBesideTheReachNobodyAnsweredIsHandedBackOnceAndTheReachsEndWalks) {
+  BesideTheReach net;
+  ASSERT_TRUE(net.Start(/*a_hears_nobody=*/true));
+  auto lookups = std::make_shared<std::atomic<int>>(0);
+  net.a.connectivity.HoldLookUpsAfterMissForTest([lookups](const std::function<void()>& go) {
+    ++*lookups;
+    go();
+  });
+  ASSERT_TRUE(net.a.connectivity.Dial()->RegisterEndpoints(net.peer, {net.answered_by_c}));
+  ASSERT_TRUE(net.RegisteredAt(net.answered_by_c));
+  const auto opened = OpenAndWait(*net.port, net.peer, 60s);
+  net.a.connectivity.HoldLookUpsAfterMissForTest({});
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_FALSE(*opened);
+  EXPECT_EQ(opened->error().message.find("not reached in time"), std::string::npos)
+      << "the reach's own failure: " << opened->error().message;
+  EXPECT_EQ(lookups->load(), 2) << "the early walk, handed back once, and the one at the reach's end";
+  EXPECT_EQ(net.port->ReachesStartedForTest(), 1U) << "neither walk registered a record";
 }
 
 // B on this host's LAN, dialled there, and its newer record names no address on the LAN (a publisher leaves them out

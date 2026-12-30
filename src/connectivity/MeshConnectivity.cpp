@@ -240,19 +240,19 @@ PeerReachFacts MeshConnectivity::ReachFacts(const std::string& peer_id) const {
   return reach_record_->Facts(peer_id, NetworkGeneration());
 }
 
-std::shared_ptr<void> MeshConnectivity::WatchTakenMiss(const std::string& peer_id, std::function<void()> on_taken) {
-  if (peer_id.empty() || !on_taken) {
+std::shared_ptr<void> MeshConnectivity::WatchDialMiss(const std::string& peer_id, std::function<void()> on_missed) {
+  if (peer_id.empty() || !on_missed) {
     return nullptr;
   }
-  auto watch = std::make_shared<std::function<void()>>(std::move(on_taken));
-  std::lock_guard lock(taken_miss_watchers_->mu);
-  auto& by_peer = taken_miss_watchers_->by_peer;
+  auto watch = std::make_shared<std::function<void()>>(std::move(on_missed));
+  std::lock_guard lock(dial_miss_watchers_->mu);
+  auto& by_peer = dial_miss_watchers_->by_peer;
   std::erase_if(by_peer, [](const auto& entry) { return entry.second.expired(); });
   by_peer.emplace(peer_id, watch);
   return watch;
 }
 
-std::vector<std::shared_ptr<std::function<void()>>> MeshConnectivity::TakenMissWatchers::Take(
+std::vector<std::shared_ptr<std::function<void()>>> MeshConnectivity::DialMissWatchers::Take(
     const std::string& peer_id) {
   std::vector<std::shared_ptr<std::function<void()>>> live;
   std::lock_guard lock(mu);
@@ -288,14 +288,20 @@ void MeshConnectivity::WireReachRecord(MeshHost* m) {
   reach_record_amp_ = amp;
   // The listener dies with this Amp stack; it holds the record (not this) and the host, which owns
   // the stack. Link events arrive on the io lane.
-  (void)amp->Runtime().AddLinkEventListener([record = reach_record_, watchers = taken_miss_watchers_,
+  (void)amp->Runtime().AddLinkEventListener([record = reach_record_, watchers = dial_miss_watchers_,
                                              m](const pp::amp::LinkEvent& event) {
     const std::string peer = !event.peer_id.empty() ? event.peer_id : event.dial_key;
     const uint64_t gen = m->NetworkChangeGeneration();
     const PeerReachState before = record->Facts(peer, gen).state;
-    const uint64_t taken_before = record->Stats().failures_taken;
+    // A dial that failed at a proved address: one the record took, or one it did not take only because nobody outside
+    // was heard (WatchDialMiss).
+    const auto missed = [&record] {
+      const PeerReachRecordStats stats = record->Stats();
+      return stats.failures_taken + stats.failures_not_taken_nobody_heard;
+    };
+    const uint64_t missed_before = missed();
     record->OnLinkEvent(event, PeerReachRecord::NowMs(), gen);
-    if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && record->Stats().failures_taken > taken_before) {
+    if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && missed() > missed_before) {
       for (const auto& told : watchers->Take(peer)) {
         (*told)();
       }
@@ -928,7 +934,9 @@ void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after
       if (!found || (found.value().record.multiaddrs.empty() && relays.empty())) {
         log().info << "DHT lookup found no address peer=" << logging::LogId(peer_id)
                    << (found ? std::string() : " error=" + found.error().message);
-        Post([tell, known]() { tell(known(false)); });
+        PeerLookUp none = known(false);
+        none.nobody_answered = !found && found.error().GetCode() == AmpDhtProtocol::Err::NobodyAnswered;
+        Post([tell, none]() { tell(none); });
         return;
       }
       // The helper as a relay is keyed: by the PeerId of the link its dial key reaches (an alias or an address names

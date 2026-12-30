@@ -6,6 +6,7 @@
 #include "mesh/testing/mesh_triple_harness.h"
 
 #include "amp/L3/ChannelPolicy.h"
+#include "amp/link/AdpMultiaddr.h"
 #include "amp/link/InboundReply.h"
 
 #include <gtest/gtest.h>
@@ -379,6 +380,32 @@ TEST(DhtHelpedLookupTest, AnUnfinishedAnswerIsAskedAgainOnceBeforeTheNextHelper)
   EXPECT_EQ(asker.AsksB() + asker.AsksR(), 4u) << "an unfinished answer was never kept; the walked one is";
 }
 
+// Helpers that only ever answer "unfinished" replied: the lookup that ends with them is no NobodyAnswered (§ 8.4).
+TEST(DhtHelpedLookupTest, ALookupWhoseHelpersOnlyAnsweredUnfinishedIsNoNobodyAnswered) {
+  const auto always_unfinished = [](const common::Object& request, size_t) {
+    return std::optional<common::Object>(Result(request.getString("peer_id").value_or(""), false, true));
+  };
+  Asker asker = Asker::Scripted(always_unfinished, always_unfinished);
+  const FoundRoe found = asker.Find(kNobody);
+  EXPECT_NE(CodeOf(found), Err::Ok);
+  EXPECT_NE(CodeOf(found), Err::NotFound) << "no helper walked: no miss";
+  EXPECT_NE(CodeOf(found), Err::NobodyAnswered) << (found ? "" : found.error().message);
+  EXPECT_EQ(asker.AsksB(), 2u);
+  EXPECT_EQ(asker.AsksR(), 2u);
+}
+
+// Helpers that refused the ask at its open (they serve no DHT) answered: the lookup is no NobodyAnswered (§ 8.4).
+TEST(DhtHelpedLookupTest, ALookupWhoseHelpersServeNoDhtFailsNotServed) {
+  const auto unused = [](const common::Object&, size_t) -> std::optional<common::Object> { return std::nullopt; };
+  Asker asker = Asker::Scripted(unused, unused);
+  for (pp::amp::AmpRuntime* helper : {asker.h->runtime_b, asker.h->runtime_r}) {
+    helper->RemoveProtocolHandler(kDhtProtocolId);
+    helper->SetRefuseUnhandledOpens(true); // as a product host does: no handler, OpenAck "no handler"
+  }
+  const FoundRoe found = asker.Find(kNobody);
+  EXPECT_EQ(CodeOf(found), Err::NotServed) << (found ? "" : found.error().message);
+}
+
 TEST(DhtHelpedLookupTest, AHelperThatDidNotWalkPassesTheLookupOnAndNoMissIsKept) {
   // An older server's answer (no `walked`, hints), and fields of the wrong type, read as no walk (§ 8.1).
   const auto older = [](const common::Object& request, size_t) {
@@ -394,6 +421,7 @@ TEST(DhtHelpedLookupTest, AHelperThatDidNotWalkPassesTheLookupOnAndNoMissIsKept)
   const FoundRoe found = asker.Find(kNobody);
   EXPECT_NE(CodeOf(found), Err::NotFound);
   EXPECT_NE(CodeOf(found), Err::Ok);
+  EXPECT_NE(CodeOf(found), Err::NobodyAnswered) << "a helper's reply, whatever it says, is an answer";
   EXPECT_EQ(asker.AsksB(), 1u);
   EXPECT_EQ(asker.AsksR(), 1u) << "a wrong-typed `unfinished` is no reason to ask again";
   (void)asker.Find(kNobody);
@@ -633,6 +661,35 @@ FoundRoe FindWhileBIsSilentAtTheBudget(Asker& asker, const bool open_pending) {
 
 void RAndThenB(AmpDhtProtocolConfig& cfg) {
   cfg.helpers = {cfg.helpers.at(1), cfg.helpers.at(0)};
+}
+
+// No helper replied before the budget: B and R hold their asks past A's 10 s each, and a third helper, listed at an
+// address where nothing answers, is still being dialled when the budget comes (24 s). Nobody answered, this host's
+// own count (docs/DHT.md § 8.4), and the dial in flight is let go.
+TEST(DhtHelpedLookupTest, ALookupNoHelperRepliedToBeforeItsBudgetFailsNobodyAnswered) {
+  Asker asker = Asker::Scripted(kHold, kHold, [](AmpDhtProtocolConfig& cfg) { cfg.helpers.push_back(kNobodyElse); });
+  pp::adp::IpEndpoint nowhere = asker.h->addr_b;
+  nowhere.port = static_cast<uint16_t>(nowhere.port + 1000);
+  const auto at = pp::amp::FormatAdpMultiaddr(nowhere, kNobodyElse);
+  ASSERT_TRUE(at);
+  ASSERT_TRUE(static_cast<bool>(asker.h->runtime_a->RegisterEndpoint(kNobodyElse, *at)));
+  const FoundRoe found = asker.Find(kNobody, 40'000);
+  EXPECT_EQ(CodeOf(found), Err::NobodyAnswered) << (found ? "" : found.error().message);
+  EXPECT_EQ(asker.AsksB(), 1u);
+  EXPECT_EQ(asker.AsksR(), 1u);
+  EXPECT_EQ(asker.a->Stats().helped_lookups_out_of_time, 1u) << "it ended at its budget";
+}
+
+// The one helper listed is gone (nothing reaches it): its ask fails before the budget, nobody else is left to ask, and
+// the lookup fails NobodyAnswered then, not at the budget.
+TEST(DhtHelpedLookupTest, ALookupWhoseOnlyHelperIsGoneFailsNobodyAnsweredBeforeItsBudget) {
+  Asker asker = Asker::Scripted(kHold, kHold, [](AmpDhtProtocolConfig& cfg) { cfg.helpers = {cfg.helpers.front()}; });
+  asker.h->io_b->SetDropRate(1.0);
+  const int64_t start = asker.h->clock->NowMs();
+  const FoundRoe found = asker.Find(kNobody, 40'000);
+  EXPECT_EQ(CodeOf(found), Err::NobodyAnswered) << (found ? "" : found.error().message);
+  EXPECT_LT(asker.h->clock->NowMs() - start, kHelpedLookupBudgetMs);
+  EXPECT_EQ(asker.a->Stats().helped_lookups_out_of_time, 0u);
 }
 
 // The budget lets go of the ask to B while B has not yet answered the channel's open. B's answer comes after: the

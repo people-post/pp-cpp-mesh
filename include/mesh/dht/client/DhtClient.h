@@ -68,6 +68,14 @@ public:
      * Generic, so the values before it keep their numbers.
      */
     NoHelpers,
+    /**
+     * A lookup's asks left this host and none was answered: no query peer a walk asked, no helper a helped lookup
+     * asked, replied at all (docs/DHT.md § 4.4). This host's own count, never a helper's word: a reply of any kind, a
+     * refusal or an error reply included (IsPeersWord), is an answer. The message is the last ask's failure. No miss,
+     * as `Timeout` is not. After `NoHelpers`. Asks this host refused itself (IsLocalRefusal) never left: a walk all of
+     * whose asks were refused here fails `ConcurrencyLimit`, a helped lookup `NoHelpers`.
+     */
+    NobodyAnswered,
   };
 
   using Failure = CodedFailure<Err>;
@@ -153,6 +161,11 @@ public:
   static int64_t NextSelfSeq(int64_t last_seq, int64_t wall_ms);
   /** An ask that failed this way is a refusal, not silence: the peer answered that it cannot serve us. */
   static bool IsRefusal(Err code) { return code == Err::VersionMismatch || code == Err::NotServed; }
+  /**
+   * An ask that failed this way was answered all the same: the peer refused it (IsRefusal) or replied with what this
+   * host cannot use (ProtocolError: an error reply, or one that does not read). Not NobodyAnswered (docs/DHT.md § 8.4).
+   */
+  static bool IsPeersWord(Err code) { return IsRefusal(code) || code == Err::ProtocolError; }
   /**
    * An ask that failed this way never left this host: its own link caps (or a yielding dial's headroom) or the help
    * pace refused it. No fact about the peer: a walk counts it not asked (DhtLookupReply::NotAsked).
@@ -361,6 +374,8 @@ private:
     Failure last_failure = Failure::Of(Err::NotFound, "find_peer not found");
     /** Asks that failed as refusals (`IsRefusal`): the peer cannot serve us, it did not just stay silent. */
     size_t refused = 0;
+    /** Asks that failed with the peer's word (`IsPeersWord`): replied, though not with an answer the walk could use. */
+    size_t said = 0;
   };
   /**
    * A `DhtLookup` toward `target_peer_id` from the query peers and the table (no cache, no cap), asking for `budget`.
