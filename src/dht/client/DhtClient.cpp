@@ -959,7 +959,8 @@ bool DhtClient::TakeFollowAnswer(const std::string& peer_id, const pp::amp::Link
     return false;
   }
   const std::optional<DhtContact> entry = table_.FindKnown(peer_id);
-  if (!entry || SameAddress(entry->multiaddr, to) || !table_.Readdress(peer_id, to)) {
+  // Counted from now on under that link's network, as any entry heard from (DhtRoutingTable::Readdress).
+  if (!entry || SameAddress(entry->multiaddr, to) || !table_.Readdress(peer_id, to, NetworkOfLink(*on))) {
     return false;
   }
   {
