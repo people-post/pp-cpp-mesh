@@ -4,6 +4,7 @@
 #include "amp/link/AmpRuntime.h"
 #include "mesh/connectivity/MeshConnectivity.h"
 #include "mesh/host/MeshHost.h"
+#include "mesh/reach/PeerReachRecord.h"
 
 #include <algorithm>
 #include <atomic>
@@ -138,6 +139,11 @@ struct MeshPort::Attempt {
   std::shared_ptr<void> miss_watch;
   Beside beside = Beside::None;
   std::optional<PeerReachCoordinator::Failure> failed_meanwhile;
+  /**
+   * The lane's: when this open's first reach started (PeerReachRecord::NowMs; 0 before). A lookup after a miss reads
+   * only a failed dial since then as one this open tried (MeshConnectivity::ReachTried).
+   */
+  int64_t reach_started_ms = 0;
 
   /** False when it was answered already. */
   bool Answer(MeshPortOpenRoe result) {
@@ -466,8 +472,11 @@ bool MeshPort::LookUpAfterMiss(const AttemptPtr& attempt, const PeerReachCoordin
   attempt->looked_up = true;
   attempt->reach_id = 0;
   // What the peer was dialable at just failed: the lookup looks past it (docs/DHT.md § 4.4).
+  // What the reach tried: a record held that names no other way was dialled in effect, and the walk looks past it.
+  MeshConnectivity::ReachTried tried{attempt->reach_started_ms, attempt->request.advertised_relays};
   connectivity->LookUpPeerAfterMiss(
-      attempt->peer_id, [weak = weak_from_this(), attempt, failure](const MeshConnectivity::PeerLookUp& found) {
+      attempt->peer_id, std::move(tried),
+      [weak = weak_from_this(), attempt, failure](const MeshConnectivity::PeerLookUp& found) {
         auto self = weak.lock();
         if (!self) {
           (void)attempt->Answer(Gone());
@@ -582,6 +591,9 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
     return;
   }
   reaches_started_.fetch_add(1, std::memory_order_relaxed);
+  if (attempt->reach_started_ms == 0) {
+    attempt->reach_started_ms = PeerReachRecord::NowMs();
+  }
   const PeerReachId id =
       reach->Ensure(attempt->request, [weak = weak_from_this(), attempt](PeerReachCoordinator::ReachRoe reached) {
         if (attempt->answered.load(std::memory_order_acquire)) {
@@ -662,8 +674,10 @@ void MeshPort::LookUpBeside(const AttemptPtr& attempt) {
   attempt->beside = Attempt::Beside::Pending;
   // A fresh record cuts a dial to an address it does not name, and the reach's next dial goes where it says
   // (docs/PEER_REACH.md § 4.4); the reach goes on meanwhile.
+  // Beside the reach, its relays are still to come: only the dial that failed was tried.
   connectivity->LookUpPeerAfterMiss(
-      attempt->peer_id, [weak = weak_from_this(), attempt](const MeshConnectivity::PeerLookUp& found) {
+      attempt->peer_id, MeshConnectivity::ReachTried{attempt->reach_started_ms, {}},
+      [weak = weak_from_this(), attempt](const MeshConnectivity::PeerLookUp& found) {
         auto self = weak.lock();
         if (!self) {
           (void)attempt->Answer(Gone());

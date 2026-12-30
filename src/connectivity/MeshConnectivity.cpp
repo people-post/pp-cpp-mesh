@@ -794,20 +794,47 @@ void MeshConnectivity::LookUpPeer(const std::string& peer_id, std::function<void
 }
 
 void MeshConnectivity::LookUpPeerFound(const std::string& peer_id, std::function<void(PeerLookUp)> done) {
-  LookUpPeerIn(peer_id, false, std::move(done));
+  LookUpPeerIn(peer_id, false, std::nullopt, std::move(done));
 }
 
 void MeshConnectivity::LookUpPeerAfterMiss(const std::string& peer_id, std::function<void(PeerLookUp)> done) {
+  LookUpAfterMissHeld(peer_id, std::nullopt, std::move(done));
+}
+
+void MeshConnectivity::LookUpPeerAfterMiss(const std::string& peer_id, ReachTried tried,
+                                           std::function<void(PeerLookUp)> done) {
+  LookUpAfterMissHeld(peer_id, std::move(tried), std::move(done));
+}
+
+void MeshConnectivity::LookUpAfterMissHeld(const std::string& peer_id, std::optional<ReachTried> tried,
+                                           std::function<void(PeerLookUp)> done) {
   std::function<void(std::function<void()>)> hold;
   {
     std::lock_guard lock(test_hold_mu_);
     hold = test_after_miss_hold_;
   }
   if (hold) {
-    hold([this, peer_id, done = std::move(done)]() mutable { LookUpPeerIn(peer_id, true, std::move(done)); });
+    hold([this, peer_id, tried = std::move(tried), done = std::move(done)]() mutable {
+      LookUpPeerIn(peer_id, true, std::move(tried), std::move(done));
+    });
     return;
   }
-  LookUpPeerIn(peer_id, true, std::move(done));
+  LookUpPeerIn(peer_id, true, std::move(tried), std::move(done));
+}
+
+bool MeshConnectivity::NoWayHereOnLane(const AmpDhtProtocol& dht, const PeerRoutingRecord& held,
+                                       const std::optional<ReachTried>& tried) const {
+  if (!tried || tried->since_ms <= 0) {
+    return dht.NoWayHere(held); // no reach started: it tried nothing
+  }
+  DhtTriedHere here;
+  here.relays = tried->relays;
+  // What the last failed dial tried, if it failed since this reach started: an older one may be another reach's.
+  if (const PeerReachFacts facts = ReachFacts(held.peer_id);
+      facts.dial_failed_at_ms > 0 && facts.dial_failed_at_ms >= tried->since_ms) {
+    here.addresses = facts.dial_failed_at;
+  }
+  return dht.NoWayHere(held, here);
 }
 
 void MeshConnectivity::HoldLookUpsAfterMissForTest(std::function<void(std::function<void()> go)> hold) {
@@ -815,7 +842,7 @@ void MeshConnectivity::HoldLookUpsAfterMissForTest(std::function<void(std::funct
   test_after_miss_hold_ = std::move(hold);
 }
 
-void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after_miss,
+void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after_miss, std::optional<ReachTried> tried,
                                     std::function<void(PeerLookUp)> done) {
   // Held until answered (v11.4.1): an edge that invalidates the wiring answers what is still pending not known.
   auto pending = lookups_.Hold(std::move(done), AnswerNotKnown);
@@ -829,7 +856,7 @@ void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after
     found.helper = std::move(helper);
     return found;
   };
-  Post([this, peer_id, after_miss, tell, known]() {
+  Post([this, peer_id, after_miss, tried = std::move(tried), tell, known]() {
     IDialRegistry* dial = Dial();
     MeshHost* m = wired_ ? mesh() : nullptr;
     if (peer_id.empty() || !dial || !m) {
@@ -849,9 +876,10 @@ void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after
     if (after_miss) {
       // The record held is what the reach failed at only if it is the one a lookup registered last. Another (a STORE
       // taken here, a walk of the DHT's own) is registered now and dialled, with no walk, unless every way it names is
-      // one the reach record holds down: then it was dialled in effect, and the walk looks past it (docs/DHT.md § 4.4).
+      // one the reach record holds down or this reach tried here: then it was dialled in effect, and the walk looks
+      // past it (docs/DHT.md § 4.4).
       if (std::optional<PeerRoutingRecord> held = dht->LocalRecord(peer_id);
-          held && !DhtRegisteredOnLane(peer_id, {held->seq, held->issued_at}) && !dht->NoWayHere(*held)) {
+          held && !DhtRegisteredOnLane(peer_id, {held->seq, held->issued_at}) && !NoWayHereOnLane(*dht, *held, tried)) {
         const std::vector<std::string> relays = PeerRoutingRecordRelays(*held);
         if (!held->multiaddrs.empty() || !relays.empty()) {
           log().info << "DHT lookup after a miss: the record held was not dialled yet peer=" << logging::LogId(peer_id);

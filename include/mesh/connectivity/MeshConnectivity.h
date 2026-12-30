@@ -307,6 +307,17 @@ public:
    * DHT held does not answer; a newer one is registered as LookUpPeerFound registers, else `nothing_newer`.
    */
   void LookUpPeerAfterMiss(const std::string& peer_id, std::function<void(PeerLookUp)> done);
+  /** What the reach that missed tried: since when (PeerReachRecord::NowMs) and the relays it had for the peer. */
+  struct ReachTried {
+    int64_t since_ms = 0;
+    std::vector<std::string> relays;
+  };
+  /**
+   * LookUpPeerAfterMiss for a reach that tried `tried`: a record held that names no way but those this reach tried here
+   * (the addresses the peer reach record's last failed dial tried, PeerReachFacts::dial_failed_at, since
+   * `tried.since_ms`; the relays `tried.relays`) was dialled in effect, and the walk looks past it (docs/DHT.md § 4.4).
+   */
+  void LookUpPeerAfterMiss(const std::string& peer_id, ReachTried tried, std::function<void(PeerLookUp)> done);
   /**
    * Tests: each LookUpPeerAfterMiss from now on is handed to `hold` as `go` and starts only when the test calls it
    * (any thread, at most once, while this lives); none (empty) lets them run at once again. Any thread.
@@ -439,7 +450,13 @@ private:
   bool NewerThanRegisteredOnLane(const std::string& peer_id, RegisteredRecord record) const;
   void RegisterPeerRelaysOnLane(const std::string& peer_id, const std::vector<std::string>& relays);
   /** LookUpPeerFound and LookUpPeerAfterMiss. */
-  void LookUpPeerIn(const std::string& peer_id, bool after_miss, std::function<void(PeerLookUp)> done);
+  void LookUpPeerIn(const std::string& peer_id, bool after_miss, std::optional<ReachTried> tried,
+                    std::function<void(PeerLookUp)> done);
+  void LookUpAfterMissHeld(const std::string& peer_id, std::optional<ReachTried> tried,
+                           std::function<void(PeerLookUp)> done);
+  /** The record held has no way here: held down (AmpDhtProtocol::NoWayHere), or, with `tried`, tried by the reach. */
+  bool NoWayHereOnLane(const AmpDhtProtocol& dht, const PeerRoutingRecord& held,
+                       const std::optional<ReachTried>& tried) const;
   mutable std::mutex listen_book_mu_;
   std::shared_ptr<const ListenBook> listen_book_ = std::make_shared<const ListenBook>();
   mutable std::mutex hop_policy_mu_;

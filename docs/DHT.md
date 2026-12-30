@@ -393,7 +393,14 @@ for the peer is what that reach just failed at, if it is the record a lookup's a
 cache. Any other record held (a STORE taken here, a walk of the DHT's own; a lower `seq` held once a higher one
 registered expired, or the same `seq` issued at another time) was not dialled: it is registered and dialled first, with
 no walk and no turn of the minute spent, unless every way it names is one the reach record holds down (a record with
-no way here, as the walk judges it): that one was reached for all the same (v16.23.0), and the lookup looks past it.
+no way here, as the walk judges it): that one was reached for all the same (v16.23.0), and the lookup looks past it. A
+port's lookup after its reach missed also looks past a held record that names no way but those the reach tried here
+(v16.27.0): the proved addresses the reach record's last failed dial of the peer tried
+(`PeerReachFacts::dial_failed_at`, PEER_REACH.md § 4.2a), taken or not, when that dial failed since the open's first
+reach started, and the relays the reach had (`MeshConnectivity::ReachTried`). An address it did not try, or a relay it
+did not have, is a way. Two limits: only the last failed dial counts, so a reach whose rounds dialled different
+addresses leaves the last set alone (one more dial at worst); and a dial reports only the proved addresses it tried, so
+a held record naming an address tried only unproven is dialled once more.
 Two lookups' answers registered out of order cost at most one such dial. The lookup runs with a `seq` floor, the
 held record's (`DhtLookup::Limits::seq_floor`): a record at or below it is nothing found, and the walk goes on
 (helped: the next helper is asked, § 8.4). A newer record answers as any record does. If none turns up, the held

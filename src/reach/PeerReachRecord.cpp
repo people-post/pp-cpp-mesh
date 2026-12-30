@@ -145,6 +145,8 @@ void PeerReachRecord::NoteConnected(const std::string& peer_id, const PeerLinkKi
   f.retry_at_ms = 0;
   f.fails_in_row = 0;
   f.unanswered_at_ms = 0;
+  f.dial_failed_at.clear();
+  f.dial_failed_at_ms = 0;
 }
 
 void PeerReachRecord::NoteFailed(const std::string& peer_id, const PeerReachFailure failure, const int64_t now_ms,
@@ -201,10 +203,14 @@ void PeerReachRecord::OnLinkEvent(const pp::amp::LinkEvent& event, const int64_t
       }
       if (event.proved_answer) {
         // The peer's word from an address proved for it: the network worked, and the answer is taken at that address.
+        NoteDialFailedAt(peer, event.proved_addresses_tried, now_ms, network_gen);
         Take(peer, FailureOfAnswer(*event.proved_answer), now_ms, network_gen, {event.proved_answer->address}, true);
         return;
       }
       const NotTaken not_taken = Says(event);
+      if (not_taken == NotTaken::None || not_taken == NotTaken::NobodyHeard) {
+        NoteDialFailedAt(peer, event.proved_addresses_tried, now_ms, network_gen);
+      }
       if (not_taken == NotTaken::NobodyHeard) {
         // Exactly a dial that would have been taken had someone outside been heard: kept as a fact, not a verdict.
         NoteUnanswered(peer, now_ms, network_gen);
@@ -238,6 +244,15 @@ void PeerReachRecord::NoteUnanswered(const std::string& peer_id, const int64_t n
   entry.unanswered_network_gen = network_gen;
 }
 
+void PeerReachRecord::NoteDialFailedAt(const std::string& peer_id, std::vector<std::string> tried, const int64_t now_ms,
+                                       const uint64_t network_gen) {
+  std::lock_guard lock(mu_);
+  Entry& entry = Touch(peer_id, now_ms);
+  entry.facts.dial_failed_at = std::move(tried);
+  entry.facts.dial_failed_at_ms = now_ms;
+  entry.dial_failed_network_gen = network_gen;
+}
+
 PeerReachRecord::NotTaken PeerReachRecord::Says(const pp::amp::LinkEvent& event) {
   // A dial at addresses nobody proved for the peer may have gone to the wrong host: it says nothing of the peer.
   if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && event.proved_addresses_tried.empty()) {
@@ -269,6 +284,10 @@ PeerReachFacts PeerReachRecord::AsOf(const Entry& entry, const uint64_t network_
   }
   if (entry.unanswered_network_gen != network_gen) {
     f.unanswered_at_ms = 0; // set on another network
+  }
+  if (entry.dial_failed_network_gen != network_gen) {
+    f.dial_failed_at.clear(); // set on another network
+    f.dial_failed_at_ms = 0;
   }
   return f;
 }

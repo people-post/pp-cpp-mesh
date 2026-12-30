@@ -864,6 +864,20 @@ bool DhtClient::NoWayHere(const PeerRoutingRecord& record) const {
   });
 }
 
+bool DhtClient::NoWayHere(const PeerRoutingRecord& record, const DhtTriedHere& tried) const {
+  return DhtRecordNoWayHere(record, [this, &record, &tried](const std::string& peer_id, const std::string& address) {
+    if (const std::optional<DhtReachMark> mark = MarkOf(peer_id);
+        mark && (address.empty() || HoldsAt(*mark, address))) {
+      return true;
+    }
+    if (peer_id == record.peer_id) {
+      return address.empty() || std::any_of(tried.addresses.begin(), tried.addresses.end(),
+                                            [&](const std::string& at) { return SameAddress(at, address); });
+    }
+    return std::find(tried.relays.begin(), tried.relays.end(), peer_id) != tried.relays.end();
+  });
+}
+
 bool DhtClient::Gone(const std::string& peer_id) const {
   const auto& gone = config_.reach_gone ? config_.reach_gone : config_.reach_held_down;
   return gone && gone(peer_id) && !runtime_.IsConnected(peer_id);

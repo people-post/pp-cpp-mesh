@@ -123,6 +123,10 @@ public:
    * client's config, which Configure sets there.
    */
   bool NoWayHere(const PeerRoutingRecord& record) const { return client_.NoWayHere(record); }
+  /** As above, or tried here by the reach that just missed (DhtClient::NoWayHere with `tried`). On the io lane. */
+  bool NoWayHere(const PeerRoutingRecord& record, const DhtTriedHere& tried) const {
+    return client_.NoWayHere(record, tried);
+  }
   const DhtRoutingTable& RoutingTable() const { return table_; }
   /** The records LocalRecord answers, one per peer_id. */
   std::vector<PeerRoutingRecord> SnapshotRecords() const;

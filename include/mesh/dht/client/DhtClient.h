@@ -298,6 +298,11 @@ public:
    * (docs/DHT.md § 4.4). Never with the reach record unwired.
    */
   bool NoWayHere(const PeerRoutingRecord& record) const;
+  /**
+   * As above, with a second source: a way is also no way when the reach that just missed tried it here (`tried`, the
+   * same address as HoldsAt compares; a relay it had). The subject needs no hold then: the reach missed it.
+   */
+  bool NoWayHere(const PeerRoutingRecord& record, const DhtTriedHere& tried) const;
   /** What a walk for `asker` already found for `target_peer_id` or missed (docs/DHT.md § 8.6): that asker's only. */
   struct HelpHeld {
     /** Empty: a miss still in this asker's negative cache. */
