@@ -470,8 +470,9 @@ The mesh does the DHT's work; a host configures it and reads what it finds.
   `reach_held_down`, `reach_gone` and `reach_mark` (the reach record, D5; `WireDhtReach` wires them, § 4.2); the
   tunables (`MeshDhtConfig`, below). The host fills in what is left unset: the query peers (kept current as the seeds
   and the directory change), the published addresses and relays, and the gate. A client (it takes no part and serves
-  nothing) is configured by `ConfigureDhtClient` (README, "The host methods"): its query peers, `reach_held_down` and
-  the tunables, `participate` off, no DHT served.
+  nothing) is configured by `ConfigureDhtClient` (README, "The host methods"): its query peers, `reach_held_down`, the
+  tunables, and the asker's side of § 8.4 (`lookup`: `QueryPeers` unless `Helped`; `helpers`, `helper_order`,
+  `helper_order_secret`); `participate` off, no DHT served.
 - **Serve** (`MeshHostConfig::services.dht`, a ServingNode; `MeshHost::RefreshAmpDhtHosting` changes it live).
 - **Look up**: a mesh port's open and `Warm` look a peer with no known address up themselves
   (`MeshHopPolicy::dht_lookup`, `Early` by default; a consumer turns it to `AfterMiss` or `Off`, § 8.4);

@@ -18,6 +18,10 @@ void ConfigureDhtClient(MeshHost& host, DhtClientSetup setup) {
   config.tunables = setup.tunables;
   config.query_peer_keys = std::move(setup.query_peer_keys); // unset: the mesh's own, kept current
   config.reach_held_down = std::move(setup.reach_held_down);
+  config.lookup = setup.lookup;
+  config.helpers = std::move(setup.helpers);
+  config.helper_order = setup.helper_order;
+  config.helper_order_secret = std::move(setup.helper_order_secret);
   // A client takes no part: it publishes nothing (no record, no relays), and it helps nobody.
   config.participate = false;
   host.ConfigureAmpDht(std::move(config));

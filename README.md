@@ -154,14 +154,15 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
     id stays while any owner holds it. (`SetAppProtocols`, one list replaced whole, went in v14.)
 - **A client's setup** (`mesh/host/MeshClientSetup.h`): the DHT and the directory configured as a host that
   takes no part configures them, on the mesh's own types. Nothing while Amp is down: call each again after a start.
-  - `ConfigureDhtClient(host, DhtClientSetup)`: the DHT with `participate` off, so no self record, no relays
-    published, no walks for askers, lookups through the query peers alone (the status's `lookup` is `query_peers`),
-    and no DHT served (a host that served one stops). `query_peer_keys`: unset, the mesh's own (`QueryPeerKeys`),
-    kept current; set, exactly that list, an empty one asking nobody. `reach_held_down`: the reach record holds a
-    peer down (docs/DHT.md § 4.2, D5), and with no `reach_gone` held down is gone; unset, none is (the status's
-    `reach.wired` says which). `WireDhtReach`'s other two reads are a host's own `ConfigureAmpDht`. `tunables`: the
-    DHT's limits (`MeshDhtConfig`, docs/DHT.md § 4.7, with their defaults), each at its default unless the caller
-    sets it.
+  - `ConfigureDhtClient(host, DhtClientSetup)`: the DHT with `participate` off, so no self record, no relays published,
+    no walks for askers, and no DHT served (a host that served one stops). `query_peer_keys`: unset, the mesh's own
+    (`QueryPeerKeys`), kept current; set, exactly that list, an empty one asking nobody. `reach_held_down`: the reach
+    record holds a peer down (docs/DHT.md § 4.2, D5), and with no `reach_gone` held down is gone; unset, none is (the
+    status's `reach.wired` says which). `WireDhtReach`'s other two reads are a host's own `ConfigureAmpDht`. `tunables`:
+    the DHT's limits (`MeshDhtConfig`, docs/DHT.md § 4.7, with their defaults), each at its default unless the caller
+    sets it. The asker's side, as `AmpDhtProtocolConfig` has it (docs/DHT.md § 8.4): `lookup` (a client's modes are
+    `QueryPeers`, the default, and `Helped`; `Walk` needs taking part, so the DHT keeps `QueryPeers` and logs an error),
+    `helpers`, `helper_order` and `helper_order_secret`.
   - `ConfigureDirectoryClient(host, DirectoryClientSetup)`: the directory's `query_peer_keys` as for the DHT (the
     mesh's own are `DirectoryQueryPeerKeys`), `choose_query_peers` (which of them a list asks; unset, every one; none
     chosen, nobody that time), and no directory served (a host that served one stops).

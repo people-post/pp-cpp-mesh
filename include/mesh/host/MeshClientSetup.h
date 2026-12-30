@@ -1,7 +1,9 @@
 #pragma once
 
+#include "mesh/dht/DhtTypes.h"
 #include "mesh/types/MeshConfigTypes.h"
 
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -12,8 +14,9 @@ namespace pp::mesh {
 class MeshHost;
 
 /**
- * A client's DHT (README, "The host methods"; docs/DHT.md § 4.7): it looks peers up through its query peers and takes
- * no part. It publishes no record, holds no one else's, answers no request and walks for nobody.
+ * A client's DHT (README, "The host methods"; docs/DHT.md § 4.7): it looks peers up through its query peers, or
+ * through helpers (`lookup`), and takes no part. It publishes no record, holds no one else's, answers no request and
+ * walks for nobody.
  */
 struct DhtClientSetup {
   /**
@@ -33,6 +36,25 @@ struct DhtClientSetup {
    * serves.
    */
   MeshDhtConfig tunables{};
+  /**
+   * How a lookup goes (docs/DHT.md § 8.4). A client's modes are `QueryPeers` and `Helped`. Unset: `QueryPeers`.
+   * `Walk` needs taking part: given it, the DHT looks up through the query peers (`QueryPeers` is the mode in force,
+   * the status's `lookup` says so) and logs an error.
+   */
+  std::optional<DhtLookupMode> lookup;
+  /**
+   * The helpers a `Helped` lookup asks, as Amp dial keys, apart from the query peers. Empty: a helped lookup fails
+   * `NoHelpers` at once.
+   */
+  std::vector<std::string> helpers;
+  /** Which helper a helped lookup asks first (docs/DHT.md § 8.4). */
+  DhtHelperOrder helper_order = DhtHelperOrder::InTurn;
+  /**
+   * `ByTarget`'s key, kept across restarts so each target keeps its helper. Empty: one is drawn when the DHT is first
+   * configured, lasting the process. Shorter than kHelperOrderSecretLeastBytes: `ByTarget` is refused, `InTurn` is
+   * the order in force and an error is logged.
+   */
+  std::vector<uint8_t> helper_order_secret;
 };
 
 /**

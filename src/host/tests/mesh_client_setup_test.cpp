@@ -15,6 +15,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -177,6 +179,80 @@ TEST(MeshClientSetupTest, ADhtClientsReachRecordIsWired) {
   EXPECT_EQ(ReachWired(t.a), std::optional<bool>(false)) << "none given";
   ConfigureDhtClient(t.a, {.reach_held_down = [](const std::string&) { return false; }});
   EXPECT_EQ(ReachWired(t.a), std::optional<bool>(true));
+}
+
+/** The status's `helped` object, while the lookup in force is `Helped`. */
+std::optional<common::Object> HelpedStatus(const MeshHost& host) {
+  const auto status = DhtStatus(host);
+  const common::Object* helped = status ? status->getObject("helped") : nullptr;
+  return helped ? std::optional<common::Object>(*helped) : std::nullopt;
+}
+
+// The asker's side, none set: the configuration as before it was in the setup, looking up through the query peers.
+TEST(MeshClientSetupTest, ADhtClientWithNoLookupSetAsksItsQueryPeers) {
+  TwoHosts t;
+  ASSERT_TRUE(t.Attach());
+  ConfigureDhtClient(t.a, {});
+  const auto status = DhtStatus(t.a);
+  ASSERT_TRUE(status.has_value());
+  EXPECT_EQ(common::ObjectString(*status, "lookup"), std::optional<std::string>("query_peers"));
+  EXPECT_EQ(status->getObject("helped"), nullptr) << "no helpers";
+}
+
+// `lookup` and `helpers` reach the DHT: a helped lookup asks the helper given.
+TEST(MeshClientSetupTest, ADhtClientsHelpedLookupAsksItsHelpers) {
+  TwoHosts t;
+  ASSERT_TRUE(t.Attach());
+  ServeDht(t);
+  ASSERT_TRUE(t.a.RegisterEndpoint(t.h->peer_id_b, t.h->ma_b).isOk());
+  DhtClientSetup setup;
+  setup.lookup = DhtLookupMode::Helped;
+  setup.helpers = {t.h->peer_id_b};
+  ConfigureDhtClient(t.a, std::move(setup));
+  EXPECT_EQ(common::ObjectString(DhtStatus(t.a).value_or(common::Object{}), "lookup"),
+            std::optional<std::string>("helped"));
+
+  const auto found = LookUp(t, FreshPeerId());
+  ASSERT_TRUE(found.has_value());
+  EXPECT_FALSE(!*found && found->error().GetCode() == AmpDhtProtocol::Err::NoHelpers) << "it had a helper to ask";
+  const auto helped = HelpedStatus(t.a);
+  ASSERT_TRUE(helped.has_value());
+  EXPECT_GE(common::ObjectInt64(*helped, "asks").value_or(0), 1) << "an ask left for B";
+}
+
+// A helped lookup with no helpers, as the DHT's own rule says: NoHelpers at once (not the query peers).
+TEST(MeshClientSetupTest, ADhtClientsHelpedLookupWithNoHelpersHasNobodyToAsk) {
+  TwoHosts t;
+  ASSERT_TRUE(t.Attach());
+  ServeDht(t);
+  ASSERT_TRUE(t.a.RegisterEndpoint(t.h->peer_id_b, t.h->ma_b).isOk());
+  DhtClientSetup setup;
+  setup.query_peer_keys = std::vector<std::string>{t.h->peer_id_b};
+  setup.lookup = DhtLookupMode::Helped;
+  ConfigureDhtClient(t.a, std::move(setup));
+  const auto found = LookUp(t, FreshPeerId());
+  ASSERT_TRUE(found.has_value());
+  ASSERT_FALSE(*found);
+  EXPECT_EQ(found->error().GetCode(), AmpDhtProtocol::Err::NoHelpers);
+}
+
+// `helper_order` and `helper_order_secret` reach the DHT: `ByTarget` holds with a long enough secret, and one shorter
+// than kHelperOrderSecretLeastBytes leaves `InTurn` in force, as the DHT's own rule says.
+TEST(MeshClientSetupTest, ADhtClientsHelperOrderFollowsItsSecret) {
+  TwoHosts t;
+  ASSERT_TRUE(t.Attach());
+  const auto order_with = [&t](const size_t secret_bytes) -> std::optional<std::string> {
+    DhtClientSetup setup;
+    setup.lookup = DhtLookupMode::Helped;
+    setup.helpers = {t.h->peer_id_b};
+    setup.helper_order = DhtHelperOrder::ByTarget;
+    setup.helper_order_secret = std::vector<uint8_t>(secret_bytes, 7);
+    ConfigureDhtClient(t.a, std::move(setup));
+    const auto helped = HelpedStatus(t.a);
+    return helped ? common::ObjectString(*helped, "helper_order") : std::nullopt;
+  };
+  EXPECT_EQ(order_with(kHelperOrderSecretLeastBytes), std::optional<std::string>("by_target"));
+  EXPECT_EQ(order_with(kHelperOrderSecretLeastBytes - 1), std::optional<std::string>("in_turn")) << "too short";
 }
 
 // A client's directory: unset query peers are the mesh's own, kept current; set is exactly that list, an empty one
