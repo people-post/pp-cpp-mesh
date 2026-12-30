@@ -74,7 +74,9 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
   deprecated ([docs/NEXT_MAJOR.md](docs/NEXT_MAJOR.md)).
 - **Services:** `Serving` (circuit relay, media relay, DHT, directory), `SetCircuitRelayServeInbound` /
   `SetMediaRelayServeInbound`, `SetCircuitRelayAdmission` / `SetMediaRelayAdmission`, `SetDirectoryNodes` (the list
-  it serves; false until the directory runs; a host's own row is `SetOwnDirectoryRow`'s, below).
+  it serves; false until the directory runs; a host's own row is `SetOwnDirectoryRow`'s, below). In
+  `MeshConnectivity::LocalView()`, `media_relay_serving` says this host serves the media relay (its server started and
+  taking new work), republished as `SetMediaRelayServeInbound` changes it; `media_relay_started` says only started.
 - **What the mesh knows of others** (v11.3): `DhtNodes()` — the DHT records this node holds (`PeerRoutingRecord`;
   candidate relays and hops); `ListDirectoryNodes(done)` — the directory's query peers' node list (`done` on the io
   lane; NotStarted at once while down; v11.4.1: NotStarted at the stop for a request still queued or in flight when

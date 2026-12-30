@@ -1,6 +1,7 @@
 #include "mesh/connectivity/MeshConnectivity.h"
 #include "mesh/reach/PeerSessionDialRegistry.h"
 #include "mesh/host/MeshHostInternal.h"
+#include "mesh/l4/media_relay/serve/MediaRelayServer.h"
 
 #include "mesh/connectivity/MeshPort.h"
 
@@ -218,6 +219,10 @@ void MeshConnectivity::Wire() {
       // not only on the periodic refresh.
       circuit->SetOnParkedChanged(deferred_.Bind([this]() { RefreshLocalView(); }));
     }
+    if (MediaRelayServer* media_relay = m ? MeshHostInternal::AmpMediaRelayServer(*m) : nullptr) {
+      // Whether this host serves the media relay: republished as it is turned on or off.
+      media_relay->SetOnServeChanged(deferred_.Bind([this]() { RefreshLocalView(); }));
+    }
     WireReachRecord(m);
     rendezvous_.InstallReparkListener();
   });
@@ -357,8 +362,10 @@ void MeshConnectivity::RefreshLocalViewOnLane() {
     view.local_peer_id = MeshHostInternal::Amp(*m)->LocalPeerId();
     view.amp_listen_multiaddr = m->AmpListenMultiaddr();
     view.advertised_listen_multiaddrs = m->AdvertisedListenMultiaddrs();
-    view.media_relay_started =
-        MeshHostInternal::AmpMediaRelayServer(*m) && MeshHostInternal::AmpMediaRelayServer(*m)->IsStarted();
+    if (const MediaRelayServer* media_relay = MeshHostInternal::AmpMediaRelayServer(*m)) {
+      view.media_relay_started = media_relay->IsStarted();
+      view.media_relay_serving = view.media_relay_started && media_relay->ServeInbound();
+    }
     if (AmpPunchCoordinator* punch = MeshHostInternal::AmpPunch(*m)) {
       view.punch_started = punch->IsStarted();
       view.punch_candidate_addrs = punch->LocalCandidateAddrs();
