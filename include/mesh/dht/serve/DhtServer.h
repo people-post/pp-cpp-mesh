@@ -23,7 +23,7 @@ namespace pp::mesh {
  *
  * `find_peer` also offers up to `kDhtCloserPeers` contacts from the routing table closest to the
  * target (never the asker). A peer whose `store` is accepted participates: `note_heard` gets it
- * with the dial address from its record (docs/DHT.md § 4.2 admission).
+ * with the link the store came over and its record (docs/DHT.md § 4.2 admission).
  *
  * Helping (`help`, taking part; docs/DHT.md § 8.2): a `find_peer` with `walk` that the store cannot answer is answered
  * from what a walk for the same asker found or missed, else within the help limits (§ 8.3) by a walk for that asker
@@ -36,7 +36,16 @@ namespace pp::mesh {
 class DhtServer {
 public:
   using WorkerPost = std::function<void(std::function<void()>)>;
-  /** A participant was heard from: (peer_id, dial multiaddr). */
+  /**
+   * A participant was heard from: its store, of `record` (its own, accepted), came over `link`
+   * (DhtClient::NoteHeard's link form).
+   */
+  using NoteHeardOnLink =
+      std::function<void(const std::string& peer_id, pp::amp::LinkHandle link, const PeerRoutingRecord& record)>;
+  /**
+   * The address-only form, until the next major: (peer_id, its record's dial address), an address the peer states
+   * (DhtClient::NoteHeard's address-only form). The mesh builds its server with NoteHeardOnLink.
+   */
   using NoteHeard = std::function<void(const std::string& peer_id, const std::string& dial_addr)>;
 
   /** What the server asks of the client to help (set before Start): DhtClient's HeldForAsker and WalkForAsker. */
@@ -80,6 +89,9 @@ public:
   };
 
   /** `clocks`: wall for a stored record's expiry, steady for the per-peer rate window (DhtClocks). */
+  DhtServer(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, const DhtRoutingTable& table,
+            NoteHeardOnLink note_heard, WorkerPost post_worker = {}, DhtClocks clocks = {});
+  /** With the address-only NoteHeard, until the next major. */
   DhtServer(pp::amp::AmpRuntime& runtime, DhtRecordStore& store, const DhtRoutingTable& table, NoteHeard note_heard,
             WorkerPost post_worker = {}, DhtClocks clocks = {});
   ~DhtServer();

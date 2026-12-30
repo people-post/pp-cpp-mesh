@@ -220,7 +220,24 @@ DhtRoutingTable::Heard DhtClient::NoteHeard(const std::string& peer_id, const st
     return DhtRoutingTable::Heard::Rejected;
   }
   const int64_t now_ms = clocks_.SteadyMs();
-  const DhtRoutingTable::HeardResult heard = table_.NoteHeard(peer_id, dial_addr, now_ms);
+  return AfterHeard(table_.NoteHeard(peer_id, dial_addr, now_ms), now_ms);
+}
+
+DhtRoutingTable::Heard DhtClient::NoteHeard(const std::string& peer_id, const pp::amp::LinkHandle link,
+                                            const std::optional<PeerRoutingRecord>& record) {
+  // The link its word came over: its network is what the entry counts under, and its IP where the entry dials it
+  // (docs/DHT.md § 4.2). A link gone, or another peer's, says nothing.
+  const std::optional<pp::amp::LinkSnapshotEx> on = link.valid() ? runtime_.SnapshotOf(link) : std::nullopt;
+  if (peer_id.empty() || !on || on->peer_id != peer_id) {
+    return DhtRoutingTable::Heard::Rejected;
+  }
+  const std::vector<std::string>* its_own = record && record->peer_id == peer_id ? &record->multiaddrs : nullptr;
+  const int64_t now_ms = clocks_.SteadyMs();
+  return AfterHeard(table_.NoteHeard(peer_id, AddressOnLink(peer_id, *on, its_own), NetworkOfLink(*on), now_ms),
+                    now_ms);
+}
+
+DhtRoutingTable::Heard DhtClient::AfterHeard(const DhtRoutingTable::HeardResult& heard, const int64_t now_ms) {
   if (heard.heard == DhtRoutingTable::Heard::Pending && heard.ping &&
       now_ms - heard.ping->last_heard_ms >= kQuietBeforePingMs) {
     PingContact(*heard.ping);
@@ -228,23 +245,19 @@ DhtRoutingTable::Heard DhtClient::NoteHeard(const std::string& peer_id, const st
   return heard.heard;
 }
 
-void DhtClient::NoteAnswered(const std::string& peer_key, const common::Object& response,
-                             const std::optional<PeerRoutingRecord>& its_record, const std::string& reached_at) {
+void DhtClient::NoteAnswered(const common::Object& response, const std::optional<PeerRoutingRecord>& its_record,
+                             const pp::amp::LinkHandle link) {
   if (!response.getIf<bool>("participant").value_or(false)) {
     return;
   }
-  const pp::amp::LinkSnapshotEx link = runtime_.SnapshotByDialKey(peer_key);
-  if (!link.handle.valid()) {
+  // The peer the link proved, by the link the answer came over (a peer can have two up a while).
+  const std::optional<pp::amp::LinkSnapshotEx> on = link.valid() ? runtime_.SnapshotOf(link) : std::nullopt;
+  if (!on || on->peer_id.empty()) {
     return;
   }
-  const std::string peer_id = link.peer_id;
-  if (its_record && its_record->peer_id == peer_id) {
-    NoteHeard(peer_id, PeerRoutingRecordDialAddr(*its_record));
-  } else if (auto stored = Held(peer_id)) {
-    NoteHeard(peer_id, PeerRoutingRecordDialAddr(*stored));
-  } else if (!reached_at.empty() && pp::amp::PeerIdFromMultiaddr(reached_at) == peer_id) {
-    NoteHeard(peer_id, reached_at);
-  } // else admitted once its record is cached (the publish tick warms the query peers')
+  const std::string& peer_id = on->peer_id;
+  // Its own record, as it answered or as held: an address it names on the link's IP, else where it was dialled there.
+  NoteHeard(peer_id, link, its_record && its_record->peer_id == peer_id ? its_record : Held(peer_id));
 }
 
 std::optional<PeerRoutingRecord> DhtClient::Held(const std::string& peer_id) const {
@@ -291,9 +304,10 @@ void DhtClient::PingContact(const DhtContact& contact) {
   request.set("op", "ping");
   request.set("req_id", util::GenerateUuid());
   request.set("version", int64_t{kDhtWireVersion});
+  auto on = std::make_shared<pp::amp::LinkHandle>();
   Rpc(
       contact.peer_id, request,
-      [this, contact](RpcRoe resp) {
+      [this, contact, on](RpcRoe resp) {
         {
           std::lock_guard lock(ping_mutex_);
           pinging_.erase(contact.peer_id);
@@ -301,7 +315,8 @@ void DhtClient::PingContact(const DhtContact& contact) {
         switch (PingHeardOf(resp, contact.peer_id)) {
           case PingHeard::Participant:
           case PingHeard::NotAParticipant:
-            table_.NoteHeard(contact.peer_id, contact.multiaddr, clocks_.SteadyMs());
+            // Heard from, over the link the pong came on: counted under its network now (it may leave for that).
+            NoteHeard(contact.peer_id, *on, Held(contact.peer_id));
             break;
           case PingHeard::NotSent:
             break; // refused here or stopped: no word on the contact, it stays
@@ -310,7 +325,7 @@ void DhtClient::PingContact(const DhtContact& contact) {
             break;
         }
       },
-      RpcOptions{});
+      RpcOptions{.link_out = on});
 }
 
 void DhtClient::NoteCandidates(const std::string& peer_key, const std::vector<DhtCloserPeer>& closer) {
@@ -357,9 +372,10 @@ void DhtClient::PingCandidate(const DhtCandidate& candidate) {
   request.set("op", "ping");
   request.set("req_id", util::GenerateUuid());
   request.set("version", int64_t{kDhtWireVersion});
+  auto on = std::make_shared<pp::amp::LinkHandle>();
   Rpc(
       peer_id, request,
-      [this, candidate, registered](RpcRoe resp) {
+      [this, candidate, registered, on](RpcRoe resp) {
         const std::string& peer_id = candidate.peer_id;
         const PingHeard heard = PingHeardOf(resp, peer_id);
         // One ping each: a failed or refused one is not tried again. One this host did not send says nothing of the
@@ -371,22 +387,10 @@ void DhtClient::PingCandidate(const DhtCandidate& candidate) {
         }
         DhtRoutingTable::Heard admitted = DhtRoutingTable::Heard::Rejected;
         if (heard == PingHeard::Participant) {
-          // At an address something proved. The one its link dialled, if that names it: the session proved it is
-          // there now, unless the record held lists it, whose dial address then stays first (the peer's own word,
-          // and the same one). A held record that does not list it states an address only, and may be an old one.
-          // With neither, none yet: it is admitted once its record is cached, as any participant. As any participant
-          // heard from, a bucket that filled since the take holds it as a replacement and pings its oldest.
-          const std::string dialled = runtime_.GetLinkSnapshot(peer_id).multiaddr;
-          const bool dialled_names_it = pp::amp::PeerIdFromMultiaddr(dialled) == peer_id;
-          const std::optional<PeerRoutingRecord> held = Held(peer_id);
-          std::string at;
-          if (held && (!dialled_names_it || std::find(held->multiaddrs.begin(), held->multiaddrs.end(), dialled) !=
-                                                held->multiaddrs.end())) {
-            at = PeerRoutingRecordDialAddr(*held);
-          } else if (dialled_names_it) {
-            at = dialled;
-          }
-          admitted = NoteHeard(peer_id, at);
+          // As any participant heard from, over the link the pong came on: counted under its network, at an address
+          // on its IP (its held record's there, else where it was dialled). A bucket that filled since the take holds
+          // it as a replacement and pings its oldest.
+          admitted = NoteHeard(peer_id, *on, Held(peer_id));
           if (admitted == DhtRoutingTable::Heard::Added) {
             std::lock_guard lock(stats_mutex_);
             ++candidates_admitted_;
@@ -401,7 +405,7 @@ void DhtClient::PingCandidate(const DhtCandidate& candidate) {
       },
       // Upkeep, as a helped walk's ask is: its dial and link give way to the host's own, and a dial that fails at a
       // hint's address holds nobody down in the reach record (docs/DHT.md § 4.2a, § 8.2).
-      RpcOptions{.work = pp::amp::LinkWork::Yielding});
+      RpcOptions{.work = pp::amp::LinkWork::Yielding, .link_out = on});
 }
 
 void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::function<void(RpcRoe)> on_response,
@@ -421,6 +425,7 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
   const pp::amp::LinkWork work = options.work;
   const bool hold_link = options.hold_link;
   const std::optional<pp::amp::LinkHandle> on_link = options.on_link;
+  const std::shared_ptr<pp::amp::LinkHandle> link_out = options.link_out;
   const auto timeout = options.timeout.value_or(ControlTimeout(config_.tunables));
   pp::amp::ChannelPolicy policy = pp::amp::ControlJsonChannelPolicy(timeout);
   policy.yielding = work == pp::amp::LinkWork::Yielding; // the open and the bind both: it claims no link
@@ -444,11 +449,17 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
     *options.let_go = [finish] { finish(RpcRoe::error(Failure::Of(Err::Timeout, "dht ask let go"))); };
   }
 
-  // On the key's link (dialled if none is up), or on the one link `on_link` names, never dialled.
+  // On the key's link (dialled if none is up), or on the one link `on_link` names, never dialled. Once a link is up,
+  // the ask goes on the one link an open by the key would use then (Amp's rule), named by its handle from there on: a
+  // peer can have two links up a while (a dual dial), and the answer is told which one it came over (`link_out`).
   auto open_channel = [this, peer_key, request_json, finish, session_holder, deadline, policy, settled, hold_link,
-                       on_link]() mutable {
+                       on_link, link_out]() mutable {
+    const std::optional<pp::amp::LinkHandle> link = on_link ? on_link : runtime_.ConnectedLinkFor(peer_key);
+    if (link && link_out) {
+      *link_out = *link;
+    }
     auto opened_channel = [this, peer_key, request_json, finish, session_holder, deadline, policy, settled, hold_link,
-                           on_link](pp::amp::ChannelRoe channel) mutable {
+                           link](pp::amp::ChannelRoe channel) mutable {
       if (!channel) {
         finish(RpcRoe::error(WrapLinkFailure(channel.error())));
         return;
@@ -458,11 +469,11 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
         return;
       }
       const uint32_t channel_id = *channel;
-      const auto bind = [this, peer_key, on_link](const uint32_t id, const pp::amp::ChannelPolicy& bound_policy,
-                                                  pp::amp::ChannelSession::FrameHandler on_frame,
-                                                  pp::amp::ChannelSession::ClosedCallback on_closed) {
-        return on_link ? runtime_.BindChannel(*on_link, id, bound_policy, std::move(on_frame), std::move(on_closed))
-                       : runtime_.BindChannel(peer_key, id, bound_policy, std::move(on_frame), std::move(on_closed));
+      const auto bind = [this, peer_key, link](const uint32_t id, const pp::amp::ChannelPolicy& bound_policy,
+                                               pp::amp::ChannelSession::FrameHandler on_frame,
+                                               pp::amp::ChannelSession::ClosedCallback on_closed) {
+        return link ? runtime_.BindChannel(*link, id, bound_policy, std::move(on_frame), std::move(on_closed))
+                    : runtime_.BindChannel(peer_key, id, bound_policy, std::move(on_frame), std::move(on_closed));
       };
       // The peer's answer to the open: a peer that serves no DHT says so (OpenAck "no handler"), which is a
       // refusal, not silence.
@@ -527,17 +538,17 @@ void DhtClient::Rpc(const std::string& peer_key, common::Object request, std::fu
           (void)(*session_holder)->SetKeepaliveTier(pp::amp::KeepaliveTier::Warm);
         }
       };
-      if (on_link) {
+      if (link) {
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
-        runtime_.AwaitChannelOpen(*on_link, channel_id, std::max(remaining, std::chrono::milliseconds(0)),
+        runtime_.AwaitChannelOpen(*link, channel_id, std::max(remaining, std::chrono::milliseconds(0)),
                                   std::move(on_opened));
       } else {
         AmpAwaitChannelOpen(runtime_, peer_key, channel_id, deadline, std::move(on_opened));
       }
     };
-    if (on_link) {
-      runtime_.OpenChannel(*on_link, kDhtProtocolId, policy, std::move(opened_channel));
+    if (link) {
+      runtime_.OpenChannel(*link, kDhtProtocolId, policy, std::move(opened_channel));
     } else {
       runtime_.OpenChannel(peer_key, kDhtProtocolId, policy, std::move(opened_channel));
     }
@@ -952,7 +963,7 @@ bool DhtClient::TakeFollowAnswer(const std::string& peer_id, const pp::amp::Link
   // The entry moves only to an address on the IP of the link the answer came over (AddressOnLink): where the peer was
   // just seen, whatever else its record names.
   const std::optional<pp::amp::LinkSnapshotEx> on = runtime_.SnapshotOf(link);
-  const std::string to = on ? AddressOnLink(peer_id, *on, record.multiaddrs) : std::string();
+  const std::string to = on ? AddressOnLink(peer_id, *on, &record.multiaddrs) : std::string();
   if (to.empty()) {
     std::lock_guard lock(stats_mutex_);
     ++follow_not_there_;
@@ -1697,16 +1708,17 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
   request.set("req_id", util::GenerateUuid());
   request.set("version", int64_t{kDhtWireVersion});
   request.set("peer_id", target_peer_id);
+  auto on = std::make_shared<pp::amp::LinkHandle>();
   Rpc(
       peer_key, request,
-      [this, peer_key, target_peer_id, note_table, reached_at = candidate.hint_addr, preferred_before, registered,
-       put_back, done = std::move(done)](RpcRoe resp) {
+      [this, peer_key, target_peer_id, note_table, hint = candidate.hint_addr, preferred_before, registered, put_back,
+       on, done = std::move(done)](RpcRoe resp) {
         if (!resp) {
           // Nobody answered at the hint's address: it does not stay the peer's first for the host's other jobs. Only
           // while it is still first: an address registered since (a record found) stays. A helped walk's ask puts the
           // book back on any end (above).
           const bool hint_first =
-              !runtime_.IsConnected(peer_key) && runtime_.PreferredMultiaddr(peer_key).value_or("") == reached_at;
+              !runtime_.IsConnected(peer_key) && runtime_.PreferredMultiaddr(peer_key).value_or("") == hint;
           if (hint_first && put_back) {
             if (put_back->empty()) {
               runtime_.UnregisterEndpoint(peer_key);
@@ -1732,13 +1744,13 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
         if (saw_bad) {
           NoteSoftReputationBad(peer_key); // the server's own act, whoever the walk was for
         } else if (note_table) {
-          NoteAnswered(peer_key, *resp, self_answer, reached_at);
+          NoteAnswered(*resp, self_answer, *on);
           NoteCandidates(peer_key, answer.closer); // the host's own walks only (§ 4.2a, § 8.2)
         }
         done(std::move(answer));
       },
       // A helped walk's ask is yielding work: its dial and link give way to the host's own (docs/DHT.md § 8.2).
-      RpcOptions{.work = note_table ? pp::amp::LinkWork::Own : pp::amp::LinkWork::Yielding});
+      RpcOptions{.work = note_table ? pp::amp::LinkWork::Own : pp::amp::LinkWork::Yielding, .link_out = on});
 }
 
 DhtClient::Stats DhtClient::OutboundStats() const {

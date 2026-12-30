@@ -307,8 +307,18 @@ public:
   void WalkForAsker(const std::string& asker, const std::string& target_peer_id, std::chrono::milliseconds budget,
                     std::function<void(HelpWalked)> done);
   /**
-   * A DHT participant was heard from over an authenticated exchange: admit or refresh it. A full bucket's oldest, quiet
-   * long enough, is pinged (§ 4.2). What the table did; `Rejected` when either is empty.
+   * A DHT participant was heard from over an authenticated exchange on `link` (the one its answer or its store came
+   * over): admit or refresh it, counted under the link's network (`NetworkOfLink`) and dialled at an address on the
+   * link's IP (`AddressOnLink`: its own signed `record`'s there, else the dial book's), as DhtRoutingTable::NoteHeard
+   * says. A full bucket's oldest, quiet long enough, is pinged (§ 4.2). What the table did; `Rejected` when the link
+   * is gone or is not `peer_id`'s. Every way into the table goes through it.
+   */
+  DhtRoutingTable::Heard NoteHeard(const std::string& peer_id, pp::amp::LinkHandle link,
+                                   const std::optional<PeerRoutingRecord>& record);
+  /**
+   * The address-only form, until the next major: it admits or refreshes `peer_id` at `dial_addr`, an address the caller
+   * states, and counts it under that address's network (DhtRoutingTable's address-only NoteHeard). The mesh calls the
+   * overload above, which takes both from the link the peer was heard on. `Rejected` when either is empty.
    */
   DhtRoutingTable::Heard NoteHeard(const std::string& peer_id, const std::string& dial_addr);
   /**
@@ -393,6 +403,11 @@ private:
      * asked when it links in, docs/DHT.md § 4.2b).
      */
     std::optional<pp::amp::LinkHandle> on_link;
+    /**
+     * Set: Rpc puts here the link the ask's channel went on, before the answer (left invalid when the open went by the
+     * key, with no link up to name). The answer came over that link alone. Io lane.
+     */
+    std::shared_ptr<pp::amp::LinkHandle> link_out;
   };
   void Rpc(const std::string& peer_key, common::Object request, std::function<void(RpcRoe)> on_response,
            RpcOptions options);
@@ -427,11 +442,13 @@ private:
   /** One candidate's ping (TakeCandidateToPing's). */
   void PingCandidate(const DhtCandidate& candidate);
   /**
-   * The answering peer took part: admit it with the dial address from its own record, else the
-   * address we just reached it at (`reached_at`, a hint the authenticated dial proved).
+   * The peer that answered on `link` took part: NoteHeard over that link, with its own record (`its_record`, its self
+   * answer, else the one held).
    */
-  void NoteAnswered(const std::string& peer_key, const common::Object& response,
-                    const std::optional<PeerRoutingRecord>& its_record, const std::string& reached_at);
+  void NoteAnswered(const common::Object& response, const std::optional<PeerRoutingRecord>& its_record,
+                    pp::amp::LinkHandle link);
+  /** What NoteHeard does after the table took it: a full bucket's quiet oldest is pinged. */
+  DhtRoutingTable::Heard AfterHeard(const DhtRoutingTable::HeardResult& heard, int64_t now_ms);
 
   pp::amp::AmpRuntime& runtime_;
   DhtRecordStore& store_;
