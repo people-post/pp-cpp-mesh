@@ -392,6 +392,26 @@ TEST(DhtLinkNetworkTest, NoLinkToReadANetworkFromIsNoEntry) {
   EXPECT_EQ(net.client->NoteHeard(net.a->peer_id, *direct, record), DhtRoutingTable::Heard::Rejected);
 }
 
+// Another peer's link says nothing of an entry: heard on B's link, an entry for another peer keeps its network and is
+// not refreshed.
+TEST(DhtLinkNetworkTest, AnotherPeersLinkSaysNothingOfAnEntry) {
+  LinkNet net;
+  net.LinkDirect();
+  const auto direct = LinkNet::LinkOf(*net.a, *net.b, pp::amp::LinkPathKind::Direct);
+  ASSERT_TRUE(direct.has_value());
+  const auto other = net.InBsBucket(1);
+  ASSERT_EQ(other.size(), 1u);
+  const std::string network = "ip4:10.9.9";
+  ASSERT_EQ(net.table->NoteHeard(other[0], LinkNet::FillerAt(9, 9, 9, other[0]), network, net.clock->NowMs()).heard,
+            DhtRoutingTable::Heard::Added);
+  const DhtContact before = *net.table->Find(other[0]);
+  net.clock->Advance(1000);
+
+  EXPECT_EQ(net.client->NoteHeard(other[0], *direct, net.BRecord({net.b->ma})), DhtRoutingTable::Heard::Rejected);
+  EXPECT_EQ(net.table->Find(other[0])->network, network) << "not counted under B's network";
+  EXPECT_EQ(net.table->Find(other[0])->last_heard_ms, before.last_heard_ms) << "not refreshed";
+}
+
 // A full bucket's quiet oldest is pinged when a newcomer comes: its pong, over the link A dialled it on, counts it
 // under that link's network and dials it at that link's address, whatever address it was entered at.
 TEST(DhtLinkNetworkTest, TheQuietPingsPongCountsTheEntryUnderItsLinksNetwork) {

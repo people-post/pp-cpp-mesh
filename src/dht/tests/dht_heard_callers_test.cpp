@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -147,7 +148,9 @@ void Scan(const fs::path& file, const std::string& relative, Found& found) {
   std::ifstream in(file, std::ios::binary);
   std::stringstream buffer;
   buffer << in.rdbuf();
-  const std::string code = Code(buffer.str());
+  std::string text = buffer.str();
+  text.erase(std::remove(text.begin(), text.end(), '\r'), text.end()); // a CRLF checkout reads as the LF one
+  const std::string code = Code(text);
   const auto line_of = [&](const std::size_t at) {
     return relative + ":" + std::to_string(1 + std::count(code.begin(), code.begin() + static_cast<long>(at), '\n'));
   };
@@ -238,6 +241,35 @@ TEST(DhtHeardCallersTest, NothingInTheLibraryHearsAPeerAtAnAddressItsCallerState
   // The reading found the calls it is meant to look at: the link form, and the server the mesh builds.
   EXPECT_GE(found.link_calls, 4);
   EXPECT_GE(found.servers_built, 1);
+}
+
+// A checkout with CRLF line endings (Windows) is read as the same code: a server built with the link form, a link-form
+// call and an address-only call, each with a line break inside its arguments.
+TEST(DhtHeardCallersTest, ACrlfCheckoutReadsAsTheSameCode) {
+  // Built by appending: GCC 12 warns falsely (-Wrestrict) on a literal + a temporary std::string.
+  std::string name = "dht_heard_callers_crlf_";
+  name += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+  const fs::path dir = fs::temp_directory_path() / name;
+  fs::create_directories(dir);
+  const fs::path file = dir / "Snippet.cpp";
+  {
+    std::ofstream out(file, std::ios::binary);
+    out << "void F() {\r\n"
+           "  auto server = std::make_unique<DhtServer>(a, b, c,\r\n"
+           "      DhtServer::NoteHeardOnLink(x));\r\n"
+           "  table_.NoteHeard(peer,\r\n"
+           "      link, record, net);\r\n"
+           "  client_.NoteHeard(peer,\r\n"
+           "      address);\r\n"
+           "}\r\n";
+  }
+  Found found;
+  Scan(file, "Snippet.cpp", found);
+  fs::remove_all(dir);
+  EXPECT_EQ(found.servers_built, 1);
+  EXPECT_EQ(found.link_calls, 1);
+  ASSERT_EQ(found.address_only.size(), 1u);
+  EXPECT_EQ(found.address_only[0], "Snippet.cpp:6: client_.NoteHeard with 2 arguments");
 }
 
 } // namespace
