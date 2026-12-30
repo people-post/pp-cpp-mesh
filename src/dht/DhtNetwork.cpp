@@ -30,6 +30,24 @@ std::string NetworkOfLink(const pp::amp::LinkSnapshotEx& link) {
   return endpoint ? NetworkOfEndpoint(*endpoint) : std::string();
 }
 
+std::string AddressOnLink(const std::string& peer_id, const pp::amp::LinkSnapshotEx& link,
+                          const std::vector<std::string>& record_multiaddrs) {
+  if (peer_id.empty() || link.peer_id != peer_id || link.path_kind == pp::amp::LinkPathKind::Carrier || !link.remote) {
+    return {};
+  }
+  const auto on_its_ip = [&](const std::string& multiaddr) {
+    const auto at = pp::amp::ParseAdpMultiaddr(multiaddr);
+    return at && !at->IsHostname() && at->peer_id == peer_id && at->endpoint.family == link.remote->family &&
+           at->endpoint.addr == link.remote->addr;
+  };
+  for (const std::string& multiaddr : record_multiaddrs) {
+    if (on_its_ip(multiaddr)) {
+      return multiaddr;
+    }
+  }
+  return on_its_ip(link.base.multiaddr) ? link.base.multiaddr : std::string();
+}
+
 std::string NetworkOfAddress(const std::string_view multiaddr) {
   auto parsed = pp::amp::ParseAdpMultiaddr(multiaddr);
   if (!parsed) {

@@ -416,12 +416,12 @@ private:
    */
   void PingContact(const DhtContact& contact);
   /**
-   * Ask `peer_id`, an entry (or a replacement) that linked in on `link` from `from`, for its own record: one not older
-   * than held moves the entry to its address on `from`'s IP (docs/DHT.md § 4.2b). Its answer sets the peer's hold.
+   * Ask `peer_id`, an entry (or a replacement) that linked in on `link`, for its own record: one not older than held
+   * moves the entry to its address on the link's IP (docs/DHT.md § 4.2b). Its answer sets the peer's hold.
    */
-  void AskToFollow(const std::string& peer_id, pp::amp::LinkHandle link, const pp::adp::IpEndpoint& from);
-  /** AskToFollow's answer, taken: true when it moved the entry. */
-  bool TakeFollowAnswer(const std::string& peer_id, const pp::adp::IpEndpoint& from, const common::Object& response);
+  void AskToFollow(const std::string& peer_id, pp::amp::LinkHandle link);
+  /** AskToFollow's answer, which came over `link`, taken: true when it moved the entry. */
+  bool TakeFollowAnswer(const std::string& peer_id, pp::amp::LinkHandle link, const common::Object& response);
   /** The `closer_peers` a server answered the host's own walk with: candidates, while taking part (§ 4.2a). */
   void NoteCandidates(const std::string& peer_key, const std::vector<DhtCloserPeer>& closer);
   /** One candidate's ping (TakeCandidateToPing's). */

@@ -890,11 +890,10 @@ void DhtClient::OnLinkEvent(const pp::amp::LinkEvent& event) {
     std::lock_guard lock(stats_mutex_);
     ++follow_asks_;
   }
-  AskToFollow(peer_id, event.handle, *event.remote);
+  AskToFollow(peer_id, event.handle);
 }
 
-void DhtClient::AskToFollow(const std::string& peer_id, const pp::amp::LinkHandle link,
-                            const pp::adp::IpEndpoint& from) {
+void DhtClient::AskToFollow(const std::string& peer_id, const pp::amp::LinkHandle link) {
   // find_peer for itself, sent to itself: its server answers its own record (no new wire). Over that link alone, never
   // dialled, and holding nothing: the channel closes with the answer, or at the one timeout, and the link idles out as
   // it would (docs/DHT.md § 4.2b). The host's own work, not yielding.
@@ -905,12 +904,12 @@ void DhtClient::AskToFollow(const std::string& peer_id, const pp::amp::LinkHandl
   request.set("peer_id", peer_id);
   Rpc(
       peer_id, request,
-      [this, peer_id, from](RpcRoe resp) {
+      [this, peer_id, link](RpcRoe resp) {
         if (!resp) {
           return; // no answer: its hold stays as it is (a silent peer is not taken for one that answered)
         }
         // An answer that moved nothing doubles the peer's hold; one that moved its entry puts it back to the first.
-        if (TakeFollowAnswer(peer_id, from, *resp)) {
+        if (TakeFollowAnswer(peer_id, link, *resp)) {
           follow_holds_.Moved(peer_id);
         } else {
           follow_holds_.MovedNothing(peer_id);
@@ -919,7 +918,7 @@ void DhtClient::AskToFollow(const std::string& peer_id, const pp::amp::LinkHandl
       RpcOptions{.on_link = link});
 }
 
-bool DhtClient::TakeFollowAnswer(const std::string& peer_id, const pp::adp::IpEndpoint& from,
+bool DhtClient::TakeFollowAnswer(const std::string& peer_id, const pp::amp::LinkHandle link,
                                  const common::Object& response) {
   if (response.getString("op").value_or("") != "find_peer_result") {
     return false;
@@ -950,17 +949,10 @@ bool DhtClient::TakeFollowAnswer(const std::string& peer_id, const pp::adp::IpEn
       (void)runtime_.RegisterEndpoint(peer_id, dial, kNotProved);
     }
   }
-  // The entry moves only to an address of the record on the IP the link came from (the record's port): where the peer
-  // was just seen, whatever else its record names.
-  std::string to;
-  for (const std::string& ma : record.multiaddrs) {
-    const auto at = pp::amp::ParseAdpMultiaddr(ma);
-    if (at && !at->IsHostname() && at->peer_id == peer_id && at->endpoint.family == from.family &&
-        at->endpoint.addr == from.addr) {
-      to = ma;
-      break;
-    }
-  }
+  // The entry moves only to an address on the IP of the link the answer came over (AddressOnLink): where the peer was
+  // just seen, whatever else its record names.
+  const std::optional<pp::amp::LinkSnapshotEx> on = runtime_.SnapshotOf(link);
+  const std::string to = on ? AddressOnLink(peer_id, *on, record.multiaddrs) : std::string();
   if (to.empty()) {
     std::lock_guard lock(stats_mutex_);
     ++follow_not_there_;
