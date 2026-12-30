@@ -141,6 +141,8 @@ private:
   std::unique_ptr<DhtServer> server_;
   mutable std::mutex server_mu_;
   std::atomic<bool> serving_{false};
+  /** The configuration's `reach_held_down` is set (Configure, io lane); Stats reads it from any thread. */
+  std::atomic<bool> reach_wired_{false};
   pp::amp::AmpRuntime& runtime_;
   /** Its link-event listener on the runtime (DhtClient::OnLinkEvent). */
   pp::amp::LinkEventListenerId link_events_{};
