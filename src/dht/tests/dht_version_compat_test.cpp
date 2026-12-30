@@ -512,6 +512,19 @@ TEST(DhtPublishBackoffTest, APublishWhoseClosestMovedGoesAgainLaterEachTimeUpToT
   EXPECT_EQ(DhtClient::NextPublishSettleSeconds(0, 60), 30) << "a short ttl: its republish floor (30 s)";
 }
 
+// docs/DHT.md § 4.5: the host's own record's seq is the wall time in ms, or one above the last if that is not above it.
+TEST(DhtSelfSeqTest, TheSeqIsTheWallTimeOrOneAboveTheLast) {
+  constexpr int64_t kWall = int64_t{1'800'000'000} * 1000;
+  EXPECT_EQ(DhtClient::NextSelfSeq(0, kWall), kWall) << "the first: the wall time";
+  EXPECT_EQ(DhtClient::NextSelfSeq(kWall, kWall + 1000), kWall + 1000);
+  EXPECT_EQ(DhtClient::NextSelfSeq(kWall, kWall), kWall + 1) << "the wall did not move";
+  EXPECT_EQ(DhtClient::NextSelfSeq(kWall + 5000, kWall), kWall + 5001) << "the last above the clock (it was ahead)";
+  EXPECT_EQ(DhtClient::NextSelfSeq(0, 0), 1) << "a clock at 0 (unset)";
+  EXPECT_EQ(DhtClient::NextSelfSeq(1, 0), 2);
+  EXPECT_EQ(DhtClient::NextSelfSeq(7, -1), 8) << "a clock below 0";
+  EXPECT_EQ(DhtClient::NextSelfSeq(kWall, -kWall), kWall + 1);
+}
+
 TEST(DhtPublishBackoffTest, ARefusedPublishWaitsLongerEachTimeUpToTheRepublish) {
   EXPECT_EQ(DhtClient::NextPublishBackoffSeconds(0, 3600), DhtClient::kPublishRetrySeconds);
   EXPECT_EQ(DhtClient::NextPublishBackoffSeconds(10, 3600), 20);
