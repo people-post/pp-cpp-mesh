@@ -240,7 +240,7 @@ first that fails:
 | its signature holds under the sender's session key | `bad_signature` (`invalid_record` for other failures) |
 | no unknown critical extension | `bad_version` |
 | its `public_key_b64`, if any, is the sender's key | `bad_key` |
-| its `seq` is not below the stored one's | `seq_regression` |
+| its `seq` is not below the stored one's (a live one: an expired one refuses nothing) | `seq_regression` |
 | the store takes it (§ 4.8) | `store_failed` |
 
 An accepted record is stored with the sender's session key as its `public_key_b64`, so anyone it is served to can
