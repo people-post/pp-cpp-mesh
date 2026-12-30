@@ -23,13 +23,11 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <chrono>
 #include <ctime>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace pp::mesh {
@@ -56,6 +54,9 @@ struct Node {
   /** Records answered for their peer. */
   std::vector<PeerRoutingRecord> records;
   size_t find_peer_asks = 0;
+  /** find_peer asks, by the PeerId asked for. */
+  std::map<std::string, size_t> asked_for;
+  size_t stores = 0;
   std::vector<std::shared_ptr<pp::amp::ChannelSession>> sessions;
 };
 
@@ -142,12 +143,18 @@ public:
             answer.set("req_id", request->getString("req_id").value_or(""));
             answer.set("version", int64_t{kDhtWireVersion});
             answer.set("participant", true);
-            if (request->getString("op").value_or("") == "ping") {
+            const std::string op = request->getString("op").value_or("");
+            if (op == "ping") {
               answer.set("op", "pong");
               answer.set("peer_id", node.peer_id);
+            } else if (op == "store") {
+              ++node.stores;
+              answer.set("op", "store_result");
+              answer.set("ok", true);
             } else {
               ++node.find_peer_asks;
               const std::string target = request->getString("peer_id").value_or("");
+              ++node.asked_for[target];
               answer.set("op", "find_peer_result");
               answer.set("peer_id", target);
               std::vector<common::Value> records;
@@ -171,9 +178,10 @@ public:
   void MakeA(const std::vector<Node*>& query_peers, const size_t k = DhtRoutingTable::kDefaultK) {
     a = AddNode(OutsideAddress(1), nullptr, [](pp::amp::PeerLinkConfig& c) {
       c.dial_timeout = std::chrono::milliseconds(2000);
-      // Amp's dial backoff runs on the real clock: off here, where the walks run on the virtual one.
-      c.dial_failure_backoff_initial = std::chrono::milliseconds(1);
-      c.dial_failure_backoff = std::chrono::milliseconds(1);
+      // Amp's dial backoff runs on the real clock: none here, where the walks run on the virtual one (a backoff of
+      // zero ends as it is armed).
+      c.dial_failure_backoff_initial = std::chrono::milliseconds(0);
+      c.dial_failure_backoff = std::chrono::milliseconds(0);
     });
     // The reach record takes every failed dial as one made while someone outside was heard: the network worked.
     (void)a->runtime->AddLinkEventListener([this](const pp::amp::LinkEvent& event) {
@@ -320,8 +328,6 @@ TEST(ReachDhtMarksTest, AnOwnOutageLeavesTheTableAndTheQueryPeersAreStillAsked) 
   // The uplink is back: the query peer, held down in the record, is asked and answers.
   net.a->io->SetDropRate(0.0);
   const size_t q_asks = q->find_peer_asks;
-  // Amp's dial backoff after the last failure runs on the real clock (1 ms here): let it pass.
-  std::this_thread::sleep_for(std::chrono::milliseconds(5));
   (void)net.Walk(MarksNet::Nobody(target++));
   EXPECT_GT(q->find_peer_asks, q_asks) << "the query peer brought the host back";
   net.client->SweepHeldDown();
@@ -616,6 +622,61 @@ TEST(ReachDhtMarksTest, AHeldDownPeerNamedAtItsHeldAddressSpelledAnotherWayIsPas
   EXPECT_EQ(x->find_peer_asks, 0u) << "passed over at its held address, however it is spelled";
   EXPECT_FALSE(net.a->runtime->IsConnected(x->peer_id));
   EXPECT_EQ(net.client->OutboundStats().reach_held_asked_elsewhere, 0u);
+}
+
+// A query peer the record holds down (it failed once, and is silent through the publish) is still stored at: the
+// publish's walk asks it, and the store goes to it too.
+TEST(ReachDhtMarksTest, AQueryPeerHeldDownIsStillAStoreTarget) {
+  MarksNet net;
+  Node* q = net.AddNode(OutsideAddress(2));
+  Node* h = net.AddServer(3);
+  net.MakeA({q, h});
+  // Their records held: the warm-up asks for neither, so the publish alone dials Q.
+  net.found->Put(DhtFoundRecords::kSelf, SignedRecord(*q, {q->ma}));
+  net.found->Put(DhtFoundRecords::kSelf, SignedRecord(*h, {h->ma}));
+  q->io->SetDropRate(1.0);
+  net.Mark(q->peer_id, q->ma);
+  ASSERT_EQ(net.record.Facts(q->peer_id, 0).state, PeerReachState::Down);
+  net.client->PublishSelfIfDue();
+  net.PumpUntil([&] { return net.client->OutboundStats().self_publishes > 0; });
+  ASSERT_EQ(net.client->OutboundStats().self_publishes, 1u);
+  const size_t walk_dials = net.FailedDials(q->peer_id);
+  EXPECT_EQ(walk_dials, 1u) << "the publish's walk asked Q";
+  net.PumpUntil([] { return false; }, 600); // the store's dial times out
+  EXPECT_EQ(net.FailedDials(q->peer_id), walk_dials + 1) << "and the store went to Q";
+  EXPECT_EQ(h->stores, 1u) << "as to H";
+}
+
+// A query peer the record holds down, whose own record this host does not hold, is still looked up by the warm-up.
+TEST(ReachDhtMarksTest, AQueryPeerHeldDownIsStillWarmedUp) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  net.MakeA({q});
+  net.Mark(q->peer_id, q->ma);
+  ASSERT_EQ(net.record.Facts(q->peer_id, 0).state, PeerReachState::Down);
+  net.client->PublishSelfIfDue(); // the warm-up runs first
+  net.PumpUntil([&] { return q->asked_for[q->peer_id] > 0; }, 2000);
+  EXPECT_GT(q->asked_for[q->peer_id], 0u) << "Q's own record was looked for";
+}
+
+// A helped walk passes a held-down peer over wherever it is named, but a query peer is never held down: Q, silent at
+// the address it failed at, is asked where H names it now, and answers there.
+TEST(ReachDhtMarksTest, AHelpedWalkAsksAHeldDownQueryPeerWhereAHintNamesIt) {
+  MarksNet net;
+  Node* q_old = net.AddNode(OutsideAddress(20));
+  Node* h = net.AddServer(3);
+  net.MakeA({q_old, h});
+  q_old->io->SetDropRate(1.0);
+  net.Mark(q_old->peer_id, q_old->ma);
+  Node* q = net.AddServer(21, q_old);
+  h->names = {{q->peer_id, q->ma}};
+  std::optional<DhtClient::HelpWalked> walked;
+  net.client->WalkForAsker("asker", MarksNet::Nobody(1), std::chrono::milliseconds(DhtClient::kLookupBudgetMs),
+                           [&walked](DhtClient::HelpWalked result) { walked = std::move(result); });
+  net.PumpUntil([&] { return walked.has_value(); });
+  ASSERT_TRUE(walked.has_value());
+  EXPECT_GT(q->find_peer_asks, 0u) << "asked where H named it";
+  EXPECT_EQ(net.client->OutboundStats().reach_held_asked_elsewhere, 0u) << "a query peer is no held-down peer";
 }
 
 } // namespace
