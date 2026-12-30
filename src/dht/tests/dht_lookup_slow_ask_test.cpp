@@ -338,6 +338,27 @@ TEST(DhtLookupSlowAskTest, EachNearPeerThatGaveNoAnswerDrawsOneReserveEntryUpToA
   }
 }
 
+// A walk that holds a record asks nobody new: a near peer that gave no answer draws nothing from the reserve then.
+TEST(DhtLookupSlowAskTest, AWalkThatHoldsARecordDrawsNothingFromTheReserve) {
+  World world;
+  world.target = Pid(7);
+  const std::vector<std::string> ids = NearestFirst(world.target, 6);
+  world.peers[ids[0]] = World::Peer{200, true, std::nullopt, {}}; // gives no answer, after the record came
+  world.peers[ids[1]].record_seq = 1;                             // the record, first
+  world.peers[ids[2]].delay_ms = 500;                             // keeps the walk open while a slot is free
+  std::vector<DhtLookupCandidate> reserve;
+  for (size_t i = 3; i < 6; ++i) {
+    reserve.push_back(TableEntry(ids[i], 1));
+    world.peers[ids[i]] = World::Peer{};
+  }
+  world.Run({TableEntry(ids[0], 1), TableEntry(ids[1], 1), TableEntry(ids[2], 1)}, world.Limits(3, 3), {reserve, 1});
+  world.RunUntil(20'000);
+  ASSERT_EQ(world.done_calls, 1u);
+  ASSERT_TRUE(world.outcome->record.has_value());
+  EXPECT_EQ(world.outcome->asked, 3u) << "the seeds alone";
+  EXPECT_EQ(world.done_at, 500);
+}
+
 // A slow ask's answer counts when it comes, in full and once: its record ends the walk, and its hints, its place
 // among the closest and its count are taken once.
 TEST(DhtLookupSlowAskTest, ASlowAsksLateAnswerCountsOnce) {
