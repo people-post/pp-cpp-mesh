@@ -43,8 +43,7 @@ public:
 
   /**
    * `clocks`: the DHT's two times (CS028), handed to its store, client and server; none: the system's. It hears the
-   * runtime's link events from now until it goes (DhtClient::OnLinkEvent): built with the runtime, before anything that
-   * changes what the reach record says of a link, it reads the record as it stood when a link came up.
+   * runtime's link events from now until it goes (DhtClient::OnLinkEvent).
    */
   AmpDhtProtocol(pp::amp::AmpRuntime& runtime, WorkerPost post_worker = {}, DhtClocks clocks = {});
   /** Stops hearing the runtime's link events; the runtime outlives it, its lane not running then (MeshHost's order). */

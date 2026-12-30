@@ -856,16 +856,10 @@ void DhtClient::RemoveGone(const DhtContact& contact) {
 
 void DhtClient::OnLinkEvent(const pp::amp::LinkEvent& event) {
   const std::string& peer_id = event.peer_id;
-  if (event.kind == pp::amp::LinkEvent::Kind::Dropped) {
-    if (const auto it = follow_links_.find(peer_id); it != follow_links_.end() && it->second == event.handle) {
-      follow_links_.erase(it);
-    }
-    return;
-  }
-  // A link in: the peer came to this host, from where it is now. A link this host dialled went where it already knew
-  // (its walks' answers keep the entry, § 4.2).
+  // A link in: the peer came to this host, from where it is now. A link this host dialled carries an ask of its own,
+  // whose answer moves the entry (NoteAnswered).
   if (event.kind != pp::amp::LinkEvent::Kind::Connected || event.outbound || !IsStarted() || !config_.participate ||
-      peer_id.empty() || peer_id == config_.local_peer_id) {
+      peer_id.empty() || peer_id == config_.local_peer_id || !event.remote) {
     return;
   }
   // An entry or a replacement only: a peer the table does not know is nothing to follow.
@@ -873,32 +867,28 @@ void DhtClient::OnLinkEvent(const pp::amp::LinkEvent& event) {
   if (!entry) {
     return;
   }
-  // Held down as the record held it when the link came up (HeldDown's link check would read the new link), or up at
-  // another address than the entry's: where the entry dials it may be where it was, not where it is. An address that
-  // cannot be compared (a relayed link, a hostname) differs from nothing.
-  const bool held = config_.reach_held_down && config_.reach_held_down(peer_id) && !IsQueryPeer(peer_id);
-  bool elsewhere = false;
-  if (event.remote) {
-    const auto at = pp::amp::ParseAdpMultiaddr(entry->multiaddr);
-    elsewhere = at && !at->IsHostname() &&
-                !(at->endpoint.family == event.remote->family && at->endpoint.addr == event.remote->addr &&
-                  at->endpoint.port == event.remote->port);
-  }
-  if (!held && !elsewhere) {
+  // Up at another address than the entry's: where the entry dials it may be where it was, not where it is. An address
+  // that cannot be compared (a relayed link, a hostname) differs from nothing.
+  const auto at = pp::amp::ParseAdpMultiaddr(entry->multiaddr);
+  if (!at || at->IsHostname() ||
+      (at->endpoint.family == event.remote->family && at->endpoint.addr == event.remote->addr &&
+       at->endpoint.port == event.remote->port)) {
     return;
   }
-  // Once a link-in: a second word of the same link asks nothing.
-  if (const auto [it, added] = follow_links_.try_emplace(peer_id, event.handle); !added) {
-    if (it->second == event.handle) {
-      return;
-    }
-    it->second = event.handle;
+  // Once a peer in kFollowAskPerPeerMs: a peer linking in again and again, from wherever, takes one ask of the ceiling.
+  const int64_t now = clocks_.SteadyMs();
+  if (const auto it = follow_asked_at_.find(peer_id);
+      it != follow_asked_at_.end() && now - it->second < kFollowAskPerPeerMs) {
+    return;
   }
-  if (!upkeep_asks_.Take(clocks_.SteadyMs())) {
+  if (!upkeep_asks_.Take(now)) {
     std::lock_guard lock(stats_mutex_);
-    ++follow_dropped_; // dropped, not queued: the next link-in asks again
+    ++follow_dropped_; // dropped, not queued: the next link in asks again
     return;
   }
+  // Only the peers asked within kFollowAskPerPeerMs are kept: at most the ceiling's, kUpkeepAsksPerMinute.
+  std::erase_if(follow_asked_at_, [now](const auto& asked) { return now - asked.second >= kFollowAskPerPeerMs; });
+  follow_asked_at_[peer_id] = now;
   {
     std::lock_guard lock(stats_mutex_);
     ++follow_asks_;

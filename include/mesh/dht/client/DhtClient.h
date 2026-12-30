@@ -189,6 +189,9 @@ public:
    * an entry's peer asked for its own record when it links in. Past it, an ask is dropped, not queued.
    */
   static constexpr size_t kUpkeepAsksPerMinute = 8;
+  /** An entry's peer linking in is asked for its own record at most once in this long, however often it links in. */
+  static constexpr int64_t kFollowAskPerPeerMs = 60 * 1000;
+  static_assert(kFollowAskPerPeerMs <= DhtAskBudget::kWindowMs, "the peers held to it are at most the ceiling's");
   /** A whole lookup stops asking after this long (the asks in flight still settle). */
   static constexpr int64_t kLookupBudgetMs = 8000;
   /** A lookup that someone answered and nobody had a record for is not repeated this soon. */
@@ -296,9 +299,9 @@ public:
   DhtRoutingTable::Heard NoteHeard(const std::string& peer_id, const std::string& dial_addr);
   /**
    * A link event, on the io lane (AmpDhtProtocol passes every one on). Taking part: a link in from a routing-table
-   * entry or a replacement that the reach record holds down, or that came from another address than the entry's, asks
-   * the peer at once, over that link, for its own record; a newer one than this host holds moves the entry to its
-   * address (docs/DHT.md § 4.2b). At most one ask a link, and kUpkeepAsksPerMinute in all.
+   * entry or a replacement, from another address than the entry's, asks the peer at once, over that link, for its own
+   * record; a newer one than this host holds moves the entry to its address (docs/DHT.md § 4.2b). At most one ask a
+   * peer in kFollowAskPerPeerMs, and kUpkeepAsksPerMinute in all.
    */
   void OnLinkEvent(const pp::amp::LinkEvent& event);
   /** The peer's row changed what it offers: a NotServed hold on it ends now. */
@@ -530,8 +533,8 @@ private:
   uint64_t follow_moved_ = 0;     // stats_mutex_
   uint64_t follow_dropped_ = 0;   // stats_mutex_
   uint64_t follow_not_newer_ = 0; // stats_mutex_
-  /** The link each entry's peer was last taken up on (OnLinkEvent): one ask a link-in. Io lane. */
-  std::unordered_map<std::string, pp::amp::LinkHandle> follow_links_;
+  /** When each entry's peer was last asked for its own record (OnLinkEvent), within kFollowAskPerPeerMs. Io lane. */
+  std::unordered_map<std::string, int64_t> follow_asked_at_;
 
   /** Timers a helped lookup posts: no-ops once this client is gone. Last, so it goes first. */
   pp::Lifetime timers_;
