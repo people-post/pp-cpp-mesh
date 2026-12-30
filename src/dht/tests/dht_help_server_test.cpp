@@ -562,8 +562,10 @@ TEST(DhtHelpServerTest, AHelpedWalksDialsToOneNetworkArePaced) {
   EXPECT_GT(helper.b->RoutingTable().CandidateCount(), 0u) << "the host's own lookup's hints are";
 
   // A minute on, the network's pace has room again (all twenty would be paced otherwise; R itself, its link gone
-  // idle meanwhile, may be one of the twelve dials).
+  // idle meanwhile, may be one of the twelve dials). A's link to B went idle too: it ends before A asks again, so the
+  // ask dials afresh rather than open a channel on a link about to end.
   h.clock->Advance(60'000);
+  h.PumpUntil([&] { return !h.runtime_a->IsConnected(h.peer_id_b); }, 200);
   const common::Object later = helper.Ask(Helper::FindPeerRequest(kNobodyElse, common::Value(true)), 20'000);
   EXPECT_EQ(later.getString("op").value_or(""), "find_peer_result") << common::DumpJson(later);
   const uint64_t paced_later = helper.b->Stats().help_dials_paced - paced;
