@@ -234,6 +234,8 @@ struct DhtOpsStats {
   uint64_t reach_marks_acted_on = 0;
   uint64_t reach_gone_removed = 0;
   uint64_t reach_held_asked_elsewhere = 0;
+  /** The reach record is wired: the configuration's `reach_held_down` is set. Unwired, the DHT holds no peer down. */
+  bool reach_wired = false;
 };
 
 /** What the reach record holds against a peer it holds down (docs/DHT.md § 4.2, Liveness). */

@@ -17,6 +17,7 @@ AmpDhtProtocol::AmpDhtProtocol(pp::amp::AmpRuntime& runtime, WorkerPost post_wor
 void AmpDhtProtocol::Configure(AmpDhtProtocolConfig config) {
   config_ = std::move(config);
   configured_ = true;
+  reach_wired_.store(static_cast<bool>(config_.reach_held_down), std::memory_order_release);
   table_.Reset(config_.local_peer_id,
                config_.tunables.k_bucket_size > 0 ? static_cast<size_t>(config_.tunables.k_bucket_size) : 0);
   if (server_) {
@@ -213,6 +214,7 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.reach_marks_acted_on = outbound.reach_marks_acted_on;
   stats.reach_gone_removed = outbound.reach_gone_removed;
   stats.reach_held_asked_elsewhere = outbound.reach_held_asked_elsewhere;
+  stats.reach_wired = reach_wired_.load(std::memory_order_acquire);
   return stats;
 }
 
@@ -240,6 +242,7 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
   object.set("asks_refused_here", static_cast<int64_t>(stats.asks_refused_here));
   {
     common::Object reach; // what the DHT did with the reach record's marks (docs/DHT.md § 4.2), counts only
+    reach.set("wired", stats.reach_wired);
     reach.set("marks_acted_on", static_cast<int64_t>(stats.reach_marks_acted_on));
     reach.set("gone_removed", static_cast<int64_t>(stats.reach_gone_removed));
     reach.set("held_asked_elsewhere", static_cast<int64_t>(stats.reach_held_asked_elsewhere));

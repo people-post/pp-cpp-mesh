@@ -11,6 +11,7 @@
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/link/AdpMultiaddr.h"
 #include "amp/link/AmpStack.h"
+#include "common/ValueJson.h"
 #include "crypto/MlDsa.h"
 #include "crypto/PeerId.h"
 #include "mesh/host/MeshHost.h"
@@ -28,6 +29,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -807,6 +809,32 @@ TEST(MeshHostMethodsTest, FindPeerRecordAnswersTheRecord) {
   EXPECT_EQ((*found)->peer_id, h.peer_b);
   ASSERT_FALSE((*found)->record.multiaddrs.empty());
   EXPECT_EQ((*found)->record.multiaddrs.front(), h.ma_b);
+  h.a.Stop();
+  h.b.Stop();
+}
+
+// The DHT status's `reach.wired` (v16.15) follows the configuration's `reach_held_down`, both ways, whatever
+// `reach_gone` is.
+TEST(MeshHostMethodsTest, TheDhtStatusSaysWhetherTheReachRecordIsWired) {
+  TwoHosts h;
+  ASSERT_TRUE(h.Attach());
+  const auto wired = [&h]() -> std::optional<bool> {
+    const auto status = common::TryParseObject(h.a.DhtOpsStatusJson());
+    const common::Object* reach = status ? status->getObject("reach") : nullptr;
+    return reach ? common::ObjectBool(*reach, "wired") : std::nullopt;
+  };
+  const auto configure = [&h](std::function<bool(const std::string&)> held_down) {
+    AmpDhtProtocolConfig config;
+    config.local_peer_id = h.peer_a;
+    config.query_peer_keys = std::vector<std::string>{};
+    config.reach_held_down = std::move(held_down);
+    config.reach_gone = [](const std::string&) { return false; }; // set either way: it is not what `wired` reads
+    h.a.ConfigureAmpDht(std::move(config));
+  };
+  configure([](const std::string&) { return false; });
+  EXPECT_EQ(wired(), std::optional<bool>(true));
+  configure({});
+  EXPECT_EQ(wired(), std::optional<bool>(false));
   h.a.Stop();
   h.b.Stop();
 }
