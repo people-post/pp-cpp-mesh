@@ -189,8 +189,8 @@ hints those walks are given still name live peers there. So, taking part only, a
 
 A peer that moved to a new address may link in to this host from it now and then, for a few seconds at a time, while
 its table entry here still names the old one: every ask outside those seconds dials the old address and fails, and
-with its mark (§ 4.2) the entry stays and stays useless. So, taking part, the link in tells the entry where its peer
-is now:
+with its mark (§ 4.2) the entry stays and stays useless. So, taking part (v16.18.0), the link in tells the entry
+where its peer is now:
 
 - **When:** a link in (Amp's `Connected`) from a routing-table entry or a replacement, from another address than the
   entry's (an address that cannot be compared, a relayed link's or a hostname, differs from nothing). Not a link this
@@ -311,8 +311,8 @@ all k it must store at.)
 - **Seeds:** the query peers, plus — taking part — the table's k closest to the key that are not passed over. Peers
   in soft reputation cooldown are passed over, and table entries held down at their address (a host's own walk seeds
   one where a signed record it holds names it elsewhere, § 4.2 Liveness; a helped walk passes over any held down);
-  each one passed over leaves its place to the next closest, until k are seeded or the table runs out. So a target
-  whose closest entries are all held down still walks from k entries, not from the query peers alone.
+  each one passed over leaves its place to the next closest (v16.18.0), until k are seeded or the table runs out. So a
+  target whose closest entries are all held down still walks from k entries, not from the query peers alone.
 - **Walk:** a shortlist ordered by XOR distance to the key; α = 3 asks in flight to the closest not yet asked;
   `closer_peers` hints join the shortlist (once each; not ourselves, not in cooldown, not held down at the hint's
   address, and in a helped walk not held down at all). A host that does
