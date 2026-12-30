@@ -157,6 +157,10 @@ void DisclosureGatedPeerLinks::AbortInflightDial(const std::string& peer_key) {
   inner_.AbortInflightDial(peer_key);
 }
 
+std::optional<pp::adp::IpEndpoint> DisclosureGatedPeerLinks::InflightDirectDial(const std::string& peer_key) const {
+  return inner_.InflightDirectDial(peer_key);
+}
+
 void DisclosureGatedPeerLinks::DropLink(const std::string& peer_key) {
   inner_.DropLink(peer_key);
 }

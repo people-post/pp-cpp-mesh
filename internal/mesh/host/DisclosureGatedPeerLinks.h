@@ -55,6 +55,7 @@ public:
   void ClearWarm(const std::string& peer_key) override;
   void ClearDialBackoff(const std::string& peer_key) override;
   void AbortInflightDial(const std::string& peer_key) override;
+  std::optional<pp::adp::IpEndpoint> InflightDirectDial(const std::string& peer_key) const override;
   void DropLink(const std::string& peer_key) override;
   void WhenChannelOpen(const std::string& peer_key, uint32_t channel_id, int64_t deadline_ms,
                        std::function<void(bool ok)> done) override;

@@ -411,6 +411,17 @@ use up the 60 s. A second lookup after a miss while the first still walks answer
 fails, and the next finds what the first registered. With nothing held it is an ordinary lookup. The floor stays on
 this host: nothing on the wire changes. The status counts `after_miss_lookups` and `after_miss_nothing_newer`.
 
+**Beside the reach (v16.25.0).** The port does not wait for the reach's whole budget when the reach record takes one of
+the reach's failed dials (PEER_REACH.md § 4.2a: a proved address was tried, and its answer or its silence counts): at
+that failure it starts the lookup after a miss, and the reach goes on meanwhile. A record the lookup registers is
+newer than what the reach dialled, so the reach's next dial goes where it says (a dial still in flight elsewhere is
+cut: PEER_REACH.md § 4.4). If the reach misses all the same, the port reaches once more, as after any lookup after a
+miss that registered a record; if it misses while the lookup still walks, the lookup's answer decides, as above. One
+that found nothing newer leaves the open with the reach's failure, which says so, as the lookup after the reach does. A
+miss the record does not take (only unproven addresses tried, or silence while nobody outside was heard) starts
+nothing early: the lookup follows the reach, as before. It is still the open's one lookup after a miss; one refused
+here (§ 8.4) is not, and the lookup after the reach asks again.
+
 An answered record is used only when it reads (§ 4.5a), names the target `peer_id`, is not expired (§ 4.5b), and
 verifies: when its subject answered, under the session's key (which then becomes its `public_key_b64`); otherwise
 under its own `public_key_b64`, whose raw key must derive the `peer_id`. A record from anyone but its subject with no
@@ -653,14 +664,16 @@ A client reads `find_peer_timeout_ms`, `max_concurrent_lookups`, `k_bucket_size`
 - **Addresses from other peers:** every address the DHT registers in Amp's dial book is another peer's word, and is
   registered unproven (`AddressProof::Unproven`): a hint's or a candidate's address it pings or asks at, a table
   contact's address a walk asks at or a full bucket's ping goes to, one it puts back after a walk, and a found or held
-  signed record's addresses. Only the host's own completed dial or configuration proves an address. A dial that tried
-  only unproven addresses and failed proves nothing of the peer, and the peer reach record does not count it
-  (PEER_REACH.md § 4.2a). An answer counts only from an address proved for the peer (Amp's `proved_answer`), at that
-  address; an unproven address's answer counts for nothing, even when a proved one was tried too. Silence counts only if
-  a peer outside the host's own networks was heard during the dial or since the lost link last heard its peer, so when
-  every peer is on the host's local networks nobody is marked for silence; a carried link's loss proves nothing. The
-  host's networks are those of its last interface listing; when the interfaces cannot be read, Amp's fixed local ranges
-  judge alone.
+  signed record's addresses. A record that names no address on the host's LAN leaves the address the peer is dialled at
+  in the list when that one is on the host's LAN (PEER_REACH.md § 4.4): it keeps only an address already first in this
+  host's list for the peer, never one this record chooses. Only the host's own completed dial or configuration proves an
+  address. A dial that tried only unproven addresses and failed proves nothing of the peer, and the peer reach record
+  does not count it (PEER_REACH.md § 4.2a). An answer counts only from an address proved for the peer (Amp's
+  `proved_answer`), at that address; an unproven address's answer counts for nothing, even when a proved one was tried
+  too. Silence counts only if a peer outside the host's own networks was heard during the dial or since the lost link
+  last heard its peer, so when every peer is on the host's local networks nobody is marked for silence; a carried link's
+  loss proves nothing. The host's networks are those of its last interface listing; when the interfaces cannot be read,
+  Amp's fixed local ranges judge alone.
 - **A held-down peer named elsewhere:** a hint is not signed, so a lying server can name a held-down peer at an
   address of its choosing, and the host's own walk dials it there (§ 4.2 Liveness). It buys one dial a walk for each
   peer it names: one server's names count once a peer in a walk, the retry bounds hold (3 addresses a peer, 3 retries a

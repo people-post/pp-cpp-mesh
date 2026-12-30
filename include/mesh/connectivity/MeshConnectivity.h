@@ -308,6 +308,11 @@ public:
    */
   void LookUpPeerAfterMiss(const std::string& peer_id, std::function<void(PeerLookUp)> done);
   /**
+   * Tests: each LookUpPeerAfterMiss from now on is handed to `hold` as `go` and starts only when the test calls it
+   * (any thread, at most once, while this lives); none (empty) lets them run at once again. Any thread.
+   */
+  void HoldLookUpsAfterMissForTest(std::function<void(std::function<void()> go)> hold);
+  /**
    * Remember the relays `peer_id` names (a directory row's endpoint, a node's link: mesh-types RelayNames.h), kept as
    * NamedRelays keeps them; none forgets them. A mesh port's open to the peer tries them after the peer's addresses,
    * and before a DHT lookup (home-reach HR005). A DHT lookup registers what the peer's record names itself. Any thread.
@@ -345,6 +350,14 @@ public:
   std::vector<std::string> ChoosePeers(const std::vector<std::string>& candidates, size_t max) const;
 
 private:
+  friend class MeshPort; // WatchTakenMiss: the port's, not API
+
+  /**
+   * `on_taken` once, on the io lane, when the record takes a failed dial to `peer_id` (one it counts: a proved address
+   * tried, PEER_REACH.md § 4.2a), while the returned token lives. A port's open watches its peer while its reach runs:
+   * the lookup after a miss starts then, beside the reach (docs/DHT.md § 4.4). Any thread.
+   */
+  std::shared_ptr<void> WatchTakenMiss(const std::string& peer_id, std::function<void()> on_taken);
   MeshHost* mesh() const { return deps_.mesh ? deps_.mesh() : nullptr; }
   std::shared_ptr<pp::SerialExecutor> StateLane() const;
   void SetStateLane(std::shared_ptr<pp::SerialExecutor> lane);
@@ -354,14 +367,19 @@ private:
   void Post(std::function<void()> task);
   /**
    * A record the DHT found or holds: its addresses registered as RegisterPeerListenMultiaddrs does, but unproved (the
-   * DHT's word proves no address; docs/DHT.md § 6).
+   * DHT's word proves no address; docs/DHT.md § 6), with the address the peer is dialled at kept when that one is on
+   * this host's LAN and the record names no address there. When `cut` reads true as the registration runs (a newer
+   * record than the one registered last, NewerThanRegisteredOnLane), a direct dial to the peer under way at an address
+   * the record does not name is cut (IDialRegistry::CutDialNotNamed; docs/PEER_REACH.md § 4.4).
    */
   void RegisterFoundListenMultiaddrs(const std::string& peer_id, const std::vector<std::string>& multiaddrs,
-                                     std::function<void(const std::string& peer_id)> on_registered);
+                                     std::function<void(const std::string& peer_id)> on_registered,
+                                     std::shared_ptr<const bool> cut = nullptr);
   void RegisterListenMultiaddrs(const std::string& key, const std::vector<std::string>& multiaddrs,
-                                pp::amp::AddressProof proof, std::function<void(const std::string& peer_id)> done);
+                                pp::amp::AddressProof proof, std::function<void(const std::string& peer_id)> done,
+                                std::shared_ptr<const bool> cut = nullptr);
   std::string RegisterPeerListenMultiaddrsOnLane(const std::string& key, const std::vector<std::string>& multiaddrs,
-                                                 pp::amp::AddressProof proof);
+                                                 pp::amp::AddressProof proof, bool cut = false);
   void RefreshLocalViewOnLane();
   /**
    * HR004: a serving host the climb found no public way to keeps parked on relays (a park now and then, renewing its
@@ -417,6 +435,8 @@ private:
   std::unordered_map<std::string, RegisteredRecord> dht_registered_;
   void NoteDhtRegisteredOnLane(const std::string& peer_id, RegisteredRecord record);
   bool DhtRegisteredOnLane(const std::string& peer_id, RegisteredRecord record) const;
+  /** `record` is newer than the one registered last for the peer (a higher `seq`), or none is registered. */
+  bool NewerThanRegisteredOnLane(const std::string& peer_id, RegisteredRecord record) const;
   void RegisterPeerRelaysOnLane(const std::string& peer_id, const std::vector<std::string>& relays);
   /** LookUpPeerFound and LookUpPeerAfterMiss. */
   void LookUpPeerIn(const std::string& peer_id, bool after_miss, std::function<void(PeerLookUp)> done);
@@ -446,8 +466,18 @@ private:
   std::shared_ptr<pp::SerialExecutor> test_lane_;
   IDialRegistry* test_dial_ = nullptr;
   ICircuitHopReach* test_circuit_reach_ = nullptr;
+  mutable std::mutex test_hold_mu_;
+  std::function<void(std::function<void()> go)> test_after_miss_hold_; // test_hold_mu_
   /** Shared with the link listener, which lives as long as the Amp stack it was added to. */
   std::shared_ptr<PeerReachRecord> reach_record_ = std::make_shared<PeerReachRecord>();
+  /** WatchTakenMiss's watchers by peer; the reach record's listener holds it too (it outlives this). */
+  struct TakenMissWatchers {
+    std::mutex mu;
+    std::unordered_multimap<std::string, std::weak_ptr<std::function<void()>>> by_peer; // mu
+    /** The live watchers of `peer_id`, taken out: each is told once. */
+    std::vector<std::shared_ptr<std::function<void()>>> Take(const std::string& peer_id);
+  };
+  std::shared_ptr<TakenMissWatchers> taken_miss_watchers_ = std::make_shared<TakenMissWatchers>();
   const void* reach_record_amp_ = nullptr; // the Amp stack already feeding it (edges only)
   PunchIntroducerWalk punch_;
   CircuitRendezvousCoordinator rendezvous_;
