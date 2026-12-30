@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <limits>
 #include <optional>
 
 namespace pp::mesh {
@@ -439,6 +441,142 @@ TEST(PeerReachRecordTest, APathChangeAfterConnectedLeavesThePeerLive) {
   EXPECT_EQ(stats.failures_taken + stats.failures_not_taken_unproven + stats.failures_not_taken_nobody_heard +
                 stats.failures_not_taken_carried,
             0u);
+}
+
+// A dial at a proved address, not carried, no answer, nobody outside heard: exactly what would have been taken had
+// someone outside been heard. The record keeps when, as a fact (docs/PEER_REACH.md § 4.2a).
+LinkEvent Unanswered(const std::string& peer, LinkDropReason reason = LinkDropReason::HandshakeTimeout) {
+  LinkEvent e = DialFailed(peer, reason);
+  e.heard_outside = false;
+  return e;
+}
+
+// A dial nobody outside was heard during is kept as when it went unanswered, and is no verdict: no state, no hold, no
+// failure, still dialled.
+TEST(PeerReachRecordTest, AnUnansweredDialIsAFactNotAVerdict) {
+  PeerReachRecord record;
+  EXPECT_EQ(record.Facts("QmSeed", kNet).unanswered_at_ms, 0) << "none";
+  record.OnLinkEvent(Unanswered("QmSeed"), 1000, kNet);
+  PeerReachFacts f = record.Facts("QmSeed", kNet);
+  EXPECT_EQ(f.unanswered_at_ms, 1000);
+  EXPECT_EQ(f.state, PeerReachState::Unknown);
+  EXPECT_EQ(f.retry_at_ms, 0);
+  EXPECT_EQ(f.fails_in_row, 0);
+  EXPECT_EQ(f.last_fail_ms, 0);
+  EXPECT_EQ(f.last_failure, PeerReachFailure::None);
+  EXPECT_TRUE(f.failed_at.empty());
+  EXPECT_TRUE(record.MayDial("QmSeed", 1000, kNet));
+  EXPECT_EQ(record.Stats().failures_taken, 0u);
+  EXPECT_EQ(record.Stats().failures_not_taken_nobody_heard, 1u);
+
+  record.OnLinkEvent(Unanswered("QmSeed", LinkDropReason::TransportFailed), 2000, kNet);
+  EXPECT_EQ(record.Facts("QmSeed", kNet).unanswered_at_ms, 2000) << "the last one";
+
+  record.OnLinkEvent(Connected("QmLinked"), 0, kNet);
+  LinkEvent lost = Lost("QmLinked", LinkDropReason::ConnectionDead, 10000);
+  lost.heard_outside = false;
+  record.OnLinkEvent(lost, 10, kNet);
+  EXPECT_EQ(record.Facts("QmLinked", kNet).unanswered_at_ms, 0) << "a lost link is no dial";
+}
+
+// The other failures not taken say less than that, and set nothing: a dial at unproven addresses alone, a carried
+// dial, a yielding dial, a dial that lost a dual dial. None of them even touches the record.
+TEST(PeerReachRecordTest, OnlyAnUnansweredDialAtAProvedAddressSetsUnansweredAt) {
+  PeerReachRecord record;
+  LinkEvent unproven = Unanswered("QmNamed");
+  unproven.proved_addresses_tried.clear();
+  record.OnLinkEvent(unproven, 1000, kNet);
+  EXPECT_EQ(record.Facts("QmNamed", kNet).unanswered_at_ms, 0) << "unproven addresses only";
+  LinkEvent carried = Unanswered("QmFar");
+  carried.path_kind = amp::LinkPathKind::Carrier;
+  record.OnLinkEvent(carried, 1000, kNet);
+  EXPECT_EQ(record.Facts("QmFar", kNet).unanswered_at_ms, 0) << "carried";
+  LinkEvent yielding = Unanswered("QmTarget");
+  yielding.yielding = true;
+  record.OnLinkEvent(yielding, 1000, kNet);
+  EXPECT_EQ(record.Facts("QmTarget", kNet).unanswered_at_ms, 0) << "work done for others";
+  record.OnLinkEvent(Unanswered("QmRace", LinkDropReason::DualDialLost), 1000, kNet);
+  EXPECT_EQ(record.Facts("QmRace", kNet).unanswered_at_ms, 0) << "it answered on the other dial";
+  EXPECT_EQ(record.Size(), 0u) << "not even touched";
+  const PeerReachRecordStats stats = record.Stats();
+  EXPECT_EQ(stats.failures_not_taken_unproven, 1u);
+  EXPECT_EQ(stats.failures_not_taken_carried, 1u);
+  EXPECT_EQ(stats.failures_not_taken_nobody_heard, 0u);
+}
+
+// A failure taken (silence while someone outside was heard, a proved answer) leaves the fact as it was: Down says more.
+TEST(PeerReachRecordTest, AFailureTakenLeavesUnansweredAtAlone) {
+  PeerReachRecord record;
+  record.OnLinkEvent(Unanswered("QmSeed"), 1000, kNet);
+  record.OnLinkEvent(DialFailed("QmSeed", LinkDropReason::HandshakeTimeout), 2000, kNet);
+  PeerReachFacts f = record.Facts("QmSeed", kNet);
+  EXPECT_EQ(f.state, PeerReachState::Down);
+  EXPECT_EQ(f.unanswered_at_ms, 1000);
+  record.OnLinkEvent(Answered("QmSeed", amp::DialAnswerKind::Close, adp::CloseReason::TableFull), 3000, kNet);
+  f = record.Facts("QmSeed", kNet);
+  EXPECT_EQ(f.last_failure, PeerReachFailure::Refused);
+  EXPECT_EQ(f.unanswered_at_ms, 1000);
+
+  record.OnLinkEvent(DialFailed("QmOther", LinkDropReason::HandshakeTimeout), 2000, kNet);
+  EXPECT_EQ(record.Facts("QmOther", kNet).unanswered_at_ms, 0) << "a failure taken sets nothing";
+}
+
+// Any Connected clears it: one this host dialled, one the peer dialled.
+TEST(PeerReachRecordTest, AConnectClearsUnansweredAt) {
+  PeerReachRecord record;
+  for (const bool outbound : {true, false}) {
+    record.OnLinkEvent(Unanswered("QmSeed"), 1000, kNet);
+    ASSERT_EQ(record.Facts("QmSeed", kNet).unanswered_at_ms, 1000);
+    LinkEvent connected = Connected("QmSeed");
+    connected.outbound = outbound;
+    record.OnLinkEvent(connected, 2000, kNet);
+    EXPECT_EQ(record.Facts("QmSeed", kNet).unanswered_at_ms, 0) << (outbound ? "outbound" : "inbound");
+  }
+}
+
+// Like a Down mark, it belongs to the network it was set on: on another it reads 0 (the old network may be what did not
+// answer). Set again on the new network, it reads there.
+TEST(PeerReachRecordTest, UnansweredAtBelongsToItsNetwork) {
+  PeerReachRecord record;
+  record.OnLinkEvent(Unanswered("QmSeed"), 1000, kNet);
+  EXPECT_EQ(record.Facts("QmSeed", kNet + 1).unanswered_at_ms, 0) << "heard on the old network";
+  EXPECT_EQ(record.Facts("QmSeed", kNet).unanswered_at_ms, 1000) << "as of the network it was set on";
+  record.OnLinkEvent(Unanswered("QmSeed"), 2000, kNet + 1);
+  EXPECT_EQ(record.Facts("QmSeed", kNet + 1).unanswered_at_ms, 2000);
+  EXPECT_EQ(record.Facts("QmSeed", kNet).unanswered_at_ms, 0);
+}
+
+// It holds the clock's value as given, the type's largest included; 0 is none.
+TEST(PeerReachRecordTest, UnansweredAtHoldsTheClocksValue) {
+  constexpr int64_t kLast = std::numeric_limits<int64_t>::max();
+  PeerReachRecord record;
+  record.OnLinkEvent(Unanswered("QmFirst"), 1, kNet);
+  EXPECT_EQ(record.Facts("QmFirst", kNet).unanswered_at_ms, 1);
+  record.OnLinkEvent(Unanswered("QmLast"), kLast, kNet);
+  EXPECT_EQ(record.Facts("QmLast", kNet).unanswered_at_ms, kLast);
+  EXPECT_EQ(record.Facts("QmLast", kNet).state, PeerReachState::Unknown);
+  EXPECT_TRUE(record.MayDial("QmLast", kLast, kNet));
+  record.OnLinkEvent(Connected("QmUp"), 1, kNet);
+  EXPECT_EQ(record.Facts("QmUp", kNet).unanswered_at_ms, 0) << "none";
+  EXPECT_EQ(record.Facts("QmNever", kNet).unanswered_at_ms, 0) << "none";
+}
+
+// A dial that sets the fact keeps its peer like any event does: under the same bound, the oldest dropped first, and it
+// counts as the peer's latest event.
+TEST(PeerReachRecordTest, AnUnansweredDialStaysUnderTheBound) {
+  PeerReachRecord record;
+  for (size_t i = 0; i < PeerReachRecord::kMaxPeers; ++i) {
+    record.OnLinkEvent(Connected("Qm" + std::to_string(i)), static_cast<int64_t>(i), kNet);
+  }
+  record.OnLinkEvent(Unanswered("QmNew"), 1000, kNet);
+  EXPECT_EQ(record.Size(), PeerReachRecord::kMaxPeers);
+  EXPECT_EQ(record.Facts("Qm0", kNet).state, PeerReachState::Unknown) << "the oldest went";
+  EXPECT_EQ(record.Facts("QmNew", kNet).unanswered_at_ms, 1000);
+  record.OnLinkEvent(Unanswered("Qm1"), 2000, kNet);
+  record.OnLinkEvent(Connected("QmLater"), 3000, kNet);
+  EXPECT_EQ(record.Size(), PeerReachRecord::kMaxPeers);
+  EXPECT_EQ(record.Facts("Qm1", kNet).unanswered_at_ms, 2000) << "touched by its dial: kept";
+  EXPECT_EQ(record.Facts("Qm2", kNet).state, PeerReachState::Unknown) << "the oldest now";
 }
 
 TEST(PeerReachRecordTest, ItStaysBounded) {

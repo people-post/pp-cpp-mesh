@@ -41,8 +41,13 @@ public:
   /** Map immediate link-manager failure → DHT Err (never inspect ADP/PeerLink codes). */
   static Failure WrapLinkFailure(const pp::amp::LinkFailure& child) { return DhtClient::WrapLinkFailure(child); }
 
-  /** `clocks`: the DHT's two times (CS028), handed to its store, client and server; none: the system's. */
+  /**
+   * `clocks`: the DHT's two times (CS028), handed to its store, client and server; none: the system's. It hears the
+   * runtime's link events from now until it goes (DhtClient::OnLinkEvent).
+   */
   AmpDhtProtocol(pp::amp::AmpRuntime& runtime, WorkerPost post_worker = {}, DhtClocks clocks = {});
+  /** Stops hearing the runtime's link events; the runtime outlives it, its lane not running then (MeshHost's order). */
+  ~AmpDhtProtocol();
 
   AmpDhtProtocol(const AmpDhtProtocol&) = delete;
   AmpDhtProtocol& operator=(const AmpDhtProtocol&) = delete;
@@ -136,7 +141,11 @@ private:
   std::unique_ptr<DhtServer> server_;
   mutable std::mutex server_mu_;
   std::atomic<bool> serving_{false};
+  /** The configuration's `reach_held_down` is set (Configure, io lane); Stats reads it from any thread. */
+  std::atomic<bool> reach_wired_{false};
   pp::amp::AmpRuntime& runtime_;
+  /** Its link-event listener on the runtime (DhtClient::OnLinkEvent). */
+  pp::amp::LinkEventListenerId link_events_{};
   /** FindPeer's posts: dropped once Stop has run (their lookups answered there). */
   pp::Lifetime lane_calls_;
   /** FindPeer's lookups not answered yet: Stop answers them. */

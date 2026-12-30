@@ -1073,5 +1073,70 @@ TEST(AmpDhtProtocolTest, WrapLinkFailureMapsCodes) {
   EXPECT_NE(wrapped.message.find("[link:"), std::string::npos);
 }
 
+// The protocol hears its runtime's link events: B, in A's table (its STORE admitted it) at the address its record
+// names, links in to A again from another IP. A asks B, over that link, for its own record, which B's server answers;
+// it is the record A holds already (seq 1), naming no address on that IP, so nothing changes, and the status says so
+// (docs/DHT.md § 4.2b).
+TEST(AmpDhtProtocolTest, AnEntryLinkingInIsAskedForItsOwnRecord) {
+  auto created = pp::mesh::test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto harness = std::move(*created);
+  harness->runtime_a->SetAcceptInbound(true);
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint(harness->peer_id_a, harness->ma_a)));
+
+  AmpDhtProtocol a(*harness->runtime_a);
+  AmpDhtProtocol b(*harness->runtime_b);
+  pp::adp::IpEndpoint named = harness->addr_b; // where B's record says it is: not where it links in from
+  named.addr[3] = static_cast<uint8_t>(named.addr[3] + 1);
+  const std::string b_named = pp::amp::FormatAdpMultiaddr(named, harness->peer_id_b).valueOr("");
+  ASSERT_FALSE(b_named.empty());
+  AmpDhtProtocolConfig a_cfg;
+  a_cfg.local_peer_id = harness->peer_id_a;
+  a_cfg.listen_multiaddrs = {harness->ma_a};
+  a_cfg.device_signing_secret = harness->alice.ml_dsa_secret_key;
+  a_cfg.device_signing_public = harness->alice.ml_dsa_public_key;
+  a_cfg.participate = true;
+  a.Configure(a_cfg);
+  AmpDhtProtocolConfig b_cfg;
+  b_cfg.local_peer_id = harness->peer_id_b;
+  b_cfg.listen_multiaddrs = {b_named};
+  b_cfg.device_signing_secret = harness->bob.ml_dsa_secret_key;
+  b_cfg.device_signing_public = harness->bob.ml_dsa_public_key;
+  b_cfg.participate = true;
+  b_cfg.query_peer_keys = {harness->peer_id_a};
+  b.Configure(b_cfg);
+  a.Start();
+  b.Start();
+
+  b.Tick(); // B publishes: its STORE at A admits it to A's table
+  harness->PumpUntil([&] { return a.RoutingTable().Contains(harness->peer_id_b); }, 2000);
+  ASSERT_TRUE(a.RoutingTable().Contains(harness->peer_id_b));
+  ASSERT_EQ(a.RoutingTable().Find(harness->peer_id_b)->multiaddr, b_named);
+  harness->PumpUntil([] { return false; }, 100);
+  EXPECT_EQ(a.Stats().follow_asks, 0u) << "a link in from a peer the table did not know yet";
+  (void)harness->runtime_b->RequestDropLink(harness->peer_id_a);
+  harness->PumpUntil([&] { return !harness->runtime_a->IsConnected(harness->peer_id_b); }, 2000);
+  ASSERT_FALSE(harness->runtime_a->IsConnected(harness->peer_id_b));
+
+  harness->runtime_b->EnsureAssociation(harness->peer_id_a, [](pp::amp::LinkRoe) {});
+  harness->PumpUntil([&] { return a.Stats().follow_not_there > 0; }, 2000);
+  const DhtOpsStats stats = a.Stats();
+  EXPECT_EQ(stats.follow_asks, 1u);
+  EXPECT_EQ(stats.follow_not_there, 1u) << "B's own record, the one A holds, naming no address on that IP";
+  EXPECT_EQ(stats.follow_not_newer, 0u);
+  EXPECT_EQ(stats.follow_moved, 0u);
+  const auto status = common::TryParseObject(a.FormatOpsStatusJson());
+  ASSERT_TRUE(status.has_value());
+  const common::Object* follow = status->getObject("follow");
+  ASSERT_NE(follow, nullptr);
+  EXPECT_EQ(follow->getIf<int64_t>("asks").value_or(-1), 1);
+  EXPECT_EQ(follow->getIf<int64_t>("moved").value_or(-1), 0);
+  EXPECT_EQ(follow->getIf<int64_t>("dropped").value_or(-1), 0);
+  EXPECT_EQ(follow->getIf<int64_t>("not_newer").value_or(-1), 0);
+  EXPECT_EQ(follow->getIf<int64_t>("not_there").value_or(-1), 1);
+  b.Stop();
+  a.Stop();
+}
+
 } // namespace
 } // namespace pp::mesh

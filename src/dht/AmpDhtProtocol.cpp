@@ -12,11 +12,19 @@ AmpDhtProtocol::AmpDhtProtocol(pp::amp::AmpRuntime& runtime, WorkerPost post_wor
       found_(clocks_),
       client_(runtime, store_, found_, table_, clocks_),
       post_worker_(std::move(post_worker)),
-      runtime_(runtime) {}
+      runtime_(runtime) {
+  // Link events arrive on the io lane, as the DHT's own work runs (docs/DHT.md § 4.2b).
+  link_events_ = runtime_.AddLinkEventListener([this](const pp::amp::LinkEvent& event) { client_.OnLinkEvent(event); });
+}
+
+AmpDhtProtocol::~AmpDhtProtocol() {
+  runtime_.RemoveLinkEventListener(link_events_);
+}
 
 void AmpDhtProtocol::Configure(AmpDhtProtocolConfig config) {
   config_ = std::move(config);
   configured_ = true;
+  reach_wired_.store(static_cast<bool>(config_.reach_held_down), std::memory_order_release);
   table_.Reset(config_.local_peer_id,
                config_.tunables.k_bucket_size > 0 ? static_cast<size_t>(config_.tunables.k_bucket_size) : 0);
   if (server_) {
@@ -213,6 +221,12 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.reach_marks_acted_on = outbound.reach_marks_acted_on;
   stats.reach_gone_removed = outbound.reach_gone_removed;
   stats.reach_held_asked_elsewhere = outbound.reach_held_asked_elsewhere;
+  stats.follow_asks = outbound.follow_asks;
+  stats.follow_moved = outbound.follow_moved;
+  stats.follow_dropped = outbound.follow_dropped;
+  stats.follow_not_newer = outbound.follow_not_newer;
+  stats.follow_not_there = outbound.follow_not_there;
+  stats.reach_wired = reach_wired_.load(std::memory_order_acquire);
   return stats;
 }
 
@@ -240,10 +254,20 @@ std::string AmpDhtProtocol::FormatOpsStatusJson() const {
   object.set("asks_refused_here", static_cast<int64_t>(stats.asks_refused_here));
   {
     common::Object reach; // what the DHT did with the reach record's marks (docs/DHT.md § 4.2), counts only
+    reach.set("wired", stats.reach_wired);
     reach.set("marks_acted_on", static_cast<int64_t>(stats.reach_marks_acted_on));
     reach.set("gone_removed", static_cast<int64_t>(stats.reach_gone_removed));
     reach.set("held_asked_elsewhere", static_cast<int64_t>(stats.reach_held_asked_elsewhere));
     object.set("reach", std::move(reach));
+  }
+  {
+    common::Object follow; // entries that followed their peer when it linked in (docs/DHT.md § 4.2b), counts only
+    follow.set("asks", static_cast<int64_t>(stats.follow_asks));
+    follow.set("moved", static_cast<int64_t>(stats.follow_moved));
+    follow.set("dropped", static_cast<int64_t>(stats.follow_dropped));
+    follow.set("not_newer", static_cast<int64_t>(stats.follow_not_newer));
+    follow.set("not_there", static_cast<int64_t>(stats.follow_not_there));
+    object.set("follow", std::move(follow));
   }
   object.set("soft_reputation_penalized_peers", static_cast<int64_t>(stats.soft_reputation_penalized_peers));
   object.set("records_update_needed", static_cast<int64_t>(stats.records_update_needed));

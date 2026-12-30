@@ -50,9 +50,14 @@ public:
   void Stop();
   bool IsStarted() const;
 
-  /** When false, the inbound protocol handler refuses new quotes / attaches. */
+  /** When false, the inbound protocol handler refuses new quotes / attaches. Any thread. */
   void SetServeInbound(bool serve);
   bool ServeInbound() const;
+  /**
+   * Called on the IO thread after SetServeInbound changed ServeInbound() (a set to the value it has calls nothing);
+   * posted, so never under the server's lock. It replaces the last one; empty: none. Any thread.
+   */
+  void SetOnServeChanged(std::function<void()> on_changed);
   void SetAdmissionPolicy(MediaRelayAdmissionPolicy policy);
   /** What its quotes offer (MB005, v13.11): the host's terms; the defaults are the quote it gave before. Any thread. */
   void SetTerms(MediaRelayTerms terms);

@@ -137,6 +137,8 @@ struct MediaRelayServer::Impl {
   MediaRelayQuoteHook quote_hook;
   /** Whether this node is unreachable from outside now (SetUnreachable); under `mu`. */
   std::function<bool()> unreachable;
+  /** Told when `serve_inbound` changes (SetOnServeChanged); under `mu`. */
+  std::function<void()> on_serve_changed;
   MediaRelayVideoPolicy video_policy;
   MediaRelayDataPolicy data_policy;
   /** The node's service levels (MeshHost's); null: none said. */
@@ -1632,7 +1634,22 @@ bool MediaRelayServer::IsStarted() const {
 }
 
 void MediaRelayServer::SetServeInbound(const bool serve) {
-  impl_->serve_inbound.store(serve, std::memory_order_release);
+  if (impl_->serve_inbound.exchange(serve, std::memory_order_acq_rel) == serve) {
+    return; // no change: nothing to tell
+  }
+  std::function<void()> on_changed;
+  {
+    std::lock_guard lock(impl_->mu);
+    on_changed = impl_->on_serve_changed;
+  }
+  if (impl_->runtime && on_changed) {
+    impl_->runtime->PostToIo(std::move(on_changed)); // not under `mu`: the hook may read this server
+  }
+}
+
+void MediaRelayServer::SetOnServeChanged(std::function<void()> on_changed) {
+  std::lock_guard lock(impl_->mu);
+  impl_->on_serve_changed = std::move(on_changed);
 }
 
 bool MediaRelayServer::ServeInbound() const {

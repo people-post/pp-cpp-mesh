@@ -19,8 +19,8 @@ request that adds the capture. Threads: [THREADING.md](THREADING.md).
 | `MeshDirectoryCache` | `lifetime_` | A late result from its blocking executor (last member: invalidated first) | Its destructor |
 
 `MeshConnectivity` also holds `deferred_` (its lane posts and timers: the local view refresh, the parked-changed
-callback; invalidated on a move to another mesh's lane and on stop) and `objects_` (what the current wiring's ports
-point at; invalidated by the next rewire and on stop).
+callback and the media relay's serve-changed one; invalidated on a move to another mesh's lane and on stop) and
+`objects_` (what the current wiring's ports point at; invalidated by the next rewire and on stop).
 
 ## Two tickets (abort mid-life, keep running)
 

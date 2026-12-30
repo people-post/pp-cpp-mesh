@@ -304,4 +304,35 @@ std::optional<DhtContact> DhtRoutingTable::Find(const std::string& peer_id) cons
   return std::nullopt;
 }
 
+std::optional<DhtContact> DhtRoutingTable::FindKnown(const std::string& peer_id) const {
+  std::lock_guard lock(mutex_);
+  for (const Bucket& bucket : buckets_) {
+    for (const std::vector<DhtContact>* list : {&bucket.contacts, &bucket.replacements}) {
+      for (const DhtContact& c : *list) {
+        if (c.peer_id == peer_id) {
+          return c;
+        }
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+bool DhtRoutingTable::Readdress(const std::string& peer_id, const std::string& multiaddr) {
+  std::lock_guard lock(mutex_);
+  Bucket* bucket = BucketOfLocked(peer_id);
+  if (!bucket || multiaddr.empty()) {
+    return false;
+  }
+  for (std::vector<DhtContact>* list : {&bucket->contacts, &bucket->replacements}) {
+    for (DhtContact& c : *list) {
+      if (c.peer_id == peer_id) {
+        c.multiaddr = multiaddr;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 } // namespace pp::mesh

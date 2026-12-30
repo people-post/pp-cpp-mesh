@@ -202,6 +202,25 @@ TEST_F(MediaRelayServerClientTest, QuoteRoundTrip) {
   EXPECT_EQ(wait.result->pricing_mode, "volunteer");
 }
 
+TEST_F(MediaRelayServerClientTest, TheServeHookIsToldOfEachChangeOnly) {
+  std::atomic<int> told{0};
+  hop_->SetOnServeChanged([&told]() { told.fetch_add(1); });
+  ASSERT_TRUE(hop_->ServeInbound());
+  hop_->SetServeInbound(false);
+  hop_->SetServeInbound(false); // the value it has: nothing to tell
+  hop_->SetServeInbound(true);
+  harness_->PumpUntil([&told] { return told.load() >= 2; }, 200);
+  for (int round = 0; round < 20; ++round) {
+    harness_->PumpBoth(); // a third call, were one posted, runs here
+  }
+  EXPECT_EQ(told.load(), 2) << "off, then on: two changes";
+  hop_->SetServeInbound(true);
+  for (int round = 0; round < 20; ++round) {
+    harness_->PumpBoth();
+  }
+  EXPECT_EQ(told.load(), 2) << "on again: no change";
+}
+
 TEST_F(MediaRelayServerClientTest, AcceptAndAttachRoundTrip) {
   MediaRelayQuoteRequest req;
   req.session_id = "call-amp-attach";

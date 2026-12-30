@@ -235,6 +235,19 @@ struct DhtOpsStats {
   uint64_t reach_marks_acted_on = 0;
   uint64_t reach_gone_removed = 0;
   uint64_t reach_held_asked_elsewhere = 0;
+  /**
+   * An entry following its peer (docs/DHT.md § 4.2b): the asks sent to an entry's peer for its own record when it
+   * linked in; the entries moved to the address its record answered names on the IP the link came from; the link-ins
+   * whose ask was dropped at the minute's ceiling (DhtClient::kUpkeepAsksPerMinute); the answers whose record was older
+   * than the one held; and the records not older that named no address on that IP.
+   */
+  uint64_t follow_asks = 0;
+  uint64_t follow_moved = 0;
+  uint64_t follow_dropped = 0;
+  uint64_t follow_not_newer = 0;
+  uint64_t follow_not_there = 0;
+  /** The reach record is wired: the configuration's `reach_held_down` is set. Unwired, the DHT holds no peer down. */
+  bool reach_wired = false;
 };
 
 /** What the reach record holds against a peer it holds down (docs/DHT.md § 4.2, Liveness). */
