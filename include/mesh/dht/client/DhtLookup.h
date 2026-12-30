@@ -35,6 +35,13 @@ struct DhtLookupAnswer {
   /** The record came from its own subject (beats any other at any seq). */
   bool self_answer = false;
   std::vector<DhtCloserPeer> closer;
+  /**
+   * The record gives the asker no way to its subject: every way it names is held down there (its owner judges it).
+   * It does not end the walk, as one at or below `seq_floor` does not, and is the outcome only if no other record came
+   * that is as new: a record older than it gives no way either (a self answer aside), so it is not taken.
+   * Last, so the fields before it keep their places.
+   */
+  bool no_way_here = false;
 };
 
 /**
@@ -58,16 +65,43 @@ struct DhtLookupReply {
 };
 
 /**
- * One iterative Kademlia lookup (docs/DHT.md § 4.4): a shortlist ordered by XOR distance to the
- * target; `alpha` asks in flight to the closest not yet asked; `closer_peers` hints join the
- * shortlist (deduplicated, minus `skip`; a peer that failed is asked again at an address a hint gives that it was
- * not asked at, `kRetriesPerLookup` such asks a lookup, beside `max_asks` and after the peers never asked). It stops
- * issuing once a valid record has arrived (unless
- * `stop_at_record` is off — a walk to the k closest, for publishing and refresh), the k closest
- * known have all answered or failed (or were not asked: DhtLookupReply::NotAsked), `max_asks` were sent, or `budget`
- * has passed — and finishes
- * when the asks in flight settle, with the best record (a self answer first, else the highest seq)
- * and the k closest that answered.
+ * Table entries a lookup may ask beyond its seeds, its one more slice (docs/DHT.md § 4.4): what its owner's table
+ * holds past the entries it seeded.
+ */
+struct DhtLookupReserve {
+  /** The next table entries beyond the seeds, nearest the target first, none passed over; at most `alpha` are asked. */
+  std::vector<DhtLookupCandidate> entries;
+  /**
+   * Table entries nearer the target than the farthest seed, passed over because they are held down: each is a near
+   * peer that gave the walk no answer.
+   */
+  size_t passed_over = 0;
+};
+
+/**
+ * One iterative Kademlia lookup (docs/DHT.md § 4.4): a shortlist ordered by XOR distance to the target; `alpha` asks in
+ * flight to the closest not yet asked; `closer_peers` hints join the shortlist (deduplicated, minus `skip`; a peer that
+ * failed is asked again at an address a hint gives that it was not asked at, `kRetriesPerLookup` such asks a lookup,
+ * beside `max_asks` and after the peers never asked).
+ *
+ * A slow ask (unanswered kSlowAskMs after it went) gives up its place: it no longer counts among the k closest, nor
+ * among the `alpha` in flight, so the next is asked beside it. Its answer, when it comes, counts in full and once, as
+ * any answer does. A wake (`Limits::post_after`) at each batch of asks looks again when they turn slow.
+ *
+ * The reserve (DhtLookupReserve), in a lookup for a record (`stop_at_record`): for each near peer that gave the walk no
+ * answer (a table entry passed over as held down, an ask that failed, a slow ask), one more entry of the reserve is
+ * asked, nearest first, up to `alpha` in all a lookup. One is drawn when the k closest have all been asked and a slot
+ * is free, so a walk whose near peers all answer draws none. Its answers' hints join the shortlist as any do.
+ *
+ * It stops issuing once a valid record has arrived (one its owner marks `no_way_here` does not count: it is kept, and
+ * is the outcome if no other comes; with `stop_at_record` off, none does — a walk to the k closest, for publishing and
+ * refresh), when the k closest known have all answered or failed (or were not asked: DhtLookupReply::NotAsked) and
+ * nothing is left to draw from the reserve, when `max_asks` were sent, or when `budget` has passed. It finishes when
+ * the asks in flight settle (with a record, those not slow: a slow ask then is let go), with the best record (a self
+ * answer first, else the highest seq) and the k closest that answered. A record older than the newest with no way
+ * here the walk has seen gives no way, whatever it names: it is not taken, and one held is dropped when a newer one
+ * with no way comes before the end, so the walk asks on (a self answer stays first at any seq). A reserve ask counts
+ * toward `max_asks`, as a first ask does.
  *
  * Transport-free: `ask` does the RPC and the checks. It may answer inline. Thread-safe.
  */
@@ -85,6 +119,17 @@ public:
    * kRetriesPerLookup of all it keeps: one server that answers first, alone in naming each, can spend those.
    */
   static constexpr size_t kHintedPerPeer = 3;
+  /**
+   * An ask still unanswered this long after it was handed to `ask` (measured from then: its dial and handshake are
+   * part of the wait) is slow: it gives up its place among the k closest and its slot among the `alpha` in flight, and
+   * the next is asked beside it. A first ask to a peer with no link takes about three round trips, its dial and
+   * handshake included (one at 300 ms one way took 1.9 s), so an honest one turns slow at a round trip of about
+   * 500 ms (about 250 ms one way): on such paths the walk asks more peers. That is the cost of too small a value
+   * (more peers asked, more dials open at once), never a lost answer: a slow ask's answer still counts when it comes
+   * (once the walk holds a record, it ends without waiting on slow asks). Too large a value leaves the walk waiting on
+   * a peer that will not answer.
+   */
+  static constexpr int64_t kSlowAskMs = 1500;
   struct Limits {
     size_t alpha = 3;
     size_t k = 20;
@@ -101,6 +146,12 @@ public:
      * walk goes on to the closest for a newer one (a lookup after a miss, docs/DHT.md § 4.4).
      */
     std::optional<int64_t> seq_floor;
+    /**
+     * Runs `wake` once, `delay` from now on the steady clock (the owner's timer, on the lane its answers come on): the
+     * lookup sets one at each batch of asks, so it looks again when they turn slow (kSlowAskMs). Unset: it looks
+     * again only when an answer arrives, and an ask can turn slow only then.
+     */
+    std::function<void(std::chrono::milliseconds delay, std::function<void()> wake)> post_after;
 
     /** A lookup with k closest (`mesh.dht.k_bucket_size`). */
     static Limits ForK(const size_t k) {
@@ -129,6 +180,8 @@ public:
      * not a miss (docs/DHT.md § 4.4).
      */
     bool not_looked = false;
+    /** `record` is one with no way here (DhtLookupAnswer::no_way_here): no other as new came. */
+    bool no_way_here = false;
   };
   using AnswerCb = std::function<void(DhtLookupReply)>;
   using Ask = std::function<void(const DhtLookupCandidate&, AnswerCb)>;
@@ -139,9 +192,12 @@ public:
 
   static void Run(const std::string& target_peer_id, std::vector<DhtLookupCandidate> seeds, Limits limits, Ask ask,
                   Skip skip, Done done);
-  /** As Run, its hints judged by the peer and the address each names. */
+  /**
+   * As Run, its hints judged by the peer and the address each names, with its owner's `reserve` (drawn only when
+   * `stop_at_record` is on: a walk to the k closest looks for no record).
+   */
   static void RunSkippingAt(const std::string& target_peer_id, std::vector<DhtLookupCandidate> seeds, Limits limits,
-                            Ask ask, SkipAt skip, Done done);
+                            Ask ask, SkipAt skip, Done done, DhtLookupReserve reserve = {});
 
   /** Use `Run`. */
   DhtLookup(const std::string& target_peer_id, Limits limits, Ask ask, Skip skip, Done done);
@@ -152,6 +208,8 @@ private:
   struct Entry {
     DhtLookupCandidate candidate;
     State state = State::Fresh;
+    /** Steady ms its last ask went: slow kSlowAskMs after (while Asking). */
+    int64_t asked_at_ms = 0;
     /** The addresses it was asked at or is to be: its first, then those hints gave after a failure. */
     std::vector<std::string> addresses;
     struct Hinted {
@@ -168,6 +226,12 @@ private:
   void AddLocked(DhtLookupCandidate candidate, const std::string& from = {});
   /** A peer that failed, with an address a hint named it at and a retry left: due to be asked there. */
   void RetryIfDueLocked(Entry& entry);
+  /** Asking, and unanswered kSlowAskMs after it went. */
+  static bool SlowLocked(const Entry& entry, int64_t now_ms);
+  /** Gave the walk no answer: failed (and maybe due again), or slow. */
+  static bool GaveNoAnswerLocked(const Entry& entry, int64_t now_ms);
+  /** The reserve entries to ask now (none left in the window, `open` below alpha): each marked Asking. */
+  void DrawReserveLocked(int64_t now_ms, size_t& open, std::vector<DhtLookupCandidate>& to_ask);
   void Pump();
   void OnAnswer(const std::string& peer_key, DhtLookupReply reply);
   bool StopIssuingLocked() const;
@@ -190,8 +254,16 @@ private:
   size_t asked_again_ = 0; // of those, the ones sent
   size_t answered_ = 0;
   size_t not_asked_ = 0;
+  DhtLookupReserve reserve_;
+  size_t reserve_next_ = 0;  // the next reserve entry to look at
+  size_t reserve_drawn_ = 0; // reserve entries asked, held to alpha and to the near peers that gave no answer
   std::optional<PeerRoutingRecord> best_self_;
   std::optional<PeerRoutingRecord> best_other_;
+  /** The best record with no way here (a self answer first, else the highest seq): it ends nothing. */
+  std::optional<PeerRoutingRecord> best_no_way_;
+  bool best_no_way_self_ = false;
+  /** The highest seq of the records with no way here seen: a record with a way older than it is not taken. */
+  std::optional<int64_t> newest_no_way_seq_;
   bool finished_ = false;
 };
 
