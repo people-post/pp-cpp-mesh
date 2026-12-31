@@ -378,6 +378,9 @@ TEST_F(MediaRelaySeatClientTest, TheLocalSeatAsksInlineAndRekeysOnTheLane) {
 // Detach returns only once a seat function call running on another thread returned; after it none is made.
 TEST_F(MediaRelaySeatClientTest, DetachWaitsOutARunningSeatCall) {
   Seats seats;
+  // A seat already taken: Detach drops it after it cuts the seats, so its drop shows that Detach has begun.
+  ASSERT_TRUE(static_cast<bool>(hop_client_->AttachAsLocalSeat(seats.Fn(), [](MediaDataFrame) {})));
+  ASSERT_TRUE(hop_->IsLocalAttached());
   std::atomic<bool> entered{false};
   std::atomic<bool> release{false};
   MediaRelaySeatFn slow = [&](const std::string& relay, const MediaRelaySeatAsk ask) {
@@ -397,7 +400,11 @@ TEST_F(MediaRelaySeatClientTest, DetachWaitsOutARunningSeatCall) {
     hop_client_->Detach();
     detached = true;
   });
-  std::this_thread::sleep_for(50ms);
+  const auto until = std::chrono::steady_clock::now() + 10s;
+  while (hop_->IsLocalAttached() && std::chrono::steady_clock::now() < until) {
+    std::this_thread::sleep_for(1ms);
+  }
+  EXPECT_FALSE(hop_->IsLocalAttached()) << "Detach did not begin";
   EXPECT_FALSE(detached.load()) << "a call is still running";
   release = true;
   detaching.join();
