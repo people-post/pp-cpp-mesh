@@ -469,6 +469,56 @@ TEST_F(MeshPortTest, ExistingLinkOnlyNeverDialsAndOpensOnALinkThatIsUp) {
   });
 }
 
+// An existing-link-only open goes by the link its reach found and starts no dial: a link that goes after the reach
+// settled and before Amp's open runs answers NoAddress, and the peer's registered address is not dialed.
+TEST_F(MeshPortTest, AnExistingLinkOnlyOpenWhoseLinkGoesBeforeItsOpenRunsAnswersNoAddressAndDialsNothing) {
+  auto served = std::make_shared<Served>();
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  ASSERT_TRUE(a.host.AmpGuest()->RegisterEndpoint(b.host.LocalPeerId(), b.LoopbackMultiaddr()));
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  const std::string peer = b.host.LocalPeerId();
+  const auto dialed = OpenByClassAndWait(*port, peer, PeerReachRequest{}, pp::amp::ChannelClass::Control, 20s);
+  ASSERT_TRUE(dialed.has_value());
+  ASSERT_TRUE(*dialed) << dialed->error().message;
+  ASSERT_EQ(served->WaitFor(1, 5s), 1u);
+  auto first = dialed->value().channel.session;
+  a.host.RunOnLane([&first]() { first.reset(); });
+  ASSERT_TRUE(port->IsConnected(peer));
+
+  auto& runtime = MeshHostInternal::Amp(a.host)->Runtime();
+  PeerReachRequest existing;
+  existing.mode = PeerReachMode::ExistingLinkOnly;
+  auto answer = std::make_shared<std::promise<MeshPortOpenRoe>>();
+  auto future = answer->get_future();
+  a.host.RunOnLane([&]() {
+    port->Open(peer, existing, pp::amp::ChannelClass::Control, 10s, {},
+               [answer](MeshPortOpenRoe r) { answer->set_value(std::move(r)); });
+    // Behind the open's first task, before its reach: a busy lane, so the Amp step its check posts waits past this
+    // turn, and the link torn down at this turn's end, after the check.
+    runtime.PostToIo([&runtime, peer]() {
+      for (int i = 0; i < 40; ++i) {
+        runtime.PostToIo([] {});
+      }
+      (void)runtime.RequestDropLink(peer);
+    });
+  });
+  ASSERT_EQ(future.wait_for(15s), std::future_status::ready);
+  const MeshPortOpenRoe opened = future.get();
+  ASSERT_FALSE(opened) << "answered with a channel";
+  EXPECT_EQ(opened.error().GetCode(), PortOpenErr::NoAddress) << opened.error().message;
+  std::this_thread::sleep_for(300ms);
+  EXPECT_FALSE(port->IsConnected(peer)) << "a link to the peer came up";
+  EXPECT_NE(port->LinkSnapshot(peer).phase, pp::amp::PeerLinkPhase::Dialing);
+  EXPECT_EQ(served->WaitFor(2, 100ms), 1u) << "the peer took a second channel";
+}
+
 // Published (MeshHost::PublishLinkState, as a product's mesh owner turns it on), a port's link-state reads never wait
 // for the lane: while another thread holds the lane's turn, a send path asking whether its peer is up still gets its
 // answer, from Amp's published views (pp-cpp-amp's off-lane reads).
