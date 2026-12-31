@@ -12,6 +12,7 @@
 #include "mesh/host/MeshHost.h"
 #include "mesh/reach/PeerReachRecord.h"
 #include "mesh/reach/PeerReachSelect.h"
+#include "mesh/reach/PunchIntroducerWalk.h"
 #include "mesh/reachability/Reachability.h"
 #include "mesh/testing/host_testing.h"
 #include "mesh/testing/raw_json_exchange.h"
@@ -420,6 +421,230 @@ TEST_F(MeshPortTest, TheReachRequestsKnobsPassThroughAndRelayOnlyNeverGoesDirect
   a.host.RunOnLane([&session]() { session.reset(); });
 }
 
+/** An audience of the host's contacts alone (MeshHost::SetAddressDisclosure), holding `contacts`. */
+void PublishContacts(AddressDisclosureGate& gate, std::vector<std::string> contacts) {
+  AddressDisclosurePolicy policy;
+  policy.audience = DirectAudience::Contacts;
+  policy.contacts.insert(contacts.begin(), contacts.end());
+  gate.Publish(std::move(policy));
+}
+
+// A plain open (Reach mode) toward a peer outside the host's audience, with its direct address registered and no
+// relay: the reach starts no direct dial, so the open fails and no link comes up. The same open for a third party goes
+// direct.
+TEST_F(MeshPortTest, APlainOpenTowardAPeerOutsideTheAudienceStartsNoDirectDial) {
+  auto served = std::make_shared<Served>();
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  AddressDisclosureGate gate;
+  PublishContacts(gate, {});
+  a.host.SetAddressDisclosure(&gate);
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  ASSERT_TRUE(a.connectivity.Dial()->RegisterEndpoint(b.host.LocalPeerId(), b.LoopbackMultiaddr()));
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  const std::string peer = b.host.LocalPeerId();
+
+  const auto refused = OpenByClassAndWait(*port, peer, PeerReachRequest{}, pp::amp::ChannelClass::Control, 20s);
+  ASSERT_TRUE(refused.has_value());
+  ASSERT_FALSE(*refused) << "no relay: no channel";
+  EXPECT_EQ(served->WaitFor(1, 200ms), 0u);
+  EXPECT_FALSE(port->IsConnected(peer)) << "a direct link came up";
+
+  // The same device as a third party (a service the caller dials for its own needs): the gate does not hold it.
+  PeerReachRequest service;
+  service.role = PeerReachRole::ThirdParty;
+  const auto third = OpenByClassAndWait(*port, peer, service, pp::amp::ChannelClass::Control, 20s);
+  ASSERT_TRUE(third.has_value());
+  ASSERT_TRUE(*third) << third->error().message;
+  EXPECT_EQ(third->value().kind, PeerLinkKind::Direct);
+  a.host.SetAddressDisclosure(nullptr);
+  auto session = third->value().channel.session;
+  a.host.RunOnLane([&session]() { session.reset(); });
+}
+
+// The dial registry a product reaches through (MeshConnectivity::Dial) holds the audience too: its EnsureAssociation
+// refuses a peer outside it (DialErr::OutsideAudience) and dials nothing; asked for a ThirdParty, it dials.
+TEST_F(MeshPortTest, TheDialRegistryDialsAPeerOutsideTheAudienceOnlyAsAThirdParty) {
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  AddressDisclosureGate gate;
+  PublishContacts(gate, {});
+  a.host.SetAddressDisclosure(&gate);
+  const std::string peer = b.host.LocalPeerId();
+  ASSERT_TRUE(a.host.AmpGuest()->RegisterEndpoint(peer, b.LoopbackMultiaddr()));
+  IDialRegistry* dial = a.connectivity.Dial();
+  ASSERT_NE(dial, nullptr);
+  const auto dial_once = [&](std::optional<PeerReachRole> role) {
+    auto answer = std::make_shared<std::promise<DialRoe>>();
+    auto told = [answer](DialRoe r) { answer->set_value(std::move(r)); };
+    if (role) {
+      dial->EnsureAssociation(peer, *role, std::move(told));
+    } else {
+      dial->EnsureAssociation(peer, std::move(told));
+    }
+    auto future = answer->get_future();
+    if (future.wait_for(15s) != std::future_status::ready) {
+      return DialRoe(DialFailure::Of(DialErr::Generic, "no answer"));
+    }
+    return future.get();
+  };
+
+  const DialRoe refused = dial_once(std::nullopt);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().GetCode(), DialErr::OutsideAudience) << refused.error().message;
+  const DialRoe as_peer = dial_once(PeerReachRole::Peer);
+  ASSERT_FALSE(as_peer);
+  EXPECT_EQ(as_peer.error().GetCode(), DialErr::OutsideAudience) << as_peer.error().message;
+  std::this_thread::sleep_for(300ms);
+  EXPECT_FALSE(dial->IsConnected(peer)) << "a refused dial dialled";
+
+  const DialRoe dialled = dial_once(PeerReachRole::ThirdParty);
+  ASSERT_TRUE(dialled) << dialled.error().message;
+  for (int i = 0; i < 40 && !dial->IsConnected(peer); ++i) {
+    std::this_thread::sleep_for(50ms);
+  }
+  EXPECT_TRUE(dial->IsConnected(peer));
+  a.host.SetAddressDisclosure(nullptr);
+}
+
+// A contact outside the audience is a peer: an introducer reads the asker's addresses, so the punch walk never asks
+// it, linked or not, and never dials it for that. A seed is a third party and is asked as any introducer, the same
+// device too.
+TEST_F(MeshPortTest, AContactOutsideTheAudienceIsNeverAskedToIntroduceAndASeedIs) {
+  Node a;
+  Node c;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(c.Start());
+  const std::string target = "12D3KooWAudienceFloorTargetOfTheWalk";
+  const std::string contact = c.host.LocalPeerId();
+  AddressDisclosureGate gate;
+  PublishContacts(gate, {target});
+  a.host.SetAddressDisclosure(&gate);
+  ASSERT_TRUE(a.host.RegisterEndpoint(contact, c.LoopbackMultiaddr()));
+  MeshPunchIntroducers introducers{{contact}, {}};
+  PunchIntroducerWalk walk;
+  walk.SetDeps({[&a]() { return &a.host; }, [&introducers]() { return introducers; }, {}});
+  const auto walk_once = [&](const std::string& toward = "12D3KooWAudienceFloorTargetOfTheWalk",
+                             PeerReachRole role = PeerReachRole::Peer) {
+    auto answer = std::make_shared<std::promise<PunchIntroducerWalk::WalkRoe>>();
+    a.host.RunOnLane([&walk, toward, role, answer]() {
+      walk.TryColdPunchAsync(
+          toward, [answer](PunchIntroducerWalk::WalkRoe r) { answer->set_value(std::move(r)); }, role);
+    });
+    auto future = answer->get_future();
+    if (future.wait_for(15s) != std::future_status::ready) {
+      return PunchIntroducerWalk::WalkRoe(
+          PunchIntroducerWalk::Failure::Of(PunchIntroducerWalk::Err::Generic, "no answer"));
+    }
+    return future.get();
+  };
+
+  const auto unlinked = walk_once();
+  ASSERT_FALSE(unlinked);
+  EXPECT_EQ(unlinked.error().GetCode(), PunchIntroducerWalk::Err::NoIntroducer) << unlinked.error().message;
+  std::this_thread::sleep_for(300ms);
+  EXPECT_FALSE(a.connectivity.Dial()->IsConnected(contact)) << "the contact was dialled to introduce";
+
+  // Linked now (it dialled in, here by hand): still not asked.
+  ASSERT_TRUE(c.host.RegisterEndpoint(a.host.LocalPeerId(), a.LoopbackMultiaddr()));
+  test::EnsureAssociation(c.host, a.host.LocalPeerId(), [](pp::amp::LinkRoe) {});
+  for (int i = 0; i < 100 && !a.connectivity.Dial()->IsConnected(contact); ++i) {
+    std::this_thread::sleep_for(50ms);
+  }
+  ASSERT_TRUE(a.connectivity.Dial()->IsConnected(contact));
+  const auto linked = walk_once();
+  ASSERT_FALSE(linked);
+  EXPECT_EQ(linked.error().GetCode(), PunchIntroducerWalk::Err::NoIntroducer) << linked.error().message;
+
+  // The same device as a seed: asked. It knows no target, so the walk is exhausted.
+  introducers.seed_peer_ids = {contact};
+  const auto as_seed = walk_once();
+  ASSERT_FALSE(as_seed);
+  EXPECT_EQ(as_seed.error().GetCode(), PunchIntroducerWalk::Err::IntroducersExhausted) << as_seed.error().message;
+
+  // A target outside the audience: refused as a Peer before any introducer is asked; as a third party (a hop), walked.
+  const std::string outside = "12D3KooWAudienceFloorHopOutsideTheAudience";
+  const auto held = walk_once(outside);
+  ASSERT_FALSE(held);
+  EXPECT_EQ(held.error().GetCode(), PunchIntroducerWalk::Err::OutsideAudience) << held.error().message;
+  const auto hop = walk_once(outside, PeerReachRole::ThirdParty);
+  ASSERT_FALSE(hop);
+  EXPECT_EQ(hop.error().GetCode(), PunchIntroducerWalk::Err::IntroducersExhausted) << hop.error().message;
+  a.host.SetAddressDisclosure(nullptr);
+}
+
+// Warm looks no peer outside the audience up, and a mark with no link dials nothing; as a third party, the same Warm
+// finds the peer through the DHT.
+TEST_F(MeshPortTest, WarmLooksUpNoPeerOutsideTheAudience) {
+  Node s;
+  Node a;
+  Node b;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  const auto dht_config = [](Node& node, std::vector<std::string> query, bool participate) {
+    AmpDhtProtocolConfig config;
+    config.local_peer_id = node.host.LocalPeerId();
+    config.listen_multiaddrs = {node.LoopbackMultiaddr()};
+    config.current_listen_multiaddrs = [ma = node.LoopbackMultiaddr()]() { return std::vector<std::string>{ma}; };
+    config.device_signing_secret = node.secret_key;
+    config.device_signing_public = node.public_key;
+    config.query_peer_keys = std::move(query);
+    config.participate = participate;
+    node.host.ConfigureAmpDht(std::move(config));
+  };
+  dht_config(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  dht_config(b, {s.host.LocalPeerId()}, true);
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  dht_config(a, {s.host.LocalPeerId()}, false);
+  const std::string peer = b.host.LocalPeerId();
+  const auto s_holds = [&]() {
+    for (const PeerRoutingRecord& record : s.host.DhtNodes()) {
+      if (record.peer_id == peer) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (int i = 0; i < 100 && !s_holds(); ++i) {
+    std::this_thread::sleep_for(100ms);
+  }
+  ASSERT_TRUE(s_holds());
+  AddressDisclosureGate gate;
+  PublishContacts(gate, {});
+  a.host.SetAddressDisclosure(&gate);
+
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  port->Warm(peer);
+  std::this_thread::sleep_for(3s);
+  EXPECT_FALSE(a.connectivity.Dial()->IsDialable(peer)) << "Warm looked the peer up";
+  port->ClearWarm(peer);
+
+  // As a third party the gate does not hold it: Warm looks it up.
+  port->Warm(peer, PeerReachRole::ThirdParty);
+  for (int i = 0; i < 100 && !a.connectivity.Dial()->IsDialable(peer); ++i) {
+    std::this_thread::sleep_for(100ms);
+  }
+  EXPECT_TRUE(a.connectivity.Dial()->IsDialable(peer)) << "as a third party, Warm looked it up";
+  port->ClearWarm(peer);
+
+  // An address known now, and no link: a Peer's Warm brings none up (Amp's mark dials nothing).
+  port->Warm(peer);
+  std::this_thread::sleep_for(2s);
+  EXPECT_FALSE(a.connectivity.Dial()->IsConnected(peer)) << "Warm dialled the peer";
+  port->ClearWarm(peer);
+  a.host.SetAddressDisclosure(nullptr);
+}
+
 // The disclosure gate's mode (v12): ExistingLinkOnly opens on a link that is up, or answers NoAddress at once and dials
 // nothing — even with an address registered (a peer outside the audience). Once a reach made the link, it opens there.
 TEST_F(MeshPortTest, ExistingLinkOnlyNeverDialsAndOpensOnALinkThatIsUp) {
@@ -522,6 +747,66 @@ TEST_F(MeshPortTest, AnExistingLinkOnlyOpenWhoseLinkGoesBeforeItsOpenRunsAnswers
   EXPECT_FALSE(port->IsConnected(peer)) << "a link to the peer came up";
   EXPECT_NE(port->LinkSnapshot(peer).phase, pp::amp::PeerLinkPhase::Dialing);
   EXPECT_EQ(served->WaitFor(2, 100ms), 1u) << "the peer took a second channel";
+}
+
+// An open toward a peer outside the audience goes on the link its reach settled on, never by key: a link that goes
+// after the reach settled and before Amp's open runs answers LinkGone, and the peer's registered address is not
+// dialled.
+TEST_F(MeshPortTest, AnOpenTowardAPeerOutsideTheAudienceWhoseLinkGoesBeforeItsOpenRunsDialsNothing) {
+  auto served = std::make_shared<Served>();
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  ASSERT_TRUE(a.host.AmpGuest()->RegisterEndpoint(b.host.LocalPeerId(), b.LoopbackMultiaddr()));
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  const std::string peer = b.host.LocalPeerId();
+  const auto dialed = OpenByClassAndWait(*port, peer, PeerReachRequest{}, pp::amp::ChannelClass::Control, 20s);
+  ASSERT_TRUE(dialed.has_value());
+  ASSERT_TRUE(*dialed) << dialed->error().message;
+  ASSERT_EQ(served->WaitFor(1, 5s), 1u);
+  auto first = dialed->value().channel.session;
+  a.host.RunOnLane([&first]() { first.reset(); });
+  ASSERT_TRUE(port->IsConnected(peer));
+  AddressDisclosureGate gate;
+  PublishContacts(gate, {});
+  a.host.SetAddressDisclosure(&gate);
+
+  // On the link that is up: the open is answered there.
+  const auto on_link = OpenByClassAndWait(*port, peer, PeerReachRequest{}, pp::amp::ChannelClass::Control, 10s);
+  ASSERT_TRUE(on_link.has_value());
+  ASSERT_TRUE(*on_link) << on_link->error().message;
+  ASSERT_EQ(served->WaitFor(2, 5s), 2u);
+  auto second = on_link->value().channel.session;
+  a.host.RunOnLane([&second]() { second.reset(); });
+
+  auto& runtime = MeshHostInternal::Amp(a.host)->Runtime();
+  auto answer = std::make_shared<std::promise<MeshPortOpenRoe>>();
+  auto future = answer->get_future();
+  a.host.RunOnLane([&]() {
+    port->Open(peer, PeerReachRequest{}, pp::amp::ChannelClass::Control, 10s, {},
+               [answer](MeshPortOpenRoe r) { answer->set_value(std::move(r)); });
+    // As in the ExistingLinkOnly row above: the link torn down after the open's check, before its Amp step.
+    runtime.PostToIo([&runtime, peer]() {
+      for (int i = 0; i < 40; ++i) {
+        runtime.PostToIo([] {});
+      }
+      (void)runtime.RequestDropLink(peer);
+    });
+  });
+  ASSERT_EQ(future.wait_for(15s), std::future_status::ready);
+  const MeshPortOpenRoe opened = future.get();
+  ASSERT_FALSE(opened) << "answered with a channel";
+  EXPECT_EQ(opened.error().GetCode(), PortOpenErr::LinkGone) << opened.error().message;
+  std::this_thread::sleep_for(300ms);
+  EXPECT_FALSE(port->IsConnected(peer)) << "a link to the peer came up";
+  EXPECT_NE(port->LinkSnapshot(peer).phase, pp::amp::PeerLinkPhase::Dialing);
+  EXPECT_EQ(served->WaitFor(3, 100ms), 2u) << "the peer took a third channel";
+  a.host.SetAddressDisclosure(nullptr);
 }
 
 // Published (MeshHost::PublishLinkState, as a product's mesh owner turns it on), a port's link-state reads never wait
@@ -1253,6 +1538,51 @@ TEST_F(MeshPortTest, AfterMissLooksAPeerUpOnlyOnceAReachToItMissed) {
   EXPECT_EQ(served->WaitFor(1, 5s), 1u);
   auto session = opened->value().channel.session;
   a.host.RunOnLane([&session]() { session.reset(); });
+}
+
+// After a miss, the lookup looks up no peer outside the audience: one the audience leaves out (a contact not marked
+// Friendly, under Friendly), one the published policy does not know, and any while nothing is published.
+TEST_F(MeshPortTest, AfterAMissAPeerOutsideTheAudienceIsNotLookedUp) {
+  Node s;
+  Node a;
+  Node b;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(b, {s.host.LocalPeerId()}, true);
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(a, {s.host.LocalPeerId()}, false);
+  ASSERT_TRUE(WaitHeld(s, b.host.LocalPeerId()));
+  MeshHopPolicy after_miss;
+  after_miss.dht_lookup = MeshDhtLookup::AfterMiss;
+  a.connectivity.SetHopPolicy(after_miss);
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  const std::string peer = b.host.LocalPeerId();
+
+  AddressDisclosurePolicy not_friendly;
+  not_friendly.audience = DirectAudience::Friendly;
+  not_friendly.contacts.insert(peer);
+  AddressDisclosurePolicy unknown; // contacts only, and B is none
+  const std::vector<std::pair<const char*, std::optional<AddressDisclosurePolicy>>> cases = {
+      {"a contact not marked Friendly", not_friendly},
+      {"a peer the policy does not know", unknown},
+      {"nothing published", std::nullopt}};
+  for (const auto& [name, policy] : cases) {
+    AddressDisclosureGate gate;
+    if (policy) {
+      gate.Publish(*policy);
+    }
+    a.host.SetAddressDisclosure(&gate);
+    const auto opened = OpenAndWait(*port, peer, 20s);
+    ASSERT_TRUE(opened.has_value()) << name;
+    EXPECT_FALSE(*opened) << name << ": no relay here, so the circuit is the only way";
+    std::this_thread::sleep_for(1500ms); // a lookup of B at S answers within a few ms here
+    EXPECT_FALSE(a.connectivity.Dial()->IsDialable(peer)) << name << ": B was looked up after the miss";
+    a.host.SetAddressDisclosure(nullptr);
+  }
 }
 
 // docs/DHT.md § 4.4: after a reach to what the host holds missed, the lookup looks past it. B went and nothing newer is
@@ -2156,6 +2486,62 @@ TEST_F(MeshPortTest, AMissTheReachRecordTakesStartsTheLookupBesideTheReach) {
   EXPECT_LT(took, 8s) << "the reach's next dial went to the record's address; its 12 s direct budget was not spent";
   EXPECT_EQ(a.connectivity.Dial()->PreferredMultiaddr(peer), b.LoopbackMultiaddr()) << "B's record, registered";
   EXPECT_EQ(a.connectivity.ReachFacts(peer).state, PeerReachState::Live);
+}
+
+// The lookup beside a reach looks up no peer outside the audience either. B is a contact when its open starts, so the
+// reach dials the address held for it, where C answers as itself: a miss the reach record takes, which starts the
+// lookup beside the reach. B leaves the audience as that dial's attempt ends, before the lookup beside the reach runs:
+// nothing is looked up, and B's address stays the one the open started with.
+TEST_F(MeshPortTest, TheLookupBesideAReachLooksUpNoPeerOutsideTheAudience) {
+  Node s;
+  Node a;
+  Node b;
+  Node c;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  ASSERT_TRUE(c.Start());
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(a, {s.host.LocalPeerId()}, false);
+  auto port = a.connectivity.Port(kEcho, pp::amp::BulkChannelPolicy());
+  ASSERT_NE(port, nullptr);
+  const std::string peer = b.host.LocalPeerId();
+  std::string answered_by_c = c.LoopbackMultiaddr().substr(0, c.LoopbackMultiaddr().find("/p2p/"));
+  answered_by_c += "/p2p/";
+  answered_by_c += peer;
+  ASSERT_TRUE(StoreOwnRecord(b, s, 1000, 60, {b.LoopbackMultiaddr()}));
+
+  AddressDisclosurePolicy with_b;
+  with_b.audience = DirectAudience::Contacts;
+  with_b.contacts.insert(peer);
+  AddressDisclosurePolicy not_friendly = with_b;
+  not_friendly.audience = DirectAudience::Friendly;
+  AddressDisclosurePolicy unknown;
+  for (const auto& [name, outside] : std::vector<std::pair<const char*, AddressDisclosurePolicy>>{
+           {"a contact not marked Friendly", not_friendly}, {"a peer the policy does not know", unknown}}) {
+    ASSERT_TRUE(a.connectivity.Dial()->RegisterEndpoints(peer, {answered_by_c})) << name;
+    AddressDisclosureGate gate;
+    gate.Publish(with_b);
+    a.host.SetAddressDisclosure(&gate);
+    auto left = std::make_shared<std::atomic<bool>>(false);
+    // The listener outlives this case (one per stack): it acts once, for this case's gate, while `left` is unset.
+    (void)MeshHostInternal::Amp(a.host)->Runtime().AddLinkEventListener(
+        [left, peer, gate_at = &gate, outside](const pp::amp::LinkEvent& e) {
+          if ((e.peer_id == peer || e.dial_key == peer) && e.kind != pp::amp::LinkEvent::Kind::Connected &&
+              !left->exchange(true)) {
+            gate_at->Publish(outside); // as the dial's attempt ends, on the lane
+          }
+        });
+    const auto opened = OpenAndWait(*port, peer, 12s);
+    ASSERT_TRUE(opened.has_value()) << name;
+    ASSERT_TRUE(left->load()) << name << ": the reach dialled B's held address";
+    std::this_thread::sleep_for(1500ms); // a lookup of B at S answers within a few ms here
+    EXPECT_NE(a.connectivity.Dial()->PreferredMultiaddr(peer), b.LoopbackMultiaddr())
+        << name << ": B's record was looked up beside the reach";
+    a.host.SetAddressDisclosure(nullptr);
+  }
 }
 
 /** A private IPv4 of this host's own that a dial reaches (on one of its /24s, OnOurLan), or none. */

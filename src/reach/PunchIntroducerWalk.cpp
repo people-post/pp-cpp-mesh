@@ -9,6 +9,7 @@
 
 #include <memory>
 #include <unordered_set>
+#include <vector>
 namespace pp::mesh {
 namespace {
 
@@ -38,6 +39,9 @@ PunchIntroducerWalk::Failure PunchIntroducerWalk::WrapPunchFailure(const PunchFa
       break;
     case PunchErr::PunchFailed:
       code = Err::NoPath;
+      break;
+    case PunchErr::OutsideAudience:
+      code = Err::OutsideAudience;
       break;
     default:
       code = Err::Failed;
@@ -69,7 +73,7 @@ std::function<void(std::function<void()>)> PunchIntroducerWalk::PostIo() const {
   return chat ? chat->io.post_io : std::function<void(std::function<void()>)>{};
 }
 
-void PunchIntroducerWalk::TryColdPunchAsync(const std::string& target_peer_id, Done on_done) {
+void PunchIntroducerWalk::TryColdPunchAsync(const std::string& target_peer_id, Done on_done, const PeerReachRole role) {
   MeshHost* m = mesh();
   auto circuit = m ? MeshHostInternal::CircuitDeps(*m) : std::nullopt;
   auto* punch = m ? MeshHostInternal::AmpPunch(*m) : nullptr;
@@ -77,8 +81,16 @@ void PunchIntroducerWalk::TryColdPunchAsync(const std::string& target_peer_id, D
     on_done(Failure::Of(Err::Unavailable, "amp punch unavailable"));
     return;
   }
+  if (role == PeerReachRole::Peer && !MeshHostInternal::AllowsDirect(*m, target_peer_id)) {
+    on_done(Failure::Of(Err::OutsideAudience, "punch walk: the target is outside the direct-connections audience"));
+    return;
+  }
   IChatPeerLinks* links = &circuit->links;
   MeshPunchIntroducers introducers = deps_.introducers ? deps_.introducers() : MeshPunchIntroducers{};
+  // A contact is a peer: an introducer reads the asker's addresses, so one outside the audience is never asked as a
+  // contact. A seed is a third party, asked as any introducer (the same device listed as a seed too).
+  std::erase_if(introducers.contact_peer_ids,
+                [m](const std::string& id) { return !MeshHostInternal::AllowsDirect(*m, id); });
   auto is_conn = [links](const std::string& id) { return links->IsConnected(id); };
   // Dialable now: an address, and not held down by the record (a link that is up counts whatever it says).
   auto has_ep = [links, facts = deps_.reach_facts, now = PeerReachRecord::NowMs()](const std::string& id) {
@@ -98,7 +110,7 @@ void PunchIntroducerWalk::TryColdPunchAsync(const std::string& target_peer_id, D
   };
   auto attempt = std::make_shared<IntroAttempt>();
   std::weak_ptr<IntroAttempt> weak = attempt;
-  attempt->try_next = [this, weak, punch, target_peer_id, introducers = std::move(introducers), has_ep, is_conn,
+  attempt->try_next = [this, weak, punch, role, target_peer_id, introducers = std::move(introducers), has_ep, is_conn,
                        on_done = std::move(on_done)]() {
     auto self = weak.lock();
     if (!self) {
@@ -134,19 +146,17 @@ void PunchIntroducerWalk::TryColdPunchAsync(const std::string& target_peer_id, D
       return;
     }
     self->tried.insert(*intro);
+    auto on_punched = [self, on_done](AmpPunchCoordinator::PunchRoe punched) {
+      if (!punched && AnotherIntroducerMayHelp(punched.error().GetCode())) {
+        self->try_next();
+        return;
+      }
+      CompletePunch(on_done, std::move(punched));
+    };
     if (!is_conn(*intro)) {
       ++self->cold;
     }
-    punch->TryColdPunchAsync(
-        *intro, target_peer_id, punch->LocalCandidateAddrs(),
-        [self, on_done](AmpPunchCoordinator::PunchRoe punched) {
-          if (!punched && AnotherIntroducerMayHelp(punched.error().GetCode())) {
-            self->try_next();
-            return;
-          }
-          CompletePunch(on_done, std::move(punched));
-        },
-        2000);
+    punch->TryColdPunchAsync(*intro, target_peer_id, punch->LocalCandidateAddrs(), std::move(on_punched), 2000, role);
   };
   attempt->try_next();
 }
@@ -157,6 +167,10 @@ void PunchIntroducerWalk::TryUpgradePunchAsync(const std::string& introducer_pee
   auto* punch = m ? MeshHostInternal::AmpPunch(*m) : nullptr;
   if (!punch || !punch->IsStarted()) {
     on_done(Failure::Of(Err::Unavailable, "amp punch unavailable"));
+    return;
+  }
+  if (!MeshHostInternal::AllowsDirect(*m, target_peer_id)) {
+    on_done(Failure::Of(Err::OutsideAudience, "punch walk: the target is outside the direct-connections audience"));
     return;
   }
   punch->TryUpgradePunchAsync(

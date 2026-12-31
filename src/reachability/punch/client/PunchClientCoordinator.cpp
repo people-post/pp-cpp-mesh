@@ -19,6 +19,11 @@ std::vector<uint8_t> JsonToBody(const std::string& json_utf8) {
   return {json_utf8.begin(), json_utf8.end()};
 }
 
+PunchFailure OutsideAudience() {
+  return PunchFailure::Of(PunchErr::OutsideAudience,
+                          "punch: the target is outside the direct-connections audience (relay only)");
+}
+
 } // namespace
 
 PunchClientCoordinator::PunchClientCoordinator(pp::amp::AmpRuntime& runtime) : runtime_(runtime) {}
@@ -26,8 +31,9 @@ PunchClientCoordinator::PunchClientCoordinator(pp::amp::AmpRuntime& runtime) : r
 void PunchClientCoordinator::TryColdPunchAsync(const std::string& introducer_peer_key,
                                                const std::string& target_peer_id,
                                                const std::vector<std::string>& my_addrs,
-                                               std::function<void(PunchRoe)> on_done, int window_ms) {
-  RunPunchAsync(introducer_peer_key, target_peer_id, my_addrs, window_ms, "cold", std::move(on_done));
+                                               std::function<void(PunchRoe)> on_done, int window_ms,
+                                               const PeerReachRole role) {
+  RunPunchAsync(introducer_peer_key, target_peer_id, my_addrs, window_ms, "cold", std::move(on_done), role);
 }
 
 void PunchClientCoordinator::TryUpgradePunchAsync(const std::string& introducer_peer_key,
@@ -50,6 +56,17 @@ void PunchClientCoordinator::TrySignalingPunchBurstAsync(const std::vector<std::
   if (sanitized.empty()) {
     on_done(PunchRoe::error(Failure::Of(Err::InvalidRequest, "punch: no peer candidates")));
     return;
+  }
+  if (disclosure_.load(std::memory_order_acquire)) {
+    for (const std::string& ma : sanitized) {
+      const auto parsed = pp::amp::ParseAdpMultiaddr(ma);
+      if (!parsed || parsed->peer_id.empty() || !AllowsTarget(parsed->peer_id)) {
+        // Under an audience a burst names its peer in each address: one it cannot name, or one outside the
+        // audience, is not burst at.
+        on_done(PunchRoe::error(OutsideAudience()));
+        return;
+      }
+    }
   }
   std::string remote_peer_id;
   for (const std::string& ma : sanitized) {
@@ -112,7 +129,8 @@ PunchClientCoordinator::PunchRoe PunchClientCoordinator::RunPunch(const std::str
 
 void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_key, const std::string& target_peer_id,
                                            const std::vector<std::string>& my_addrs, int window_ms,
-                                           const std::string& reason, std::function<void(PunchRoe)> on_done) {
+                                           const std::string& reason, std::function<void(PunchRoe)> on_done,
+                                           const PeerReachRole role) {
   auto settled = std::make_shared<std::atomic<bool>>(false);
   auto finish_once = std::make_shared<std::function<void(PunchRoe)>>();
   *finish_once = [on_done = std::move(on_done), settled](PunchRoe value) {
@@ -128,12 +146,16 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
     (*finish_once)(PunchRoe::error(Failure::Of(Err::NotStarted, "amp punch coordinator not started")));
     return;
   }
-  if (!runtime_.GetLinkSnapshot(introducer_peer_key).has_endpoint) {
-    (*finish_once)(PunchRoe::error(Failure::Of(Err::EndpointNotRegistered, "introducer endpoint not registered")));
-    return;
-  }
   if (target_peer_id.empty()) {
     (*finish_once)(PunchRoe::error(Failure::Of(Err::InvalidRequest, "empty target_peer_id")));
+    return;
+  }
+  if (role == PeerReachRole::Peer && !AllowsTarget(target_peer_id)) {
+    (*finish_once)(PunchRoe::error(OutsideAudience()));
+    return;
+  }
+  if (!runtime_.GetLinkSnapshot(introducer_peer_key).has_endpoint) {
+    (*finish_once)(PunchRoe::error(Failure::Of(Err::EndpointNotRegistered, "introducer endpoint not registered")));
     return;
   }
   const auto sanitized = SanitizePunchAddrs(my_addrs);

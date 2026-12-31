@@ -51,12 +51,13 @@ Amp's `LinkErr`, name for name and value for value — its own enum, not an alia
 | 12 | `ChannelOpenFailed` | the channel open was refused, or the mux failed |
 | 13 | `VersionMismatch` | the peer speaks another wire or MSH version: it answered, and it or this side must update (`message` says which) |
 | 14 | `Generic` | unclassified |
+| 15 | `OutsideAudience` | the mesh's own (no Amp code): a peer outside the host's audience, not dialled (below) |
 
 Before v10.1.0 the port lacked `VersionMismatch` and cast Amp's code across by number: Amp's
 `VersionMismatch` (13) read as the port's `Generic` (13), and Amp's `Generic` (14) as no code at all.
 
 What keeps the two in step: `MeshPorts.cpp` asserts each code's value equal to Amp's (`static_assert`, one per
-code; `Generic` last in both, so neither has a code between them that the other lacks), and `ToMeshLinkErr`
+code; `Generic` last of Amp's in both, so neither has a code between them that the other lacks), and `ToMeshLinkErr`
 names every Amp code in a `switch` without `default`, where a missing case is an error on every compiler — a code
 Amp adds does not build until the port has it. `MeshLinkErrTest.EveryAmpCodeCrossesAsItself` walks every Amp
 value through the map.
@@ -69,6 +70,15 @@ redialed: the peer would answer the same). A punch introducer whose target leg f
 `target_unknown`, so the initiator asks another introducer. A nested link over a circuit that fails so is
 `NestedFailed`, like any nested miss (Amp's text says the version). `PeerReachRecord` marks the peer Down
 `VersionMismatch` from Amp's link event either way.
+
+`OutsideAudience` is the floor of the host's address-disclosure gate (`MeshHost::SetAddressDisclosure`): the target
+is a peer (`PeerReachRole::Peer`) this node starts nothing direct toward; a `ThirdParty` never answers it. Each
+owning layer has it, appended after `Generic`: `DialErr` (`IDialRegistry::EnsureAssociation` refuses the key; the
+mesh's own code, never Amp's), `PunchErr` (the punch client refuses the target before any introducer is asked; a
+signaling burst toward it too), `PunchIntroducerWalk::Err` (from the punch, or the walk's own check; the walk asks
+no other introducer for it) and `PeerReachCoordinator::Err` (a direct upgrade refused). Circuit reach reads the
+walk's as `PunchFailed`; a port open reads the reach's as `Unreachable`. A switch over one of these four enums
+without `default` needs the new case.
 
 ## Codes on the wire
 

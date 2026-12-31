@@ -50,6 +50,10 @@ TEST(PunchIntroducerWalkTest, AnotherIntroducerOnlyWhenThisOneCannotGetThere) {
       << "this introducer needs an update; another may not";
   EXPECT_FALSE(PunchIntroducerWalk::AnotherIntroducerMayHelp(PunchErr::Declined)) << "the target said no";
   EXPECT_FALSE(PunchIntroducerWalk::AnotherIntroducerMayHelp(PunchErr::PunchFailed)) << "it ran; no path";
+  EXPECT_FALSE(PunchIntroducerWalk::AnotherIntroducerMayHelp(PunchErr::OutsideAudience))
+      << "the target is outside this node's audience, whoever introduces";
+  EXPECT_EQ(PunchIntroducerWalk::WrapPunchFailure(PunchFailure::Of(PunchErr::OutsideAudience, "out")).GetCode(),
+            PunchIntroducerWalk::Err::OutsideAudience);
   const auto declined = PunchIntroducerWalk::WrapPunchFailure(PunchFailure::Of(PunchErr::Declined, "no"));
   EXPECT_EQ(declined.GetCode(), PunchIntroducerWalk::Err::Declined);
   EXPECT_NE(declined.message.find("no"), std::string::npos) << "the punch's chain stays in the message";

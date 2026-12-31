@@ -66,6 +66,7 @@ PortOpenErr PortOpenErrOf(const PeerReachCoordinator::Err err) {
     case Err::CircuitFailed:
     case Err::NotConnected:
     case Err::Generic:
+    case Err::OutsideAudience: // a direct upgrade's refusal; an open goes through a relay instead
       return PortOpenErr::Unreachable;
   }
   return PortOpenErr::Unreachable;
@@ -102,6 +103,8 @@ const char* PeerReachErrName(const PeerReachCoordinator::Err err) {
       return "VersionMismatch";
     case Err::Generic:
       return "Generic";
+    case Err::OutsideAudience:
+      return "OutsideAudience";
   }
   return "?";
 }
@@ -464,8 +467,8 @@ bool MeshPort::LookUpAfterMiss(const AttemptPtr& attempt, const PeerReachCoordin
     OpenOnLane(attempt); // it registered a record: one more reach, as after any lookup after a miss
     return true;
   }
-  if (attempt->looked_up) {
-    return false;
+  if (attempt->looked_up || HeldByAudience(attempt->peer_id, attempt->request.role)) {
+    return false; // a peer outside the audience is never looked up
   }
   MeshConnectivity* connectivity = nullptr;
   {
@@ -516,7 +519,7 @@ void MeshPort::RankHelperAsCarrier(const AttemptPtr& attempt, const std::string&
   }
 }
 
-bool MeshPort::ShouldLookUp(const std::string& peer_id) const {
+bool MeshPort::ShouldLookUp(const std::string& peer_id, const PeerReachRole role) const {
   MeshConnectivity* connectivity = nullptr;
   {
     std::lock_guard lock(mu_);
@@ -526,7 +529,20 @@ bool MeshPort::ShouldLookUp(const std::string& peer_id) const {
     return false;
   }
   IDialRegistry* dial = connectivity->Dial();
-  return dial && !dial->IsDialable(peer_id) && !dial->IsConnected(peer_id);
+  return dial && !HeldByAudience(peer_id, role) && !dial->IsDialable(peer_id) && !dial->IsConnected(peer_id);
+}
+
+bool MeshPort::HeldByAudience(const std::string& peer_id, const PeerReachRole role) const {
+  if (role != PeerReachRole::Peer) {
+    return false;
+  }
+  MeshConnectivity* connectivity = nullptr;
+  {
+    std::lock_guard lock(mu_);
+    connectivity = connectivity_;
+  }
+  IDialRegistry* dial = connectivity ? connectivity->Dial() : nullptr;
+  return dial && !dial->AllowsDirect(peer_id);
 }
 
 void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
@@ -560,7 +576,7 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
   // ExistingLinkOnly finds no address of its own: a lookup would register one for a peer it may not reach. Named
   // relays come before a lookup (HR005): the lookup is for when they and the addresses fail.
   if (!attempt->looked_up && !attempt->asked_early && !ExistingLinkOnly(attempt->request) && !relays_named &&
-      ShouldLookUp(peer_id)) {
+      ShouldLookUp(peer_id, attempt->request.role)) {
     // No address for the peer: ask the DHT first (what a product did before an invite), then go on either way.
     attempt->looked_up = true;
     attempt->asked_early = true;
@@ -665,8 +681,8 @@ void MeshPort::WatchDialMiss(const AttemptPtr& attempt) {
 void MeshPort::LookUpBeside(const AttemptPtr& attempt) {
   attempt->miss_watch.reset();
   if (attempt->answered.load(std::memory_order_acquire) || attempt->looked_up || attempt->reach_id == 0 ||
-      attempt->reached) {
-    return; // answered, looked up already, or the reach is over
+      attempt->reached || HeldByAudience(attempt->peer_id, attempt->request.role)) {
+    return; // answered, looked up already, the reach is over, or the peer is outside the audience
   }
   MeshConnectivity* connectivity = nullptr;
   {
@@ -800,6 +816,24 @@ void MeshPort::OpenThroughAmp(const AttemptPtr& attempt) {
     return;
   }
   const std::string& key = attempt->peer_id;
+  if (!ExistingLinkOnly(attempt->request) && HeldByAudience(key, attempt->request.role)) {
+    // A peer outside the audience: on the link the reach settled on, taken here on the lane, as ExistingLinkOnly
+    // opens (an open by key dials when no link is up). A link that went meanwhile answers LinkGone; nothing dials.
+    const auto link = ConnectedLinkOf(key);
+    if (!link) {
+      Forget(attempt);
+      (void)attempt->Answer(Fail(PortOpenErr::LinkGone,
+                                 "mesh port: the peer's link went before the open (outside "
+                                 "the direct-connections audience: no dial)"));
+      return;
+    }
+    if (attempt->cls) {
+      amp->Open(*link, *attempt->cls, remaining, std::move(attempt->handlers), std::move(opened_cb));
+    } else {
+      amp->Open(*link, remaining, std::move(attempt->handlers), std::move(opened_cb));
+    }
+    return;
+  }
   if (ExistingLinkOnly(attempt->request)) {
     // On the link up now, taken here on the lane: Amp's open on a link starts no dial. A link that goes before the
     // channel opens answers as one that went before this check. The channel stays on that link.
@@ -832,11 +866,11 @@ void MeshPort::OpenThroughAmp(const AttemptPtr& attempt) {
   }
 }
 
-void MeshPort::Warm(const std::string& peer_id) {
+void MeshPort::Warm(const std::string& peer_id, const PeerReachRole role) {
   if (!lane_) {
     return;
   }
-  lane_->Post([weak = weak_from_this(), peer_id]() {
+  lane_->Post([weak = weak_from_this(), peer_id, role]() {
     auto self = weak.lock();
     if (!self) {
       return;
@@ -857,7 +891,7 @@ void MeshPort::Warm(const std::string& peer_id) {
       std::lock_guard lock(self->mu_);
       connectivity = self->connectivity_;
     }
-    if (connectivity && self->ShouldLookUp(peer_id)) {
+    if (connectivity && self->ShouldLookUp(peer_id, role)) {
       // No address yet: the DHT's first (Early alone), so the warm link has somewhere to go (a product's prefetch).
       connectivity->LookUpPeer(peer_id, [warm](bool /*known*/) { warm(); });
       return;

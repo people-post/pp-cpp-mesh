@@ -23,6 +23,9 @@ public:
 
   void SetAmpLinks(IChatPeerLinks* amp_links) { amp_links_ = amp_links; }
   void SetAmpCircuitHops(AmpCircuitHopRegistry* hops) { amp_hops_ = hops; }
+  /** The host's audience, read on each ask (AllowsDirect); none: every peer may be reached directly. */
+  void SetAllowsDirect(std::function<bool(const std::string&)> allows) { allows_direct_ = std::move(allows); }
+  bool AllowsDirect(const std::string& peer_key) const override { return !allows_direct_ || allows_direct_(peer_key); }
   /** AmpRuntime::PostToIo — mutations must run on the Amp IO strand (MeshPump). */
   void SetPostIo(std::function<void(std::function<void()>)> post_io) { post_io_ = std::move(post_io); }
 
@@ -126,11 +129,23 @@ public:
     return link.base.phase == pp::amp::PeerLinkPhase::Connected && link.path_kind == pp::amp::LinkPathKind::Punched;
   }
 
+  /** As a Peer: one outside the host's audience is refused (DialErr::OutsideAudience), and nothing is dialled. */
   void EnsureAssociation(const std::string& peer_key, DialCb on_done) override {
-    auto run = [this, peer_key, on_done = std::move(on_done)]() mutable {
+    EnsureAssociation(peer_key, PeerReachRole::Peer, std::move(on_done));
+  }
+
+  void EnsureAssociation(const std::string& peer_key, const PeerReachRole role, DialCb on_done) override {
+    auto run = [this, peer_key, role, on_done = std::move(on_done)]() mutable {
       if (!amp_links_) {
         if (on_done) {
           on_done(DialFailure::Of(DialErr::Generic, "dial registry not available"));
+        }
+        return;
+      }
+      if (role == PeerReachRole::Peer && !AllowsDirect(peer_key)) {
+        if (on_done) {
+          on_done(DialFailure::Of(DialErr::OutsideAudience,
+                                  "dial registry: the peer is outside the direct-connections audience"));
         }
         return;
       }
@@ -212,6 +227,7 @@ private:
   }
 
   IChatPeerLinks* amp_links_ = nullptr;
+  std::function<bool(const std::string&)> allows_direct_;
   AmpCircuitHopRegistry* amp_hops_ = nullptr;
   std::function<void(std::function<void()>)> post_io_;
 };
