@@ -77,10 +77,10 @@ public:
         held = std::move(on_done); // no answer: it answers when aborted
         return;
       }
-      ok = ensure_connects;
-      if (ok) {
+      ok = ensure_connects || ensure_answers_unconnected;
+      if (ensure_connects) {
         connected.insert(peer_key);
-      } else if (forget_on_miss) {
+      } else if (!ok && forget_on_miss) {
         endpoints.erase(peer_key);
       }
     }
@@ -159,6 +159,8 @@ public:
   IChatPeerLinks::Err miss_code = IChatPeerLinks::Err::DialInBackoff;
   /** A missed dial's key leaves the book (as a full dial book lets a key go). */
   bool forget_on_miss = false;
+  /** Dials answer ok with no link Connected (a handshake that ended without one). */
+  bool ensure_answers_unconnected = false;
   std::atomic<int> ensure_calls{0};
   std::atomic<int> clear_backoff_calls{0};
   std::atomic<int> drop_calls{0};
@@ -888,6 +890,22 @@ TEST_F(PeerReachCoordinatorTest, AReachTellsWhetherItsDialsFoundTheKeyOutOfTheBo
   EXPECT_EQ(NoneBooked(), std::optional<bool>(false)) << "a dial still out went out";
   booked.join();
   EXPECT_EQ(dial_->ensure_calls.load(), dials + 1);
+
+  // The same, and the dial is answered ok with no link Connected: it went out, though the reach ends without a link.
+  dial_->ensure_hangs = false;
+  dial_->ensure_answers_unconnected = true;
+  {
+    std::lock_guard lock(dial_->mu);
+    dial_->endpoints.erase(kPeer);
+  }
+  const int before_ok = dial_->ensure_calls.load();
+  std::thread booked_again([this] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    (void)dial_->RegisterEndpoint(kPeer, kPublicMa);
+  });
+  EXPECT_EQ(NoneBooked(), std::optional<bool>(false)) << "a dial answered ok went out";
+  booked_again.join();
+  EXPECT_GT(dial_->ensure_calls.load(), before_ok);
 }
 
 // The same-LAN dial before the seed park is one of the reach's dials: answered EndpointNotRegistered, it found the key

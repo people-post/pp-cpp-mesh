@@ -1916,10 +1916,10 @@ TEST_F(MeshPortTest, AfterAMissOnlyTheRecordALookupRegisteredLastReadsAsDialled)
 }
 
 // A found peer whose key the dial book let go (full: Amp keeps its keys to the links, the dials and a room past them):
-// the record a lookup registered last is held, but no dial went to it. The reach says its dials found the key out of
-// the book (PeerReachCoordinator::DialsSeen), and the lookup after its miss registers the record again, with no walk,
-// and the next reach connects. The peer names a relay nothing reaches, so the open asks the DHT only after its miss.
-TEST_F(MeshPortTest, AFoundPeerWhoseKeyTheDialBookLetGoIsRegisteredAgainAfterAMiss) {
+// the record a lookup registered last is held, but no dial went to it. The open's miss says the key was out of the book
+// (`relay_named`: the reach's dials, PeerReachCoordinator::DialsSeen; else the open found nothing to try), and the
+// lookup after it registers the record again, with no walk, and the next reach connects.
+void ReachAFoundPeerWhoseKeyTheDialBookLetGo(const bool relay_named) {
   auto served = std::make_shared<Served>();
   Node s;
   Node a;
@@ -1966,7 +1966,13 @@ TEST_F(MeshPortTest, AFoundPeerWhoseKeyTheDialBookLetGoIsRegisteredAgainAfterAMi
   ASSERT_TRUE(wait_dialable(false)) << "B's key let go";
   ASSERT_EQ(dht->LocalRecord(peer).value_or(PeerRoutingRecord{}).seq, 1000) << "its record still held";
 
-  a.connectivity.RegisterPeerRelays(peer, {"QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP"}); // no address anywhere
+  if (relay_named) {
+    a.connectivity.RegisterPeerRelays(peer, {"QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP"}); // no address anywhere
+  } else {
+    MeshHopPolicy policy; // no lookup before the reach: the open finds nothing to try
+    policy.dht_lookup = MeshDhtLookup::AfterMiss;
+    a.connectivity.SetHopPolicy(policy);
+  }
   auto port = a.connectivity.Port(kEcho, kCall);
   ASSERT_NE(port, nullptr);
   const DhtOpsStats before = dht->Stats();
@@ -1978,6 +1984,17 @@ TEST_F(MeshPortTest, AFoundPeerWhoseKeyTheDialBookLetGoIsRegisteredAgainAfterAMi
   EXPECT_EQ(served->WaitFor(1, 5s), 1u);
   auto session = opened->value().channel.session;
   a.host.RunOnLane([&session]() { session.reset(); });
+}
+
+// The peer names a relay nothing reaches, so the open asks the DHT only after its reach missed.
+TEST_F(MeshPortTest, AFoundPeerWhoseKeyTheDialBookLetGoIsRegisteredAgainAfterAMiss) {
+  ReachAFoundPeerWhoseKeyTheDialBookLetGo(/*relay_named=*/true);
+}
+
+// No relay and no lookup before the reach: the open finds nothing to try, a miss already, and the lookup after it reads
+// that as the key out of the book.
+TEST_F(MeshPortTest, AFoundPeerWhoseKeyTheDialBookLetGoIsRegisteredAgainWhenTheOpenFindsNothingToTry) {
+  ReachAFoundPeerWhoseKeyTheDialBookLetGo(/*relay_named=*/false);
 }
 
 // A dial Amp refuses for a key its book let go (EndpointNotRegistered) tells no link event: no failed dial, no attempt.
