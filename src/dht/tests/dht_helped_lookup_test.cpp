@@ -406,6 +406,22 @@ TEST(DhtHelpedLookupTest, ALookupWhoseHelpersServeNoDhtFailsNotServed) {
   EXPECT_EQ(CodeOf(found), Err::NotServed) << (found ? "" : found.error().message);
 }
 
+// A helper under its not-served hold is skipped, not asked: it gives no word in this lookup, and with the other helper
+// silent, nobody answered (§ 8.4).
+TEST(DhtHelpedLookupTest, AHelperHeldAsServingNoDhtIsNoReplyInTheNextLookup) {
+  const auto unused = [](const common::Object&, size_t) -> std::optional<common::Object> { return std::nullopt; };
+  Asker asker = Asker::Scripted(unused, unused);
+  for (pp::amp::AmpRuntime* helper : {asker.h->runtime_b, asker.h->runtime_r}) {
+    helper->RemoveProtocolHandler(kDhtProtocolId);
+    helper->SetRefuseUnhandledOpens(true);
+  }
+  ASSERT_EQ(CodeOf(asker.Find(kNobody)), Err::NotServed) << "both said so: both held";
+  asker.a->ForgetNotServed(asker.h->peer_id_b); // B's row changed; B is silent now
+  asker.h->io_b->SetDropRate(1.0);
+  const FoundRoe found = asker.Find(kNobody, 40'000);
+  EXPECT_EQ(CodeOf(found), Err::NobodyAnswered) << (found ? "" : found.error().message);
+}
+
 TEST(DhtHelpedLookupTest, AHelperThatDidNotWalkPassesTheLookupOnAndNoMissIsKept) {
   // An older server's answer (no `walked`, hints), and fields of the wrong type, read as no walk (§ 8.1).
   const auto older = [](const common::Object& request, size_t) {

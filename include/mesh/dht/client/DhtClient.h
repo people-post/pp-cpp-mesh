@@ -72,8 +72,9 @@ public:
      * A lookup's asks left this host and none was answered: no query peer a walk asked, no helper a helped lookup
      * asked, replied at all (docs/DHT.md § 4.4). This host's own count, never a helper's word: a reply of any kind, a
      * refusal or an error reply included (IsPeersWord), is an answer. The message is the last ask's failure. No miss,
-     * as `Timeout` is not. After `NoHelpers`. Asks this host refused itself (IsLocalRefusal) never left: a walk all of
-     * whose asks were refused here fails `ConcurrencyLimit`, a helped lookup `NoHelpers`.
+     * as `Timeout` is not. After `NoHelpers`. Asks this host refused itself (IsLocalRefusal) or that ended here
+     * (EndedHere: no address known, the not-served hold) never left: a walk all of whose asks were refused here fails
+     * `ConcurrencyLimit`, a helped lookup `NoHelpers`.
      */
     NobodyAnswered,
   };
@@ -171,6 +172,12 @@ public:
    * pace refused it. No fact about the peer: a walk counts it not asked (DhtLookupReply::NotAsked).
    */
   static bool IsLocalRefusal(Err code) { return code == Err::ConcurrencyLimit; }
+  /**
+   * An ask that ended before anything left this host, with no word of the peer's in it: the client stopped, no address
+   * is known for the peer (EndpointNotRegistered), or the peer's not-served hold answered for it (`NotServed` from the
+   * hold, not from the peer). Neither a reply nor an ask that left: the walk and the helped lookup read it alike.
+   */
+  static bool EndedHere(const Failure& failure);
   /** What a `ping` learned of the peer it went to. */
   enum class PingHeard {
     /** It answered as itself and takes part. */
@@ -374,8 +381,13 @@ private:
     Failure last_failure = Failure::Of(Err::NotFound, "find_peer not found");
     /** Asks that failed as refusals (`IsRefusal`): the peer cannot serve us, it did not just stay silent. */
     size_t refused = 0;
-    /** Asks that failed with the peer's word (`IsPeersWord`): replied, though not with an answer the walk could use. */
+    /**
+     * Asks that failed with the peer's word (`IsPeersWord`), given to this ask: replied, though not with an answer the
+     * walk could use. One that ended here (EndedHere) is not counted.
+     */
     size_t said = 0;
+    /** Asks that ended before anything left this host (EndedHere): of `asked`, beside `not_asked`. */
+    size_t ended_here = 0;
   };
   /**
    * A `DhtLookup` toward `target_peer_id` from the query peers and the table (no cache, no cap), asking for `budget`.

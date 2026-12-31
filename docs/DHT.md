@@ -409,8 +409,10 @@ record answers with `nothing_newer`: it stays held, no miss is kept, and the por
 One such walk a target runs per 60 s (`kNotFoundCacheMs`); another inside that answers the same at once, with no
 walk. A walk nobody answered (refused here before it asked anyone, § 8.2; nobody to ask; no answer heard) does not
 use up the 60 s; one whose asks left and none was answered fails `NobodyAnswered` (v16.27.0), its message the last
-ask's failure. A second lookup after a miss while the first still walks answers `nothing_newer` at once: that open
-fails, and the next finds what the first registered. With nothing held it is an ordinary lookup. The floor stays on
+ask's failure. An ask that ended before anything was sent (no address known for the peer, or its not-served hold
+answering for it, § 8.4) did not leave, and the hold's "serves no DHT" is no word given in this walk. A second
+lookup after a miss while the first still walks answers `nothing_newer` at once: that open fails, and the next finds
+what the first registered. With nothing held it is an ordinary lookup. The floor stays on
 this host: nothing on the wire changes. The status counts `after_miss_lookups` and `after_miss_nothing_newer`.
 
 **Beside the reach (v16.25.0).** The port does not wait for the reach's whole budget when one of the reach's dials
