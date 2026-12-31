@@ -1980,6 +1980,68 @@ TEST_F(MeshPortTest, AFoundPeerWhoseKeyTheDialBookLetGoIsRegisteredAgainAfterAMi
   a.host.RunOnLane([&session]() { session.reset(); });
 }
 
+// A dial Amp refuses for a key its book let go (EndpointNotRegistered) tells no link event: no failed dial, no attempt.
+// The lookup after a miss rests on that (DialsSeen::none_booked): a failed dial would start the lookup beside the
+// reach (WatchDialMiss) with no word of the reach's, and spend the open's one lookup before the reach's fact is known.
+TEST_F(MeshPortTest, ADialRefusedForAKeyTheBookLetGoTellsNoLinkEvent) {
+  struct Events {
+    std::mutex mu;
+    std::vector<pp::amp::LinkEvent> list;
+  };
+  auto events = std::make_shared<Events>(); // the listener lives as long as A's Amp stack
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  const std::string peer = b.host.LocalPeerId();
+  IDialRegistry* book = a.connectivity.Dial();
+  ASSERT_NE(book, nullptr);
+  const auto wait_for = [](const std::function<bool()>& done) {
+    for (int i = 0; i < 500 && !done(); ++i) {
+      std::this_thread::sleep_for(10ms);
+    }
+    return done();
+  };
+  a.host.RunOnLane([&a, events, peer]() {
+    (void)MeshHostInternal::Amp(a.host)->Runtime().AddLinkEventListener([events, peer](const pp::amp::LinkEvent& e) {
+      if (e.dial_key == peer || e.peer_id == peer) {
+        std::lock_guard lock(events->mu);
+        events->list.push_back(e);
+      }
+    });
+  });
+
+  // B at its address, proved (a link's word), then as many keys as the book keeps after it: B's, used least, goes.
+  ASSERT_TRUE(book->RegisterEndpoints(peer, {b.LoopbackMultiaddr()}));
+  ASSERT_TRUE(wait_for([&] { return book->IsDialable(peer); }));
+  const pp::amp::PeerLinkConfig links = MakeMeshLinkConfig(a.host.Limits());
+  const size_t keys = links.max_links + 2 * links.max_concurrent_dials + links.dial_book_room;
+  for (size_t i = 0; i < keys; ++i) {
+    const std::string key = "fill-" + std::to_string(i);
+    const std::string ip = "/ip4/10.77." + std::to_string(i / 250) + "." + std::to_string(i % 250 + 1);
+    ASSERT_TRUE(book->RegisterEndpoints(key, {ip + "/udp/9/adp/2/p2p/" + key}));
+  }
+  ASSERT_TRUE(wait_for([&] { return !book->IsDialable(peer); })) << "B's key let go";
+
+  auto answered = std::make_shared<std::promise<pp::amp::LinkRoe>>();
+  auto dial = answered->get_future();
+  test::EnsureAssociation(a.host, peer, [answered](pp::amp::LinkRoe r) { answered->set_value(std::move(r)); });
+  ASSERT_EQ(dial.wait_for(10s), std::future_status::ready);
+  const pp::amp::LinkRoe refused = dial.get();
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().GetCode(), pp::amp::LinkErr::EndpointNotRegistered) << refused.error().message;
+  // Amp tells link events off the dial's stack, at its next turns: any the refusal told is in by then.
+  std::this_thread::sleep_for(500ms);
+  a.host.RunOnLane([] {});
+  {
+    std::lock_guard lock(events->mu);
+    EXPECT_TRUE(events->list.empty()) << "told " << events->list.size() << " link event(s) for the refused dial";
+  }
+  const PeerReachFacts facts = a.connectivity.ReachFacts(peer);
+  EXPECT_TRUE(facts.dial_failed_at.empty());
+  EXPECT_TRUE(facts.dial_tried.empty());
+}
+
 // A record held that no lookup registered is dialled with no walk, unless every way it names is one the reach record
 // holds down (docs/DHT.md § 4.4): then the reach failed at it all the same, and the lookup after the miss looks past
 // it. One way not held down is enough to dial it. A record naming relays alone counts its relays. B stores its records
