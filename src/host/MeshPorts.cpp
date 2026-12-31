@@ -546,7 +546,11 @@ private:
     runtime_.PostToIo(pp::amp::Named(name, std::move(fn)));
   }
 
-  /** A posted registration the check let through is refused only if the check and the book disagree: say so. */
+  /**
+   * A posted registration the check let through can still be refused on the lane: Amp's dial book is full and every
+   * key in it is held (a connected link, a dial under way), or the check and the book disagree. The caller was answered
+   * already: say so.
+   */
   static void LogIfRefused(const Roe<void>& registered, const std::string& peer_key) {
     if (!registered) {
       MeshPortsLog().warning << "amp endpoint registration refused on the lane peer_key=" << LogKey(peer_key) << ": "
