@@ -121,7 +121,9 @@ public:
    *
    * ExistingLinkOnly (v12; PeerReachMode, the address-disclosure gate): on a link that is up, or NoAddress at once —
    * never a dial, a lookup, a punch or a circuit (a peer outside the audience: reaching it would disclose this node's
-   * address). A port opens by PeerId only (an account or other alias is the caller's to resolve first).
+   * address). It opens on the link its reach found, which it keeps, and starts no dial: a link that goes before the
+   * channel opens answers NoAddress too. A port opens by PeerId only (an account or other alias is the caller's to
+   * resolve first).
    */
   void Open(const std::string& peer_id, const PeerReachRequest& request, pp::amp::ChannelClass cls,
             std::chrono::milliseconds within, pp::amp::PortHandlers handlers, MeshPortOpenCb done);
@@ -222,6 +224,8 @@ private:
   PeerLinkKind KindOf(const std::string& peer_id, pp::amp::LinkHandle link) const;
   /** On the lane: the peer's relayed (carrier) link, if one is up. */
   std::optional<pp::amp::LinkHandle> RelayedLinkOf(const std::string& peer_id) const;
+  /** On the lane: the link an open by `peer_id` would use now (Amp's ConnectedLinkFor), if one is up. */
+  std::optional<pp::amp::LinkHandle> ConnectedLinkOf(const std::string& peer_id) const;
   /**
    * On the lane: no address for the peer, no link to it, and no relay or introducer to find it through — the open
    * answers NoAddress at once instead of the reach waiting out its budget.
