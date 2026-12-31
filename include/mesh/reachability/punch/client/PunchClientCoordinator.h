@@ -7,6 +7,7 @@
 #include "common/Error.h"
 #include <atomic>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -57,9 +58,16 @@ public:
                            const std::vector<std::string>& my_addrs, int window_ms = 2000);
 
 private:
+  /** The mesh's own form (internal/mesh/reachability/punch/PunchOnLinkInternal.h). */
+  friend class PunchOnLinkInternal;
+
+  /** PunchOnLinkInternal::TryColdPunchOnLinkAsync. */
+  void TryColdPunchOnLinkAsync(const std::string& introducer_peer_key, pp::amp::LinkHandle introducer_link,
+                               const std::string& target_peer_id, const std::vector<std::string>& my_addrs,
+                               std::function<void(PunchRoe)> on_done, int window_ms);
   void RunPunchAsync(const std::string& introducer_peer_key, const std::string& target_peer_id,
                      const std::vector<std::string>& my_addrs, int window_ms, const std::string& reason,
-                     std::function<void(PunchRoe)> on_done);
+                     std::function<void(PunchRoe)> on_done, std::optional<pp::amp::LinkHandle> on_link = std::nullopt);
   PunchRoe RunPunch(const std::string& introducer_peer_key, const std::string& target_peer_id,
                     const std::vector<std::string>& my_addrs, int window_ms, const std::string& reason);
   /** Non-teardown SM work on the IO strand. */

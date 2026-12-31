@@ -86,6 +86,9 @@ public:
   }
 
 private:
+  /** The mesh's own form (internal/mesh/reachability/punch/PunchOnLinkInternal.h). */
+  friend class PunchOnLinkInternal;
+
   /** Every punch series exists (at 0) from the start. */
   void RegisterPunchMetrics() {
     MetricsRegistry& r = metrics_;

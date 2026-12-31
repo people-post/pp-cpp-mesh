@@ -1,5 +1,7 @@
 #include "mesh/reachability/punch/client/PunchClientCoordinator.h"
 
+#include <algorithm>
+
 #include "mesh/reachability/punch/PunchBurst.h"
 #include "amp/L3/ChannelSession.h"
 #include "amp/link/AdpMultiaddr.h"
@@ -28,6 +30,14 @@ void PunchClientCoordinator::TryColdPunchAsync(const std::string& introducer_pee
                                                const std::vector<std::string>& my_addrs,
                                                std::function<void(PunchRoe)> on_done, int window_ms) {
   RunPunchAsync(introducer_peer_key, target_peer_id, my_addrs, window_ms, "cold", std::move(on_done));
+}
+
+void PunchClientCoordinator::TryColdPunchOnLinkAsync(const std::string& introducer_peer_key,
+                                                     const pp::amp::LinkHandle introducer_link,
+                                                     const std::string& target_peer_id,
+                                                     const std::vector<std::string>& my_addrs,
+                                                     std::function<void(PunchRoe)> on_done, int window_ms) {
+  RunPunchAsync(introducer_peer_key, target_peer_id, my_addrs, window_ms, "cold", std::move(on_done), introducer_link);
 }
 
 void PunchClientCoordinator::TryUpgradePunchAsync(const std::string& introducer_peer_key,
@@ -112,7 +122,8 @@ PunchClientCoordinator::PunchRoe PunchClientCoordinator::RunPunch(const std::str
 
 void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_key, const std::string& target_peer_id,
                                            const std::vector<std::string>& my_addrs, int window_ms,
-                                           const std::string& reason, std::function<void(PunchRoe)> on_done) {
+                                           const std::string& reason, std::function<void(PunchRoe)> on_done,
+                                           const std::optional<pp::amp::LinkHandle> on_link) {
   auto settled = std::make_shared<std::atomic<bool>>(false);
   auto finish_once = std::make_shared<std::function<void(PunchRoe)>>();
   *finish_once = [on_done = std::move(on_done), settled](PunchRoe value) {
@@ -128,7 +139,7 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
     (*finish_once)(PunchRoe::error(Failure::Of(Err::NotStarted, "amp punch coordinator not started")));
     return;
   }
-  if (!runtime_.GetLinkSnapshot(introducer_peer_key).has_endpoint) {
+  if (!on_link && !runtime_.GetLinkSnapshot(introducer_peer_key).has_endpoint) {
     (*finish_once)(PunchRoe::error(Failure::Of(Err::EndpointNotRegistered, "introducer endpoint not registered")));
     return;
   }
@@ -165,130 +176,139 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
   };
 
   const auto read_timeout = PunchRemainingTimeout(deadline);
-  runtime_.EnsureAssociation(introducer_peer_key, [this, introducer_peer_key, target_peer_id, request_json, finish,
-                                                   session_holder, deadline, read_timeout,
-                                                   settled](pp::amp::LinkRoe assoc) mutable {
+  // Once the channel to the introducer has its id: wait for it to open, bind it, send the connect.
+  auto on_channel = [this, introducer_peer_key, on_link, target_peer_id, request_json, finish, session_holder, deadline,
+                     read_timeout, settled](pp::amp::ChannelRoe channel) mutable {
+    if (!channel) {
+      (*finish)(PunchRoe::error(WrapPunchLinkFailure(channel.error())));
+      return;
+    }
+    auto on_open = [this, introducer_peer_key, on_link, channel_id = *channel, target_peer_id, request_json, finish,
+                    session_holder, deadline, read_timeout, settled](const pp::amp::ChannelOpenRoe& opened) mutable {
+      // Stopped while waiting: as a refused open (the poll this replaced checked it each turn).
+      if (!opened || !IsStarted()) {
+        (*finish)(PunchRoe::error(Failure::Of(Err::ChannelFailed, "punch: introducer channel open failed")));
+        return;
+      }
+      const pp::amp::LinkHandle link = on_link ? *on_link : runtime_.SnapshotByDialKey(introducer_peer_key).handle;
+      const auto state = runtime_.GetChannelState(link, channel_id);
+      if (!state || *state != pp::amp::ChannelState::Open) {
+        (*finish)(PunchRoe::error(Failure::Of(Err::ChannelFailed, "punch: introducer channel open failed")));
+        return;
+      }
+      *session_holder = runtime_.BindChannel(
+          link, channel_id, PunchJsonChannelPolicy(read_timeout),
+          [this, finish, target_peer_id](Roe<std::vector<uint8_t>> frame) {
+            if (!frame) {
+              (*finish)(PunchRoe::error(Failure::Of(Err::ChannelFailed, "punch: failed to read introducer frame")));
+              return false;
+            }
+            auto root = common::TryParseObject(std::string(frame->begin(), frame->end()));
+            if (!root) {
+              (*finish)(PunchRoe::error(Failure::Of(Err::ProtocolError, "punch: invalid introducer frame")));
+              return false;
+            }
+            const std::string op = PunchOp(*root).value_or("");
+            if (op == "result") {
+              auto result = DecodePunchResult(*root);
+              if (!result) {
+                (*finish)(PunchRoe::error(Failure::Of(Err::ProtocolError, "punch: invalid result frame")));
+                return false;
+              }
+              if (result->ok) {
+                PublishPunchWinnerAddrs(runtime_, target_peer_id, result->winner_multiaddr);
+                (*finish)(*result);
+              } else {
+                // The introducer's refusal, by its code (docs/ERRORS.md).
+                const Err code =
+                    result->refusal == PunchRefusal::TargetUnknown ? Err::TargetUnknown
+                    : result->refusal == PunchRefusal::Declined    ? Err::Declined
+                    : result->refusal == PunchRefusal::NoPath || result->refusal == PunchRefusal::NoCandidates
+                        ? Err::PunchFailed
+                    : result->refusal == PunchRefusal::BadVersion ? Err::VersionMismatch
+                                                                  : Err::ProtocolError;
+                (*finish)(PunchRoe::error(
+                    Failure::Of(code, detail::AppendFrom("punch: introducer refused", "introducer",
+                                                         result->error.empty() ? "punch failed" : result->error))));
+              }
+              return false;
+            }
+            if (op == "sync") {
+              auto sync = DecodePunchSync(*root);
+              if (!sync) {
+                (*finish)(PunchRoe::error(Failure::Of(Err::ProtocolError, "punch: invalid sync frame")));
+                return false;
+              }
+              auto run_burst = [this, finish, target_peer_id, sync = *sync]() mutable {
+                for (const std::string& ma : SanitizePunchAddrs(sync.peer_addrs)) {
+                  if (auto parsed = pp::amp::ParseAdpMultiaddr(ma)) {
+                    if (!parsed->peer_id.empty()) {
+                      // The introducer's word for where the peer is.
+                      (void)runtime_.RegisterEndpoint(parsed->peer_id, ma, pp::amp::AddressProof::Unproven);
+                    }
+                  }
+                }
+                auto apply = [this, finish, target_peer_id, epoch = sync.epoch_id](PunchBurstResult burst) {
+                  PublishIfPunchConnected(runtime_, target_peer_id, burst);
+                  PunchResult result;
+                  result.epoch_id = epoch;
+                  result.ok = burst.ok;
+                  result.winner_multiaddr = burst.dialed;
+                  result.error = burst.ok ? "" : burst.error;
+                  if (burst.ok) {
+                    (*finish)(result);
+                  } else {
+                    (*finish)(PunchRoe::error(
+                        Failure::Of(Err::PunchFailed, burst.error.empty() ? "punch burst failed" : burst.error)));
+                  }
+                };
+                const int burst_window = sync.window_ms > 0 ? sync.window_ms : 2000;
+                PrimeThenBurst(runtime_, sync.peer_addrs, std::chrono::milliseconds(burst_window),
+                               [apply = std::move(apply)](pp::amp::BurstDialResult r) mutable {
+                                 apply(ToPunchBurst(std::move(r)));
+                               });
+              };
+              // Leave mux before dial/burst start.
+              PostStrand(std::move(run_burst));
+              return true;
+            }
+            return true;
+          });
+      if (!*session_holder || !(*session_holder)->Send(JsonToBody(request_json))) {
+        (*finish)(PunchRoe::error(Failure::Of(Err::ProtocolError, "punch: failed to send connect")));
+        return;
+      }
+      // Overall attempt deadline on Amp clock.
+      const auto attempt_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+      if (attempt_ms.count() > 0) {
+        runtime_.PostAfter(attempt_ms, [finish, settled]() {
+          if (!settled->load(std::memory_order_acquire)) {
+            (*finish)(PunchRoe::error(Failure::Of(Err::Timeout, "punch: cold punch timed out")));
+          }
+        });
+      }
+    };
+    if (on_link) {
+      const auto remaining = std::max(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()),
+                                      std::chrono::milliseconds(0));
+      runtime_.AwaitChannelOpen(*on_link, *channel, remaining, std::move(on_open));
+    } else {
+      AmpAwaitChannelOpen(runtime_, introducer_peer_key, *channel, deadline, std::move(on_open));
+    }
+  };
+  if (on_link) {
+    // On the link the caller took: one that went answers LinkFailed (another introducer may help), and nothing dials.
+    runtime_.OpenChannel(*on_link, kAmpPunchProtocolId, PunchJsonChannelPolicy(read_timeout), std::move(on_channel));
+    return;
+  }
+  runtime_.EnsureAssociation(introducer_peer_key, [this, introducer_peer_key, finish, read_timeout,
+                                                   on_channel = std::move(on_channel)](pp::amp::LinkRoe assoc) mutable {
     if (!assoc) {
       (*finish)(PunchRoe::error(WrapPunchLinkFailure(assoc.error())));
       return;
     }
-    runtime_.OpenChannel(
-        introducer_peer_key, kAmpPunchProtocolId, PunchJsonChannelPolicy(read_timeout),
-        [this, introducer_peer_key, target_peer_id, request_json, finish, session_holder, deadline, read_timeout,
-         settled](pp::amp::ChannelRoe channel) mutable {
-          if (!channel) {
-            (*finish)(PunchRoe::error(WrapPunchLinkFailure(channel.error())));
-            return;
-          }
-          AmpAwaitChannelOpen(
-              runtime_, introducer_peer_key, *channel, deadline,
-              [this, introducer_peer_key, channel_id = *channel, target_peer_id, request_json, finish, session_holder,
-               deadline, read_timeout, settled](const pp::amp::ChannelOpenRoe& opened) mutable {
-                // Stopped while waiting: as a refused open (the poll this replaced checked it each turn).
-                if (!opened || !IsStarted()) {
-                  (*finish)(PunchRoe::error(Failure::Of(Err::ChannelFailed, "punch: introducer channel open failed")));
-                  return;
-                }
-                const pp::amp::LinkHandle link = runtime_.SnapshotByDialKey(introducer_peer_key).handle;
-                const auto state = runtime_.GetChannelState(link, channel_id);
-                if (!state || *state != pp::amp::ChannelState::Open) {
-                  (*finish)(PunchRoe::error(Failure::Of(Err::ChannelFailed, "punch: introducer channel open failed")));
-                  return;
-                }
-                *session_holder = runtime_.BindChannel(
-                    link, channel_id, PunchJsonChannelPolicy(read_timeout),
-                    [this, finish, target_peer_id](Roe<std::vector<uint8_t>> frame) {
-                      if (!frame) {
-                        (*finish)(
-                            PunchRoe::error(Failure::Of(Err::ChannelFailed, "punch: failed to read introducer frame")));
-                        return false;
-                      }
-                      auto root = common::TryParseObject(std::string(frame->begin(), frame->end()));
-                      if (!root) {
-                        (*finish)(PunchRoe::error(Failure::Of(Err::ProtocolError, "punch: invalid introducer frame")));
-                        return false;
-                      }
-                      const std::string op = PunchOp(*root).value_or("");
-                      if (op == "result") {
-                        auto result = DecodePunchResult(*root);
-                        if (!result) {
-                          (*finish)(PunchRoe::error(Failure::Of(Err::ProtocolError, "punch: invalid result frame")));
-                          return false;
-                        }
-                        if (result->ok) {
-                          PublishPunchWinnerAddrs(runtime_, target_peer_id, result->winner_multiaddr);
-                          (*finish)(*result);
-                        } else {
-                          // The introducer's refusal, by its code (docs/ERRORS.md).
-                          const Err code =
-                              result->refusal == PunchRefusal::TargetUnknown ? Err::TargetUnknown
-                              : result->refusal == PunchRefusal::Declined    ? Err::Declined
-                              : result->refusal == PunchRefusal::NoPath || result->refusal == PunchRefusal::NoCandidates
-                                  ? Err::PunchFailed
-                              : result->refusal == PunchRefusal::BadVersion ? Err::VersionMismatch
-                                                                            : Err::ProtocolError;
-                          (*finish)(PunchRoe::error(Failure::Of(
-                              code, detail::AppendFrom("punch: introducer refused", "introducer",
-                                                       result->error.empty() ? "punch failed" : result->error))));
-                        }
-                        return false;
-                      }
-                      if (op == "sync") {
-                        auto sync = DecodePunchSync(*root);
-                        if (!sync) {
-                          (*finish)(PunchRoe::error(Failure::Of(Err::ProtocolError, "punch: invalid sync frame")));
-                          return false;
-                        }
-                        auto run_burst = [this, finish, target_peer_id, sync = *sync]() mutable {
-                          for (const std::string& ma : SanitizePunchAddrs(sync.peer_addrs)) {
-                            if (auto parsed = pp::amp::ParseAdpMultiaddr(ma)) {
-                              if (!parsed->peer_id.empty()) {
-                                // The introducer's word for where the peer is.
-                                (void)runtime_.RegisterEndpoint(parsed->peer_id, ma, pp::amp::AddressProof::Unproven);
-                              }
-                            }
-                          }
-                          auto apply = [this, finish, target_peer_id, epoch = sync.epoch_id](PunchBurstResult burst) {
-                            PublishIfPunchConnected(runtime_, target_peer_id, burst);
-                            PunchResult result;
-                            result.epoch_id = epoch;
-                            result.ok = burst.ok;
-                            result.winner_multiaddr = burst.dialed;
-                            result.error = burst.ok ? "" : burst.error;
-                            if (burst.ok) {
-                              (*finish)(result);
-                            } else {
-                              (*finish)(PunchRoe::error(Failure::Of(
-                                  Err::PunchFailed, burst.error.empty() ? "punch burst failed" : burst.error)));
-                            }
-                          };
-                          const int burst_window = sync.window_ms > 0 ? sync.window_ms : 2000;
-                          PrimeThenBurst(runtime_, sync.peer_addrs, std::chrono::milliseconds(burst_window),
-                                         [apply = std::move(apply)](pp::amp::BurstDialResult r) mutable {
-                                           apply(ToPunchBurst(std::move(r)));
-                                         });
-                        };
-                        // Leave mux before dial/burst start.
-                        PostStrand(std::move(run_burst));
-                        return true;
-                      }
-                      return true;
-                    });
-                if (!*session_holder || !(*session_holder)->Send(JsonToBody(request_json))) {
-                  (*finish)(PunchRoe::error(Failure::Of(Err::ProtocolError, "punch: failed to send connect")));
-                  return;
-                }
-                // Overall attempt deadline on Amp clock.
-                const auto attempt_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
-                if (attempt_ms.count() > 0) {
-                  runtime_.PostAfter(attempt_ms, [finish, settled]() {
-                    if (!settled->load(std::memory_order_acquire)) {
-                      (*finish)(PunchRoe::error(Failure::Of(Err::Timeout, "punch: cold punch timed out")));
-                    }
-                  });
-                }
-              });
-        });
+    runtime_.OpenChannel(introducer_peer_key, kAmpPunchProtocolId, PunchJsonChannelPolicy(read_timeout),
+                         std::move(on_channel));
   });
 }
 

@@ -1,6 +1,7 @@
 #include "mesh/reachability/punch/AmpPunchCoordinator.h"
 #include "mesh/reachability/punch/PunchLogic.h"
 #include "mesh/reachability/punch/PunchTypes.h"
+#include "mesh/reachability/punch/PunchOnLinkInternal.h"
 
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/link/LinkIdentity.h"
@@ -292,6 +293,76 @@ TEST(AmpPunchCoordinatorTest, AnIntroducerSwitchedOffRefusesAConnectAndStaysATar
   punch_a.Stop();
   punch_i.Stop();
   punch_b.Stop();
+}
+
+// A cold punch asked over the link to the introducer the caller took: it lands as one asked by key.
+TEST(AmpPunchCoordinatorTest, AColdPunchOnTheIntroducersLinkConnectsAToB) {
+  PunchExpiryStageFixture f;
+  ASSERT_TRUE(PunchExpiryStageFixture::Create(&f));
+  auto& harness = *f.harness;
+  AmpPunchCoordinator punch_a(*harness.runtime_a);
+  AmpPunchCoordinator punch_i(*harness.runtime_r);
+  AmpPunchCoordinator punch_b(*harness.runtime_b);
+  punch_a.SetLocalCandidateAddrs({harness.ma_a});
+  punch_i.SetLocalCandidateAddrs({harness.ma_r});
+  punch_b.SetLocalCandidateAddrs({harness.ma_b});
+  punch_a.Start();
+  punch_i.Start();
+  punch_b.Start();
+  ASSERT_TRUE(f.AssocAAndBToIntroducer());
+  const std::optional<pp::amp::LinkHandle> link = harness.runtime_a->ConnectedLinkFor("introducer");
+  ASSERT_TRUE(link.has_value());
+
+  std::optional<AmpPunchCoordinator::PunchRoe> punched;
+  PunchOnLinkInternal::TryColdPunchOnLinkAsync(
+      punch_a, "introducer", *link, harness.peer_id_b, {harness.ma_a},
+      [&](AmpPunchCoordinator::PunchRoe r) { punched = std::move(r); }, 3000);
+  harness.PumpUntil([&] { return punched.has_value(); }, 4000);
+  ASSERT_TRUE(punched.has_value());
+  ASSERT_TRUE(static_cast<bool>(*punched)) << punched->error().message;
+  EXPECT_TRUE((*punched)->ok) << (*punched)->error;
+  EXPECT_GT(harness.runtime_a->LinksOfPeer(harness.peer_id_b).size(), 0u);
+
+  punch_a.Stop();
+  punch_i.Stop();
+  punch_b.Stop();
+}
+
+// The link to the introducer goes after the caller took it and before the punch asks: the punch answers LinkFailed
+// (another introducer may help) and dials nothing.
+TEST(AmpPunchCoordinatorTest, AColdPunchOnAnIntroducersLinkThatWentAnswersLinkFailedAndDialsNothing) {
+  PunchExpiryStageFixture f;
+  ASSERT_TRUE(PunchExpiryStageFixture::Create(&f));
+  auto& harness = *f.harness;
+  AmpPunchCoordinator punch_a(*harness.runtime_a);
+  AmpPunchCoordinator punch_i(*harness.runtime_r);
+  punch_a.SetLocalCandidateAddrs({harness.ma_a});
+  punch_i.SetLocalCandidateAddrs({harness.ma_r});
+  punch_a.Start();
+  punch_i.Start();
+  ASSERT_TRUE(f.AssocAAndBToIntroducer());
+  const std::optional<pp::amp::LinkHandle> link = harness.runtime_a->ConnectedLinkFor("introducer");
+  ASSERT_TRUE(link.has_value());
+  (void)harness.runtime_a->RequestDropLink("introducer");
+  harness.PumpUntil([&] { return !harness.runtime_a->IsConnected("introducer"); }, 400);
+  ASSERT_FALSE(harness.runtime_a->IsConnected("introducer"));
+
+  std::optional<AmpPunchCoordinator::PunchRoe> punched;
+  PunchOnLinkInternal::TryColdPunchOnLinkAsync(
+      punch_a, "introducer", *link, harness.peer_id_b, {harness.ma_a},
+      [&](AmpPunchCoordinator::PunchRoe r) { punched = std::move(r); }, 3000);
+  harness.PumpUntil([&] { return punched.has_value(); }, 400);
+  for (int i = 0; i < 400; ++i) {
+    harness.PumpAll();
+  }
+  ASSERT_TRUE(punched.has_value());
+  ASSERT_FALSE(static_cast<bool>(*punched)) << "punched over a link that went";
+  EXPECT_EQ(punched->error().GetCode(), AmpPunchCoordinator::Err::LinkFailed) << punched->error().message;
+  EXPECT_FALSE(harness.runtime_a->IsConnected("introducer")) << "the introducer was dialled";
+  EXPECT_NE(harness.runtime_a->GetLinkSnapshot("introducer").phase, pp::amp::PeerLinkPhase::Dialing);
+
+  punch_a.Stop();
+  punch_i.Stop();
 }
 
 TEST(AmpPunchCoordinatorTest, ContactIntroducerColdPunchConnectsAToB) {
