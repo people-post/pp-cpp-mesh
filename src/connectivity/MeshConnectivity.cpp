@@ -685,6 +685,7 @@ void MeshConnectivity::Clear() {
     test_lane_.reset();
     rendezvous_.Clear();
     peer_listen_mas_.clear();
+    listen_book_registered_.clear();
     peer_relays_.clear();
     PublishListenBook();
   });
@@ -718,8 +719,11 @@ void MeshConnectivity::RegisterListenMultiaddrs(const std::string& key, const st
     return; // the registry never closes; answered at once if it did
   }
   Post([this, key, multiaddrs, proof, pending, cut]() {
-    const std::string peer_id = RegisterPeerListenMultiaddrsOnLane(key, multiaddrs, proof, cut && *cut);
-    PublishListenBook();
+    bool book_changed = false;
+    const std::string peer_id = RegisterPeerListenMultiaddrsOnLane(key, multiaddrs, proof, cut && *cut, &book_changed);
+    if (book_changed) {
+      PublishListenBook(); // before the answer: its caller reads the book with what it said
+    }
     (void)pending->Answer(peer_id);
   });
 }
@@ -735,9 +739,51 @@ void MeshConnectivity::PublishListenBook() {
   listen_book_ = std::move(book);
 }
 
+bool MeshConnectivity::NoteSaidOnLane(const std::string& key, const std::vector<std::string>& said) {
+  assert(OnStateLane());
+  if (said.empty()) {
+    return false;
+  }
+  listen_book_registered_[key] = ++listen_book_registrations_;
+  auto entry = peer_listen_mas_.find(key);
+  if (entry == peer_listen_mas_.end()) {
+    if (peer_listen_mas_.size() >= kMaxListenBookKeys) {
+      // A bound: the key registered longest ago leaves the book (its dial endpoints stay as they are).
+      auto oldest = listen_book_registered_.end();
+      for (auto it = listen_book_registered_.begin(); it != listen_book_registered_.end(); ++it) {
+        if (it->first != key && (oldest == listen_book_registered_.end() || it->second < oldest->second)) {
+          oldest = it;
+        }
+      }
+      if (oldest != listen_book_registered_.end()) {
+        peer_listen_mas_.erase(oldest->first);
+        listen_book_registered_.erase(oldest);
+      }
+    }
+    entry = peer_listen_mas_.emplace(key, std::vector<std::string>{}).first;
+  }
+  std::vector<std::string> next;
+  next.reserve(entry->second.size() + said.size());
+  for (const std::string& ma : entry->second) {
+    if (std::find(said.begin(), said.end(), ma) == said.end()) {
+      next.push_back(ma);
+    }
+  }
+  next.insert(next.end(), said.rbegin(), said.rend()); // the newest end, worst first: a registration's best go last
+  if (next.size() > kMaxListenAddressesPerKey) {
+    next.erase(next.begin(), next.end() - static_cast<std::ptrdiff_t>(kMaxListenAddressesPerKey));
+  }
+  if (next == entry->second) {
+    return false;
+  }
+  entry->second = std::move(next);
+  return true;
+}
+
 std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::string& key,
                                                                  const std::vector<std::string>& multiaddrs,
-                                                                 const pp::amp::AddressProof proof, const bool cut) {
+                                                                 const pp::amp::AddressProof proof, const bool cut,
+                                                                 bool* book_changed) {
   assert(OnStateLane());
   if (key.empty() || multiaddrs.empty()) {
     return {};
@@ -759,20 +805,32 @@ std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::stri
     listed.push_back(*kept);
   }
   const std::vector<std::string> ranked = RankAmpDialMultiaddrs(std::move(listed), local);
-  std::vector<std::string>& stored = peer_listen_mas_[key];
+  std::vector<std::string> said; // the peer's listen book: what it said, not what this host kept
   std::vector<std::string> dialable;
+  size_t skipped_undialable = 0; // one log line for them all
   for (const std::string& ma : ranked) {
-    if (ma.empty() || dialable.size() >= kMaxDialAddressesPerKey) {
+    if (ma.empty()) {
       continue;
     }
-    if (ma != kept && std::find(stored.begin(), stored.end(), ma) == stored.end()) {
-      stored.push_back(ma); // the peer's listen book: what it said, not what this host kept
+    if (ma != kept && said.size() < kMaxListenAddressesPerKey &&
+        std::find(said.begin(), said.end(), ma) == said.end()) {
+      said.push_back(ma);
+    }
+    if (dialable.size() >= kMaxDialAddressesPerKey) {
+      continue;
     }
     if (IsLikelyUndialableLanIpv4(IpHostFromMultiaddrPrefix(ma))) {
-      log().info << "Peer listen addr skipped undialable dial_key=" << LogKey(key) << " ma=" << logging::LogAddress(ma);
+      ++skipped_undialable;
       continue;
     }
     dialable.push_back(ma);
+  }
+  if (skipped_undialable > 0) {
+    log().info << "Peer listen addrs skipped undialable dial_key=" << LogKey(key) << " count=" << skipped_undialable;
+  }
+  const bool changed = NoteSaidOnLane(key, said);
+  if (book_changed) {
+    *book_changed = changed;
   }
   if (dialable.empty()) {
     return {};

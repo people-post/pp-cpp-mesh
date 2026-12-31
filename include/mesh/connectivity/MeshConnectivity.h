@@ -264,8 +264,17 @@ public:
    */
   void RegisterPeerListenMultiaddrs(const std::string& key, const std::vector<std::string>& multiaddrs,
                                     std::function<void(const std::string& peer_id)> on_registered = {});
+  /**
+   * What each key's registrations said, for ranking (not what is dialled): at most kMaxListenAddressesPerKey addresses
+   * a key, oldest first, an address said again moving to the newest end; a registration's addresses go in worst first,
+   * so past the cap the worst of the oldest go first. At most kMaxListenBookKeys keys, a new key past them taking the
+   * place of the key registered longest ago. A key that leaves the book leaves its dial endpoints as they are.
+   */
   using ListenBook = std::unordered_map<std::string, std::vector<std::string>>;
-  /** Any thread: the book as of the owner's last registration. */
+  static constexpr size_t kMaxListenAddressesPerKey = 16;
+  static constexpr size_t kMaxListenBookKeys = 1024;
+  /** Any thread: the book as of the owner's last registration that changed it (one that changes nothing publishes no
+   * new book). */
   std::shared_ptr<const ListenBook> PeerListenBook() const;
   /**
    * Find `peer_id` in the DHT when no address is known for it, and register what its record holds as
@@ -399,8 +408,12 @@ private:
   void RegisterListenMultiaddrs(const std::string& key, const std::vector<std::string>& multiaddrs,
                                 pp::amp::AddressProof proof, std::function<void(const std::string& peer_id)> done,
                                 std::shared_ptr<const bool> cut = nullptr);
+  /** `book_changed`, when given, is set when the listen book changed (PublishListenBook is then due). */
   std::string RegisterPeerListenMultiaddrsOnLane(const std::string& key, const std::vector<std::string>& multiaddrs,
-                                                 pp::amp::AddressProof proof, bool cut = false);
+                                                 pp::amp::AddressProof proof, bool cut = false,
+                                                 bool* book_changed = nullptr);
+  /** The book's entry for `key` with `said` (best first) as its newest; true when it changed. Owner. */
+  bool NoteSaidOnLane(const std::string& key, const std::vector<std::string>& said);
   void RefreshLocalViewOnLane();
   /**
    * HR004: a serving host the climb found no public way to keeps parked on relays (a park now and then, renewing its
@@ -438,6 +451,9 @@ private:
   std::function<void(const std::string&)> on_relay_chosen_;
   std::function<void(const std::string&)> on_relay_parked_;
   ListenBook peer_listen_mas_; // state lane
+  /** Each key's last registration, by a count that only grows (state lane): the oldest leaves a full book first. */
+  std::unordered_map<std::string, uint64_t> listen_book_registered_;
+  uint64_t listen_book_registrations_ = 0; // state lane
   /** The relays peers name, by PeerId (state lane); at most kMaxPeerRelaysBook peers. */
   std::unordered_map<std::string, std::vector<std::string>> peer_relays_;
   static constexpr size_t kMaxPeerRelaysBook = 4096;

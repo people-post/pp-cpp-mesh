@@ -1,8 +1,13 @@
 #include "mesh/connectivity/MeshConnectivity.h"
 #include "mesh/connectivity/MeshMediaRelay.h"
+#include "common/Logger.h"
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -53,6 +58,155 @@ TEST(MeshConnectivityTest, EmptyInputsRegisterNothing) {
   connectivity.RegisterPeerListenMultiaddrs("account:bob", {}, [&peer_id](const std::string& id) { peer_id = id; });
   EXPECT_TRUE(peer_id.empty());
   EXPECT_TRUE(connectivity.PeerListenBook()->empty());
+}
+
+// A key's entry keeps the newest kMaxListenAddressesPerKey addresses it was told, oldest first; an address said again
+// moves to the newest end.
+TEST(MeshConnectivityTest, TheListenBookKeepsAKeysNewestAddresses) {
+  MeshConnectivity connectivity;
+  constexpr size_t kCap = MeshConnectivity::kMaxListenAddressesPerKey;
+  std::vector<std::string> said;
+  for (size_t i = 0; i < kCap + 4; ++i) {
+    said.push_back(Ma("203.0.113.7", 4000 + static_cast<int>(i)));
+    connectivity.RegisterPeerListenMultiaddrs("account:bob", {said.back()});
+  }
+  const std::vector<std::string> newest(said.end() - static_cast<std::ptrdiff_t>(kCap), said.end());
+  EXPECT_EQ(connectivity.PeerListenBook()->at("account:bob"), newest) << "the newest, oldest first";
+
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", {newest.front()});
+  const std::vector<std::string> book = connectivity.PeerListenBook()->at("account:bob");
+  ASSERT_EQ(book.size(), kCap);
+  EXPECT_EQ(book.back(), newest.front()) << "said again: now the newest";
+  EXPECT_EQ(book.front(), newest[1]);
+}
+
+// One registration adds at most kMaxListenAddressesPerKey addresses, dialable or not: the best ranked of them.
+TEST(MeshConnectivityTest, OneRegistrationAddsItsBestRankedUpToTheCap) {
+  MeshConnectivity connectivity;
+  std::vector<std::string> told;
+  for (int i = 0; i < 36; ++i) {
+    told.push_back(Ma("169.254.7." + std::to_string(1 + i), 4001)); // link-local: never dialled
+  }
+  std::vector<std::string> public_ones;
+  for (int i = 0; i < 4; ++i) {
+    public_ones.push_back(Ma("203.0.113.7", 5001 + i));
+    told.push_back(public_ones.back());
+  }
+  std::string peer_id;
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", told, [&peer_id](const std::string& id) { peer_id = id; });
+  EXPECT_EQ(peer_id, kPeer);
+  const std::vector<std::string> book = connectivity.PeerListenBook()->at("account:bob");
+  EXPECT_EQ(book.size(), MeshConnectivity::kMaxListenAddressesPerKey);
+  for (const std::string& ma : public_ones) {
+    EXPECT_NE(std::find(book.begin(), book.end(), ma), book.end()) << "a public address ranked out: " << ma;
+  }
+}
+
+// Past the cap the oldest go, and of one registration's addresses its worst go first.
+TEST(MeshConnectivityTest, PastTheCapARegistrationsWorstGoFirst) {
+  MeshConnectivity connectivity;
+  const std::string best = Ma("203.0.113.7", 4001);
+  std::vector<std::string> told{best};
+  for (size_t i = 1; i < MeshConnectivity::kMaxListenAddressesPerKey; ++i) {
+    told.push_back(Ma("169.254.9." + std::to_string(i), 4001)); // link-local: ranked after the public one
+  }
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", told);
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", {Ma("198.51.100.9", 4001)});
+  const std::vector<std::string> book = connectivity.PeerListenBook()->at("account:bob");
+  ASSERT_EQ(book.size(), MeshConnectivity::kMaxListenAddressesPerKey);
+  EXPECT_NE(std::find(book.begin(), book.end(), best), book.end()) << "the first registration's best went first";
+}
+
+/**
+ * Counts the "MeshConnectivity" log lines that name skipped undialable addresses, while `active`. The logger has no
+ * way to remove a handler, so this one stays for the process once added, and outside its test it does nothing.
+ */
+struct SkippedLines : logging::Handler {
+  std::atomic<bool> active{false};
+  std::atomic<int> lines{0};
+  std::string last;
+  std::mutex mu;
+  void emit(logging::Level /*level*/, const std::string& /*logger*/, const std::string& message) override {
+    if (active.load() && message.find("skipped undialable") != std::string::npos) {
+      std::lock_guard lock(mu);
+      last = message;
+      ++lines;
+    }
+  }
+};
+
+// However many undialable addresses a registration names, they take one log line, with their count.
+TEST(MeshConnectivityTest, ARegistrationLogsItsUndialableAddressesInOneLine) {
+  static const auto counter = [] {
+    auto handler = std::make_shared<SkippedLines>();
+    logging::getLogger("MeshConnectivity").addHandler(handler);
+    return handler;
+  }();
+  // The line is logged at info. The process gets the logger's level back, and the handler quiet, as it found them.
+  struct Restore {
+    logging::Logger logger = logging::getLogger("MeshConnectivity");
+    logging::Level level = logger.getLevel();
+    ~Restore() {
+      counter->active = false;
+      logger.setLevel(level);
+    }
+  } restore;
+  restore.logger.setLevel(logging::Level::INFO);
+  counter->lines = 0;
+  counter->active = true;
+  MeshConnectivity connectivity;
+  std::vector<std::string> told;
+  for (int i = 0; i < 1000; ++i) {
+    told.push_back(Ma("169.254." + std::to_string(1 + i / 250) + "." + std::to_string(1 + i % 250), 4001));
+  }
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", told);
+  EXPECT_EQ(counter->lines.load(), 1);
+  std::lock_guard lock(counter->mu);
+  EXPECT_NE(counter->last.find("count=1000"), std::string::npos) << counter->last;
+}
+
+// A full book takes a new key in place of the key registered longest ago.
+TEST(MeshConnectivityTest, AFullListenBookLosesTheKeyRegisteredLongestAgo) {
+  MeshConnectivity connectivity;
+  constexpr size_t kKeys = MeshConnectivity::kMaxListenBookKeys;
+  const auto key = [](size_t i) { return "account:" + std::to_string(i); };
+  for (size_t i = 0; i < kKeys; ++i) {
+    connectivity.RegisterPeerListenMultiaddrs(key(i), {Ma("203.0.113.7", 4001)});
+  }
+  connectivity.RegisterPeerListenMultiaddrs(key(0), {Ma("203.0.113.8", 4001)}); // key 1 is now the oldest
+  connectivity.RegisterPeerListenMultiaddrs(key(kKeys), {Ma("203.0.113.7", 4001)});
+  const auto book = connectivity.PeerListenBook();
+  EXPECT_EQ(book->size(), kKeys);
+  EXPECT_TRUE(book->contains(key(kKeys)));
+  EXPECT_TRUE(book->contains(key(0))) << "registered again: not the oldest";
+  EXPECT_FALSE(book->contains(key(1))) << "the oldest stayed";
+  for (size_t i = 2; i < kKeys; ++i) {
+    ASSERT_TRUE(book->contains(key(i))) << "key " << i << " left in place of the oldest";
+  }
+  // More keys past the full book: each takes the place of the next oldest, and the book stays at its bound.
+  for (size_t i = 1; i <= 3; ++i) {
+    connectivity.RegisterPeerListenMultiaddrs(key(kKeys + i), {Ma("203.0.113.7", 4001)});
+    const auto after = connectivity.PeerListenBook();
+    EXPECT_EQ(after->size(), kKeys) << "after key " << kKeys + i;
+    EXPECT_TRUE(after->contains(key(kKeys + i)));
+    EXPECT_FALSE(after->contains(key(1 + i))) << "the next oldest left";
+    EXPECT_TRUE(after->contains(key(2 + i))) << "and only it";
+  }
+}
+
+// A registration that tells nothing new publishes no new book; one that does, does.
+TEST(MeshConnectivityTest, ARegistrationThatChangesNothingPublishesNoNewBook) {
+  MeshConnectivity connectivity;
+  const std::string first = Ma("203.0.113.7", 4001);
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", {first});
+  const auto before = connectivity.PeerListenBook();
+  std::string peer_id;
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", {first},
+                                            [&peer_id](const std::string& id) { peer_id = id; });
+  EXPECT_EQ(peer_id, kPeer) << "still answered";
+  EXPECT_EQ(connectivity.PeerListenBook(), before) << "the same book";
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", {Ma("203.0.113.7", 4002)});
+  EXPECT_NE(connectivity.PeerListenBook(), before);
 }
 
 // No mesh: nothing is wired, and every shared object reads as absent rather than dangling.

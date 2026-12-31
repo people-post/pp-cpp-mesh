@@ -2373,6 +2373,15 @@ TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneD
     }
     return a.connectivity.Dial()->IsConnected(peer);
   };
+  // Amp drops a link asked for at its next tick: until then the link is up, and a dial is answered by it at once.
+  const auto dropped = [&a, &peer]() {
+    a.connectivity.Dial()->DropLink(peer);
+    const auto until = std::chrono::steady_clock::now() + 5s;
+    while (a.connectivity.Dial()->IsConnected(peer) && std::chrono::steady_clock::now() < until) {
+      std::this_thread::sleep_for(10ms);
+    }
+    return !a.connectivity.Dial()->IsConnected(peer);
+  };
 
   // A dials B at an address that answers nothing; B's record, seq 1000 at its own address, is found meanwhile. None was
   // registered before it: it is newer, and cuts the dial.
@@ -2393,7 +2402,7 @@ TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneD
   EXPECT_NE(a.connectivity.ReachFacts(peer).state, PeerReachState::Down) << "the cut is no failure of B's";
 
   // Seq 2000 names the silent address; A registers it (newer than 1000), and dials it once 2000 is no longer held.
-  a.connectivity.Dial()->DropLink(peer);
+  ASSERT_TRUE(dropped());
   ASSERT_TRUE(WaitNothingHeld(*dht, peer));
   ASSERT_TRUE(StoreOwnRecord(b, s, 2000, 5, {silent}));
   ASSERT_TRUE(DhtFinds(*dht, peer));
@@ -2420,7 +2429,7 @@ TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneD
   // A record held that no lookup registered cuts as a found one does: A dials another silent address, and seq 3000,
   // naming the first, comes to be held and is registered after a miss (newer than 2000).
   const std::string other_silent = "/ip4/127.0.0.1/udp/19/adp/2/p2p/" + peer;
-  a.connectivity.Dial()->DropLink(peer);
+  ASSERT_TRUE(dropped());
   ASSERT_TRUE(a.connectivity.Dial()->RegisterEndpoints(peer, {other_silent}));
   ASSERT_TRUE(registered_at(other_silent));
   ASSERT_TRUE(WaitNothingHeld(*dht, peer));
@@ -3289,6 +3298,27 @@ TEST_F(MeshPortTest, CallsPostedToAStoppedMeshAreAnsweredOnceAtItsReset) {
   EXPECT_EQ(registered.size(), 1u) << "never answered twice";
   EXPECT_EQ(punched.size(), 1u);
   EXPECT_EQ(reached.size(), 1u);
+}
+
+// The listen book is what peers said, for ranking: a key that leaves a full book keeps its dial endpoints.
+TEST_F(MeshPortTest, AKeyLeavingTheListenBookKeepsItsDialEndpoints) {
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  const std::string b_addr = b.LoopbackMultiaddr();
+  const auto key = [](size_t i) { return "account:" + std::to_string(i); };
+  constexpr size_t kKeys = MeshConnectivity::kMaxListenBookKeys;
+  for (size_t i = 0; i <= kKeys; ++i) { // one past a full book: key 0 leaves it
+    std::promise<std::string> registered;
+    a.connectivity.RegisterPeerListenMultiaddrs(key(i), {b_addr},
+                                                [&registered](const std::string& id) { registered.set_value(id); });
+    ASSERT_EQ(registered.get_future().get(), b.host.LocalPeerId());
+  }
+  const auto book = a.connectivity.PeerListenBook();
+  ASSERT_FALSE(book->contains(key(0))) << "the oldest key left the book";
+  ASSERT_TRUE(book->contains(key(kKeys)));
+  EXPECT_EQ(a.connectivity.Dial()->PreferredMultiaddr(key(0)), b_addr) << "its dial endpoints stay";
 }
 
 // One PortOpenErr for the whole open: the reach's failures sorted as a port's caller acts on them.
