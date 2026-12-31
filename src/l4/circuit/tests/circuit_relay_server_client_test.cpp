@@ -1,5 +1,6 @@
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"
 #include "mesh/l4/circuit/serve/CircuitRelayServer.h"
+#include "mesh/l4/circuit/CircuitServeDialPolicy.h"
 
 #include "mesh/l4/shared/ProductChannelPolicies.h"
 #include "amp/link/AdpMultiaddr.h"
@@ -14,6 +15,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
+#include <iostream>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -256,32 +259,58 @@ TEST_F(CircuitRelayServerClientTest, ABridgeToAPeerNotParkedSaysSoByItsCode) {
       "pp_circuit_relay_bridge_failures_total",
       "Admitted circuit relay bridges that failed, by the refusal the dialer heard.",
       {{"reason", "target_not_reserved"}});
-  const uint64_t not_reserved_before = not_reserved.Value();
-  CircuitBridgeTarget target;
-  target.target_peer_id = "12D3KooWNobodyParkedHere";
-  target.target_protocol = kAmpBridgeTargetProtocol;
-  BridgeWait wait;
-  ASSERT_TRUE(client_->StartBridge("relay", target, {}, {}, wait.Fn(), 2000));
   // The relay waits for the target on real time (its far-leg deadline), and its tick is due on the harness
   // clock: that clock follows real time here, or a slow loop (macOS and Windows sleep a timer tick) never reached
   // the tick's due time while the deadline passed.
-  const auto start = std::chrono::steady_clock::now();
-  const auto until = start + std::chrono::seconds(5);
-  int64_t advanced_ms = 0;
-  while (!wait.done.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < until) {
-    harness_->PumpAll();
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    const int64_t elapsed_ms =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-    if (elapsed_ms > advanced_ms) {
-      harness_->clock->Advance(elapsed_ms - advanced_ms);
-      advanced_ms = elapsed_ms;
+  const auto drive = [this](const std::function<bool()>& done, const std::chrono::milliseconds within) {
+    const auto start = std::chrono::steady_clock::now();
+    auto last_pump = start;
+    int64_t advanced_ms = 0;
+    int64_t longest_gap_ms = 0;
+    while (!done() && std::chrono::steady_clock::now() < start + within) {
+      const auto now = std::chrono::steady_clock::now();
+      longest_gap_ms = std::max<int64_t>(
+          longest_gap_ms, std::chrono::duration_cast<std::chrono::milliseconds>(now - last_pump).count());
+      last_pump = now;
+      harness_->PumpAll();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      const int64_t elapsed_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+      if (elapsed_ms > advanced_ms) {
+        harness_->clock->Advance(elapsed_ms - advanced_ms);
+        advanced_ms = elapsed_ms;
+      }
     }
+    return longest_gap_ms;
+  };
+  CircuitBridgeTarget target;
+  target.target_peer_id = "12D3KooWNobodyParkedHere";
+  target.target_protocol = kAmpBridgeTargetProtocol;
+  // Both deadlines run on real time and are checked only when the loop pumps: a loop stalled across the relay's
+  // slack (its far-leg wait ends that much before the dialer's deadline) lets the dialer's tick run first, and the
+  // dialer hears its own timeout. Such an ask is said, with the stall's length, and asked once more; never twice.
+  for (int ask = 1; ask <= 2; ++ask) {
+    const uint64_t not_reserved_before = not_reserved.Value();
+    BridgeWait wait;
+    ASSERT_TRUE(client_->StartBridge("relay", target, {}, {}, wait.Fn(), 2000));
+    const int64_t longest_gap_ms =
+        drive([&wait] { return wait.done.load(std::memory_order_acquire); }, std::chrono::seconds(5));
+    ASSERT_TRUE(wait.done.load(std::memory_order_acquire));
+    ASSERT_FALSE(wait.result);
+    const bool stalled = longest_gap_ms >= kCircuitServeDialFarLegDeadlineSlackMs;
+    if (ask == 1 && stalled && wait.result.error().GetCode() == CircuitTunnelErr::Timeout) {
+      std::cout << "[stall] the loop stalled " << longest_gap_ms << " ms (the relay's slack is "
+                << kCircuitServeDialFarLegDeadlineSlackMs << " ms): the dialer heard its own timeout; asked once more"
+                << std::endl;
+      drive([] { return false; },
+            std::chrono::milliseconds(300)); // the first ask's relay side ends before the second's count is read
+      continue;
+    }
+    EXPECT_EQ(wait.result.error().GetCode(), CircuitTunnelErr::TargetNotReserved)
+        << wait.result.error().message << " (longest gap between pumps " << longest_gap_ms << " ms)";
+    EXPECT_EQ(not_reserved.Value(), not_reserved_before + 1);
+    break;
   }
-  ASSERT_TRUE(wait.done.load(std::memory_order_acquire));
-  ASSERT_FALSE(wait.result);
-  EXPECT_EQ(wait.result.error().GetCode(), CircuitTunnelErr::TargetNotReserved) << wait.result.error().message;
-  EXPECT_EQ(not_reserved.Value(), not_reserved_before + 1);
 }
 
 // A bridge the relay holds past a cold link's liveness window (Amp's 5 s; the far-leg wait is 6 s) still gets its
