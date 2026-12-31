@@ -1,10 +1,13 @@
 #include "mesh/connectivity/MeshConnectivity.h"
 #include "mesh/connectivity/MeshMediaRelay.h"
+#include "common/Logger.h"
 
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -97,6 +100,56 @@ TEST(MeshConnectivityTest, OneRegistrationAddsItsBestRankedUpToTheCap) {
   for (const std::string& ma : public_ones) {
     EXPECT_NE(std::find(book.begin(), book.end(), ma), book.end()) << "a public address ranked out: " << ma;
   }
+}
+
+// Past the cap the oldest go, and of one registration's addresses its worst go first.
+TEST(MeshConnectivityTest, PastTheCapARegistrationsWorstGoFirst) {
+  MeshConnectivity connectivity;
+  const std::string best = Ma("203.0.113.7", 4001);
+  std::vector<std::string> told{best};
+  for (size_t i = 1; i < MeshConnectivity::kMaxListenAddressesPerKey; ++i) {
+    told.push_back(Ma("169.254.9." + std::to_string(i), 4001)); // link-local: ranked after the public one
+  }
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", told);
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", {Ma("198.51.100.9", 4001)});
+  const std::vector<std::string> book = connectivity.PeerListenBook()->at("account:bob");
+  ASSERT_EQ(book.size(), MeshConnectivity::kMaxListenAddressesPerKey);
+  EXPECT_NE(std::find(book.begin(), book.end(), best), book.end()) << "the first registration's best went first";
+}
+
+/** Counts the "MeshConnectivity" log lines that name skipped undialable addresses (handlers stay for the process). */
+struct SkippedLines : logging::Handler {
+  std::atomic<int> lines{0};
+  std::string last;
+  std::mutex mu;
+  void emit(logging::Level /*level*/, const std::string& /*logger*/, const std::string& message) override {
+    if (message.find("skipped undialable") != std::string::npos) {
+      std::lock_guard lock(mu);
+      last = message;
+      ++lines;
+    }
+  }
+};
+
+// However many undialable addresses a registration names, they take one log line, with their count.
+TEST(MeshConnectivityTest, ARegistrationLogsItsUndialableAddressesInOneLine) {
+  static const auto counter = [] {
+    auto handler = std::make_shared<SkippedLines>();
+    auto logger = logging::getLogger("MeshConnectivity");
+    logger.setLevel(logging::Level::DEBUG);
+    logger.addHandler(handler);
+    return handler;
+  }();
+  counter->lines = 0;
+  MeshConnectivity connectivity;
+  std::vector<std::string> told;
+  for (int i = 0; i < 1000; ++i) {
+    told.push_back(Ma("169.254." + std::to_string(1 + i / 250) + "." + std::to_string(1 + i % 250), 4001));
+  }
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", told);
+  EXPECT_EQ(counter->lines.load(), 1);
+  std::lock_guard lock(counter->mu);
+  EXPECT_NE(counter->last.find("count=1000"), std::string::npos) << counter->last;
 }
 
 // A full book takes a new key in place of the key registered longest ago.

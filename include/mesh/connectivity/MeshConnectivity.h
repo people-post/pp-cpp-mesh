@@ -266,9 +266,9 @@ public:
                                     std::function<void(const std::string& peer_id)> on_registered = {});
   /**
    * What each key's registrations said, for ranking (not what is dialled): at most kMaxListenAddressesPerKey addresses
-   * a key, oldest first, an address said again moving to the newest end; at most kMaxListenBookKeys keys, a new key
-   * past them taking the place of the key registered longest ago. A key that leaves the book leaves its dial endpoints
-   * as they are.
+   * a key, oldest first, an address said again moving to the newest end; a registration's addresses go in worst first,
+   * so past the cap the worst of the oldest go first. At most kMaxListenBookKeys keys, a new key past them taking the
+   * place of the key registered longest ago. A key that leaves the book leaves its dial endpoints as they are.
    */
   using ListenBook = std::unordered_map<std::string, std::vector<std::string>>;
   static constexpr size_t kMaxListenAddressesPerKey = 16;

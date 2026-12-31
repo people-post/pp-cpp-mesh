@@ -769,7 +769,7 @@ bool MeshConnectivity::NoteSaidOnLane(const std::string& key, const std::vector<
       next.push_back(ma);
     }
   }
-  next.insert(next.end(), said.begin(), said.end()); // the newest end
+  next.insert(next.end(), said.rbegin(), said.rend()); // the newest end, worst first: a registration's best go last
   if (next.size() > kMaxListenAddressesPerKey) {
     next.erase(next.begin(), next.end() - static_cast<std::ptrdiff_t>(kMaxListenAddressesPerKey));
   }
@@ -807,6 +807,7 @@ std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::stri
   const std::vector<std::string> ranked = RankAmpDialMultiaddrs(std::move(listed), local);
   std::vector<std::string> said; // the peer's listen book: what it said, not what this host kept
   std::vector<std::string> dialable;
+  size_t skipped_undialable = 0; // one log line for them all
   for (const std::string& ma : ranked) {
     if (ma.empty()) {
       continue;
@@ -819,10 +820,13 @@ std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::stri
       continue;
     }
     if (IsLikelyUndialableLanIpv4(IpHostFromMultiaddrPrefix(ma))) {
-      log().info << "Peer listen addr skipped undialable dial_key=" << LogKey(key) << " ma=" << logging::LogAddress(ma);
+      ++skipped_undialable;
       continue;
     }
     dialable.push_back(ma);
+  }
+  if (skipped_undialable > 0) {
+    log().info << "Peer listen addrs skipped undialable dial_key=" << LogKey(key) << " count=" << skipped_undialable;
   }
   const bool changed = NoteSaidOnLane(key, said);
   if (book_changed) {
