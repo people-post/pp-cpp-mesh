@@ -486,6 +486,12 @@ Rules built on it:
   `PeerReachPorts::now_ms` is the lane's clock).
 - **Introducers:** the punch walk skips an introducer the record holds down (unless its link is
   up) and dials at most kReachMaxColdDialsPerRound introducers that are not connected, per walk.
+  A contact outside the host's audience (`MeshHost::SetAddressDisclosure`) is asked only over its link that is up
+  (the punch opens on that link and dials nothing; one that went answers `LinkFailed` and the walk asks the next);
+  a seed is asked as any introducer. A walk toward a target outside the audience is refused (`OutsideAudience`).
+- **A peer outside the audience:** a reach toward it starts nothing direct, whatever the mode (no LAN dial, no
+  association, no punch, no race): its circuit step is circuit only and settles Relayed. A link that is up settles
+  it as any reach; ExistingLinkOnly stays the caller's (it never dials). `UpgradeToDirect` answers `OutsideAudience`.
 - **Directory / DHT query peers:** the app lists them, so the mesh offers the selection:
   `MeshConnectivity::ChoosePeers(candidates, max)` — up peers first, then the record's latest
   successes, then the rest in the app's order, none held down. The directory client takes it as

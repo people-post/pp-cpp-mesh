@@ -3,6 +3,7 @@
 #include "amp/link/AmpRuntime.h"
 #include "mesh/reachability/punch/PunchLinkOps.h"
 #include "mesh/reachability/punch/PunchTypes.h"
+#include "mesh/types/AddressDisclosure.h"
 #include "common/CodedFailure.h"
 #include "common/Error.h"
 #include <atomic>
@@ -34,6 +35,12 @@ public:
   void Start() { stopped_.store(false, std::memory_order_release); }
   void Stop() { stopped_.store(true, std::memory_order_release); }
   bool IsStarted() const { return !stopped_.load(std::memory_order_acquire); }
+  /**
+   * The host's direct-connections audience: a punch toward a target outside it (by its PeerId: the target, or the
+   * peer a signaling burst's addresses name) is refused as OutsideAudience before anything is sent. None: every
+   * target.
+   */
+  void SetAddressDisclosure(const AddressDisclosureGate* gate) { disclosure_.store(gate, std::memory_order_release); }
 
   void TryColdPunchAsync(const std::string& introducer_peer_key, const std::string& target_peer_id,
                          const std::vector<std::string>& my_addrs, std::function<void(PunchRoe)> on_done,
@@ -75,8 +82,13 @@ private:
   /** Teardown lane — Close / on_done (AmpRuntime::PostDeferred). */
   void PostDeferred(std::function<void()> fn) { runtime_.PostDeferred(std::move(fn)); }
 
+  bool AllowsTarget(const std::string& peer_id) const {
+    return AllowsDirect(disclosure_.load(std::memory_order_acquire), peer_id);
+  }
+
   pp::amp::AmpRuntime& runtime_;
   std::atomic<bool> stopped_{true};
+  std::atomic<const AddressDisclosureGate*> disclosure_{nullptr};
 };
 
 } // namespace pp::mesh

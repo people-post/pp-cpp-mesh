@@ -172,6 +172,11 @@ public:
      */
     VersionMismatch,
     Generic,
+    /**
+     * The peer is outside the host's direct-connections audience (MeshHost::SetAddressDisclosure): a direct upgrade
+     * is refused; the relayed link stays (relay only).
+     */
+    OutsideAudience,
   };
   using Failure = CodedFailure<Err>;
   using ReachRoe = CodedRoe<PeerReachResult, Err>;

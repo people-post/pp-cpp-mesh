@@ -173,6 +173,11 @@ struct PeerReachCoordinator::Attempt {
   bool race_punch_started = false;
   /** A dial's miss was a version mismatch: the peer would answer a redial the same. */
   bool dial_version_mismatch = false;
+  /**
+   * The peer is outside the host's direct-connections audience (IDialRegistry::AllowsDirect): nothing direct starts
+   * (no dial, no LAN dial, no punch); the circuit is the way. A link that is already up still settles the reach.
+   */
+  bool relay_only = false;
 };
 
 PeerReachCoordinator::PeerReachCoordinator(PeerReachPorts ports)
@@ -329,6 +334,11 @@ void PeerReachCoordinator::UpgradeToDirect(const std::string& peer_id, std::func
     if (!circuit || peer_id.empty()) {
       on_done(peer_id.empty() ? Failure::Of(Err::BadRequest, "missing peer")
                               : Failure::Of(Err::Unavailable, "circuit reach not available"));
+      return;
+    }
+    if (IDialRegistry* dial = dial_.load(std::memory_order_acquire); dial && !dial->AllowsDirect(peer_id)) {
+      on_done(Failure::Of(Err::OutsideAudience,
+                          "peer reach: the peer is outside the direct-connections audience (relay only)"));
       return;
     }
     log().info << "direct upgrade punch peer=" << logging::LogId(peer_id);
@@ -523,6 +533,15 @@ void PeerReachCoordinator::Start(const AttemptPtr& a) {
     StartExistingLinkOnly(a);
     return;
   }
+  if (!dial_.load(std::memory_order_acquire)->AllowsDirect(a->Primary())) {
+    // Outside the audience: whatever the mode asked, the reach starts nothing direct and builds no punch.
+    a->relay_only = true;
+    a->req.race_circuit = false;
+    a->req.allow_punch = false;
+    a->lan_dial_done = true;
+    a->assoc_started = true;
+    a->assoc_done = true;
+  }
   const bool circuit = circuit_.load(std::memory_order_acquire) != nullptr;
   const bool connected = AnyConnected(*a);
   // IsDialable (has_endpoint) is not Connected — seen in dogfooding: a dialable skip then hung
@@ -546,12 +565,13 @@ void PeerReachCoordinator::Start(const AttemptPtr& a) {
     }
     log().info << "fresh link: dropped stale connected link peer=" << a->Primary();
   }
-  a->seed_park_preassoc_done = !a->seed_park || !circuit;
+  a->seed_park_preassoc_done = !a->seed_park || !circuit || a->relay_only; // that park guards a direct dial
   a->seed_park_ok = !a->seed_park || !circuit;
   log().info << "reach start peer=" << a->Primary() << " mode=" << (a->IsAwait() ? "await" : "reach")
              << " dialable=" << (AnyDialable(*a) ? 1 : 0) << " connected=" << (connected ? 1 : 0)
              << " exclude_direct=" << (a->req.exclude_direct ? 1 : 0) << " has_circuit_reach=" << (circuit ? 1 : 0)
-             << " race_circuit=" << (a->req.race_circuit ? 1 : 0) << " budget_ms=" << a->dial_budget_ms;
+             << " race_circuit=" << (a->req.race_circuit ? 1 : 0) << " relay_only=" << (a->relay_only ? 1 : 0)
+             << " budget_ms=" << a->dial_budget_ms;
 
   a->started_ms = NowMs();
   a->deadline_ms = a->started_ms + a->dial_budget_ms;
@@ -704,7 +724,7 @@ bool PeerReachCoordinator::MaybeParkBeforePrivateDial(const AttemptPtr& a) {
 
 bool PeerReachCoordinator::MaybeDialOnOurLan(const AttemptPtr& a) {
   IDialRegistry* dial = dial_.load(std::memory_order_acquire);
-  if (a->lan_dial_done || a->IsAwait() || a->req.exclude_direct || !dial || !PreferredOnOurLan(*a)) {
+  if (a->lan_dial_done || a->relay_only || a->IsAwait() || a->req.exclude_direct || !dial || !PreferredOnOurLan(*a)) {
     return false;
   }
   a->lan_dial_done = true;
@@ -759,7 +779,7 @@ void PeerReachCoordinator::OnLanDialDone(const AttemptPtr& a, const bool ok, con
 bool PeerReachCoordinator::MaybeStartAssociation(const AttemptPtr& a) {
   // exclude_direct wants a relayed link: a direct dial can only land the link it excludes (it used
   // to "succeed" on the call's own direct link once the circuit missed — hard-lab flip).
-  if (a->req.exclude_direct) {
+  if (a->req.exclude_direct || a->relay_only) {
     return false;
   }
   if (a->assoc_started || !AnyDialable(*a)) {
@@ -868,7 +888,7 @@ bool PeerReachCoordinator::MaybeStartCircuit(const AttemptPtr& a) {
   if (!circuit_.load(std::memory_order_acquire) || a->circuit_started) {
     return false;
   }
-  const bool due = a->req.exclude_direct || !AnyDialable(*a) || (a->assoc_done && !AnyConnected(*a));
+  const bool due = a->req.exclude_direct || a->relay_only || !AnyDialable(*a) || (a->assoc_done && !AnyConnected(*a));
   if (!due) {
     return false;
   }
@@ -1013,6 +1033,9 @@ void PeerReachCoordinator::KickCircuit(const AttemptPtr& a, const CircuitStep st
       if (a->req.exclude_direct) {
         // A relayed link is the point (TX-only escalation, relay standby): a direct link does not count.
         circuit->TryEnsureRelayedAsync(a->Primary(), std::move(on_via), a->req.circuit_standby_priority);
+      } else if (a->relay_only) {
+        // Outside the audience: the circuit alone, never its punch.
+        circuit->TryEnsureCircuitOnlyWithAsync(a->Primary(), std::move(on_via), CircuitHintsOf(a->req));
       } else {
         circuit->TryEnsurePeerReachableWithAsync(a->Primary(), std::move(on_via), /*allow_circuit=*/true,
                                                  CircuitHintsOf(a->req));

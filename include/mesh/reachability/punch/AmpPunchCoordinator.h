@@ -49,7 +49,11 @@ public:
 
   void SetLocalCandidateAddrs(std::vector<std::string> addrs) { server_.SetLocalCandidateAddrs(std::move(addrs)); }
   const std::vector<std::string>& LocalCandidateAddrs() const { return server_.LocalCandidateAddrs(); }
-  void SetAddressDisclosure(const AddressDisclosureGate* gate) { server_.SetAddressDisclosure(gate); }
+  /** Both roles: whom the target answers, and toward whom the initiator punches at all. */
+  void SetAddressDisclosure(const AddressDisclosureGate* gate) {
+    server_.SetAddressDisclosure(gate);
+    client_.SetAddressDisclosure(gate);
+  }
   /** Introduce linked peers to each other (on by default); off, a punch target only (PunchServer::SetIntroducer). */
   void SetIntroducer(bool on) { server_.SetIntroducer(on); }
   bool Introduces() const { return server_.Introduces(); }

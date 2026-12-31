@@ -202,8 +202,18 @@ public:
   PeerLoadBook& PeerLoads() { return peer_loads_; }
   const PeerLoadBook& PeerLoads() const { return peer_loads_; }
   /**
-   * Who may learn this node's address: applied to the services that would disclose it (punch target), now and whenever
+   * Who may learn this node's address: applied to the services that disclose it (punch target), now and whenever
    * they are rebuilt. Null = everyone. Not owned.
+   *
+   * The same gate is the floor for this node's own reaches, read live. Toward a peer outside the audience (a device
+   * or account the gate does not allow direct) the mesh by itself starts nothing direct: no dial by address or on the
+   * LAN, no association by key, no redial for a fresh link, no punch as initiator (PunchErr::OutsideAudience), no
+   * direct upgrade (PeerReachCoordinator::Err::OutsideAudience), and no DHT lookup for it (MeshPort's warm and
+   * lookups). A reach toward it takes a circuit only and settles Relayed; a link to it that is already up still
+   * settles a reach. The gate is closed until its first publish: until then every peer is outside. What stays the
+   * caller's: ExistingLinkOnly, which never dials. Third parties (relays, seeds, introducers, DHT query peers, media
+   * relays) are judged by role, not by this gate; a contact outside the audience is asked to introduce only over a
+   * link that is up. A contact's device dialled as a relay is a third party by role.
    */
   void SetAddressDisclosure(const AddressDisclosureGate* gate);
   void ConfigureAmpDht(AmpDhtProtocolConfig config);
@@ -596,7 +606,8 @@ private:
   std::unique_ptr<DialBackServer> amp_dial_back_server_;
   std::unique_ptr<DialBackClient> amp_dial_back_;
   std::unique_ptr<AmpPunchCoordinator> amp_punch_;
-  const AddressDisclosureGate* address_disclosure_ = nullptr;
+  /** SetAddressDisclosure's gate: set on the caller's thread, read on the io lane (the floor, the Blocked drop). */
+  std::atomic<const AddressDisclosureGate*> address_disclosure_{nullptr};
   /** The Amp stack the Blocked-peer link listener is installed on (one listener per stack). */
   const void* blocked_listener_amp_ = nullptr;
   /** Apply the gate to Amp's ch0 capability (listen multiaddrs per peer); after every Amp (re)build. */

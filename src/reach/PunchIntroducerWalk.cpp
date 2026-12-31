@@ -5,9 +5,12 @@
 #include "mesh/reach/PeerReachSelect.h"
 #include "mesh/reachability/punch/AmpPunchCoordinator.h"
 #include "mesh/reachability/punch/PunchLogic.h"
+#include "mesh/reachability/punch/PunchOnLinkInternal.h"
 #include "common/LogText.h"
 
+#include <algorithm>
 #include <memory>
+#include <optional>
 #include <unordered_set>
 namespace pp::mesh {
 namespace {
@@ -38,6 +41,9 @@ PunchIntroducerWalk::Failure PunchIntroducerWalk::WrapPunchFailure(const PunchFa
       break;
     case PunchErr::PunchFailed:
       code = Err::NoPath;
+      break;
+    case PunchErr::OutsideAudience:
+      code = Err::OutsideAudience;
       break;
     default:
       code = Err::Failed;
@@ -77,11 +83,28 @@ void PunchIntroducerWalk::TryColdPunchAsync(const std::string& target_peer_id, D
     on_done(Failure::Of(Err::Unavailable, "amp punch unavailable"));
     return;
   }
+  if (!MeshHostInternal::AllowsDirect(*m, target_peer_id)) {
+    on_done(Failure::Of(Err::OutsideAudience, "punch walk: the target is outside the direct-connections audience"));
+    return;
+  }
   IChatPeerLinks* links = &circuit->links;
   MeshPunchIntroducers introducers = deps_.introducers ? deps_.introducers() : MeshPunchIntroducers{};
+  // A contact is a peer: one outside the audience is asked only over a link that is up when it is picked, never
+  // dialled for this. A seed is a third party, asked as any introducer.
+  auto link_only = std::make_shared<std::unordered_set<std::string>>();
+  for (const std::string& id : introducers.contact_peer_ids) {
+    if (!MeshHostInternal::AllowsDirect(*m, id) &&
+        std::find(introducers.seed_peer_ids.begin(), introducers.seed_peer_ids.end(), id) ==
+            introducers.seed_peer_ids.end()) {
+      link_only->insert(id);
+    }
+  }
   auto is_conn = [links](const std::string& id) { return links->IsConnected(id); };
   // Dialable now: an address, and not held down by the record (a link that is up counts whatever it says).
-  auto has_ep = [links, facts = deps_.reach_facts, now = PeerReachRecord::NowMs()](const std::string& id) {
+  auto has_ep = [links, link_only, facts = deps_.reach_facts, now = PeerReachRecord::NowMs()](const std::string& id) {
+    if (link_only->contains(id)) {
+      return links->IsConnected(id);
+    }
     if (!links->GetLinkSnapshot(id).has_endpoint) {
       return false;
     }
@@ -98,8 +121,10 @@ void PunchIntroducerWalk::TryColdPunchAsync(const std::string& target_peer_id, D
   };
   auto attempt = std::make_shared<IntroAttempt>();
   std::weak_ptr<IntroAttempt> weak = attempt;
-  attempt->try_next = [this, weak, punch, target_peer_id, introducers = std::move(introducers), has_ep, is_conn,
-                       on_done = std::move(on_done)]() {
+  pp::amp::AmpStack* amp = MeshHostInternal::Amp(*m);
+  pp::amp::AmpRuntime* runtime = amp ? &amp->Runtime() : nullptr;
+  attempt->try_next = [this, weak, punch, runtime, target_peer_id, introducers = std::move(introducers), has_ep,
+                       is_conn, link_only, on_done = std::move(on_done)]() {
     auto self = weak.lock();
     if (!self) {
       return;
@@ -134,19 +159,30 @@ void PunchIntroducerWalk::TryColdPunchAsync(const std::string& target_peer_id, D
       return;
     }
     self->tried.insert(*intro);
+    auto on_punched = [self, on_done](AmpPunchCoordinator::PunchRoe punched) {
+      if (!punched && AnotherIntroducerMayHelp(punched.error().GetCode())) {
+        self->try_next();
+        return;
+      }
+      CompletePunch(on_done, std::move(punched));
+    };
+    if (link_only->contains(*intro)) {
+      // Asked over the link taken now, which the punch keeps: one that goes first answers LinkFailed, and the walk
+      // asks the next.
+      const std::optional<pp::amp::LinkHandle> link =
+          runtime ? runtime->ConnectedLinkFor(*intro) : std::optional<pp::amp::LinkHandle>{};
+      if (!link) {
+        self->try_next();
+        return;
+      }
+      PunchOnLinkInternal::TryColdPunchOnLinkAsync(*punch, *intro, *link, target_peer_id, punch->LocalCandidateAddrs(),
+                                                   std::move(on_punched), 2000);
+      return;
+    }
     if (!is_conn(*intro)) {
       ++self->cold;
     }
-    punch->TryColdPunchAsync(
-        *intro, target_peer_id, punch->LocalCandidateAddrs(),
-        [self, on_done](AmpPunchCoordinator::PunchRoe punched) {
-          if (!punched && AnotherIntroducerMayHelp(punched.error().GetCode())) {
-            self->try_next();
-            return;
-          }
-          CompletePunch(on_done, std::move(punched));
-        },
-        2000);
+    punch->TryColdPunchAsync(*intro, target_peer_id, punch->LocalCandidateAddrs(), std::move(on_punched), 2000);
   };
   attempt->try_next();
 }
@@ -157,6 +193,10 @@ void PunchIntroducerWalk::TryUpgradePunchAsync(const std::string& introducer_pee
   auto* punch = m ? MeshHostInternal::AmpPunch(*m) : nullptr;
   if (!punch || !punch->IsStarted()) {
     on_done(Failure::Of(Err::Unavailable, "amp punch unavailable"));
+    return;
+  }
+  if (!MeshHostInternal::AllowsDirect(*m, target_peer_id)) {
+    on_done(Failure::Of(Err::OutsideAudience, "punch walk: the target is outside the direct-connections audience"));
     return;
   }
   punch->TryUpgradePunchAsync(

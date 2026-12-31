@@ -70,6 +70,13 @@ redialed: the peer would answer the same). A punch introducer whose target leg f
 `NestedFailed`, like any nested miss (Amp's text says the version). `PeerReachRecord` marks the peer Down
 `VersionMismatch` from Amp's link event either way.
 
+`OutsideAudience` is the floor of the host's address-disclosure gate (`MeshHost::SetAddressDisclosure`): the target
+is a peer this node starts nothing direct toward. Each owning layer has it, appended after `Generic`: `PunchErr`
+(the punch client refuses the target before any introducer is asked; a signaling burst toward it too),
+`PunchIntroducerWalk::Err` (from the punch, or the walk's own check; the walk asks no other introducer for it) and
+`PeerReachCoordinator::Err` (a direct upgrade refused). Circuit reach reads the walk's as `PunchFailed`; a port open
+reads the reach's as `Unreachable`.
+
 ## Codes on the wire
 
 A refusal a peer sends carries a `code` string beside its `error` text. The codes are part of the

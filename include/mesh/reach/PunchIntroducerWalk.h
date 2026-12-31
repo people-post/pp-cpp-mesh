@@ -56,6 +56,8 @@ public:
     /** Otherwise (protocol, send, timeout, the signaling fallback). */
     Failed,
     Generic,
+    /** The target is outside the host's direct-connections audience: no introducer is asked (relay only). */
+    OutsideAudience,
   };
   using Failure = CodedFailure<Err>;
   using WalkRoe = CodedRoe<void, Err>;

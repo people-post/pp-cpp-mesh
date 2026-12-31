@@ -23,6 +23,9 @@ public:
 
   void SetAmpLinks(IChatPeerLinks* amp_links) { amp_links_ = amp_links; }
   void SetAmpCircuitHops(AmpCircuitHopRegistry* hops) { amp_hops_ = hops; }
+  /** The host's audience, read on each ask (AllowsDirect); none: every peer may be reached directly. */
+  void SetAllowsDirect(std::function<bool(const std::string&)> allows) { allows_direct_ = std::move(allows); }
+  bool AllowsDirect(const std::string& peer_key) const override { return !allows_direct_ || allows_direct_(peer_key); }
   /** AmpRuntime::PostToIo — mutations must run on the Amp IO strand (MeshPump). */
   void SetPostIo(std::function<void(std::function<void()>)> post_io) { post_io_ = std::move(post_io); }
 
@@ -212,6 +215,7 @@ private:
   }
 
   IChatPeerLinks* amp_links_ = nullptr;
+  std::function<bool(const std::string&)> allows_direct_;
   AmpCircuitHopRegistry* amp_hops_ = nullptr;
   std::function<void(std::function<void()>)> post_io_;
 };

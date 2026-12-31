@@ -218,7 +218,12 @@ private:
   void LookUpBeside(const AttemptPtr& attempt);
   /** The reach after this open's own lookup: `helper` after the other relays of its band, when the policy is Lower. */
   void RankHelperAsCarrier(const AttemptPtr& attempt, const std::string& helper) const;
-  /** On the lane: the peer has no address and the app's policy allows a DHT lookup (MeshHopPolicy). */
+  /** The peer may be looked up: it is inside the host's direct-connections audience (IDialRegistry::AllowsDirect). */
+  bool MayLookUp(const std::string& peer_id) const;
+  /**
+   * On the lane: the peer has no address, the app's policy allows a DHT lookup (MeshHopPolicy), and the peer may be
+   * looked up (MayLookUp).
+   */
   bool ShouldLookUp(const std::string& peer_id) const;
   /** On the lane: the kind of `link` to `peer_id` now (Unknown: it went). */
   PeerLinkKind KindOf(const std::string& peer_id, pp::amp::LinkHandle link) const;

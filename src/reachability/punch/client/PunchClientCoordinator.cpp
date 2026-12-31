@@ -21,6 +21,11 @@ std::vector<uint8_t> JsonToBody(const std::string& json_utf8) {
   return {json_utf8.begin(), json_utf8.end()};
 }
 
+PunchFailure OutsideAudience() {
+  return PunchFailure::Of(PunchErr::OutsideAudience,
+                          "punch: the target is outside the direct-connections audience (relay only)");
+}
+
 } // namespace
 
 PunchClientCoordinator::PunchClientCoordinator(pp::amp::AmpRuntime& runtime) : runtime_(runtime) {}
@@ -60,6 +65,17 @@ void PunchClientCoordinator::TrySignalingPunchBurstAsync(const std::vector<std::
   if (sanitized.empty()) {
     on_done(PunchRoe::error(Failure::Of(Err::InvalidRequest, "punch: no peer candidates")));
     return;
+  }
+  if (disclosure_.load(std::memory_order_acquire)) {
+    for (const std::string& ma : sanitized) {
+      const auto parsed = pp::amp::ParseAdpMultiaddr(ma);
+      if (!parsed || parsed->peer_id.empty() || !AllowsTarget(parsed->peer_id)) {
+        // Under an audience a burst names its peer in each address: one it cannot name, or one outside the
+        // audience, is not burst at.
+        on_done(PunchRoe::error(OutsideAudience()));
+        return;
+      }
+    }
   }
   std::string remote_peer_id;
   for (const std::string& ma : sanitized) {
@@ -139,12 +155,16 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
     (*finish_once)(PunchRoe::error(Failure::Of(Err::NotStarted, "amp punch coordinator not started")));
     return;
   }
-  if (!on_link && !runtime_.GetLinkSnapshot(introducer_peer_key).has_endpoint) {
-    (*finish_once)(PunchRoe::error(Failure::Of(Err::EndpointNotRegistered, "introducer endpoint not registered")));
-    return;
-  }
   if (target_peer_id.empty()) {
     (*finish_once)(PunchRoe::error(Failure::Of(Err::InvalidRequest, "empty target_peer_id")));
+    return;
+  }
+  if (!AllowsTarget(target_peer_id)) {
+    (*finish_once)(PunchRoe::error(OutsideAudience()));
+    return;
+  }
+  if (!on_link && !runtime_.GetLinkSnapshot(introducer_peer_key).has_endpoint) {
+    (*finish_once)(PunchRoe::error(Failure::Of(Err::EndpointNotRegistered, "introducer endpoint not registered")));
     return;
   }
   const auto sanitized = SanitizePunchAddrs(my_addrs);

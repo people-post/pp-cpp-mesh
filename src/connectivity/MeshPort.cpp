@@ -66,6 +66,7 @@ PortOpenErr PortOpenErrOf(const PeerReachCoordinator::Err err) {
     case Err::CircuitFailed:
     case Err::NotConnected:
     case Err::Generic:
+    case Err::OutsideAudience: // a direct upgrade's refusal; an open goes through a relay instead
       return PortOpenErr::Unreachable;
   }
   return PortOpenErr::Unreachable;
@@ -102,6 +103,8 @@ const char* PeerReachErrName(const PeerReachCoordinator::Err err) {
       return "VersionMismatch";
     case Err::Generic:
       return "Generic";
+    case Err::OutsideAudience:
+      return "OutsideAudience";
   }
   return "?";
 }
@@ -464,8 +467,8 @@ bool MeshPort::LookUpAfterMiss(const AttemptPtr& attempt, const PeerReachCoordin
     OpenOnLane(attempt); // it registered a record: one more reach, as after any lookup after a miss
     return true;
   }
-  if (attempt->looked_up) {
-    return false;
+  if (attempt->looked_up || !MayLookUp(attempt->peer_id)) {
+    return false; // a peer outside the audience is never looked up
   }
   MeshConnectivity* connectivity = nullptr;
   {
@@ -526,7 +529,17 @@ bool MeshPort::ShouldLookUp(const std::string& peer_id) const {
     return false;
   }
   IDialRegistry* dial = connectivity->Dial();
-  return dial && !dial->IsDialable(peer_id) && !dial->IsConnected(peer_id);
+  return dial && dial->AllowsDirect(peer_id) && !dial->IsDialable(peer_id) && !dial->IsConnected(peer_id);
+}
+
+bool MeshPort::MayLookUp(const std::string& peer_id) const {
+  MeshConnectivity* connectivity = nullptr;
+  {
+    std::lock_guard lock(mu_);
+    connectivity = connectivity_;
+  }
+  IDialRegistry* dial = connectivity ? connectivity->Dial() : nullptr;
+  return dial && dial->AllowsDirect(peer_id);
 }
 
 void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
@@ -665,8 +678,8 @@ void MeshPort::WatchDialMiss(const AttemptPtr& attempt) {
 void MeshPort::LookUpBeside(const AttemptPtr& attempt) {
   attempt->miss_watch.reset();
   if (attempt->answered.load(std::memory_order_acquire) || attempt->looked_up || attempt->reach_id == 0 ||
-      attempt->reached) {
-    return; // answered, looked up already, or the reach is over
+      attempt->reached || !MayLookUp(attempt->peer_id)) {
+    return; // answered, looked up already, the reach is over, or the peer is outside the audience
   }
   MeshConnectivity* connectivity = nullptr;
   {

@@ -49,6 +49,12 @@ public:
     return RegisterEndpoints(peer_key, multiaddrs);
   }
   virtual bool IsDialable(const std::string& peer_key) const = 0;
+  /**
+   * Whether this node may reach `peer_key` itself directly: dial it, punch toward it, or look it up (the host's
+   * direct-connections audience, MeshHost::SetAddressDisclosure). False: a reach toward it starts nothing direct and
+   * goes through a relay. Asked only of the peer a reach is for, never of a relay or other hop. Default: yes.
+   */
+  virtual bool AllowsDirect(const std::string& /*peer_key*/) const { return true; }
   /** PeerLink Connected — stricter than IsDialable (has_endpoint alone is not enough). */
   virtual bool IsConnected(const std::string& peer_key) const {
     (void)peer_key;
