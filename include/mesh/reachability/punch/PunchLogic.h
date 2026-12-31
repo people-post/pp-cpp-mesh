@@ -52,7 +52,10 @@ std::vector<std::string> WithObservedPunchAddr(const std::optional<std::string>&
 /** Epoch still open relative to start + window. */
 bool PunchWindowOpen(int64_t start_ms, int window_ms, int64_t now_ms);
 
-/** Upsert punch winner under PeerId (and multiaddr PeerId if different) for a soft migration's IsDialable. */
+/**
+ * Upsert the punch winner under `known_peer_id` (the punch's own peer) for a soft migration's IsDialable. A winner
+ * naming another PeerId, or an empty `known_peer_id`, books nothing.
+ */
 void PublishPunchWinnerAddrs(pp::amp::AmpRuntime& runtime, const std::string& known_peer_id,
                              const std::string& winner_multiaddr);
 
