@@ -324,7 +324,7 @@ public:
   void LookUpPeerAfterMiss(const std::string& peer_id, std::function<void(PeerLookUp)> done);
   /**
    * What the reach that missed tried: since when (PeerReachRecord::NowMs), the relays it had for the peer, and whether
-   * its dials found the peer's key out of the dial book and dialled nothing (PeerReachCoordinator::DialsSeen).
+   * its dials found the peer's key out of the dial book (PeerReachCoordinator::DialsSeen::none_booked).
    */
   struct ReachTried {
     int64_t since_ms = 0;

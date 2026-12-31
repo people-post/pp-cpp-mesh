@@ -154,7 +154,7 @@ struct MeshPort::Attempt {
    */
   int64_t reach_started_ms = 0;
   /**
-   * The lane's: the last reach's dials found the peer's key out of the dial book and dialled nothing
+   * The lane's: the last reach's dials found the peer's key out of the dial book
    * (PeerReachCoordinator::DialsSeen::none_booked), or the open found nothing to try (MeshConnectivity::ReachTried).
    */
   bool none_booked = false;
@@ -487,7 +487,7 @@ bool MeshPort::LookUpAfterMiss(const AttemptPtr& attempt, const PeerReachCoordin
   attempt->reach_id = 0;
   // What the peer was dialable at just failed: the lookup looks past it (docs/DHT.md § 4.4).
   // What the reach tried: a record held that names no other way was dialled in effect, and the walk looks past it.
-  // A reach whose dials found the key out of the dial book dialled nothing: the record registered last is a way again.
+  // A reach whose dials found the key out of the dial book: the record registered last is a way again.
   MeshConnectivity::ReachTried tried{attempt->reach_started_ms, attempt->request.advertised_relays,
                                      attempt->none_booked};
   connectivity->LookUpPeerAfterMiss(

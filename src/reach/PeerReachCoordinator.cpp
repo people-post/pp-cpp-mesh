@@ -881,7 +881,8 @@ void PeerReachCoordinator::OnAssociationDone(const AttemptPtr& a, DialRoe assoc,
       return;
     }
   } else {
-    // Answered EndpointNotRegistered: nothing went out, the key was not in the dial book when the dial asked.
+    // Answered EndpointNotRegistered: the key was not in the dial book (when the dial asked, or while it waited on its
+    // host name's address: DialsSeen says what that costs).
     (assoc.error().GetCode() == DialErr::EndpointNotRegistered ? a->dial_unbooked : a->dial_went_out) = true;
     const Failure miss = WrapLinkFailure(assoc.error());
     // After the punch of a raced circuit, the circuit's miss stays the reach's answer: a redial's says less.

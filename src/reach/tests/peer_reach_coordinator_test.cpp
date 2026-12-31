@@ -859,7 +859,7 @@ TEST_F(PeerReachCoordinatorTest, UnreachablePeerFailsWithLastError) {
   EXPECT_FALSE(out->result->error().message.empty());
 }
 
-// Beside its answer, a reach tells whether its dials found the peer's key out of the dial book and dialled nothing
+// Beside its answer, a reach tells whether its dials found the peer's key out of the dial book
 // (DialsSeen::none_booked): no key was booked when it was to dial, or its dial was answered EndpointNotRegistered. A
 // dial that went out, answered any other way, says no, though a later one found the key gone.
 TEST_F(PeerReachCoordinatorTest, AReachTellsWhetherItsDialsFoundTheKeyOutOfTheBook) {

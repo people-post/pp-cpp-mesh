@@ -192,9 +192,11 @@ public:
   /** What a reach's dials found, told beside its answer (Ensure with a DoneSeeing). */
   struct DialsSeen {
     /**
-     * A dial was due and none went out, for want of an address: no key of the peer's was in the dial book when the
-     * reach was to dial, or its dial was answered DialErr::EndpointNotRegistered. False once any dial of the reach
-     * went out (answered any other way).
+     * A dial was due and the dial book had no key for it: no key of the peer's was in the book when the reach was to
+     * dial, or its dial was answered DialErr::EndpointNotRegistered. That answer also ends a dial that had started and
+     * was waiting on its host name's address when the key left the book; it reads the same here, and costs at most
+     * one more registration and dial of the record held, in that open. False once any dial of the reach was answered
+     * any other way, or is still out when the reach ends.
      */
     bool none_booked = false;
   };
