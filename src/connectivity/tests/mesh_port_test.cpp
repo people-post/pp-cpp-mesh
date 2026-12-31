@@ -3292,6 +3292,27 @@ TEST_F(MeshPortTest, CallsPostedToAStoppedMeshAreAnsweredOnceAtItsReset) {
 }
 
 // One PortOpenErr for the whole open: the reach's failures sorted as a port's caller acts on them.
+// The listen book is what peers said, for ranking: a key that leaves a full book keeps its dial endpoints.
+TEST_F(MeshPortTest, AKeyLeavingTheListenBookKeepsItsDialEndpoints) {
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  const std::string b_addr = b.LoopbackMultiaddr();
+  const auto key = [](size_t i) { return "account:" + std::to_string(i); };
+  constexpr size_t kKeys = MeshConnectivity::kMaxListenBookKeys;
+  for (size_t i = 0; i <= kKeys; ++i) { // one past a full book: key 0 leaves it
+    std::promise<std::string> registered;
+    a.connectivity.RegisterPeerListenMultiaddrs(key(i), {b_addr},
+                                                [&registered](const std::string& id) { registered.set_value(id); });
+    ASSERT_EQ(registered.get_future().get(), b.host.LocalPeerId());
+  }
+  const auto book = a.connectivity.PeerListenBook();
+  ASSERT_FALSE(book->contains(key(0))) << "the oldest key left the book";
+  ASSERT_TRUE(book->contains(key(kKeys)));
+  EXPECT_EQ(a.connectivity.Dial()->PreferredMultiaddr(key(0)), b_addr) << "its dial endpoints went with it";
+}
+
 TEST(MeshPortErrTest, ReachFailuresMapToPortOpenErrs) {
   using Err = PeerReachCoordinator::Err;
   EXPECT_EQ(PortOpenErrOf(Err::Ok), PortOpenErr::Ok);

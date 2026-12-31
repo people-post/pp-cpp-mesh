@@ -2,7 +2,9 @@
 #include "mesh/connectivity/MeshMediaRelay.h"
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <string>
 #include <thread>
 #include <utility>
@@ -53,6 +55,83 @@ TEST(MeshConnectivityTest, EmptyInputsRegisterNothing) {
   connectivity.RegisterPeerListenMultiaddrs("account:bob", {}, [&peer_id](const std::string& id) { peer_id = id; });
   EXPECT_TRUE(peer_id.empty());
   EXPECT_TRUE(connectivity.PeerListenBook()->empty());
+}
+
+// A key's entry keeps the newest kMaxListenAddressesPerKey addresses it was told, oldest first; an address said again
+// moves to the newest end.
+TEST(MeshConnectivityTest, TheListenBookKeepsAKeysNewestAddresses) {
+  MeshConnectivity connectivity;
+  constexpr size_t kCap = MeshConnectivity::kMaxListenAddressesPerKey;
+  std::vector<std::string> said;
+  for (size_t i = 0; i < kCap + 4; ++i) {
+    said.push_back(Ma("203.0.113.7", 4000 + static_cast<int>(i)));
+    connectivity.RegisterPeerListenMultiaddrs("account:bob", {said.back()});
+  }
+  const std::vector<std::string> newest(said.end() - static_cast<std::ptrdiff_t>(kCap), said.end());
+  EXPECT_EQ(connectivity.PeerListenBook()->at("account:bob"), newest) << "the newest, oldest first";
+
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", {newest.front()});
+  const std::vector<std::string> book = connectivity.PeerListenBook()->at("account:bob");
+  ASSERT_EQ(book.size(), kCap);
+  EXPECT_EQ(book.back(), newest.front()) << "said again: now the newest";
+  EXPECT_EQ(book.front(), newest[1]);
+}
+
+// One registration adds at most kMaxListenAddressesPerKey addresses, dialable or not: the best ranked of them.
+TEST(MeshConnectivityTest, OneRegistrationAddsItsBestRankedUpToTheCap) {
+  MeshConnectivity connectivity;
+  std::vector<std::string> told;
+  for (int i = 0; i < 36; ++i) {
+    told.push_back(Ma("169.254.7." + std::to_string(1 + i), 4001)); // link-local: never dialled
+  }
+  std::vector<std::string> public_ones;
+  for (int i = 0; i < 4; ++i) {
+    public_ones.push_back(Ma("203.0.113.7", 5001 + i));
+    told.push_back(public_ones.back());
+  }
+  std::string peer_id;
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", told, [&peer_id](const std::string& id) { peer_id = id; });
+  EXPECT_EQ(peer_id, kPeer);
+  const std::vector<std::string> book = connectivity.PeerListenBook()->at("account:bob");
+  EXPECT_EQ(book.size(), MeshConnectivity::kMaxListenAddressesPerKey);
+  for (const std::string& ma : public_ones) {
+    EXPECT_NE(std::find(book.begin(), book.end(), ma), book.end()) << "a public address ranked out: " << ma;
+  }
+}
+
+// A full book takes a new key in place of the key registered longest ago.
+TEST(MeshConnectivityTest, AFullListenBookLosesTheKeyRegisteredLongestAgo) {
+  MeshConnectivity connectivity;
+  constexpr size_t kKeys = MeshConnectivity::kMaxListenBookKeys;
+  const auto key = [](size_t i) { return "account:" + std::to_string(i); };
+  for (size_t i = 0; i < kKeys; ++i) {
+    connectivity.RegisterPeerListenMultiaddrs(key(i), {Ma("203.0.113.7", 4001)});
+  }
+  connectivity.RegisterPeerListenMultiaddrs(key(0), {Ma("203.0.113.8", 4001)}); // key 1 is now the oldest
+  connectivity.RegisterPeerListenMultiaddrs(key(kKeys), {Ma("203.0.113.7", 4001)});
+  const auto book = connectivity.PeerListenBook();
+  EXPECT_EQ(book->size(), kKeys);
+  EXPECT_TRUE(book->contains(key(kKeys)));
+  EXPECT_TRUE(book->contains(key(0))) << "registered again: not the oldest";
+  EXPECT_FALSE(book->contains(key(1))) << "the oldest stayed";
+  for (size_t i = 2; i < kKeys; ++i) {
+    ASSERT_TRUE(book->contains(key(i))) << "key " << i << " left in place of the oldest";
+  }
+}
+
+// A registration that tells nothing new publishes no new book; one that does, does.
+TEST(MeshConnectivityTest, ARegistrationThatChangesNothingPublishesNoNewBook) {
+  MeshConnectivity connectivity;
+  const std::string first = Ma("203.0.113.7", 4001);
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", {first});
+  const auto before = connectivity.PeerListenBook();
+  std::string peer_id;
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", {first},
+                                            [&peer_id](const std::string& id) { peer_id = id; });
+  EXPECT_EQ(peer_id, kPeer) << "still answered";
+  EXPECT_EQ(connectivity.PeerListenBook(), before) << "the same book";
+  connectivity.RegisterPeerListenMultiaddrs("account:bob", {Ma("203.0.113.7", 4002)});
+  EXPECT_NE(connectivity.PeerListenBook(), before);
 }
 
 // No mesh: nothing is wired, and every shared object reads as absent rather than dangling.
