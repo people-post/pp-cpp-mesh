@@ -385,6 +385,40 @@ TEST(RouterPortMapperTest, PcpOpensAnIpv6Pinhole) {
   EXPECT_EQ(Lifetime(requests[1]), 0u);
 }
 
+// The socket reopened on another port: the IPv6 pinhole held for the old one is deleted before the new port's opens.
+TEST(RouterPortMapperTest, AnotherInternalPortDeletesTheOldPinholeFirst) {
+  FakeRouter router(FakeRouter::Kind::Pcp, /*ipv6=*/true);
+  if (!router.ok()) {
+    GTEST_SKIP() << "no IPv6 loopback";
+  }
+  auto deps = Deps(router, /*ipv6=*/true);
+  deps.discover = [] {
+    pp::mesh::router_net::Gateways gateways;
+    gateways.ipv6 = "::1";
+    return gateways;
+  };
+  pp::mesh::RouterPortMapper mapper(deps);
+  auto request = Request();
+  request.global_ipv6 = "::1";
+  ASSERT_EQ(mapper.Map(request).pinhole_port, 4001);
+
+  request.internal_port = 4002;
+  const auto signals = mapper.Map(request);
+  EXPECT_EQ(signals.pinhole_port, 4002);
+  EXPECT_TRUE(mapper.Holds());
+
+  const auto requests = router.Asked();
+  ASSERT_EQ(requests.size(), 3u);
+  // The delete: the old pinhole's nonce and internal port, lifetime 0.
+  EXPECT_EQ(Lifetime(requests[1]), 0u);
+  EXPECT_TRUE(std::equal(requests[0].begin() + 24, requests[0].begin() + 36, requests[1].begin() + 24));
+  EXPECT_EQ((requests[1][40] << 8) | requests[1][41], 4001);
+  // Then a fresh pinhole for the new port.
+  EXPECT_EQ(Lifetime(requests[2]), 7200u);
+  EXPECT_FALSE(std::equal(requests[0].begin() + 24, requests[0].begin() + 36, requests[2].begin() + 24));
+  EXPECT_EQ((requests[2][40] << 8) | requests[2][41], 4002);
+}
+
 TEST(RouterNetTest, DiscoversWithoutFailing) {
   // Whatever this machine has (a CI runner may have no IPv6 route): it must read the table, not crash.
   const auto gateways = pp::mesh::router_net::DiscoverGateways();
