@@ -175,7 +175,7 @@ void AmpCircuitHopReach::TryEnsureHopReachableAsync(const std::string& hop_peer_
       EnsureViaCircuitAsync(hop_peer_id, std::move(on_done));
     };
     if (try_punch_) {
-      try_punch_(hop_peer_id, std::move(after_punch));
+      try_punch_(hop_peer_id, PeerReachRole::ThirdParty, std::move(after_punch)); // a hop is a third party by role
       return;
     }
     after_punch(PunchIntroducerWalk::Failure::Of(PunchIntroducerWalk::Err::Unavailable, "no punch"));
@@ -240,7 +240,8 @@ void AmpCircuitHopReach::TryEnsurePeerReachableWithAsync(const std::string& peer
         on_done(std::move(result));
       }
     };
-    auto run_punch = [this, peer_key, finish, settled, aborted](std::shared_ptr<Failure> last_err) mutable {
+    auto run_punch = [this, peer_key, role = hints.role, finish, settled,
+                      aborted](std::shared_ptr<Failure> last_err) mutable {
       if (aborted()) {
         finish(Aborted());
         return;
@@ -254,7 +255,7 @@ void AmpCircuitHopReach::TryEnsurePeerReachableWithAsync(const std::string& peer
         return;
       }
       AmpReachLog().info << "TryEnsurePeerReachable punch after circuit miss target=" << LogKey(peer_key);
-      try_punch_(peer_key,
+      try_punch_(peer_key, role,
                  [this, peer_key, finish, settled, last_err, aborted](PunchIntroducerWalk::WalkRoe punched) mutable {
                    if (settled->load(std::memory_order_acquire)) {
                      return;

@@ -12,6 +12,7 @@
 
 #include <chrono>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -244,6 +245,68 @@ TEST(AmpPunchCoordinatorTest, TargetDeclinesAnInitiatorOutsideItsAudience) {
   auto punched =
       test::WhilePumping([&] { return punch_a.TryColdPunch("introducer", harness.peer_id_b, {harness.ma_a}, 3000); },
                          MakeTriplePunchPump(harness));
+  ASSERT_TRUE(static_cast<bool>(punched)) << punched.error().message;
+  EXPECT_TRUE(punched->ok) << punched->error;
+
+  punch_a.Stop();
+  punch_i.Stop();
+  punch_b.Stop();
+}
+
+// The initiator punches only toward a target inside its own audience: toward one outside it, a cold punch and a
+// signaling burst are refused as OutsideAudience before anything is sent, and no link to the target comes up. A cold
+// punch toward the same target as a third party is not held.
+TEST(AmpPunchCoordinatorTest, AnInitiatorPunchesNoTargetOutsideItsAudience) {
+  PunchExpiryStageFixture f;
+  ASSERT_TRUE(PunchExpiryStageFixture::Create(&f));
+  auto& harness = *f.harness;
+  AmpPunchCoordinator punch_a(*harness.runtime_a);
+  AmpPunchCoordinator punch_i(*harness.runtime_r);
+  AmpPunchCoordinator punch_b(*harness.runtime_b);
+  punch_a.SetLocalCandidateAddrs({harness.ma_a});
+  punch_i.SetLocalCandidateAddrs({harness.ma_r});
+  punch_b.SetLocalCandidateAddrs({harness.ma_b});
+  AddressDisclosureGate a_audience;
+  AddressDisclosurePolicy contacts_only;
+  contacts_only.audience = DirectAudience::Contacts; // B is not one of A's contacts
+  a_audience.Publish(contacts_only);
+  punch_a.SetAddressDisclosure(&a_audience);
+  punch_a.Start();
+  punch_i.Start();
+  punch_b.Start();
+  ASSERT_TRUE(f.AssocAAndBToIntroducer());
+
+  auto refused =
+      test::WhilePumping([&] { return punch_a.TryColdPunch("introducer", harness.peer_id_b, {harness.ma_a}, 3000); },
+                         MakeTriplePunchPump(harness));
+  ASSERT_FALSE(refused) << "A punched toward B";
+  EXPECT_EQ(refused.error().GetCode(), AmpPunchCoordinator::Err::OutsideAudience) << refused.error().message;
+
+  std::optional<AmpPunchCoordinator::PunchRoe> burst;
+  punch_a.Client().TrySignalingPunchBurstAsync({harness.ma_b},
+                                               [&](AmpPunchCoordinator::PunchRoe r) { burst = std::move(r); });
+  harness.PumpUntil([&] { return burst.has_value(); }, 200);
+  ASSERT_TRUE(burst.has_value());
+  ASSERT_FALSE(*burst) << "A burst at B";
+  EXPECT_EQ(burst->error().GetCode(), AmpPunchCoordinator::Err::OutsideAudience) << burst->error().message;
+  for (int i = 0; i < 200; ++i) {
+    harness.PumpAll();
+  }
+  EXPECT_EQ(harness.runtime_a->LinksOfPeer(harness.peer_id_b).size(), 0u);
+  EXPECT_EQ(harness.runtime_b->LinksOfPeer(harness.peer_id_a).size(), 0u);
+
+  // B as a third party (a hop the caller reaches for its own needs): the audience does not hold the punch.
+  auto punched = test::WhilePumping(
+      [&] {
+        // As TryColdPunch, for a third party: the async form told here, waited for off the pump.
+        auto answer = std::make_shared<std::promise<AmpPunchCoordinator::PunchRoe>>();
+        punch_a.TryColdPunchAsync(
+            "introducer", harness.peer_id_b, {harness.ma_a},
+            [answer](AmpPunchCoordinator::PunchRoe r) { answer->set_value(std::move(r)); }, 3000,
+            PeerReachRole::ThirdParty);
+        return answer->get_future().get();
+      },
+      MakeTriplePunchPump(harness));
   ASSERT_TRUE(static_cast<bool>(punched)) << punched.error().message;
   EXPECT_TRUE(punched->ok) << punched->error;
 

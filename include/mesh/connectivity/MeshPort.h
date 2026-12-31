@@ -124,15 +124,23 @@ public:
    * address). It opens on the link its reach found, which it keeps, and starts no dial: a link that goes before the
    * channel opens answers NoAddress too. A port opens by PeerId only (an account or other alias is the caller's to
    * resolve first).
+   *
+   * `request.role` (PeerReachRole) says whom the open is for. A Peer outside the host's direct-connections audience
+   * (MeshHost::SetAddressDisclosure) is reached through a relay only and never looked up, and the open goes on the
+   * link the reach settled on, never by key: a link that went before the open answers LinkGone, and nothing dials.
+   * An open toward a relay, store, node, seed or other service states ThirdParty, and is reached as on any open. The
+   * open with no request is a Peer's.
    */
   void Open(const std::string& peer_id, const PeerReachRequest& request, pp::amp::ChannelClass cls,
             std::chrono::milliseconds within, pp::amp::PortHandlers handlers, MeshPortOpenCb done);
 
   /**
    * Keep the peer's link up while idle (Amp's MarkWarm), and stop. Nothing once detached. Warm looks the peer up in
-   * the DHT first when no address is known for it (as an open does), so a later open finds it dialable.
+   * the DHT first when no address is known for it (as an open does), so a later open finds it dialable. `role` as an
+   * open's (PeerReachRequest::role): a Peer outside the host's direct-connections audience is not looked up, and the
+   * mark dials nothing (a link that is up stays warm).
    */
-  void Warm(const std::string& peer_id);
+  void Warm(const std::string& peer_id, PeerReachRole role = PeerReachRole::Peer);
   void ClearWarm(const std::string& peer_id);
 
   /** Detached (by a rewire or a stop): every open answers LinkGone. */
@@ -218,8 +226,16 @@ private:
   void LookUpBeside(const AttemptPtr& attempt);
   /** The reach after this open's own lookup: `helper` after the other relays of its band, when the policy is Lower. */
   void RankHelperAsCarrier(const AttemptPtr& attempt, const std::string& helper) const;
-  /** On the lane: the peer has no address and the app's policy allows a DHT lookup (MeshHopPolicy). */
-  bool ShouldLookUp(const std::string& peer_id) const;
+  /**
+   * `peer_id` reached as `role` is held by the host's direct-connections audience: a Peer outside it
+   * (IDialRegistry::AllowsDirect). Such a peer is never looked up, and an open toward it goes on its link.
+   */
+  bool HeldByAudience(const std::string& peer_id, PeerReachRole role) const;
+  /**
+   * On the lane: the peer has no address, the app's policy allows a DHT lookup (MeshHopPolicy), and the peer is not
+   * held by the audience as `role` (HeldByAudience).
+   */
+  bool ShouldLookUp(const std::string& peer_id, PeerReachRole role) const;
   /** On the lane: the kind of `link` to `peer_id` now (Unknown: it went). */
   PeerLinkKind KindOf(const std::string& peer_id, pp::amp::LinkHandle link) const;
   /** On the lane: the peer's relayed (carrier) link, if one is up. */

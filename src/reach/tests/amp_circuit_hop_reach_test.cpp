@@ -162,7 +162,7 @@ public:
 
 /** A punch that misses at once (expected under dual-NAT): the reach falls through to the nested circuit. */
 AmpCircuitHopReach::TryPunchAsync PunchMisses(std::string why) {
-  return [why = std::move(why)](const std::string&, PunchIntroducerWalk::Done on_done) {
+  return [why = std::move(why)](const std::string&, PeerReachRole, PunchIntroducerWalk::Done on_done) {
     on_done(PunchIntroducerWalk::Failure::Of(PunchIntroducerWalk::Err::NoPath, why));
   };
 }
@@ -499,11 +499,11 @@ TEST_F(AmpCircuitHopReachPolicyTest, TheTargetSideUpgradesThroughTheRelaysItIsPa
 TEST_F(AmpCircuitHopReachPolicyTest, AKeyThatIsNoPeerIdIsNotBridgedOrPunched) {
   WarmAnswererAndOfferer("relay");
   int punches = 0;
-  auto reach =
-      MakeReach(*recording_, Relays({"relay"}), [&punches](const std::string&, PunchIntroducerWalk::Done on_done) {
-        ++punches;
-        on_done(PunchIntroducerWalk::Failure::Of(PunchIntroducerWalk::Err::NoPath, "no"));
-      });
+  auto reach = MakeReach(*recording_, Relays({"relay"}),
+                         [&punches](const std::string&, PeerReachRole, PunchIntroducerWalk::Done on_done) {
+                           ++punches;
+                           on_done(PunchIntroducerWalk::Failure::Of(PunchIntroducerWalk::Err::NoPath, "no"));
+                         });
   ReachWait account;
   reach->TryEnsurePeerReachableAsync("account:not-a-peer-id", account.Fn());
   account.PumpUntilDone(*harness_);
@@ -625,11 +625,12 @@ TEST_F(AmpCircuitHopReachPolicyTest, CallMediaEnsureRunsCircuitBeforePunch) {
   auto punch_started = std::make_shared<std::atomic<bool>>(false);
   auto hold_punch = std::make_shared<PunchIntroducerWalk::Done>();
 
-  auto reach = MakeReach(*recording_, Relays({"relay"}),
-                         [punch_started, hold_punch](const std::string&, PunchIntroducerWalk::Done on_done) {
-                           punch_started->store(true, std::memory_order_release);
-                           *hold_punch = std::move(on_done);
-                         });
+  auto reach =
+      MakeReach(*recording_, Relays({"relay"}),
+                [punch_started, hold_punch](const std::string&, PeerReachRole, PunchIntroducerWalk::Done on_done) {
+                  punch_started->store(true, std::memory_order_release);
+                  *hold_punch = std::move(on_done);
+                });
 
   ReachWait ensure_wait;
   reach->TryEnsurePeerReachableAsync(harness_->peer_id_b, ensure_wait.Fn());
@@ -652,11 +653,12 @@ TEST_F(AmpCircuitHopReachPolicyTest, AbortPendingSkipsPunchFallback) {
   // Intentionally no post_io: empty-relay miss + punch start must run synchronously so Abort
   // can win the race before any PostToIo turn. The empty relay list forces a circuit miss
   // without StartBridge, so Abort can win before any tunnel work.
-  AmpCircuitHopReach reach(*circuit_a_, *hops_, *recording_, Relays({}),
-                           [punch_started, hold_punch](const std::string&, PunchIntroducerWalk::Done on_done) {
-                             punch_started->store(true, std::memory_order_release);
-                             *hold_punch = std::move(on_done);
-                           });
+  AmpCircuitHopReach reach(
+      *circuit_a_, *hops_, *recording_, Relays({}),
+      [punch_started, hold_punch](const std::string&, PeerReachRole, PunchIntroducerWalk::Done on_done) {
+        punch_started->store(true, std::memory_order_release);
+        *hold_punch = std::move(on_done);
+      });
 
   ReachWait ensure_wait;
   reach.TryEnsurePeerReachableAsync(harness_->peer_id_b, ensure_wait.Fn());
@@ -682,9 +684,12 @@ TEST_F(AmpCircuitHopReachPolicyTest, HopEnsureFallsThroughToCircuitAfterPunchWin
   ASSERT_FALSE(hops_->Find(harness_->peer_id_b, pp::amp::kAmpCircuitCarrierProtocolId).has_value());
 
   auto punch_calls = std::make_shared<int>(0);
-  auto reach =
-      MakeReach(*recording_, Relays({"relay"}), [punch_calls](const std::string&, PunchIntroducerWalk::Done on_done) {
+  auto roles = std::make_shared<std::vector<PeerReachRole>>();
+  auto reach = MakeReach(
+      *recording_, Relays({"relay"}),
+      [punch_calls, roles](const std::string&, PeerReachRole role, PunchIntroducerWalk::Done on_done) {
         ++(*punch_calls);
+        roles->push_back(role);
         on_done(PunchIntroducerWalk::Failure::Of(PunchIntroducerWalk::Err::NoPath, "punch burst window expired"));
       });
 
@@ -693,12 +698,39 @@ TEST_F(AmpCircuitHopReachPolicyTest, HopEnsureFallsThroughToCircuitAfterPunchWin
   ensure_wait.PumpUntilDone(*harness_);
   ASSERT_TRUE(ensure_wait.Ok()) << ensure_wait.Message();
   EXPECT_EQ(*punch_calls, 1);
+  // A hop is a third party by role: the audience does not hold its punch.
+  EXPECT_EQ(*roles, std::vector<PeerReachRole>{PeerReachRole::ThirdParty});
   // A hop behind a circuit is reached by a link nested through it (its control channel and data lane open on
   // it); it was a tunnel of the media-relay protocol alone, with no lane.
   EXPECT_TRUE(hops_->Find(harness_->peer_id_b, pp::amp::kAmpCircuitCarrierProtocolId).has_value())
       << "circuit fallback must nest a link to the hop after punch window expiry";
   EXPECT_FALSE(hops_->Find(harness_->peer_id_b, kMediaRelayProtocolId).has_value());
   EXPECT_TRUE(recording_->IsConnectedRelayed(harness_->peer_id_b));
+}
+
+// The punch after a circuit miss goes toward the peer as its reach says (CircuitReachHints::role): a Peer by
+// default, a ThirdParty when the reach is for one.
+TEST_F(AmpCircuitHopReachPolicyTest, ThePunchAfterACircuitMissIsForWhomTheReachSays) {
+  WarmAnswererAndOfferer("relay");
+  auto roles = std::make_shared<std::vector<PeerReachRole>>();
+  auto reach = MakeReach(*recording_, Relays({}),
+                         [roles](const std::string&, PeerReachRole role, PunchIntroducerWalk::Done on_done) {
+                           roles->push_back(role);
+                           on_done(PunchIntroducerWalk::Failure::Of(PunchIntroducerWalk::Err::NoPath, "no"));
+                         });
+
+  ReachWait peer;
+  reach->TryEnsurePeerReachableAsync(harness_->peer_id_b, peer.Fn());
+  peer.PumpUntilDone(*harness_);
+  CircuitReachHints third_party;
+  third_party.role = PeerReachRole::ThirdParty;
+  ReachWait service;
+  reach->TryEnsurePeerReachableWithAsync(harness_->peer_id_b, service.Fn(), /*allow_circuit=*/true, third_party);
+  service.PumpUntilDone(*harness_);
+
+  EXPECT_FALSE(peer.Ok());
+  EXPECT_FALSE(service.Ok());
+  EXPECT_EQ(*roles, (std::vector<PeerReachRole>{PeerReachRole::Peer, PeerReachRole::ThirdParty}));
 }
 
 } // namespace

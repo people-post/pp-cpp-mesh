@@ -9,6 +9,7 @@
 #include "mesh/host/ChatPeerLinks.h"
 #include "mesh/host/MeshHost.h"
 #include "mesh/l4/media_relay/serve/MediaRelayServer.h"
+#include "mesh/types/AddressDisclosure.h"
 #include "common/metrics/MetricsRegistry.h"
 
 #include <memory>
@@ -35,6 +36,13 @@ public:
   static AmpCircuitHopRegistry* AmpCircuitHops(MeshHost& host) { return host.AmpCircuitHops(); }
   static DialBackClient* AmpDialBack(MeshHost& host) { return host.AmpDialBack(); }
   static AmpPunchCoordinator* AmpPunch(MeshHost& host) { return host.AmpPunch(); }
+  /**
+   * Whether this host may dial, punch toward or look up `peer_id` itself (the gate SetAddressDisclosure gave, read
+   * now; none given: yes). Third parties the mesh dials for its own needs are not asked about.
+   */
+  static bool AllowsDirect(const MeshHost& host, const std::string& peer_id) {
+    return pp::mesh::AllowsDirect(host.address_disclosure_.load(std::memory_order_acquire), peer_id);
+  }
   static AmpDhtProtocol* AmpDht(MeshHost& host) { return host.AmpDht(); }
   static AmpDirectoryProtocol* AmpDirectory(MeshHost& host) { return host.AmpDirectory(); }
 

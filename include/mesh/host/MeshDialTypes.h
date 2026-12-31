@@ -35,6 +35,11 @@ enum class DialErr : int32_t {
    */
   VersionMismatch,
   Generic,
+  /**
+   * The peer is outside the host's direct-connections audience (MeshHost::SetAddressDisclosure), dialled as a
+   * PeerReachRole::Peer: nothing is dialled (IDialRegistry::EnsureAssociation).
+   */
+  OutsideAudience,
 };
 using DialFailure = CodedFailure<DialErr>;
 /** A dial's outcome: nothing, or why it failed. */

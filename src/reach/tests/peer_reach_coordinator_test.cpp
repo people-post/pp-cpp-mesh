@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <set>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -47,6 +48,12 @@ public:
     std::lock_guard lock(mu);
     return endpoints.count(peer_key) > 0;
   }
+  bool AllowsDirect(const std::string& peer_key) const override {
+    std::lock_guard lock(mu);
+    return outside_audience.count(peer_key) == 0;
+  }
+  /** Peers outside the host's direct-connections audience. */
+  std::unordered_set<std::string> outside_audience;
   bool IsConnected(const std::string& peer_key) const override {
     std::lock_guard lock(mu);
     return connected.count(peer_key) > 0;
@@ -81,6 +88,16 @@ public:
     on_done(ok ? IChatPeerLinks::LinkRoe()
                : IChatPeerLinks::LinkRoe(IChatPeerLinks::Failure::Of(miss_code, "amp link: dial missed")));
   }
+  void EnsureAssociation(const std::string& peer_key, const PeerReachRole role,
+                         IChatPeerLinks::LinkCb on_done) override {
+    {
+      std::lock_guard lock(mu);
+      dial_roles.push_back(role);
+    }
+    EnsureAssociation(peer_key, std::move(on_done));
+  }
+  /** The role each dial was asked for, in order. */
+  std::vector<PeerReachRole> dial_roles;
   /** A failing dial reports its miss this late (the coordinator's budget may be spent by then). */
   std::atomic<int> miss_delay_ms{0};
   std::optional<std::string> PreferredMultiaddr(const std::string& peer_key) const override {
@@ -165,15 +182,36 @@ public:
     on_done(CircuitReachFailure::Of(CircuitReachErr::TargetNotReserved, "circuit hop reach failed"));
   }
 
+  void TryEnsureCircuitOnlyAsync(const std::string& peer_key, CircuitReachDone on_done,
+                                 std::vector<std::string> /*advertised_relays*/) override {
+    circuit_only_calls.fetch_add(1);
+    if (connects) {
+      dial_.Connect(peer_key, /*carrier=*/true, /*hop=*/true);
+      on_done({});
+      return;
+    }
+    on_done(CircuitReachFailure::Of(CircuitReachErr::TargetNotReserved, "circuit hop reach failed"));
+  }
+  void TryUpgradeToDirectAsync(const std::string& /*peer_key*/, CircuitReachDone on_done) override {
+    upgrade_calls.fetch_add(1);
+    on_done({});
+  }
+
+  /** Steps that may punch (TryEnsurePeerReachable…). */
   std::atomic<int> calls{0};
+  /** The circuit alone (TryEnsureCircuitOnly…): never a punch. */
+  std::atomic<int> circuit_only_calls{0};
+  std::atomic<int> upgrade_calls{0};
   std::atomic<bool> last_allow_circuit{false};
   bool connects = true;
   std::vector<std::string> last_advertised; // read after the reach settles
   std::string last_in_band;                 // likewise
+  std::optional<PeerReachRole> last_role;   // likewise
 
   void TryEnsurePeerReachableWithAsync(const std::string& peer_key, CircuitReachDone on_done, const bool allow_circuit,
                                        CircuitReachHints hints) override {
     last_in_band = hints.last_in_band;
+    last_role = hints.role;
     // The interface's own forward: what a reach that does not override this gets.
     ICircuitHopReach::TryEnsurePeerReachableWithAsync(peer_key, std::move(on_done), allow_circuit, std::move(hints));
   }
@@ -278,6 +316,126 @@ TEST_F(PeerReachCoordinatorTest, ExistingLinkOnlyNeverDials) {
   EXPECT_TRUE((*reused->result)->reused_link);
   EXPECT_EQ((*reused->result)->kind, PeerLinkKind::Relayed);
   EXPECT_EQ(dial_->ensure_calls.load(), 0);
+}
+
+// A peer outside the host's direct-connections audience, asked for with the plain Reach mode and an address to dial:
+// the reach starts no dial and no punch, builds the circuit alone, and settles on the relayed link.
+TEST_F(PeerReachCoordinatorTest, APlainReachTowardAPeerOutsideTheAudienceGetsARelayedLinkAndNoDirectOne) {
+  dial_->endpoints[kPeer] = kPublicMa;
+  dial_->ensure_connects = true;
+  dial_->outside_audience.insert(kPeer);
+  auto req = Request();
+  req.race_circuit = true;
+  auto out = Run(req);
+  ASSERT_TRUE(WaitDone(out, std::chrono::seconds(5)));
+  ASSERT_TRUE(*out->result) << out->result->error().message;
+  EXPECT_EQ((*out->result)->kind, PeerLinkKind::Relayed);
+  EXPECT_EQ(dial_->ensure_calls.load(), 0) << "a direct dial started";
+  EXPECT_EQ(circuit_->calls.load(), 0) << "a step that punches started";
+  EXPECT_EQ(circuit_->circuit_only_calls.load(), 1);
+  EXPECT_FALSE(dial_->IsConnectedDirect(kPeer));
+}
+
+// Await toward such a peer, with punching allowed by the call's policy: it waits for the peer's circuit and starts no
+// punch and no dial.
+TEST_F(PeerReachCoordinatorTest, AnAwaitTowardAPeerOutsideTheAudienceStartsNoPunch) {
+  dial_->endpoints[kPeer] = kPublicMa;
+  dial_->ensure_connects = true;
+  dial_->outside_audience.insert(kPeer);
+  auto req = Request(PeerReachMode::Await);
+  req.allow_punch = true;
+  auto out = Run(req);
+  ASSERT_TRUE(WaitDone(out, std::chrono::seconds(30)));
+  ASSERT_FALSE(*out->result) << "nothing came: the peer's circuit is its own";
+  EXPECT_EQ(dial_->ensure_calls.load(), 0) << "a direct dial started";
+  EXPECT_EQ(circuit_->calls.load(), 0) << "a punch started";
+  EXPECT_EQ(circuit_->circuit_only_calls.load(), 0);
+}
+
+// A fresh link toward such a peer: the stale link goes, and the reach redials nothing; the circuit is the way.
+TEST_F(PeerReachCoordinatorTest, AFreshLinkTowardAPeerOutsideTheAudienceDropsTheStaleLinkAndRedialsNothing) {
+  dial_->Connect(kPeer);
+  dial_->endpoints[kPeer] = kPublicMa;
+  dial_->ensure_connects = true;
+  dial_->outside_audience.insert(kPeer);
+  auto req = Request();
+  req.fresh_link = true;
+  auto out = Run(req);
+  ASSERT_TRUE(WaitDone(out, std::chrono::seconds(5)));
+  ASSERT_TRUE(*out->result) << out->result->error().message;
+  EXPECT_EQ(dial_->drop_calls.load(), 1);
+  EXPECT_EQ(dial_->ensure_calls.load(), 0) << "a direct redial started";
+  EXPECT_EQ(circuit_->circuit_only_calls.load(), 1);
+  EXPECT_EQ((*out->result)->kind, PeerLinkKind::Relayed);
+}
+
+// A link that is up toward such a peer (it dialled in) settles the reach as it is: nothing is started.
+TEST_F(PeerReachCoordinatorTest, ALinkThatIsUpTowardAPeerOutsideTheAudienceSettlesTheReach) {
+  dial_->Connect(kPeer);
+  dial_->outside_audience.insert(kPeer);
+  auto out = Run(Request());
+  ASSERT_TRUE(WaitDone(out, std::chrono::seconds(5)));
+  ASSERT_TRUE(*out->result) << out->result->error().message;
+  EXPECT_TRUE((*out->result)->reused_link);
+  EXPECT_EQ((*out->result)->kind, PeerLinkKind::Direct);
+  EXPECT_EQ(dial_->ensure_calls.load(), 0);
+  EXPECT_EQ(circuit_->circuit_only_calls.load(), 0);
+}
+
+// A reach for a third party (a relay, store, node, seed or hop) is not held by the audience: toward one outside it,
+// the reach dials as any reach, and asks the dial registry for it as a ThirdParty.
+TEST_F(PeerReachCoordinatorTest, AReachForAThirdPartyOutsideTheAudienceDialsAsAnyReach) {
+  dial_->endpoints[kPeer] = kPublicMa;
+  dial_->ensure_connects = true;
+  dial_->outside_audience.insert(kPeer);
+  auto req = Request();
+  req.role = PeerReachRole::ThirdParty;
+  auto out = Run(req);
+  ASSERT_TRUE(WaitDone(out, std::chrono::seconds(5)));
+  ASSERT_TRUE(*out->result) << out->result->error().message;
+  EXPECT_EQ((*out->result)->kind, PeerLinkKind::Direct);
+  EXPECT_GE(dial_->ensure_calls.load(), 1);
+  std::lock_guard lock(dial_->mu);
+  EXPECT_EQ(dial_->dial_roles, std::vector<PeerReachRole>(dial_->dial_roles.size(), PeerReachRole::ThirdParty));
+  EXPECT_FALSE(dial_->dial_roles.empty());
+}
+
+// Its circuit step carries the role too: the punch after a circuit miss goes toward it as a ThirdParty
+// (CircuitReachHints::role); a reach with no role says Peer.
+TEST_F(PeerReachCoordinatorTest, AReachsCircuitStepCarriesItsRole) {
+  auto req = Request();
+  req.role = PeerReachRole::ThirdParty;
+  auto out = Run(req);
+  ASSERT_TRUE(WaitDone(out, std::chrono::seconds(5)));
+  ASSERT_TRUE(*out->result) << out->result->error().message;
+  EXPECT_EQ(circuit_->last_role, PeerReachRole::ThirdParty);
+
+  dial_->DropLink(kPeer);
+  auto peer = Run(Request());
+  ASSERT_TRUE(WaitDone(peer, std::chrono::seconds(5)));
+  ASSERT_TRUE(*peer->result) << peer->result->error().message;
+  EXPECT_EQ(circuit_->last_role, PeerReachRole::Peer);
+}
+
+// A direct upgrade toward such a peer is refused as OutsideAudience, and no upgrade punch starts.
+TEST_F(PeerReachCoordinatorTest, ADirectUpgradeTowardAPeerOutsideTheAudienceIsRefused) {
+  dial_->outside_audience.insert(kPeer);
+  auto answer = std::make_shared<std::promise<PeerReachCoordinator::UpgradeRoe>>();
+  reach_->UpgradeToDirect(kPeer, [answer](PeerReachCoordinator::UpgradeRoe r) { answer->set_value(std::move(r)); });
+  auto future = answer->get_future();
+  ASSERT_EQ(future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+  const auto refused = future.get();
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().GetCode(), PeerReachCoordinator::Err::OutsideAudience) << refused.error().message;
+  EXPECT_EQ(circuit_->upgrade_calls.load(), 0);
+
+  dial_->outside_audience.clear();
+  auto inside = std::make_shared<std::promise<PeerReachCoordinator::UpgradeRoe>>();
+  reach_->UpgradeToDirect(kPeer, [inside](PeerReachCoordinator::UpgradeRoe r) { inside->set_value(std::move(r)); });
+  auto upgraded = inside->get_future();
+  ASSERT_EQ(upgraded.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+  EXPECT_TRUE(upgraded.get());
+  EXPECT_EQ(circuit_->upgrade_calls.load(), 1);
 }
 
 // The dial registry speaks the mesh's own types (v12); the chat port's names are the same types.
