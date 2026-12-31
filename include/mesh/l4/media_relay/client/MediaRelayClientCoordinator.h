@@ -52,6 +52,11 @@ public:
    * (MeshHost's PeerLoadBook). */
   void SetPeerLoadBook(PeerLoadBook* book);
 
+  /**
+   * A StartQuote, StartAttach or StartSeatAttach refused at once (the service is not started, the hop has neither an
+   * endpoint nor a link, or the request lacks an id it needs) returns an empty id and still answers `on_finished` once,
+   * posted to the io lane, with the failure (MediaRelayErr::NotStarted, HopNoEndpoint or BadRequest).
+   */
   MediaRelaySessionId StartQuote(const std::string& hop_peer_key, const MediaRelayQuoteRequest& request,
                                  QuoteFinished on_finished, int timeout_ms = 8000);
 

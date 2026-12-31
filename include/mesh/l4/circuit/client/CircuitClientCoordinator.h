@@ -69,6 +69,10 @@ public:
   /**
    * Returns tunnel id immediately; completion via `on_finished` when Bridging or error.
    * Optional `on_payload` receives forwarded DATA after ack.
+   *
+   * A StartBridge or StartReserve refused at once (the service is not started, the relay has no endpoint, or a bridge
+   * names no target) returns an empty id and still answers `on_finished` once, posted to the io lane, with the failure
+   * (CircuitTunnelErr::NotStarted, RelayNoEndpoint or BadRequest).
    */
   CircuitTunnelId StartBridge(const std::string& relay_peer_key, const CircuitBridgeTarget& target,
                               FrameHandler on_payload = {}, ClosedCallback on_closed = {},
