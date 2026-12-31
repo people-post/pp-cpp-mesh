@@ -580,6 +580,49 @@ TEST_F(MeshPortTest, AContactOutsideTheAudienceIsNeverAskedToIntroduceAndASeedIs
   a.host.SetAddressDisclosure(nullptr);
 }
 
+// With no introducer left, the walk hands this node's candidates to the consumer's signaling punch. Toward a peer
+// outside the audience that is refused (OutsideAudience) and the signaling punch is never called; toward the same
+// target as a third party, it is.
+TEST_F(MeshPortTest, AWalkTowardAPeerOutsideTheAudienceNeverCallsTheSignalingPunch) {
+  Node a;
+  ASSERT_TRUE(a.Start());
+  AddressDisclosureGate gate;
+  PublishContacts(gate, {});
+  a.host.SetAddressDisclosure(&gate);
+  const std::string target = "12D3KooWAudienceFloorSignalingTarget";
+  PunchIntroducerWalk walk;
+  walk.SetDeps({[&a]() { return &a.host; }, []() { return MeshPunchIntroducers{}; }, {}});
+  auto signaled = std::make_shared<std::atomic<int>>(0);
+  walk.SetSignalingPunch(
+      [signaled](const std::string&, const std::vector<std::string>&, std::function<void(Roe<void>)> on_done) {
+        signaled->fetch_add(1);
+        on_done(Roe<void>());
+      });
+  const auto walk_once = [&](PeerReachRole role) {
+    auto answer = std::make_shared<std::promise<PunchIntroducerWalk::WalkRoe>>();
+    a.host.RunOnLane([&walk, &target, role, answer]() {
+      walk.TryColdPunchAsync(
+          target, [answer](PunchIntroducerWalk::WalkRoe r) { answer->set_value(std::move(r)); }, role);
+    });
+    auto future = answer->get_future();
+    if (future.wait_for(15s) != std::future_status::ready) {
+      return PunchIntroducerWalk::WalkRoe(
+          PunchIntroducerWalk::Failure::Of(PunchIntroducerWalk::Err::Generic, "no answer"));
+    }
+    return future.get();
+  };
+
+  const auto held = walk_once(PeerReachRole::Peer);
+  ASSERT_FALSE(held);
+  EXPECT_EQ(held.error().GetCode(), PunchIntroducerWalk::Err::OutsideAudience) << held.error().message;
+  EXPECT_EQ(signaled->load(), 0) << "the signaling punch was handed a peer outside the audience";
+
+  const auto third = walk_once(PeerReachRole::ThirdParty);
+  EXPECT_TRUE(third) << third.error().message;
+  EXPECT_EQ(signaled->load(), 1);
+  a.host.SetAddressDisclosure(nullptr);
+}
+
 // Warm looks no peer outside the audience up, and a mark with no link dials nothing; as a third party, the same Warm
 // finds the peer through the DHT.
 TEST_F(MeshPortTest, WarmLooksUpNoPeerOutsideTheAudience) {
