@@ -664,5 +664,36 @@ TEST(DhtRoutingTableTest, OnePartysHintsGainNoMoreOfABucketThanToday) {
   EXPECT_EQ(spread.NoteCandidate(honest[0], Ma(192, 0, 2, 1), Hinter(0), 20), Noted::Added);
 }
 
+// The pings for a walk's failed asks (§ 4.2): entries only (a replacement or a peer not in the table is passed over and
+// counts nothing), once each, in the walk's order, at most kFailedAskPingsPerMinute in the minute from the first.
+TEST(DhtRoutingTableTest, FailedAskPingsGoToEntriesOnceEachAtMostEightAMinute) {
+  DhtRoutingTable table("QmSeAfNode", 2);
+  std::vector<std::string> entries;
+  for (int index = 255; index >= 250; --index) {
+    for (const std::string& peer : PeersInBucket(table, index, 2)) {
+      ASSERT_EQ(table.NoteHeard(peer, Ma(10, 255 - index, static_cast<int>(entries.size()), 1), 0).heard,
+                DhtRoutingTable::Heard::Added);
+      entries.push_back(peer);
+    }
+  }
+  ASSERT_EQ(entries.size(), 12u);
+  const std::string replacement = PeersInBucket(table, 255, 1, 2).front();
+  ASSERT_EQ(table.NoteHeard(replacement, Ma(10, 100, 0, 1), 0).heard, DhtRoutingTable::Heard::Pending);
+  ASSERT_FALSE(table.Contains(replacement));
+
+  std::vector<std::string> failed = {replacement, Pid(999'999), entries[0], entries[0]};
+  failed.insert(failed.end(), entries.begin() + 1, entries.end());
+  const auto pinged = table.TakeFailedAskPings(failed, 1000);
+  ASSERT_EQ(pinged.size(), DhtRoutingTable::kFailedAskPingsPerMinute) << "the minute's cap, at its edge";
+  for (size_t i = 0; i < pinged.size(); ++i) {
+    EXPECT_EQ(pinged[i].peer_id, entries[i]) << "entries only, once each, in the walk's order";
+  }
+  EXPECT_TRUE(table.TakeFailedAskPings({entries[8]}, 60'999).empty()) << "one past the cap, in the same minute";
+  const auto next = table.TakeFailedAskPings({entries[8], entries[9]}, 61'000);
+  ASSERT_EQ(next.size(), 2u) << "the next minute's";
+  EXPECT_EQ(next[0].peer_id, entries[8]);
+  EXPECT_EQ(next[1].peer_id, entries[9]);
+}
+
 } // namespace
 } // namespace pp::mesh

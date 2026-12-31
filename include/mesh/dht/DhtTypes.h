@@ -148,6 +148,8 @@ struct DhtOpsStats {
   size_t routing_candidates = 0;
   uint64_t candidate_pings = 0;
   uint64_t candidates_admitted = 0;
+  /** Table entries pinged because every ask of a walk of the host's own to them failed (DHT.md § 4.2). */
+  uint64_t failed_ask_pings = 0;
   uint64_t inbound_find_peer = 0;
   uint64_t inbound_store = 0;
   uint64_t inbound_rate_limited = 0;

@@ -121,6 +121,12 @@ rebuilt from the query peers at start). Thread-safe: the server and the client s
   on the IP of a link it was heard over), registered unproven as a walk registers a contact it asks at; if nobody
   answers there, the dial book is put back as it was. A ping this host did not send (refused here: its own link caps,
   `ConcurrencyLimit`; or the client stopped) is no word on the entry, which stays.
+- **A failed ask:** at the end of a walk of the host's own (a lookup or a refresh, never a walk for an asker) that
+  someone answered, each entry whose every ask in it failed gets one `ping`, as a full bucket's oldest does: it stays
+  if it answers, else it leaves and the newest replacement moves in. At most 8 such pings a minute
+  (`kFailedAskPingsPerMinute`), apart from the candidates'. A walk nobody answered pings nobody (the host's own network
+  may be what failed). An answer from one peer does not show the path to another: an entry whose path alone failed
+  can leave.
 - **Liveness (D5):** the reach record marks a peer Down when a dial to it fails or its link is lost (PEER_REACH.md
   § 4.2a says which failures count). The host wires three reads of it (`WireDhtReach` over
   `MeshConnectivity::ReachFacts` does all three): `reach_held_down` (held down until its retry time, 5 min after a

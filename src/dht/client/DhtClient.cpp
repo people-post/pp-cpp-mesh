@@ -365,6 +365,16 @@ void DhtClient::PingContact(const DhtContact& contact) {
       std::move(options));
 }
 
+void DhtClient::PingFailedAsks(const std::vector<std::string>& failed) {
+  for (const DhtContact& contact : table_.TakeFailedAskPings(failed, clocks_.SteadyMs())) {
+    {
+      std::lock_guard lock(stats_mutex_);
+      ++failed_ask_pings_;
+    }
+    PingContact(contact);
+  }
+}
+
 void DhtClient::NoteCandidates(const std::string& peer_key, const std::vector<DhtCloserPeer>& closer) {
   if (closer.empty() || !config_.participate) {
     return;
@@ -1674,7 +1684,13 @@ void DhtClient::Walk(const std::string& target_peer_id, DhtLookup::Limits limits
         NoteMarkActedOn(peer_id, address, /*gone=*/false);
         return true;
       },
-      [last_failure, refused, said, ended_here, done = std::move(done)](DhtLookup::Outcome outcome) {
+      [this, note_table, last_failure, refused, said, ended_here, done = std::move(done)](DhtLookup::Outcome outcome) {
+        // A walk of this host's own: an entry whose every ask failed is asked once more, by a ping, before it leaves
+        // (docs/DHT.md § 4.2). At the walk's end, not at the failure (the walk may still ask it at an address a hint
+        // gives), and only when someone answered: a host whose own network went must not empty its table.
+        if (note_table && outcome.answered > 0 && !outcome.failed.empty()) {
+          PingFailedAsks(outcome.failed);
+        }
         WalkOutcome out;
         static_cast<DhtLookup::Outcome&>(out) = std::move(outcome);
         {
@@ -1891,6 +1907,7 @@ DhtClient::Stats DhtClient::OutboundStats() const {
     stats.help_dials_paced = help_dials_paced_;
     stats.candidate_pings = candidate_pings_;
     stats.candidates_admitted = candidates_admitted_;
+    stats.failed_ask_pings = failed_ask_pings_;
     stats.help_walks_not_looked = help_walks_not_looked_;
     stats.help_asks = help_asks_;
     stats.help_asks_refused_here = help_asks_refused_here_;
