@@ -2,6 +2,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <limits>
+
 namespace {
 
 using pp::mesh::EffectiveLimits;
@@ -65,6 +68,23 @@ TEST(AmpLinkConfigTest, EachRolesPresetSetsEveryLimitAndTurnsTheBudgetsOn) {
   EXPECT_GT(*serving.max_sources, *desktop.max_sources);
   EXPECT_EQ(MakeMeshLinkConfig(MeshRole::ServingNode).budgets.pre_session.per_source, 256u);
   EXPECT_EQ(MakeMeshLinkConfig(MeshRole::Phone).max_links, pp::amp::PeerLinkConfig{}.max_links);
+}
+
+// A serving node's table, and any size an operator gives it, keep a valid config: Amp's dial book follows max_links,
+// and the mesh leaves the book's room as Amp has it.
+TEST(AmpLinkConfigTest, AnyTableSizeKeepsAValidConfig) {
+  const pp::amp::PeerLinkConfig serving = MakeMeshLinkConfig(MeshRole::ServingNode);
+  EXPECT_EQ(serving.max_links, pp::mesh::kServerMaxLinks);
+  EXPECT_TRUE(pp::amp::ValidatePeerLinkConfig(serving).isOk());
+  for (const size_t links :
+       {size_t{1}, size_t{1012}, pp::mesh::kServerMaxLinks, size_t{100000}, std::numeric_limits<size_t>::max()}) {
+    for (const MeshRole role : {MeshRole::Phone, MeshRole::Desktop, MeshRole::ServingNode}) {
+      const pp::amp::PeerLinkConfig config = MakeMeshLinkConfig(EffectiveLimits(role, MeshLimits{.max_links = links}));
+      EXPECT_EQ(config.max_links, links);
+      EXPECT_EQ(config.dial_book_room, pp::amp::PeerLinkConfig{}.dial_book_room) << links;
+      EXPECT_TRUE(pp::amp::ValidatePeerLinkConfig(config).isOk()) << pp::mesh::MeshRoleName(role) << " " << links;
+    }
+  }
 }
 
 // The configuration overrides the role's preset field by field: one set replaces it, one unset keeps it, 0 turns an
