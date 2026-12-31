@@ -302,17 +302,27 @@ down-judgement reads nothing from it), and a connect or a network change clears 
 proved for it or not, each with when it last failed there: the last 8 (`kMaxTried`), for at most 128 peers
 (`kMaxTriedPeers`, the oldest go; kept apart from the entries above, so a dial that says nothing of its peer still
 touches none). Amp tells each failed attempt as a `Dropped` of a link that never connected, at the endpoint it went to;
-an outbound, direct, not yielding one is kept, an IPv4 address carried in IPv6 as its IPv4 one. The last attempt, told
-after the `DialFailed`, is kept as failed when the dial failed, so a reach that started after it tried nothing there.
+an outbound, direct, not yielding one is kept, an IPv4 address carried in IPv6 as its IPv4 one. An attempt this side
+ended failed at nothing and is not kept: a dial given up (`DialAborted`, as a dial a newer record cut, § 4.4) or
+displaced, a drop asked for, a shutdown, room made for the host's own dial, a dual dial lost. Whose dial an attempt was:
+
+- **The last attempt** is the `DialFailed`'s own link, known by that handle alone. It is kept for the peer the
+  `DialFailed` named, whatever its dial key (an alias) or the identity that answered it there (an address another node
+  now holds), and as failed when the dial failed, so a reach that started after the `DialFailed` tried nothing there.
+- **An earlier attempt** is kept under its dial key when that is a PeerId. Under an alias key it is not kept: the
+  attempt names no peer the record can tell, and the identity that answered may be another's.
+
 It is a fact about this host's own dials, for the lookup after a miss (DHT.md § 4.4), never a verdict: the
 down-judgement reads nothing from it, so a record naming another host's address takes no Down mark from a dial there.
-A connect or a network change clears it.
+A connect or a network change clears it. A peer's list can be pushed out by other peers' failed dials (128 peers):
+the lookup after a miss then reads without it, and a held record naming only addresses tried is dialled once more.
 
 A failed dial is closing (`PeerReachRecord::DialClosing`) from its `DialFailed` until its last attempt's `Dropped` (the
 `DialFailed`'s own link, which Amp drops at its next turn) is told, or for 1 s (`kDialCloseWaitMs`) at most. Both ends
-are events of this host's own dial, so nothing a peer sends holds it open. A second dial of the peer that fails while
-the first is closing takes its place: the first's last attempt is still kept as tried when it is told, and the
-closing ends at the second's.
+are events of this host's own dial, so nothing a peer sends holds it open. `PeerReachRecord::OnLinkEvent` returns the
+peer whose dial an event closed, and the lookup beside the reach (DHT.md § 4.4) starts for that peer. A second dial of
+the peer that fails while the first is closing takes its place: the first's last attempt is then kept as tried at the
+time it is told, and the closing ends at the second's.
 
 ### 4.3 Retry
 

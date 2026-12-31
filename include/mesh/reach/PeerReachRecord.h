@@ -88,10 +88,11 @@ struct PeerReachFacts {
   };
   /**
    * Every address this host's own dials of the peer went to and failed at since it was last reached, proved for it or
-   * not (each failed attempt's Dropped: outbound, direct, not yielding), the last kMaxTried, each with its latest
-   * failure. A fact about this host's own dials for the lookup after a miss (docs/DHT.md § 4.4): it does not judge the
-   * peer, and the down-judgement reads nothing from it. Any Connected clears it; it belongs to the network it was set
-   * on (after a local network change it reads empty).
+   * not (each failed attempt's Dropped: outbound, direct, not yielding, not ended by this side; a dial's last attempt
+   * by its DialFailed's handle, an earlier one under a dial key that is a PeerId), the last kMaxTried, each with its
+   * latest failure. A fact about this host's own dials for the lookup after a miss (docs/DHT.md § 4.4): it does not
+   * judge the peer, and the down-judgement reads nothing from it. Any Connected clears it; it belongs to the network it
+   * was set on (after a local network change it reads empty).
    */
   std::vector<Tried> dial_tried;
 };
@@ -144,8 +145,12 @@ public:
   void NoteConnected(const std::string& peer_id, PeerLinkKind path, int64_t now_ms);
   void NoteFailed(const std::string& peer_id, PeerReachFailure failure, int64_t now_ms, uint64_t network_gen,
                   std::vector<std::string> failed_at = {});
-  /** Apply an Amp link event (posted on the mesh io lane). */
-  void OnLinkEvent(const pp::amp::LinkEvent& event, int64_t now_ms, uint64_t network_gen);
+  /**
+   * Apply an Amp link event (posted on the mesh io lane). Returns the peer whose failed dial this event closed (its
+   * last attempt, told: the Dropped of its DialFailed's own link, by that handle alone), whatever the attempt's dial
+   * key or the identity that answered it; none otherwise.
+   */
+  std::optional<std::string> OnLinkEvent(const pp::amp::LinkEvent& event, int64_t now_ms, uint64_t network_gen);
 
   /** As of `network_gen`: a Down mark from an earlier network reads Unknown, an unanswered_at_ms from one 0. */
   PeerReachFacts Facts(const std::string& peer_id, uint64_t network_gen) const;
@@ -193,8 +198,8 @@ private:
   /** A failed dial's proved addresses, taken or not taken because nobody outside was heard (`dial_failed_at`). */
   void NoteDialFailedAt(const std::string& peer_id, std::vector<std::string> tried, int64_t now_ms,
                         uint64_t network_gen);
-  /** A failed attempt of a dial of this host's (DialClosing's close when it is the dial's last). */
-  void NoteAttemptFailed(const pp::amp::LinkEvent& event, int64_t now_ms, uint64_t network_gen);
+  /** A failed attempt of a dial of this host's; the peer whose dial it closed when it is the dial's last. */
+  std::optional<std::string> NoteAttemptFailed(const pp::amp::LinkEvent& event, int64_t now_ms, uint64_t network_gen);
   /** Whether a failure event says anything of its peer (None); counts the reason when not. */
   NotTaken Says(const pp::amp::LinkEvent& event);
   static PeerReachFacts AsOf(const Entry& entry, uint64_t network_gen);

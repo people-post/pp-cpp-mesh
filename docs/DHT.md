@@ -425,21 +425,22 @@ lookup after a miss while the first still walks answers `nothing_newer` at once:
 what the first registered. With nothing held it is an ordinary lookup. The floor stays on
 this host: nothing on the wire changes. The status counts `after_miss_lookups` and `after_miss_nothing_newer`.
 
-**Beside the reach (v16.25.0).** The port does not wait for the reach's whole budget when one of the reach's dials
-fails at a proved address (PEER_REACH.md § 4.2a), whether the record takes its answer or its silence or, since
-v16.27.0, does not take its silence only because nobody outside was heard: at that failure it starts the lookup after
-a miss, and the reach goes on meanwhile. A record the lookup registers is newer than what the reach dialled, so the
-reach's next dial goes where it says (a dial still in flight elsewhere is cut: PEER_REACH.md § 4.4). If the reach
-misses all the same, the port reaches once more, as after any lookup after a miss that registered a record; if it
-misses while the lookup still walks, the lookup's answer decides, as above. One that found nothing newer leaves the
-open with the reach's failure, which says so, as the lookup after the reach does. Since v16.28.0 a dial that tried
-only unproven addresses starts it too when the record held for the peer (its own, signed) names an address the dial went
-to and failed at: a peer that moved, known here only from its record. That one starts once the dial is closed (its last
-attempt told, above). Any other miss at unproven addresses only, or a carried one, starts nothing early: the lookup
-follows the reach, as before. At most two walks an open: the early one (only after a failed dial at a proved address,
-or at an address the record held names), handed back once when nobody answered (`NobodyAnswered`,
-v16.27.0: asks left this host and none was answered; this host's own count, never a helper's word) or when refused
-here (§ 8.4), then the one at the reach's end. No hold from either when nobody answered, as above.
+**Beside the reach (v16.25.0).** The port does not wait for the reach's whole budget when one of the reach's dials fails
+at a proved address (PEER_REACH.md § 4.2a), whether the record takes its answer or its silence or, since v16.27.0, does
+not take its silence only because nobody outside was heard: at that failure it starts the lookup after a miss, and the
+reach goes on meanwhile. A record the lookup registers is newer than what the reach dialled, so the reach's next dial
+goes where it says (a dial still in flight elsewhere is cut: PEER_REACH.md § 4.4). If the reach misses all the same, the
+port reaches once more, as after any lookup after a miss that registered a record; if it misses while the lookup still
+walks, the lookup's answer decides, as above. One that found nothing newer leaves the open with the reach's failure,
+which says so, as the lookup after the reach does. Since v16.28.0 a dial that tried only unproven addresses starts it
+too when the record held for the peer (its own, signed) names an address the dial went to and failed at: a peer that
+moved, known here only from its record, whether nobody or another node answers at its old address. That one starts once
+the dial is closed (its last attempt told, above, and known by its dial's handle, not by the identity that answered it:
+PEER_REACH.md § 4.2a). Any other miss at unproven addresses only, or a carried one, starts nothing early: the lookup
+follows the reach, as before. At most two walks an open: the early one (only after a failed dial at a proved address, or
+at an address the record held names), handed back once when nobody answered (`NobodyAnswered`, v16.27.0: asks left this
+host and none was answered; this host's own count, never a helper's word) or when refused here (§ 8.4), then the one at
+the reach's end. No hold from either when nobody answered, as above.
 
 An answered record is used only when it reads (§ 4.5a), names the target `peer_id`, is not expired (§ 4.5b), and
 verifies: when its subject answered, under the session's key (which then becomes its `public_key_b64`); otherwise

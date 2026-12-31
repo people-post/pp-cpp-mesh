@@ -328,13 +328,16 @@ void MeshConnectivity::WireReachRecord(MeshHost* m) {
       return stats.failures_taken + stats.failures_not_taken_nobody_heard;
     };
     const uint64_t missed_before = missed();
-    const int64_t now_ms = PeerReachRecord::NowMs();
-    // Or a failed dial just closed (its last attempt told) at an address the record held names, proved or not.
-    const bool closing = event.kind == pp::amp::LinkEvent::Kind::Dropped && record->DialClosing(peer, now_ms);
-    record->OnLinkEvent(event, now_ms, gen);
-    if ((event.kind == pp::amp::LinkEvent::Kind::DialFailed && missed() > missed_before) ||
-        (closing && !record->DialClosing(peer, now_ms) && HeldRecordNamesTried(m, peer, record->Facts(peer, gen)))) {
+    // Or a failed dial just closed (its last attempt told) at an address the record held names, proved or not: the
+    // record says whose dial that was, whatever identity answered the attempt.
+    const std::optional<std::string> closed = record->OnLinkEvent(event, PeerReachRecord::NowMs(), gen);
+    if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && missed() > missed_before) {
       for (const auto& told : watchers->Take(peer)) {
+        (*told)();
+      }
+    }
+    if (closed && HeldRecordNamesTried(m, *closed, record->Facts(*closed, gen))) {
+      for (const auto& told : watchers->Take(*closed)) {
         (*told)();
       }
     }
