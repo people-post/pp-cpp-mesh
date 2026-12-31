@@ -11,6 +11,9 @@ namespace pp::mesh {
 
 class IChatPeerLinks;
 
+/** `endpoint` with an IPv4 address carried in IPv6 (::ffff:a.b.c.d) read as that IPv4 address. */
+pp::adp::IpEndpoint Unmapped(const pp::adp::IpEndpoint& endpoint);
+
 /**
  * `multiaddrs` (a peer's newer signed record) cannot name `dialled`: none of them is on its IP and port (an IPv4
  * address carried in IPv6, ::ffff:a.b.c.d, read as that IPv4 address), none is a host name (not resolved here, it may

@@ -403,10 +403,14 @@ no way here, as the walk judges it): that one was reached for all the same (v16.
 port's lookup after its reach missed also looks past a held record that names no way but those the reach tried here
 (v16.27.0): the proved addresses the reach record's last failed dial of the peer tried
 (`PeerReachFacts::dial_failed_at`, PEER_REACH.md § 4.2a), taken or not, when that dial failed since the open's first
-reach started, and the relays the reach had (`MeshConnectivity::ReachTried`). An address it did not try, or a relay it
-did not have, is a way. Two limits: only the last failed dial counts, so a reach whose rounds dialled different
-addresses leaves the last set alone (one more dial at worst); and a dial reports only the proved addresses it tried, so
-a held record naming an address tried only unproven is dialled once more.
+reach started; since v16.28.0 also every address this host's dials of the peer went to and failed at since then, proved
+for it or not (`PeerReachFacts::dial_tried`: a fact about this host's own dials, never a verdict on the peer); and the
+relays the reach had (`MeshConnectivity::ReachTried`). An address it did not try, or a relay it did not have, is a way.
+Amp tells a failed dial's last attempt after the dial's `DialFailed` (the attempt's link is dropped at Amp's next
+turn), so a lookup after a miss asked while the peer's failed dial is still closing (`PeerReachRecord::DialClosing`)
+waits for that attempt, at most 200 ms; past that it reads without it and logs `DHT lookup after a miss: the dial's
+last attempt was not told in 200 ms; read without it`, and a held record that names only that address is dialled once
+more.
 Two lookups' answers registered out of order cost at most one such dial. The lookup runs with a `seq` floor, the
 held record's (`DhtLookup::Limits::seq_floor`): a record at or below it is nothing found, and the walk goes on
 (helped: the next helper is asked, § 8.4). A newer record answers as any record does. If none turns up, the held
@@ -428,9 +432,12 @@ a miss, and the reach goes on meanwhile. A record the lookup registers is newer 
 reach's next dial goes where it says (a dial still in flight elsewhere is cut: PEER_REACH.md § 4.4). If the reach
 misses all the same, the port reaches once more, as after any lookup after a miss that registered a record; if it
 misses while the lookup still walks, the lookup's answer decides, as above. One that found nothing newer leaves the
-open with the reach's failure, which says so, as the lookup after the reach does. A miss at unproven addresses only,
-or a carried one, starts nothing early: the lookup follows the reach, as before. At most two walks an open: the early
-one (only after a failed dial at a proved address), handed back once when nobody answered (`NobodyAnswered`,
+open with the reach's failure, which says so, as the lookup after the reach does. Since v16.28.0 a dial that tried
+only unproven addresses starts it too when the record held for the peer (its own, signed) names an address the dial went
+to and failed at: a peer that moved, known here only from its record. That one starts once the dial is closed (its last
+attempt told, above). Any other miss at unproven addresses only, or a carried one, starts nothing early: the lookup
+follows the reach, as before. At most two walks an open: the early one (only after a failed dial at a proved address,
+or at an address the record held names), handed back once when nobody answered (`NobodyAnswered`,
 v16.27.0: asks left this host and none was answered; this host's own count, never a helper's word) or when refused
 here (§ 8.4), then the one at the reach's end. No hold from either when nobody answered, as above.
 

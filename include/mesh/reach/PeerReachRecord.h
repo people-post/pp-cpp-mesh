@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -77,6 +78,22 @@ struct PeerReachFacts {
    */
   std::vector<std::string> dial_failed_at;
   int64_t dial_failed_at_ms = 0;
+  /**
+   * An address a dial of this host's went to, and when that attempt failed (the record's clock, ms): the dial's last
+   * attempt, told after its DialFailed, failed when the dial did.
+   */
+  struct Tried {
+    std::string address;
+    int64_t at_ms = 0;
+  };
+  /**
+   * Every address this host's own dials of the peer went to and failed at since it was last reached, proved for it or
+   * not (each failed attempt's Dropped: outbound, direct, not yielding), the last kMaxTried, each with its latest
+   * failure. A fact about this host's own dials for the lookup after a miss (docs/DHT.md § 4.4): it does not judge the
+   * peer, and the down-judgement reads nothing from it. Any Connected clears it; it belongs to the network it was set
+   * on (after a local network change it reads empty).
+   */
+  std::vector<Tried> dial_tried;
 };
 
 /** Failures the record was told of, and why some were not taken (docs/PEER_REACH.md § 4). */
@@ -115,6 +132,14 @@ public:
   static constexpr int64_t kRetryFirstMs = 5 * 60 * 1000;
   static constexpr int64_t kRetryMaxMs = 30 * 60 * 1000;
   static constexpr int64_t kRetryRefusedMs = 60 * 1000;
+  /** PeerReachFacts::dial_tried keeps this many addresses, the latest, for this many peers (the oldest go). */
+  static constexpr size_t kMaxTried = 8;
+  static constexpr size_t kMaxTriedPeers = 128;
+  /**
+   * A failed dial's last attempt is told after its DialFailed (Amp drops the attempt's link at its next turn): the
+   * dial closes then (DialClosing). One not closed this long after its DialFailed is not waited for.
+   */
+  static constexpr int64_t kDialCloseWaitMs = 1000;
 
   void NoteConnected(const std::string& peer_id, PeerLinkKind path, int64_t now_ms);
   void NoteFailed(const std::string& peer_id, PeerReachFailure failure, int64_t now_ms, uint64_t network_gen,
@@ -126,6 +151,11 @@ public:
   PeerReachFacts Facts(const std::string& peer_id, uint64_t network_gen) const;
   /** Not Down, or Down past its retry time. */
   bool MayDial(const std::string& peer_id, int64_t now_ms, uint64_t network_gen) const;
+  /**
+   * A dial of the peer failed (DialFailed, not yielding, not a dual dial's loser) and its last attempt's Dropped has
+   * not come yet, less than kDialCloseWaitMs ago: `dial_tried` may still lack the address that attempt went to.
+   */
+  bool DialClosing(const std::string& peer_id, int64_t now_ms) const;
   size_t Size() const;
   PeerReachRecordStats Stats() const;
 
@@ -137,11 +167,24 @@ private:
     uint64_t dial_failed_network_gen = 0;
     int64_t touched_ms = 0;
   };
+  /**
+   * What this host's own dials of a peer tried (PeerReachFacts::dial_tried), kept apart from the entries: a dial that
+   * says nothing of its peer touches no entry (Size), and these never push one out.
+   */
+  struct TriedEntry {
+    std::vector<PeerReachFacts::Tried> list;
+    uint64_t network_gen = 0;
+    /** DialClosing: the failed dial's last attempt (DialFailed's handle), and when it failed; none when closed. */
+    std::optional<pp::amp::LinkHandle> closing;
+    int64_t closing_since_ms = 0;
+    int64_t touched_ms = 0;
+  };
 
   /** Why a failure event is not taken; None when it says something of its peer. */
   enum class NotTaken : uint8_t { None, Unproven, Carried, NobodyHeard };
 
   Entry& Touch(const std::string& peer_id, int64_t now_ms);
+  TriedEntry& TouchTried(const std::string& peer_id, int64_t now_ms);
   /** NoteFailed; `answer`: the failure is a proved address's answer (counted in failures_taken_answers). */
   void Take(const std::string& peer_id, PeerReachFailure failure, int64_t now_ms, uint64_t network_gen,
             std::vector<std::string> failed_at, bool answer);
@@ -150,12 +193,15 @@ private:
   /** A failed dial's proved addresses, taken or not taken because nobody outside was heard (`dial_failed_at`). */
   void NoteDialFailedAt(const std::string& peer_id, std::vector<std::string> tried, int64_t now_ms,
                         uint64_t network_gen);
+  /** A failed attempt of a dial of this host's (DialClosing's close when it is the dial's last). */
+  void NoteAttemptFailed(const pp::amp::LinkEvent& event, int64_t now_ms, uint64_t network_gen);
   /** Whether a failure event says anything of its peer (None); counts the reason when not. */
   NotTaken Says(const pp::amp::LinkEvent& event);
   static PeerReachFacts AsOf(const Entry& entry, uint64_t network_gen);
 
   mutable std::mutex mu_;
   std::unordered_map<std::string, Entry> entries_;
+  std::unordered_map<std::string, TriedEntry> tried_;
   PeerReachRecordStats stats_;
 };
 

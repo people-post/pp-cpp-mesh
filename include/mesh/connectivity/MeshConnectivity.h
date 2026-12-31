@@ -320,8 +320,10 @@ public:
   };
   /**
    * LookUpPeerAfterMiss for a reach that tried `tried`: a record held that names no way but those this reach tried here
-   * (the addresses the peer reach record's last failed dial tried, PeerReachFacts::dial_failed_at, since
-   * `tried.since_ms`; the relays `tried.relays`) was dialled in effect, and the walk looks past it (docs/DHT.md § 4.4).
+   * (the addresses the peer reach record's last failed dial tried, PeerReachFacts::dial_failed_at, and every address
+   * this host's dials went to and failed at, PeerReachFacts::dial_tried, since `tried.since_ms`; the relays
+   * `tried.relays`) was dialled in effect, and the walk looks past it (docs/DHT.md § 4.4). Read once the peer's failed
+   * dial is closed (PeerReachRecord::DialClosing), at most 200 ms on.
    */
   void LookUpPeerAfterMiss(const std::string& peer_id, ReachTried tried, std::function<void(PeerLookUp)> done);
   /**
@@ -371,9 +373,10 @@ private:
 
   /**
    * `on_missed` once, on the io lane, when a dial to `peer_id` fails at a proved address (PEER_REACH.md § 4.2a: one the
-   * record takes, or one it does not take only because nobody outside was heard; not a carried, yielding or
-   * unproven-only dial), while the returned token lives. A port's open watches its peer while its reach runs: the
-   * lookup after a miss starts then, beside the reach (docs/DHT.md § 4.4). Any thread.
+   * record takes, or one it does not take only because nobody outside was heard; not a carried or yielding dial), or
+   * once a failed dial is closed at an address the record the DHT holds for the peer names, proved or not (its
+   * PeerReachFacts::dial_tried), while the returned token lives. A port's open watches its peer while its reach runs:
+   * the lookup after a miss starts then, beside the reach (docs/DHT.md § 4.4). Any thread.
    */
   std::shared_ptr<void> WatchDialMiss(const std::string& peer_id, std::function<void()> on_missed);
   MeshHost* mesh() const { return deps_.mesh ? deps_.mesh() : nullptr; }
@@ -456,6 +459,11 @@ private:
   /** `record` is newer than the one registered last for the peer (a higher `seq`), or none is registered. */
   bool NewerThanRegisteredOnLane(const std::string& peer_id, RegisteredRecord record) const;
   void RegisterPeerRelaysOnLane(const std::string& peer_id, const std::vector<std::string>& relays);
+  /**
+   * On the lane: `run` once the peer's failed dial is closed (PeerReachRecord::DialClosing: its last attempt told), or
+   * at once when none is closing; at most 200 ms after `waited_from_ms`, then without it (logged).
+   */
+  void RunOnceDialClosed(const std::string& peer_id, std::function<void()> run, int64_t waited_from_ms);
   /** LookUpPeerFound and LookUpPeerAfterMiss. */
   void LookUpPeerIn(const std::string& peer_id, bool after_miss, std::optional<ReachTried> tried,
                     std::function<void(PeerLookUp)> done);

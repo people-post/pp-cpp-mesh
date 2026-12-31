@@ -6,6 +6,7 @@
 #include "mesh/connectivity/MeshPort.h"
 
 #include "mesh/reach/PeerReachSelect.h"
+#include "mesh/reach/DialCut.h"
 
 #include "mesh/reach/AmpCircuitHopReach.h"
 #include "mesh/reachability/punch/AmpPunchCoordinator.h"
@@ -14,6 +15,7 @@
 #include "mesh/dht/DhtRecordCodec.h"
 #include "mesh/types/RelayNames.h"
 #include "common/LogText.h"
+#include "amp/link/AdpMultiaddr.h"
 #include "mesh/shared/LogKey.h"
 
 #include <algorithm>
@@ -50,6 +52,9 @@ constexpr size_t kMaxDialAddressesPerKey = 16;
 
 /** The mesh's own addrs (advertised, punch candidates) change without notice: re-read. */
 constexpr std::chrono::milliseconds kLocalViewRefresh{5000};
+/** RunOnceDialClosed: how often a closing dial is looked at again, and how long it is waited for at most. */
+constexpr std::chrono::milliseconds kDialCloseRecheck{10};
+constexpr std::chrono::milliseconds kDialCloseWaitAtMost{200};
 /** A parked home host parks again this often: each relay holds its lease 30 s (docs/PEER_REACH.md § 1.3). */
 constexpr std::chrono::milliseconds kHomeParkEvery{10000};
 
@@ -69,6 +74,29 @@ void AnswerNotRegistered(std::function<void(const std::string&)>& done) {
 
 void AnswerReachStopped(CircuitReachDone& done) {
   done(CircuitReachFailure::Of(CircuitReachErr::Unavailable, "the mesh stopped"));
+}
+
+/** `a` and `b` are at the same IP and port (an IPv4 address carried in IPv6 read as that IPv4 address). */
+bool SameEndpoint(const std::string& a, const std::string& b) {
+  const auto pa = pp::amp::ParseAdpMultiaddr(a);
+  const auto pb = pp::amp::ParseAdpMultiaddr(b);
+  return pa && pb && !pa->IsHostname() && !pb->IsHostname() && Unmapped(pa->endpoint) == Unmapped(pb->endpoint);
+}
+
+/**
+ * On the io lane: the record the DHT holds for `peer` (its own, signed) names an address this host's dials of it went
+ * to and failed at (PeerReachFacts::dial_tried), proved for it or not.
+ */
+bool HeldRecordNamesTried(MeshHost* m, const std::string& peer, const PeerReachFacts& facts) {
+  AmpDhtProtocol* dht = m ? MeshHostInternal::AmpDht(*m) : nullptr;
+  if (facts.dial_tried.empty() || !dht || !dht->IsStarted()) {
+    return false;
+  }
+  const std::optional<PeerRoutingRecord> held = dht->LocalRecord(peer);
+  return held && std::any_of(held->multiaddrs.begin(), held->multiaddrs.end(), [&](const std::string& named) {
+           return std::any_of(facts.dial_tried.begin(), facts.dial_tried.end(),
+                              [&](const PeerReachFacts::Tried& t) { return SameEndpoint(t.address, named); });
+         });
 }
 
 } // namespace
@@ -300,8 +328,12 @@ void MeshConnectivity::WireReachRecord(MeshHost* m) {
       return stats.failures_taken + stats.failures_not_taken_nobody_heard;
     };
     const uint64_t missed_before = missed();
-    record->OnLinkEvent(event, PeerReachRecord::NowMs(), gen);
-    if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && missed() > missed_before) {
+    const int64_t now_ms = PeerReachRecord::NowMs();
+    // Or a failed dial just closed (its last attempt told) at an address the record held names, proved or not.
+    const bool closing = event.kind == pp::amp::LinkEvent::Kind::Dropped && record->DialClosing(peer, now_ms);
+    record->OnLinkEvent(event, now_ms, gen);
+    if ((event.kind == pp::amp::LinkEvent::Kind::DialFailed && missed() > missed_before) ||
+        (closing && !record->DialClosing(peer, now_ms) && HeldRecordNamesTried(m, peer, record->Facts(peer, gen)))) {
       for (const auto& told : watchers->Take(peer)) {
         (*told)();
       }
@@ -835,10 +867,16 @@ bool MeshConnectivity::NoWayHereOnLane(const AmpDhtProtocol& dht, const PeerRout
   }
   DhtTriedHere here;
   here.relays = tried->relays;
+  const PeerReachFacts facts = ReachFacts(held.peer_id);
   // What the last failed dial tried, if it failed since this reach started: an older one may be another reach's.
-  if (const PeerReachFacts facts = ReachFacts(held.peer_id);
-      facts.dial_failed_at_ms > 0 && facts.dial_failed_at_ms >= tried->since_ms) {
+  if (facts.dial_failed_at_ms > 0 && facts.dial_failed_at_ms >= tried->since_ms) {
     here.addresses = facts.dial_failed_at;
+  }
+  // Every address this host's dials went to and failed at since the reach started, proved or not: its own dials' fact.
+  for (const PeerReachFacts::Tried& t : facts.dial_tried) {
+    if (t.at_ms >= tried->since_ms) {
+      here.addresses.push_back(t.address);
+    }
   }
   return dht.NoWayHere(held, here);
 }
@@ -846,6 +884,26 @@ bool MeshConnectivity::NoWayHereOnLane(const AmpDhtProtocol& dht, const PeerRout
 void MeshConnectivity::HoldLookUpsAfterMissForTest(std::function<void(std::function<void()> go)> hold) {
   std::lock_guard lock(test_hold_mu_);
   test_after_miss_hold_ = std::move(hold);
+}
+
+void MeshConnectivity::RunOnceDialClosed(const std::string& peer_id, std::function<void()> run,
+                                         const int64_t waited_from_ms) {
+  const std::shared_ptr<pp::SerialExecutor> lane = StateLane();
+  const int64_t now_ms = PeerReachRecord::NowMs();
+  if (!lane || !reach_record_->DialClosing(peer_id, now_ms)) {
+    run();
+    return;
+  }
+  if (now_ms - waited_from_ms >= kDialCloseWaitAtMost.count()) {
+    // Read without the last attempt's address: a record held that names only it is dialled once more.
+    log().info << "DHT lookup after a miss: the dial's last attempt was not told in " << kDialCloseWaitAtMost.count()
+               << " ms; read without it peer=" << logging::LogId(peer_id);
+    run();
+    return;
+  }
+  (void)lane->PostAfter(kDialCloseRecheck, deferred_.Bind([this, peer_id, run = std::move(run), waited_from_ms]() {
+    RunOnceDialClosed(peer_id, run, waited_from_ms);
+  }));
 }
 
 void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after_miss, std::optional<ReachTried> tried,
@@ -862,7 +920,7 @@ void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after
     found.helper = std::move(helper);
     return found;
   };
-  Post([this, peer_id, after_miss, tried = std::move(tried), tell, known]() {
+  auto run = [this, peer_id, after_miss, tried = std::move(tried), tell, known]() {
     IDialRegistry* dial = Dial();
     MeshHost* m = wired_ ? mesh() : nullptr;
     if (peer_id.empty() || !dial || !m) {
@@ -982,7 +1040,13 @@ void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after
     } else {
       dht->FindPeer(peer_id, std::move(looked));
     }
-  });
+  };
+  if (!after_miss) {
+    Post(std::move(run));
+    return;
+  }
+  // After a miss: what the reach's dial tried is read once that dial is closed (PeerReachRecord::DialClosing).
+  Post([this, peer_id, run = std::move(run)]() { RunOnceDialClosed(peer_id, run, PeerReachRecord::NowMs()); });
 }
 
 void MeshConnectivity::NoteDhtRegisteredOnLane(const std::string& peer_id, const RegisteredRecord record) {
