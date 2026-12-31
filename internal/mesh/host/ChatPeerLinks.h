@@ -118,17 +118,15 @@ public:
    * EnsureAssociation / OpenChannel over a link that is up now, never a new dial: refused EndpointNotRegistered with
    * `refused` when none is. The check and the use are one step on the io lane, so a link that went meanwhile is never
    * dialled again (DisclosureGatedPeerLinks: a peer outside the audience never learns our address from us), and the
-   * caller never waits for the lane's turn. Default (fakes, links with no lane): IsConnected, then the
-   * plain call.
+   * caller never waits for the lane's turn. The association is answered by the link that is up (IsConnected: any
+   * Connected link to the peer, relayed ones too) and starts nothing. Default (fakes, links with no lane):
+   * IsConnected, then the answer or the plain open.
    */
   virtual void EnsureExistingAssociation(const std::string& peer_key, std::string refused, LinkCb on_complete) {
-    if (!IsConnected(peer_key)) {
-      if (on_complete) {
-        on_complete(Failure::Of(Err::EndpointNotRegistered, std::move(refused)));
-      }
-      return;
+    if (on_complete) {
+      on_complete(IsConnected(peer_key) ? LinkRoe()
+                                        : LinkRoe(Failure::Of(Err::EndpointNotRegistered, std::move(refused))));
     }
-    EnsureAssociation(peer_key, std::move(on_complete));
   }
   virtual void OpenChannelOnExistingLink(const std::string& peer_key, const std::string& protocol_id,
                                          pp::amp::ChannelPolicy policy, std::string refused, ChannelCb on_complete) {
