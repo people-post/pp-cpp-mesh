@@ -56,6 +56,9 @@ struct Node {
   /** Its ML-DSA keys (what signs its DHT record). */
   std::vector<uint8_t> secret_key;
   std::vector<uint8_t> public_key;
+  /** The seeds its host starts with (MeshHostConfig::bootstrap_peers), and the addresses it advertises. */
+  std::vector<std::string> seeds;
+  std::vector<std::string> advertised;
 
   bool Start() { return StartAs(/*signer_only=*/false); }
   /** The identity as a signer alone (MeshIdentityConfig::FromSecretKey, counting): the host is given no key bytes. */
@@ -70,6 +73,8 @@ struct Node {
     public_key.assign(keys->public_key.begin(), keys->public_key.end());
     MeshHostConfig config;
     config.mesh_enabled = true;
+    config.bootstrap_peers = seeds;
+    config.advertise_multiaddrs = advertised;
     if (signer_only) {
       auto identity =
           MeshIdentityConfig::FromSecretKey(crypto::SecretBytes::Take(std::move(keys->secret_key)), keys->public_key);
@@ -1933,6 +1938,91 @@ std::optional<std::string> OwnLanHost() {
 std::string AtHost(const std::string& host, const std::string& multiaddr) {
   const std::string loopback = "/ip4/127.0.0.1/";
   return "/ip4/" + host + "/" + multiaddr.substr(loopback.size());
+}
+
+// A seed the host starts with is registered as it starts (MB001), before its DHT's first walk: the walk that publishes
+// the host's own record reaches the seed at once, not at the publish retry (10 s) after a first walk that could reach
+// nobody.
+TEST_F(MeshPortTest, ASeedTheHostStartsWithIsReachedByItsFirstPublish) {
+  const std::optional<std::string> lan = OwnLanHost();
+  if (!lan) {
+    GTEST_SKIP() << "no private IPv4 of this host's own to name a seed at (a loopback seed is not used)";
+  }
+  Node s;
+  ASSERT_TRUE(s.Start());
+  ConfigureDht(s, {}, true);
+  Node a;
+  a.seeds = {AtHost(*lan, s.LoopbackMultiaddr())};
+  ASSERT_TRUE(a.Start());
+  const std::string seed = s.host.LocalPeerId();
+  EXPECT_TRUE(MeshHostInternal::Amp(a.host)->Runtime().GetLinkSnapshot(seed).has_endpoint) << "registered by Start";
+
+  AmpDhtProtocolConfig config; // no query peers of its own: the host's seeds (MB001)
+  config.local_peer_id = a.host.LocalPeerId();
+  config.listen_multiaddrs = {a.LoopbackMultiaddr()};
+  config.current_listen_multiaddrs = [ma = a.LoopbackMultiaddr()]() { return std::vector<std::string>{ma}; };
+  config.device_signing_secret = a.secret_key;
+  config.device_signing_public = a.public_key;
+  config.participate = true;
+  const auto configured = std::chrono::steady_clock::now();
+  a.host.ConfigureAmpDht(std::move(config));
+  bool held = false;
+  while (!held && std::chrono::steady_clock::now() < configured + 5s) {
+    for (const PeerRoutingRecord& record : s.host.DhtNodes()) {
+      held = held || record.peer_id == a.host.LocalPeerId();
+    }
+    std::this_thread::sleep_for(50ms);
+  }
+  EXPECT_TRUE(held) << "the first publish reached the seed, inside the 10 s retry";
+}
+
+// A start that fails (here: no device keys) leaves no seeds named: none to relay through, none to ask.
+TEST_F(MeshPortTest, AHostThatDidNotStartNamesNoSeeds) {
+  Node s;
+  ASSERT_TRUE(s.Start());
+  MetricsRegistry metrics;
+  MeshHost host{MeshExecutors{}, metrics};
+  MeshHostConfig config;
+  config.mesh_enabled = true;
+  config.bootstrap_peers = {AtHost("192.168.77.9", s.LoopbackMultiaddr())};
+  ASSERT_FALSE(host.Start(config));
+  EXPECT_TRUE(host.EffectiveSeeds().empty());
+  EXPECT_TRUE(host.QueryPeerKeys().empty());
+}
+
+// What a host starts with is in place before its services run: a host started with an advertised address names it
+// first in its own directory row, from the first request another node makes.
+TEST_F(MeshPortTest, AHostStartedWithAnAdvertisedAddressServesItInItsOwnRowFromTheFirstRequest) {
+  const std::string advertised = "/ip4/203.0.113.7/udp/4001/adp/2";
+  Node s;
+  Node a;
+  a.advertised = {advertised};
+  MeshOwnRow own;
+  own.account_id = "account:node-a";
+  own.capabilities.dht = true;
+  a.host.SetOwnDirectoryRow(own); // before the start: served as soon as the directory is
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  AmpDirectoryProtocolConfig served;
+  served.local_peer_id = a.host.LocalPeerId();
+  a.host.ConfigureAmpDirectory(served);
+  a.host.RefreshAmpDirectoryHosting(true);
+
+  ASSERT_TRUE(s.host.RegisterEndpoint(a.host.LocalPeerId(), a.LoopbackMultiaddr()));
+  const MeshRegistration provider = s.host.AddQueryPeers({a.host.LocalPeerId()}, MeshQueryPeerRank::BeforeDerived);
+  AmpDirectoryProtocolConfig client;
+  client.local_peer_id = s.host.LocalPeerId();
+  s.host.ConfigureAmpDirectory(client);
+  auto listed = std::make_shared<std::promise<MeshHost::DirectoryNodesRoe>>();
+  auto answer = listed->get_future();
+  s.host.ListDirectoryNodes([listed](MeshHost::DirectoryNodesRoe r) { listed->set_value(std::move(r)); });
+  ASSERT_EQ(answer.wait_for(10s), std::future_status::ready);
+  const MeshHost::DirectoryNodesRoe nodes = answer.get();
+  ASSERT_TRUE(nodes) << nodes.error().message;
+  ASSERT_EQ(nodes.value().size(), 1u);
+  ASSERT_FALSE(nodes.value()[0].endpoints.empty());
+  ASSERT_FALSE(nodes.value()[0].endpoints[0].multiaddrs.empty());
+  EXPECT_EQ(nodes.value()[0].endpoints[0].multiaddrs.front(), advertised) << "the operator's word first";
 }
 
 /** Three nodes and B's served echo, for the open's lookup beside the reach: S holds the DHT, A asks it. */

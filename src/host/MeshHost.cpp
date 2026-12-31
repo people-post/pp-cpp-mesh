@@ -354,12 +354,9 @@ Roe<void> MeshHost::Start(const MeshHostConfig& config) {
                                   MakeL4WorkerPost(executors_.blocking),
                                   [this](const std::vector<std::string>& networks) { OnListedNetworks(networks); }));
 
-  if (auto amp_started = StartAmpFromConfig(config); !amp_started) {
-    amp_last_error_ = amp_started.error().message;
-    last_error_ = amp_last_error_;
-    return amp_started.error();
-  }
-
+  // What Start is given is in place before any service of the host runs: Amp's start runs the bootstrap (ApplyBootstrap
+  // registers the seeds' endpoints and makes them query peers, so the DHT's first walk can reach them), serves the
+  // directory (its own row names the advertised addresses) and logs links (the published addresses written whole).
   {
     std::lock_guard lock(bootstrap_mu_);
     bootstrap_peers_ = config.bootstrap_peers;
@@ -371,6 +368,22 @@ Roe<void> MeshHost::Start(const MeshHostConfig& config) {
     std::lock_guard lock(published_mu_);
     published_ = PublishedAmong(published);
   }
+  if (auto amp_started = StartAmpFromConfig(config); !amp_started) {
+    // A host that did not start names no seeds (EffectiveSeeds, Parties, query peers) and advertises nothing.
+    {
+      std::lock_guard lock(bootstrap_mu_);
+      bootstrap_peers_.clear();
+    }
+    advertise_multiaddrs_.clear();
+    {
+      std::lock_guard lock(published_mu_);
+      published_ = {};
+    }
+    amp_last_error_ = amp_started.error().message;
+    last_error_ = amp_last_error_;
+    return amp_started.error();
+  }
+
   reachability_ = std::make_unique<ReachabilityEngine>();
   // Always refresh ch0 / punch candidates when dial-back or UPnP lands, then notify product.
   // Runs on the io lane (the probe's): the link / punch updates belong there too, after it.
