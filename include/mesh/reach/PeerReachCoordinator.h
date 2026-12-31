@@ -189,6 +189,18 @@ public:
   using UpgradeRoe = CodedRoe<void, Err>;
   using SeedParkAwait = std::function<void(std::function<void(bool parked)>, int timeout_ms)>;
   using Done = std::function<void(ReachRoe)>;
+  /** What a reach's dials found, told beside its answer (Ensure with a DoneSeeing). */
+  struct DialsSeen {
+    /**
+     * A dial was due and the dial book had no key for it: no key of the peer's was in the book when the reach was to
+     * dial, or its dial was answered DialErr::EndpointNotRegistered. That answer also ends a dial that had started and
+     * was waiting on its host name's address when the key left the book; it reads the same here, and costs at most
+     * one more registration and dial of the record held, in that open. False once any dial of the reach was answered
+     * any other way, or is still out when the reach ends.
+     */
+    bool none_booked = false;
+  };
+  using DoneSeeing = std::function<void(ReachRoe, DialsSeen)>;
 
   /** A direct dial's failure, as the reach's. */
   static Failure WrapLinkFailure(const DialFailure& link);
@@ -212,6 +224,8 @@ public:
   void SetDialBudgetMsForTest(int budget_ms);
 
   PeerReachId Ensure(PeerReachRequest request, Done on_done);
+  /** Ensure, told beside its answer what its dials found. */
+  PeerReachId Ensure(PeerReachRequest request, DoneSeeing on_done);
   /**
    * Abort any in-flight dial to `key` and clear its backoff, so the channel open (or the next
    * reach) starts from a clean dial state. Does not touch a Connected link.
@@ -268,6 +282,8 @@ private:
   void Tick(const AttemptPtr& a);
   void ScheduleTick(const AttemptPtr& a, int delay_ms);
   void Finish(const AttemptPtr& a, ReachRoe result);
+  /** Finish told `seen` (off the lane: a cancel, the mesh stopped, where its dials are not read). */
+  void Finish(const AttemptPtr& a, ReachRoe result, DialsSeen seen);
   bool TrySettleConnected(const AttemptPtr& a);
   /** An await's hold (PeerReachRequest::await_hold_ms); 0 for a reach. */
   static int64_t AwaitHoldMs(const Attempt& a);

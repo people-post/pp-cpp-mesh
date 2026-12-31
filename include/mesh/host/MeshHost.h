@@ -357,7 +357,11 @@ public:
 
   /** This node's PeerId (empty while Amp is down). */
   std::string LocalPeerId() const;
-  /** Where `peer_key` (a dial key or PeerId) is reached. An error while Amp is down. */
+  /**
+   * Where `peer_key` (a dial key or PeerId) is reached. An error while Amp is down. A registered key can leave the dial
+   * book when it is full (the ones used least go first, those with no proved address before those with), so a host
+   * registers a key again before it dials it.
+   */
   Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr);
   /**
    * Where `peer_key` is reached: several addresses, best first (v12; Amp's RegisterEndpoints — the dial book tries them
