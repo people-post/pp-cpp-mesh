@@ -135,11 +135,11 @@ struct MeshPort::Attempt {
   /** The lane's: `request.advertised_relays` came from the relays the mesh knows for the peer (refreshed on a retry). */
   bool relays_from_book = false;
   /**
-   * The lane's: the lookup after a miss started beside the reach, at a dial that failed at a proved address
-   * (docs/DHT.md § 4.4). The watch lives while the reach runs; then the lookup is Pending until it answers: Found (it
-   * registered a record), NothingNewer (the record held is all there is: the open's failure says so), Spent, or None
-   * again (handed back: refused here, or nobody answered). The reach's failure is kept while it is Pending: the
-   * lookup's answer says what follows.
+   * The lane's: the lookup after a miss started beside the reach, at a dial that failed at a proved address or at one
+   * the record held names (docs/DHT.md § 4.4). The watch lives while the reach runs; then the lookup is Pending until
+   * it answers: Found (it registered a record), NothingNewer (the record held is all there is: the open's failure says
+   * so), Spent, or None again (handed back: refused here, or nobody answered). The reach's failure is kept while it is
+   * Pending: the lookup's answer says what follows.
    */
   enum class Beside { None, Pending, Found, NothingNewer, Spent };
   std::shared_ptr<void> miss_watch;

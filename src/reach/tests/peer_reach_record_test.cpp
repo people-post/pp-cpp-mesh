@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -634,6 +635,232 @@ TEST(PeerReachRecordTest, ItStaysBounded) {
   EXPECT_EQ(record.Size(), PeerReachRecord::kMaxPeers);
   EXPECT_EQ(record.Facts("Qm0", kNet).state, PeerReachState::Unknown) << "the oldest went first";
   EXPECT_EQ(record.Facts("Qm" + std::to_string(PeerReachRecord::kMaxPeers + 9), kNet).state, PeerReachState::Live);
+}
+
+// A failed attempt of a dial of this host's: outbound, direct, at `remote` (Amp drops the attempt's link, never
+// connected).
+LinkEvent AttemptEnded(const std::string& key, const adp::IpEndpoint& remote, amp::LinkHandle handle = {}) {
+  LinkEvent e;
+  e.kind = LinkEvent::Kind::Dropped;
+  e.handle = handle;
+  e.dial_key = key;
+  e.outbound = true;
+  e.remote = remote;
+  e.reason = LinkDropReason::HandshakeTimeout;
+  return e;
+}
+
+std::string At(const adp::IpEndpoint& remote, const std::string& peer) {
+  return amp::FormatAdpMultiaddr(remote, peer).value();
+}
+
+// Every address a dial of this host's went to and failed at is kept, proved or not, with when: an IPv4 address carried
+// in IPv6 as its IPv4 one, the latest failure once per address, the last kMaxTried. A yielding attempt (work done for
+// others), a carried one, an inbound one, one with no address keep nothing.
+TEST(PeerReachRecordTest, EveryAddressADialTriedIsKeptProvedOrNot) {
+  PeerReachRecord record;
+  const adp::IpEndpoint old = adp::IpEndpoint::V4(198, 51, 100, 2, 4001);
+  const adp::IpEndpoint other = adp::IpEndpoint::V4(198, 51, 100, 3, 4001);
+  record.OnLinkEvent(AttemptEnded("QmPeer", old), 1000, kNet);
+  std::array<uint8_t, 16> mapped{};
+  mapped[10] = 0xff;
+  mapped[11] = 0xff;
+  mapped[12] = 198;
+  mapped[13] = 51;
+  mapped[14] = 100;
+  mapped[15] = 3;
+  record.OnLinkEvent(AttemptEnded("QmPeer", adp::IpEndpoint::V6(mapped, 4001)), 1100, kNet);
+  record.OnLinkEvent(AttemptEnded("QmPeer", old), 1200, kNet);
+  std::vector<PeerReachFacts::Tried> tried = record.Facts("QmPeer", kNet).dial_tried;
+  ASSERT_EQ(tried.size(), 2u);
+  EXPECT_EQ(tried[0].address, At(other, "QmPeer")) << "read as its IPv4 address";
+  EXPECT_EQ(tried[0].at_ms, 1100);
+  EXPECT_EQ(tried[1].address, At(old, "QmPeer"));
+  EXPECT_EQ(tried[1].at_ms, 1200) << "its latest failure";
+
+  for (uint8_t i = 0; i < PeerReachRecord::kMaxTried + 2; ++i) {
+    record.OnLinkEvent(AttemptEnded("QmMany", adp::IpEndpoint::V4(203, 0, 113, i, 4001)), 1000 + i, kNet);
+  }
+  tried = record.Facts("QmMany", kNet).dial_tried;
+  ASSERT_EQ(tried.size(), PeerReachRecord::kMaxTried);
+  EXPECT_EQ(tried.front().at_ms, 1002) << "the oldest went";
+
+  LinkEvent yielding = AttemptEnded("QmTarget", old);
+  yielding.yielding = true;
+  LinkEvent carried = AttemptEnded("QmFar", old);
+  carried.path_kind = amp::LinkPathKind::Carrier;
+  LinkEvent inbound = AttemptEnded("QmIn", old);
+  inbound.outbound = false;
+  LinkEvent nowhere = AttemptEnded("QmNowhere", old);
+  nowhere.remote.reset();
+  for (const LinkEvent& e : {yielding, carried, inbound, nowhere}) {
+    record.OnLinkEvent(e, 1000, kNet);
+    EXPECT_TRUE(record.Facts(e.dial_key, kNet).dial_tried.empty()) << e.dial_key;
+  }
+}
+
+// Kept for this host's own dials, never a verdict: a dial that tried only an address nobody proved for the peer (a
+// record naming another host's address) marks nobody Down, whatever the attempt met there.
+TEST(PeerReachRecordTest, AnUnprovenAddressTriedMarksNobodyDown) {
+  PeerReachRecord record;
+  const adp::IpEndpoint elsewhere = adp::IpEndpoint::V4(192, 0, 2, 7, 443);
+  for (const LinkDropReason reason : {LinkDropReason::HandshakeTimeout, LinkDropReason::TransportFailed}) {
+    const amp::LinkHandle handle{amp::LinkId{7}, 1};
+    LinkEvent failed = Unanswered("QmPeer", reason);
+    failed.proved_addresses_tried.clear();
+    failed.heard_outside = true;
+    failed.handle = handle;
+    record.OnLinkEvent(failed, 1000, kNet);
+    LinkEvent attempt = AttemptEnded("QmPeer", elsewhere, handle);
+    attempt.reason = reason;
+    record.OnLinkEvent(attempt, 1001, kNet);
+    const PeerReachFacts f = record.Facts("QmPeer", kNet);
+    EXPECT_NE(f.state, PeerReachState::Down) << LinkDropReasonName(reason);
+    EXPECT_EQ(f.fails_in_row, 0);
+    EXPECT_TRUE(f.failed_at.empty());
+    ASSERT_EQ(f.dial_tried.size(), 1u) << "kept as this host's own dial";
+    EXPECT_EQ(f.dial_tried[0].address, At(elsewhere, "QmPeer"));
+  }
+  EXPECT_EQ(record.Stats().failures_taken, 0u);
+}
+
+// A failed dial closes when its last attempt is told (Amp drops it after the DialFailed): the Dropped of the
+// DialFailed's own link, not another's. One that is not told is waited for kDialCloseWaitMs at most. A
+// yielding dial or one that lost a dual dial never closes: nothing waits for it.
+TEST(PeerReachRecordTest, AFailedDialIsClosingUntilItsLastAttemptIsTold) {
+  PeerReachRecord record;
+  const adp::IpEndpoint old = adp::IpEndpoint::V4(198, 51, 100, 2, 4001);
+  const amp::LinkHandle last{amp::LinkId{3}, 1};
+  LinkEvent failed = Unanswered("QmPeer");
+  failed.handle = last;
+  EXPECT_FALSE(record.DialClosing("QmPeer", 1000)) << "no dial";
+  record.OnLinkEvent(failed, 1000, kNet);
+  EXPECT_TRUE(record.DialClosing("QmPeer", 1000));
+  record.OnLinkEvent(AttemptEnded("QmPeer", old, amp::LinkHandle{amp::LinkId{2}, 1}), 1001, kNet);
+  EXPECT_TRUE(record.DialClosing("QmPeer", 1001)) << "an earlier attempt's";
+  EXPECT_FALSE(record.DialClosing("QmPeer", 1000 + PeerReachRecord::kDialCloseWaitMs)) << "not waited for longer";
+  record.OnLinkEvent(AttemptEnded("QmPeer", adp::IpEndpoint::V4(198, 51, 100, 3, 4001), last), 1002, kNet);
+  EXPECT_FALSE(record.DialClosing("QmPeer", 1002)) << "its last attempt, told";
+  const PeerReachFacts facts = record.Facts("QmPeer", kNet);
+  ASSERT_EQ(facts.dial_tried.size(), 2u);
+  EXPECT_EQ(facts.dial_tried[0].at_ms, 1001) << "an earlier attempt: when it was told";
+  EXPECT_EQ(facts.dial_tried[1].at_ms, 1000) << "the last attempt: when its dial failed, not when it was told";
+
+  LinkEvent yielding = Unanswered("QmTarget");
+  yielding.yielding = true;
+  yielding.handle = last;
+  record.OnLinkEvent(yielding, 1000, kNet);
+  EXPECT_FALSE(record.DialClosing("QmTarget", 1000));
+  LinkEvent lost = DialFailed("QmRace", LinkDropReason::DualDialLost);
+  lost.handle = last;
+  record.OnLinkEvent(lost, 1000, kNet);
+  EXPECT_FALSE(record.DialClosing("QmRace", 1000));
+}
+
+// A failed dial's last attempt is its DialFailed's own link: the record knows it by that handle alone, and keeps it for
+// the peer the DialFailed named, whatever the attempt's dial key (an alias) or the identity that answered it there, and
+// says whose dial it closed. An earlier attempt is kept only under a dial key that is a PeerId.
+TEST(PeerReachRecordTest, AFailedDialsLastAttemptIsKnownByItsHandleWhateverAnsweredIt) {
+  PeerReachRecord record;
+  const adp::IpEndpoint old = adp::IpEndpoint::V4(198, 51, 100, 2, 4001);
+  const amp::LinkHandle last{amp::LinkId{3}, 1};
+
+  // The old address answers as another identity.
+  LinkEvent failed = Unanswered("QmPeer");
+  failed.handle = last;
+  EXPECT_FALSE(record.OnLinkEvent(failed, 1000, kNet).has_value()) << "a DialFailed closes nothing";
+  LinkEvent other = AttemptEnded("QmPeer", old, last);
+  other.peer_id = "QmOther";
+  other.reason = LinkDropReason::HandshakeFailed;
+  EXPECT_EQ(record.OnLinkEvent(other, 1002, kNet), std::optional<std::string>("QmPeer"));
+  EXPECT_FALSE(record.DialClosing("QmPeer", 1002));
+  ASSERT_EQ(record.Facts("QmPeer", kNet).dial_tried.size(), 1u);
+  EXPECT_EQ(record.Facts("QmPeer", kNet).dial_tried[0].address, At(old, "QmPeer"));
+  EXPECT_TRUE(record.Facts("QmOther", kNet).dial_tried.empty()) << "nothing for the identity that answered";
+
+  // A dial under an alias key: its DialFailed names the peer (the book's PeerId), its attempts carry the alias.
+  const std::string alias = "adp:198.51.100.9:4001";
+  const amp::LinkHandle aliased{amp::LinkId{5}, 1};
+  record.OnLinkEvent(AttemptEnded(alias, old, amp::LinkHandle{amp::LinkId{4}, 1}), 1010, kNet);
+  LinkEvent alias_failed = Unanswered(alias);
+  alias_failed.peer_id = "QmAliased";
+  alias_failed.handle = aliased;
+  record.OnLinkEvent(alias_failed, 1020, kNet);
+  EXPECT_TRUE(record.DialClosing("QmAliased", 1020));
+  EXPECT_EQ(record.OnLinkEvent(AttemptEnded(alias, old, aliased), 1021, kNet), std::optional<std::string>("QmAliased"));
+  EXPECT_FALSE(record.DialClosing("QmAliased", 1021)) << "closed by its handle";
+  const PeerReachFacts aliased_facts = record.Facts("QmAliased", kNet);
+  ASSERT_EQ(aliased_facts.dial_tried.size(), 1u) << "the last attempt; the earlier one names no peer";
+  EXPECT_EQ(aliased_facts.dial_tried[0].at_ms, 1020);
+  EXPECT_TRUE(record.Facts(alias, kNet).dial_tried.empty());
+
+  EXPECT_FALSE(record.OnLinkEvent(AttemptEnded("QmPeer", old, last), 1030, kNet).has_value()) << "closed already";
+}
+
+// An attempt this side ended (a dial given up or displaced, a drop asked for, a shutdown, room made, a dual dial lost)
+// failed at nothing, and is not kept; if it is a failed dial's last, the dial still closes with it.
+TEST(PeerReachRecordTest, AnAttemptThisSideEndedIsNotKeptAsTried) {
+  PeerReachRecord record;
+  const adp::IpEndpoint old = adp::IpEndpoint::V4(198, 51, 100, 2, 4001);
+  for (const LinkDropReason reason :
+       {LinkDropReason::DialAborted, LinkDropReason::Displaced, LinkDropReason::Requested,
+        LinkDropReason::LocalShutdown, LinkDropReason::Yielded, LinkDropReason::DualDialLost}) {
+    LinkEvent ended = AttemptEnded("QmPeer", old);
+    ended.reason = reason;
+    record.OnLinkEvent(ended, 1000, kNet);
+    EXPECT_TRUE(record.Facts("QmPeer", kNet).dial_tried.empty()) << static_cast<int>(reason);
+  }
+  const amp::LinkHandle last{amp::LinkId{3}, 1};
+  LinkEvent failed = Unanswered("QmPeer");
+  failed.handle = last;
+  record.OnLinkEvent(failed, 1100, kNet);
+  LinkEvent aborted = AttemptEnded("QmPeer", old, last);
+  aborted.reason = LinkDropReason::Requested;
+  EXPECT_EQ(record.OnLinkEvent(aborted, 1101, kNet), std::optional<std::string>("QmPeer"));
+  EXPECT_FALSE(record.DialClosing("QmPeer", 1101));
+  EXPECT_TRUE(record.Facts("QmPeer", kNet).dial_tried.empty());
+
+  LinkEvent timed_out = AttemptEnded("QmPeer", old);
+  record.OnLinkEvent(timed_out, 1200, kNet);
+  EXPECT_EQ(record.Facts("QmPeer", kNet).dial_tried.size(), 1u) << "one the far end or the network ended is kept";
+}
+
+// A second dial of the peer that fails while the first is closing takes the closing: the first's last attempt is then
+// kept at the time it is told (the closing it ends is the second's), and the second's at its DialFailed.
+TEST(PeerReachRecordTest, ASecondFailedDialTakesTheClosing) {
+  PeerReachRecord record;
+  const adp::IpEndpoint one = adp::IpEndpoint::V4(198, 51, 100, 2, 4001);
+  const adp::IpEndpoint two = adp::IpEndpoint::V4(198, 51, 100, 3, 4001);
+  const amp::LinkHandle first{amp::LinkId{3}, 1};
+  const amp::LinkHandle second{amp::LinkId{4}, 1};
+  LinkEvent failed = Unanswered("QmPeer");
+  failed.handle = first;
+  record.OnLinkEvent(failed, 1000, kNet);
+  failed.handle = second;
+  record.OnLinkEvent(failed, 1005, kNet);
+  EXPECT_FALSE(record.OnLinkEvent(AttemptEnded("QmPeer", one, first), 1006, kNet).has_value());
+  EXPECT_TRUE(record.DialClosing("QmPeer", 1006)) << "the second's still";
+  EXPECT_EQ(record.OnLinkEvent(AttemptEnded("QmPeer", two, second), 1007, kNet), std::optional<std::string>("QmPeer"));
+  const PeerReachFacts facts = record.Facts("QmPeer", kNet);
+  ASSERT_EQ(facts.dial_tried.size(), 2u);
+  EXPECT_EQ(facts.dial_tried[0].address, At(one, "QmPeer"));
+  EXPECT_EQ(facts.dial_tried[0].at_ms, 1006) << "the first's last attempt: when it was told";
+  EXPECT_EQ(facts.dial_tried[1].address, At(two, "QmPeer"));
+  EXPECT_EQ(facts.dial_tried[1].at_ms, 1005) << "the second's: when its dial failed";
+}
+
+// Any Connected clears what the dials tried, and it belongs to the network it was tried on.
+TEST(PeerReachRecordTest, AConnectOrANetworkChangeClearsWhatTheDialsTried) {
+  PeerReachRecord record;
+  const adp::IpEndpoint old = adp::IpEndpoint::V4(198, 51, 100, 2, 4001);
+  record.OnLinkEvent(AttemptEnded("QmPeer", old), 1000, kNet);
+  EXPECT_TRUE(record.Facts("QmPeer", kNet + 1).dial_tried.empty()) << "tried on the old network";
+  ASSERT_EQ(record.Facts("QmPeer", kNet).dial_tried.size(), 1u);
+  record.OnLinkEvent(AttemptEnded("QmPeer", old), 1100, kNet + 1);
+  EXPECT_EQ(record.Facts("QmPeer", kNet + 1).dial_tried.size(), 1u) << "the new network's alone";
+  EXPECT_TRUE(record.Facts("QmPeer", kNet).dial_tried.empty());
+  record.OnLinkEvent(Connected("QmPeer"), 2000, kNet + 1);
+  EXPECT_TRUE(record.Facts("QmPeer", kNet + 1).dial_tried.empty());
 }
 
 } // namespace

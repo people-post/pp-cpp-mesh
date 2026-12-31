@@ -254,8 +254,9 @@ struct DhtOpsStats {
 
 /**
  * What a reach that just missed a peer tried here (docs/DHT.md § 4.4), for the lookup after its miss: the addresses
- * its last failed dial of the peer tried (proved ones; PeerReachFacts::dial_failed_at, since the reach started) and the
- * relays it had for the peer. A held record that names no other way was dialled in effect (DhtClient::NoWayHere).
+ * its dials of the peer tried since the reach started (PeerReachFacts::dial_failed_at and dial_tried, proved or not)
+ * and the relays it had for the peer. A held record that names no other way was dialled in effect
+ * (DhtClient::NoWayHere).
  */
 struct DhtTriedHere {
   std::vector<std::string> addresses;

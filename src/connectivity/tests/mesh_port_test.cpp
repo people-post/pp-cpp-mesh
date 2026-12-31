@@ -1721,6 +1721,240 @@ TEST_F(MeshPortTest, AfterAMissARecordHeldNamingOnlyWhatTheReachTriedIsLookedPas
   EXPECT_EQ(dht->Stats().after_miss_lookups, before_none_started.after_miss_lookups) << "no walk";
 }
 
+// Amp dials a peer's candidates one at a time and tells each failed attempt as a Dropped of a link that never
+// connected, at the address it went to: each earlier attempt before the next is dialled, so before the dial's
+// DialFailed, and the last (the DialFailed's own link) after it. The reach record rests on that order
+// (PeerReachRecord::DialClosing). It keeps every address tried, though nobody proved one for the peer, and holds nobody
+// down for them.
+TEST_F(MeshPortTest, AFailedDialsEarlierAttemptsAreToldBeforeItsDialFailedAndItsLastAfter) {
+  struct Events {
+    std::mutex mu;
+    std::vector<pp::amp::LinkEvent> list;
+  };
+  auto events = std::make_shared<Events>(); // the listener lives as long as A's Amp stack
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  const std::string peer = b.host.LocalPeerId();
+  const std::string first = "/ip4/127.0.0.1/udp/9/adp/2/p2p/" + peer;
+  const std::string second = "/ip4/127.0.0.1/udp/7/adp/2/p2p/" + peer;
+  a.host.RunOnLane([&a, events, peer]() {
+    (void)MeshHostInternal::Amp(a.host)->Runtime().AddLinkEventListener([events, peer](const pp::amp::LinkEvent& e) {
+      if (e.dial_key == peer) {
+        std::lock_guard lock(events->mu);
+        events->list.push_back(e);
+      }
+    });
+  });
+  ASSERT_TRUE(static_cast<bool>(MeshHostInternal::Amp(a.host)->Runtime().RegisterEndpoints(
+      peer, {first, second}, pp::amp::AddressProof::Unproven)));
+  auto failed = std::make_shared<std::promise<pp::amp::LinkRoe>>();
+  auto dial = failed->get_future();
+  pp::mesh::test::EnsureAssociation(a.host, peer, [failed](pp::amp::LinkRoe r) { failed->set_value(std::move(r)); });
+  ASSERT_EQ(dial.wait_for(25s), std::future_status::ready);
+  ASSERT_FALSE(dial.get());
+
+  const auto told = [events]() {
+    std::lock_guard lock(events->mu);
+    return events->list;
+  };
+  const auto index_of = [](const std::vector<pp::amp::LinkEvent>& list, const auto& is) {
+    const auto it = std::find_if(list.begin(), list.end(), is);
+    return it == list.end() ? -1 : static_cast<int>(it - list.begin());
+  };
+  std::vector<pp::amp::LinkEvent> list;
+  int dial_failed = -1;
+  int last_attempt = -1;
+  for (int i = 0; i < 200 && last_attempt < 0; ++i) {
+    list = told();
+    dial_failed = index_of(list, [](const auto& e) { return e.kind == pp::amp::LinkEvent::Kind::DialFailed; });
+    if (dial_failed >= 0) {
+      const pp::amp::LinkHandle handle = list[static_cast<size_t>(dial_failed)].handle;
+      last_attempt = index_of(
+          list, [handle](const auto& e) { return e.kind == pp::amp::LinkEvent::Kind::Dropped && e.handle == handle; });
+    }
+    std::this_thread::sleep_for(10ms);
+  }
+  ASSERT_GE(dial_failed, 0);
+  ASSERT_GE(last_attempt, 0) << "the DialFailed's own link is dropped";
+  EXPECT_GT(last_attempt, dial_failed) << "the last attempt, after the DialFailed";
+  const pp::amp::LinkEvent& last = list[static_cast<size_t>(last_attempt)];
+  EXPECT_FALSE(last.was_connected);
+  EXPECT_TRUE(last.outbound);
+  ASSERT_TRUE(last.remote.has_value());
+  EXPECT_TRUE(list[static_cast<size_t>(dial_failed)].proved_addresses_tried.empty()) << "unproven";
+
+  const pp::amp::LinkHandle last_handle = last.handle;
+  const int earlier = index_of(list, [last_handle](const auto& e) {
+    return e.kind == pp::amp::LinkEvent::Kind::Dropped && e.handle != last_handle && e.remote.has_value();
+  });
+  ASSERT_GE(earlier, 0) << "two candidates, two attempts";
+  EXPECT_LT(earlier, dial_failed) << "an earlier attempt, before the DialFailed";
+  const pp::amp::LinkEvent& attempt = list[static_cast<size_t>(earlier)];
+  EXPECT_FALSE(attempt.was_connected);
+  EXPECT_TRUE(attempt.outbound);
+  EXPECT_NE(*attempt.remote, *last.remote) << "each attempt at its own address";
+  for (const pp::adp::IpEndpoint& to : {*attempt.remote, *last.remote}) {
+    EXPECT_TRUE(to == pp::adp::IpEndpoint::V4(127, 0, 0, 1, 9) || to == pp::adp::IpEndpoint::V4(127, 0, 0, 1, 7));
+  }
+
+  PeerReachFacts facts;
+  for (int i = 0; i < 100 && facts.dial_tried.size() < 2; ++i) {
+    facts = a.connectivity.ReachFacts(peer);
+    std::this_thread::sleep_for(10ms);
+  }
+  ASSERT_EQ(facts.dial_tried.size(), 2u);
+  std::vector<std::string> tried{facts.dial_tried[0].address, facts.dial_tried[1].address};
+  std::sort(tried.begin(), tried.end());
+  std::vector<std::string> both{first, second};
+  std::sort(both.begin(), both.end());
+  EXPECT_EQ(tried, both);
+  EXPECT_NE(facts.state, PeerReachState::Down) << "nobody proved one for the peer";
+}
+
+// A record held that names only an address this reach's dial tried, unproven, was dialled in effect, and the lookup
+// after the miss looks past it (docs/DHT.md § 4.4). The lookup is asked as soon as the dial is answered, before Amp
+// tells the dial's last attempt: it waits for that (PeerReachRecord::DialClosing), then reads it.
+TEST_F(MeshPortTest, AfterAMissARecordHeldNamingOnlyAnAddressTriedUnprovenIsLookedPast) {
+  Node s;
+  Node a;
+  Node b;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(a, {s.host.LocalPeerId()}, false);
+  const std::string peer = b.host.LocalPeerId();
+  const std::string old = "/ip4/127.0.0.1/udp/9/adp/2/p2p/" + peer;
+  AmpDhtProtocol* dht = MeshHostInternal::AmpDht(a.host);
+  ASSERT_NE(dht, nullptr);
+  ASSERT_TRUE(StoreOwnRecord(b, s, 2000, 60, {old}));
+  ASSERT_TRUE(DhtFinds(*dht, peer)) << "held here, registered by no lookup";
+
+  ASSERT_TRUE(static_cast<bool>(
+      MeshHostInternal::Amp(a.host)->Runtime().RegisterEndpoint(peer, old, pp::amp::AddressProof::Unproven)));
+  const int64_t reach_started = PeerReachRecord::NowMs();
+  auto answers = std::make_shared<FoundAnswers>();
+  auto failed = std::make_shared<std::promise<pp::amp::LinkRoe>>();
+  auto dial = failed->get_future();
+  pp::mesh::test::EnsureAssociation(a.host, peer, [&a, peer, reach_started, answers, failed](pp::amp::LinkRoe r) {
+    a.connectivity.LookUpPeerAfterMiss(
+        peer, MeshConnectivity::ReachTried{reach_started, {}},
+        [answers](MeshConnectivity::PeerLookUp found) { answers->Fn()(std::move(found)); });
+    failed->set_value(std::move(r));
+  });
+  ASSERT_EQ(dial.wait_for(12s), std::future_status::ready);
+  ASSERT_FALSE(dial.get());
+  const auto looked_past = answers->Wait(10s);
+  ASSERT_TRUE(looked_past.has_value());
+  EXPECT_FALSE(looked_past->known) << "not dialled again";
+  EXPECT_TRUE(looked_past->nothing_newer);
+  EXPECT_TRUE(a.connectivity.ReachFacts(peer).dial_failed_at.empty()) << "no proved address was tried";
+}
+
+// A dial at an address the record held names fails, unproven (the record's own address: a peer that moved),
+// and the open's lookup after a miss starts at once, beside the reach (docs/DHT.md § 4.4): it finds D's newer record,
+// and the reach's next dial goes there, long before the reach's own budget is spent.
+TEST_F(MeshPortTest, AnUnprovenMissAtAnAddressTheRecordHeldNamesStartsTheLookupBesideTheReach) {
+  Node s;
+  Node a;
+  Node d;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(d.Start());
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(d.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(a, {s.host.LocalPeerId()}, false);
+  auto held = std::make_shared<std::vector<std::shared_ptr<pp::amp::ChannelSession>>>(); // released after the nodes
+  auto held_mu = std::make_shared<std::mutex>();
+  auto server = d.connectivity.Port(kEcho, pp::amp::BulkChannelPolicy());
+  ASSERT_TRUE(server && server->Serve([held, held_mu](pp::amp::PortChannel channel) {
+    std::lock_guard lock(*held_mu);
+    held->push_back(std::move(channel.session));
+  }));
+  auto port = a.connectivity.Port(kEcho, pp::amp::BulkChannelPolicy());
+  ASSERT_NE(port, nullptr);
+  AmpDhtProtocol* dht = MeshHostInternal::AmpDht(a.host);
+  ASSERT_NE(dht, nullptr);
+
+  const std::string peer = d.host.LocalPeerId();
+  const std::string moved_from = "/ip4/127.0.0.1/udp/9/adp/2/p2p/" + peer;
+  ASSERT_TRUE(StoreOwnRecord(d, s, 1000, 60, {moved_from}));
+  ASSERT_TRUE(DhtFinds(*dht, peer)) << "the old record, held here";
+  ASSERT_TRUE(StoreOwnRecord(d, s, 2000, 60, {d.LoopbackMultiaddr()})) << "the newer one, at S only";
+  ASSERT_TRUE(static_cast<bool>(
+      MeshHostInternal::Amp(a.host)->Runtime().RegisterEndpoint(peer, moved_from, pp::amp::AddressProof::Unproven)));
+  for (int i = 0; i < 500 && a.connectivity.Dial()->PreferredMultiaddr(peer) != moved_from; ++i) {
+    std::this_thread::sleep_for(10ms);
+  }
+  ASSERT_EQ(a.connectivity.Dial()->PreferredMultiaddr(peer), moved_from);
+
+  const auto started = std::chrono::steady_clock::now();
+  const auto opened = OpenAndWait(*port, peer, 20s);
+  const auto took = std::chrono::steady_clock::now() - started;
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(*opened) << opened->error().message;
+  EXPECT_LT(took, 11s)
+      << "the reach's next dial went to the newer record's address; its 12 s direct budget was not spent";
+  EXPECT_EQ(a.connectivity.Dial()->PreferredMultiaddr(peer), d.LoopbackMultiaddr()) << "D's newer record, registered";
+}
+
+// The record held names an address another node now holds: the dial there finishes its handshake as that node's
+// identity and fails, unproven. The record knows the attempt by its dial's handle, not by the identity that answered,
+// so the open's lookup after a miss still starts beside the reach and finds D's newer record.
+TEST_F(MeshPortTest, AMissAtAnAddressAnotherIdentityAnswersStartsTheLookupBesideTheReach) {
+  Node s;
+  Node a;
+  Node d;
+  Node e; // holds D's old address
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(d.Start());
+  ASSERT_TRUE(e.Start());
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(d.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(a, {s.host.LocalPeerId()}, false);
+  auto held = std::make_shared<std::vector<std::shared_ptr<pp::amp::ChannelSession>>>(); // released after the nodes
+  auto held_mu = std::make_shared<std::mutex>();
+  auto server = d.connectivity.Port(kEcho, pp::amp::BulkChannelPolicy());
+  ASSERT_TRUE(server && server->Serve([held, held_mu](pp::amp::PortChannel channel) {
+    std::lock_guard lock(*held_mu);
+    held->push_back(std::move(channel.session));
+  }));
+  auto port = a.connectivity.Port(kEcho, pp::amp::BulkChannelPolicy());
+  ASSERT_NE(port, nullptr);
+  AmpDhtProtocol* dht = MeshHostInternal::AmpDht(a.host);
+  ASSERT_NE(dht, nullptr);
+
+  const std::string peer = d.host.LocalPeerId();
+  const std::string at_e = e.LoopbackMultiaddr();
+  const std::string moved_from = at_e.substr(0, at_e.find("/p2p/")) + "/p2p/" + peer;
+  ASSERT_TRUE(StoreOwnRecord(d, s, 1000, 60, {moved_from}));
+  ASSERT_TRUE(DhtFinds(*dht, peer)) << "the old record, held here";
+  ASSERT_TRUE(StoreOwnRecord(d, s, 2000, 60, {d.LoopbackMultiaddr()})) << "the newer one, at S only";
+  ASSERT_TRUE(static_cast<bool>(
+      MeshHostInternal::Amp(a.host)->Runtime().RegisterEndpoint(peer, moved_from, pp::amp::AddressProof::Unproven)));
+  for (int i = 0; i < 500 && a.connectivity.Dial()->PreferredMultiaddr(peer) != moved_from; ++i) {
+    std::this_thread::sleep_for(10ms);
+  }
+  ASSERT_EQ(a.connectivity.Dial()->PreferredMultiaddr(peer), moved_from);
+
+  const DhtOpsStats before = dht->Stats();
+  const auto opened = OpenAndWait(*port, peer, 20s);
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(*opened) << opened->error().message;
+  EXPECT_EQ(a.connectivity.Dial()->PreferredMultiaddr(peer), d.LoopbackMultiaddr()) << "D's newer record, registered";
+  EXPECT_GT(dht->Stats().after_miss_lookups, before.after_miss_lookups) << "the lookup after a miss found it";
+  const PeerReachFacts facts = a.connectivity.ReachFacts(peer);
+  EXPECT_TRUE(a.connectivity.ReachFacts(e.host.LocalPeerId()).dial_tried.empty()) << "nothing for E's identity";
+  EXPECT_TRUE(facts.dial_tried.empty()) << "D was reached: a connect clears what the dials tried";
+}
+
 // A newer signed record registered while a direct dial to an address it does not name is under way cuts that dial,
 // and a fresh one starts where the record says (docs/PEER_REACH.md § 4.4): the dial's caller hears it was aborted, the
 // peer is reached, and the reach record takes nothing from the cut. An older record cuts nothing: the dial runs on,

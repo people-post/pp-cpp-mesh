@@ -1,5 +1,7 @@
 #include "mesh/reach/PeerReachRecord.h"
 
+#include "mesh/reach/DialCut.h"
+
 #include "amp/link/AdpMultiaddr.h"
 
 #include <algorithm>
@@ -26,6 +28,13 @@ std::string FailedPeer(const pp::amp::LinkEvent& event) {
     return event.peer_id;
   }
   return event.dial_key.find(':') == std::string::npos ? event.dial_key : std::string();
+}
+
+/** A link this side ended: a dial given up or displaced, a drop asked for, a shutdown, room made, a dual dial lost. */
+bool EndedHere(const pp::amp::LinkDropReason reason) {
+  using R = pp::amp::LinkDropReason;
+  return reason == R::DialAborted || reason == R::Displaced || reason == R::Requested || reason == R::LocalShutdown ||
+         reason == R::Yielded || reason == R::DualDialLost;
 }
 
 /**
@@ -132,6 +141,20 @@ PeerReachRecord::Entry& PeerReachRecord::Touch(const std::string& peer_id, const
   return it->second;
 }
 
+PeerReachRecord::TriedEntry& PeerReachRecord::TouchTried(const std::string& peer_id, const int64_t now_ms) {
+  auto it = tried_.find(peer_id);
+  if (it == tried_.end()) {
+    if (tried_.size() >= kMaxTriedPeers) {
+      tried_.erase(std::min_element(tried_.begin(), tried_.end(), [](const auto& a, const auto& b) {
+        return a.second.touched_ms < b.second.touched_ms;
+      }));
+    }
+    it = tried_.emplace(peer_id, TriedEntry{}).first;
+  }
+  it->second.touched_ms = now_ms;
+  return it->second;
+}
+
 void PeerReachRecord::NoteConnected(const std::string& peer_id, const PeerLinkKind path, const int64_t now_ms) {
   if (peer_id.empty()) {
     return;
@@ -147,6 +170,7 @@ void PeerReachRecord::NoteConnected(const std::string& peer_id, const PeerLinkKi
   f.unanswered_at_ms = 0;
   f.dial_failed_at.clear();
   f.dial_failed_at_ms = 0;
+  tried_.erase(peer_id);
 }
 
 void PeerReachRecord::NoteFailed(const std::string& peer_id, const PeerReachFailure failure, const int64_t now_ms,
@@ -186,26 +210,34 @@ void PeerReachRecord::Take(const std::string& peer_id, const PeerReachFailure fa
   }
 }
 
-void PeerReachRecord::OnLinkEvent(const pp::amp::LinkEvent& event, const int64_t now_ms, const uint64_t network_gen) {
+std::optional<std::string> PeerReachRecord::OnLinkEvent(const pp::amp::LinkEvent& event, const int64_t now_ms,
+                                                        const uint64_t network_gen) {
   switch (event.kind) {
     case pp::amp::LinkEvent::Kind::Connected:
       NoteConnected(event.peer_id, PathOf(event.path_kind), now_ms);
-      return;
+      return std::nullopt;
     case pp::amp::LinkEvent::Kind::DialFailed: {
       if (event.yielding || event.reason == pp::amp::LinkDropReason::DualDialLost) {
         // A yielding dial is work done for others (a helped walk): its short dial and its target say nothing the host
         // acts on. A dial that lost a dual dial: the peer answered on the other one.
-        return;
+        return std::nullopt;
       }
       const std::string peer = FailedPeer(event);
       if (peer.empty()) {
-        return;
+        return std::nullopt;
+      }
+      if (event.handle.valid()) {
+        // Its last attempt's Dropped comes after this (DialClosing): the Dropped of this handle.
+        std::lock_guard lock(mu_);
+        TriedEntry& tried = TouchTried(peer, now_ms);
+        tried.closing = event.handle;
+        tried.closing_since_ms = now_ms;
       }
       if (event.proved_answer) {
         // The peer's word from an address proved for it: the network worked, and the answer is taken at that address.
         NoteDialFailedAt(peer, event.proved_addresses_tried, now_ms, network_gen);
         Take(peer, FailureOfAnswer(*event.proved_answer), now_ms, network_gen, {event.proved_answer->address}, true);
-        return;
+        return std::nullopt;
       }
       const NotTaken not_taken = Says(event);
       if (not_taken == NotTaken::None || not_taken == NotTaken::NobodyHeard) {
@@ -216,25 +248,94 @@ void PeerReachRecord::OnLinkEvent(const pp::amp::LinkEvent& event, const int64_t
         NoteUnanswered(peer, now_ms, network_gen);
       }
       if (not_taken != NotTaken::None) {
-        return;
+        return std::nullopt;
       }
       NoteFailed(peer, FailureOfSilence(event), now_ms, network_gen, event.proved_addresses_tried);
-      return;
+      return std::nullopt;
     }
     case pp::amp::LinkEvent::Kind::Dropped: {
-      if (!event.was_connected || event.yielding) {
-        return;
+      if (!event.was_connected) {
+        return NoteAttemptFailed(event, now_ms, network_gen);
+      }
+      if (event.yielding) {
+        return std::nullopt;
       }
       const PeerReachFailure failure = LossFailure(event);
       if (event.peer_id.empty() || failure == PeerReachFailure::None || Says(event) != NotTaken::None) {
-        return;
+        return std::nullopt;
       }
       NoteFailed(event.peer_id, failure, now_ms, network_gen, LostAt(event));
-      return;
+      return std::nullopt;
     }
     case pp::amp::LinkEvent::Kind::PathChanged:
-      return;
+      return std::nullopt;
   }
+  return std::nullopt;
+}
+
+std::optional<std::string> PeerReachRecord::NoteAttemptFailed(const pp::amp::LinkEvent& event, const int64_t now_ms,
+                                                              const uint64_t network_gen) {
+  std::lock_guard lock(mu_);
+  // The dial's last attempt, by its handle alone (the DialFailed's own link): its peer is the one the DialFailed named,
+  // whatever the attempt's dial key (an alias) or the identity that answered it.
+  std::string peer;
+  if (event.handle.valid()) {
+    const auto closed = std::find_if(tried_.begin(), tried_.end(),
+                                     [&event](const auto& t) { return t.second.closing == event.handle; });
+    if (closed != tried_.end()) {
+      peer = closed->first;
+    }
+  }
+  const bool closes = !peer.empty();
+  if (!closes) {
+    // An earlier attempt: the peer the dial was for is its dial key when that is a PeerId. An attempt's own PeerId may
+    // be another identity's, and an alias key names no peer the record can tell: neither is kept.
+    if (event.dial_key.empty() || event.dial_key.find(':') != std::string::npos) {
+      return std::nullopt;
+    }
+    peer = event.dial_key;
+  }
+  // An attempt of this host's own direct dial that reached an address and that the far end or the network ended (a
+  // yielding one is work done for others; one this side ended, as a dial given up, failed at nothing).
+  const bool tried = event.outbound && !event.yielding && event.remote &&
+                     event.path_kind != pp::amp::LinkPathKind::Carrier && !EndedHere(event.reason);
+  if (!tried && !closes) {
+    return std::nullopt;
+  }
+  TriedEntry& entry = TouchTried(peer, now_ms);
+  // The last attempt is tried when its dial failed, however late it is told: a reach that started after the
+  // DialFailed tried nothing there.
+  const int64_t tried_at_ms = closes ? entry.closing_since_ms : now_ms;
+  if (closes) {
+    entry.closing.reset();
+  }
+  std::optional<std::string> closed;
+  if (closes) {
+    closed = peer;
+  }
+  if (!tried) {
+    return closed;
+  }
+  auto address = pp::amp::FormatAdpMultiaddr(Unmapped(*event.remote), peer);
+  if (!address) {
+    return closed;
+  }
+  if (entry.network_gen != network_gen) {
+    entry.list.clear(); // tried on another network
+    entry.network_gen = network_gen;
+  }
+  std::erase_if(entry.list, [&](const PeerReachFacts::Tried& t) { return t.address == address.value(); });
+  if (entry.list.size() >= kMaxTried) {
+    entry.list.erase(entry.list.begin()); // the oldest
+  }
+  entry.list.push_back({std::move(address.value()), tried_at_ms});
+  return closed;
+}
+
+bool PeerReachRecord::DialClosing(const std::string& peer_id, const int64_t now_ms) const {
+  std::lock_guard lock(mu_);
+  auto it = tried_.find(peer_id);
+  return it != tried_.end() && it->second.closing && now_ms - it->second.closing_since_ms < kDialCloseWaitMs;
 }
 
 void PeerReachRecord::NoteUnanswered(const std::string& peer_id, const int64_t now_ms, const uint64_t network_gen) {
@@ -295,7 +396,11 @@ PeerReachFacts PeerReachRecord::AsOf(const Entry& entry, const uint64_t network_
 PeerReachFacts PeerReachRecord::Facts(const std::string& peer_id, const uint64_t network_gen) const {
   std::lock_guard lock(mu_);
   auto it = entries_.find(peer_id);
-  return it == entries_.end() ? PeerReachFacts{} : AsOf(it->second, network_gen);
+  PeerReachFacts f = it == entries_.end() ? PeerReachFacts{} : AsOf(it->second, network_gen);
+  if (const auto tried = tried_.find(peer_id); tried != tried_.end() && tried->second.network_gen == network_gen) {
+    f.dial_tried = tried->second.list; // else tried on another network
+  }
+  return f;
 }
 
 bool PeerReachRecord::MayDial(const std::string& peer_id, const int64_t now_ms, const uint64_t network_gen) const {

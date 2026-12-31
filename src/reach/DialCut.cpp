@@ -16,7 +16,8 @@ logging::Logger& log() {
   return logger;
 }
 
-/** `endpoint` with an IPv4 address carried in IPv6 (::ffff:a.b.c.d) read as that IPv4 address. */
+} // namespace
+
 pp::adp::IpEndpoint Unmapped(const pp::adp::IpEndpoint& endpoint) {
   const auto& a = endpoint.addr;
   const bool mapped = endpoint.family == pp::adp::IpEndpoint::Family::V6 &&
@@ -27,8 +28,6 @@ pp::adp::IpEndpoint Unmapped(const pp::adp::IpEndpoint& endpoint) {
   }
   return pp::adp::IpEndpoint::V4(a[12], a[13], a[14], a[15], endpoint.port);
 }
-
-} // namespace
 
 bool CutsDialTo(const pp::adp::IpEndpoint& dialled, const std::vector<std::string>& multiaddrs) {
   const pp::adp::IpEndpoint at = Unmapped(dialled);
