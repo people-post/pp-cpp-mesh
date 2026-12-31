@@ -117,13 +117,17 @@ TEST(MeshConnectivityTest, PastTheCapARegistrationsWorstGoFirst) {
   EXPECT_NE(std::find(book.begin(), book.end(), best), book.end()) << "the first registration's best went first";
 }
 
-/** Counts the "MeshConnectivity" log lines that name skipped undialable addresses (handlers stay for the process). */
+/**
+ * Counts the "MeshConnectivity" log lines that name skipped undialable addresses, while `active`. The logger has no
+ * way to remove a handler, so this one stays for the process once added, and outside its test it does nothing.
+ */
 struct SkippedLines : logging::Handler {
+  std::atomic<bool> active{false};
   std::atomic<int> lines{0};
   std::string last;
   std::mutex mu;
   void emit(logging::Level /*level*/, const std::string& /*logger*/, const std::string& message) override {
-    if (message.find("skipped undialable") != std::string::npos) {
+    if (active.load() && message.find("skipped undialable") != std::string::npos) {
       std::lock_guard lock(mu);
       last = message;
       ++lines;
@@ -135,12 +139,21 @@ struct SkippedLines : logging::Handler {
 TEST(MeshConnectivityTest, ARegistrationLogsItsUndialableAddressesInOneLine) {
   static const auto counter = [] {
     auto handler = std::make_shared<SkippedLines>();
-    auto logger = logging::getLogger("MeshConnectivity");
-    logger.setLevel(logging::Level::DEBUG);
-    logger.addHandler(handler);
+    logging::getLogger("MeshConnectivity").addHandler(handler);
     return handler;
   }();
+  // The line is logged at info. The process gets the logger's level back, and the handler quiet, as it found them.
+  struct Restore {
+    logging::Logger logger = logging::getLogger("MeshConnectivity");
+    logging::Level level = logger.getLevel();
+    ~Restore() {
+      counter->active = false;
+      logger.setLevel(level);
+    }
+  } restore;
+  restore.logger.setLevel(logging::Level::INFO);
   counter->lines = 0;
+  counter->active = true;
   MeshConnectivity connectivity;
   std::vector<std::string> told;
   for (int i = 0; i < 1000; ++i) {
