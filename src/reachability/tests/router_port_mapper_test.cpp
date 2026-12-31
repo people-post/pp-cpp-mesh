@@ -18,6 +18,7 @@
 #endif
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -80,6 +81,8 @@ public:
 
   bool ok() const { return ok_; }
   uint16_t port() const { return port_; }
+  /** PCP deletes (lifetime 0) go unanswered from now on: a router that lost the mapping, or one that is busy. */
+  void IgnoreDeletes() { ignore_deletes_ = true; }
   std::vector<std::vector<uint8_t>> Requests() {
     std::lock_guard lock(mu_);
     return requests_;
@@ -124,6 +127,10 @@ private:
 
   std::vector<uint8_t> Answer(const std::vector<uint8_t>& request) {
     if (kind_ == Kind::Silent || request.size() < 2) {
+      return {};
+    }
+    if (ignore_deletes_ && request[0] == pcp::kVersion && request.size() >= 8 &&
+        (request[4] | request[5] | request[6] | request[7]) == 0) {
       return {};
     }
     if (request[0] == pcp::kVersion) {
@@ -173,6 +180,7 @@ private:
   bool ok_ = false;
   uint16_t port_ = 0;
   std::atomic<bool> stop_{false};
+  std::atomic<bool> ignore_deletes_{false};
   std::mutex mu_;
   std::vector<std::vector<uint8_t>> requests_;
   std::thread thread_;
@@ -232,6 +240,55 @@ TEST(RouterPortMapperTest, PcpMapsRenewsWithTheSameNonceAndReleases) {
   EXPECT_EQ(Lifetime(requests[1]), 7200u);
   EXPECT_EQ(Lifetime(requests[2]), 0u); // delete
   EXPECT_TRUE(std::equal(requests[0].begin() + 24, requests[0].begin() + 36, requests[2].begin() + 24));
+}
+
+// The socket reopened on another port: the mapping held for the old one is deleted before the new port is mapped.
+TEST(RouterPortMapperTest, AnotherInternalPortDeletesTheOldMappingFirst) {
+  FakeRouter router(FakeRouter::Kind::Pcp);
+  ASSERT_TRUE(router.ok());
+  pp::mesh::RouterPortMapper mapper(Deps(router));
+  ASSERT_EQ(mapper.Map(Request()).protocol, RouterMappingProtocol::Pcp);
+
+  pp::mesh::RouterMapRequest moved = Request();
+  moved.internal_port = 4002;
+  EXPECT_EQ(mapper.Map(moved).protocol, RouterMappingProtocol::Pcp);
+  EXPECT_TRUE(mapper.Holds());
+
+  const auto requests = router.Asked();
+  ASSERT_EQ(requests.size(), 3u);
+  // The delete: the old mapping's nonce and internal port, lifetime 0.
+  EXPECT_EQ(Lifetime(requests[1]), 0u);
+  EXPECT_TRUE(std::equal(requests[0].begin() + 24, requests[0].begin() + 36, requests[1].begin() + 24));
+  EXPECT_EQ((requests[1][40] << 8) | requests[1][41], 4001);
+  // Then a fresh mapping for the new port.
+  EXPECT_EQ(Lifetime(requests[2]), 7200u);
+  EXPECT_FALSE(std::equal(requests[0].begin() + 24, requests[0].begin() + 36, requests[2].begin() + 24));
+  EXPECT_EQ((requests[2][40] << 8) | requests[2][41], 4002);
+}
+
+// The delete of the old port's mapping goes unanswered: the new port is still mapped, after at most the delete's own
+// short wait.
+TEST(RouterPortMapperTest, AnUnansweredDeleteOfTheOldPortStillMapsTheNewOne) {
+  FakeRouter router(FakeRouter::Kind::Pcp);
+  ASSERT_TRUE(router.ok());
+  pp::mesh::RouterPortMapper mapper(Deps(router));
+  ASSERT_EQ(mapper.Map(Request()).protocol, RouterMappingProtocol::Pcp);
+  router.IgnoreDeletes();
+
+  pp::mesh::RouterMapRequest moved = Request();
+  moved.internal_port = 4002;
+  const auto started = std::chrono::steady_clock::now();
+  const auto signals = mapper.Map(moved);
+  const auto took = std::chrono::steady_clock::now() - started;
+  EXPECT_EQ(signals.protocol, RouterMappingProtocol::Pcp) << signals.error;
+  EXPECT_TRUE(mapper.Holds());
+  EXPECT_LT(took, std::chrono::milliseconds(2000)) << "the unanswered delete waits its own 0.5 s only";
+
+  const auto requests = router.Asked();
+  ASSERT_EQ(requests.size(), 3u);
+  EXPECT_EQ(Lifetime(requests[1]), 0u);
+  EXPECT_EQ((requests[2][40] << 8) | requests[2][41], 4002);
+  EXPECT_EQ(Lifetime(requests[2]), 7200u);
 }
 
 TEST(RouterPortMapperTest, ItAsksForAnotherPortThanTheSeedFlows) {
@@ -326,6 +383,40 @@ TEST(RouterPortMapperTest, PcpOpensAnIpv6Pinhole) {
   const auto requests = router.Asked();
   ASSERT_EQ(requests.size(), 2u);
   EXPECT_EQ(Lifetime(requests[1]), 0u);
+}
+
+// The socket reopened on another port: the IPv6 pinhole held for the old one is deleted before the new port's opens.
+TEST(RouterPortMapperTest, AnotherInternalPortDeletesTheOldPinholeFirst) {
+  FakeRouter router(FakeRouter::Kind::Pcp, /*ipv6=*/true);
+  if (!router.ok()) {
+    GTEST_SKIP() << "no IPv6 loopback";
+  }
+  auto deps = Deps(router, /*ipv6=*/true);
+  deps.discover = [] {
+    pp::mesh::router_net::Gateways gateways;
+    gateways.ipv6 = "::1";
+    return gateways;
+  };
+  pp::mesh::RouterPortMapper mapper(deps);
+  auto request = Request();
+  request.global_ipv6 = "::1";
+  ASSERT_EQ(mapper.Map(request).pinhole_port, 4001);
+
+  request.internal_port = 4002;
+  const auto signals = mapper.Map(request);
+  EXPECT_EQ(signals.pinhole_port, 4002);
+  EXPECT_TRUE(mapper.Holds());
+
+  const auto requests = router.Asked();
+  ASSERT_EQ(requests.size(), 3u);
+  // The delete: the old pinhole's nonce and internal port, lifetime 0.
+  EXPECT_EQ(Lifetime(requests[1]), 0u);
+  EXPECT_TRUE(std::equal(requests[0].begin() + 24, requests[0].begin() + 36, requests[1].begin() + 24));
+  EXPECT_EQ((requests[1][40] << 8) | requests[1][41], 4001);
+  // Then a fresh pinhole for the new port.
+  EXPECT_EQ(Lifetime(requests[2]), 7200u);
+  EXPECT_FALSE(std::equal(requests[0].begin() + 24, requests[0].begin() + 36, requests[2].begin() + 24));
+  EXPECT_EQ((requests[2][40] << 8) | requests[2][41], 4002);
 }
 
 TEST(RouterNetTest, DiscoversWithoutFailing) {

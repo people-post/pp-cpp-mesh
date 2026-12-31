@@ -256,6 +256,10 @@ void MeshConnectivity::Wire() {
     }
     WireReachRecord(m);
     rendezvous_.InstallReparkListener();
+    if (m) {
+      // The socket came back on another port: the view names it before anyone told of the move reads it (on the lane).
+      MeshHostInternal::SetOnAddressesMoved(*m, deferred_.Bind([this]() { RefreshLocalViewOnLane(); }));
+    }
   });
 }
 

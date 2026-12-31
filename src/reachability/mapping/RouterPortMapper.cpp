@@ -89,6 +89,13 @@ RouterMappingSignals RouterPortMapper::Map(const RouterMapRequest& request) {
     out.error = "no port to map";
     return out;
   }
+  // The socket moved to another port: what is held for the old one is deleted, and the new one mapped afresh.
+  if (v4_.protocol != RouterMappingProtocol::None && v4_.internal_port != request.internal_port) {
+    ReleaseHeld(v4_, false);
+  }
+  if (v6_.protocol != RouterMappingProtocol::None && v6_.internal_port != request.internal_port) {
+    ReleaseHeld(v6_, true);
+  }
   const router_net::Gateways gateways = deps_.discover ? deps_.discover() : router_net::Gateways{};
   MapIpv4(gateways, request, out);
   if (!request.global_ipv6.empty()) {

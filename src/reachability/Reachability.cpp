@@ -75,6 +75,19 @@ std::optional<int> UdpPortFromMultiaddr(const std::string& multiaddr) {
   return static_cast<int>(port);
 }
 
+std::optional<std::string> AdpListenAtPort(const std::string& listen_multiaddr, const uint16_t port) {
+  if (port == 0) {
+    return std::nullopt; // no port to name
+  }
+  auto parsed = pp::amp::ParseAdpMultiaddr(listen_multiaddr);
+  if (!parsed || parsed->IsHostname()) {
+    return std::nullopt;
+  }
+  parsed->endpoint.port = port;
+  auto moved = pp::amp::FormatAdpMultiaddr(parsed->endpoint, parsed->peer_id);
+  return moved ? std::optional<std::string>(std::move(*moved)) : std::nullopt;
+}
+
 const char* ReachabilityStatusKey(ReachabilityStatus status) {
   switch (status) {
     case ReachabilityStatus::Checking:

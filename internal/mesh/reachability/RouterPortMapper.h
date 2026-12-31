@@ -48,7 +48,10 @@ public:
   RouterPortMapper(const RouterPortMapper&) = delete;
   RouterPortMapper& operator=(const RouterPortMapper&) = delete;
 
-  /** Map, or renew what it holds; the signals say what held and why not. A changed router drops the old mapping. */
+  /**
+   * Map, or renew what it holds; the signals say what held and why not. A changed router drops the old mapping; a
+   * changed internal port (the socket reopened on another) deletes it first.
+   */
   RouterMappingSignals Map(const RouterMapRequest& request);
   /** Delete the mapping and the pinhole (best effort, ~0.5 s per protocol held). */
   void Release();
