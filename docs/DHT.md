@@ -858,8 +858,10 @@ address it registers to dial a hint's peer (the host knew none for it) is taken 
 not. When it asks a peer again at a hint's address after a failure (§ 4.4), the address dialled first before is put
 back, answered or not. Neither happens if another address was registered for the peer meanwhile, or if a record the
 host holds for the peer names the hint's address. A link a helped
-walk made stays, as Amp's rule is for any link, and goes when idle as any link does. The host's own walks keep what
-they dialled, as before. A helped walk's dials are paced per network (§ 6). For a peer registered only for the ask,
+walk made stays, as Amp's rule is for any link, and goes when idle as any link does. The host's own walks put the
+book back by the same rule (PEER_REACH.md § 4.2b) unless the peer is of use to them: a peer that answered stays booked
+when it is the walk's target or the table holds it; one that did not answer, when a link to it is up; either, when a
+record the host holds names the hint's address. A helped walk's dials are paced per network (§ 6). For a peer registered only for the ask,
 taking the address back also clears Amp's yielding backoff for it, so there the pace, not that backoff, bounds how
 often it is dialled again.
 

@@ -236,7 +236,8 @@ A failure counts toward Down only when it says something about the peer (Amp v9.
     hop's address is proved when the app's policy named the hop (a contact, a directory node, a seed); the app chose it.
   - Registered unproven, as another peer's word: every address the DHT registers (DHT.md § 6), and a rendezvous hop the
     DHT found; a circuit bridge's target address, named by the requester; a punch's addresses, from signaling or from
-    the introducer, and the winner it names; a dial-back's targets, named by the requester.
+    the introducer, and the winner it names (for the punch's own peer, § 4.2b); a dial-back's targets, named by the
+  requester.
   - Registered unproven, as a copy of what the dial book held: every put-back of a preferred address (the punch's,
     the rendezvous surface's), and the copy of an alias's address onto its PeerId. A put-back of a proved address stays
     proved under its key; the copy onto another key proves nothing there.
@@ -324,6 +325,32 @@ peer whose dial an event closed, and the lookup beside the reach (DHT.md § 4.4)
 the peer that fails while the first is closing takes its place: the first's last attempt is then kept as tried at the
 time it is told, and the closing ends at the second's.
 
+### 4.2b What a job books
+
+A job that dials a peer on another peer's word (a punch's burst, the DHT's own walk asking a hint, DHT.md § 8.2) books
+the addresses it dials for that peer alone, and puts the dial book back as it found it when it ends without a use for
+the peer. One helper does it for every such job (`JobBookings`, one per Amp runtime while a job holds it):
+
+- **Only the job's own peer.** A punch target books the offer's initiator, a punch initiator its target, a signaling
+  burst the first peer its addresses name; each at the addresses that name that peer, and nothing when none does. A
+  punch's winner is booked for the punch's peer only when it names that peer (or no peer).
+- **In front, unproved.** The booked addresses are dialled first. A job that dials the peer at its own addresses alone
+  (the walk asking a held-down peer elsewhere) gives the list the key held, to put back in their place.
+- **At the end.** A job that kept the peer (a burst that connected; the walk's own rule, DHT.md § 8.2) leaves the book.
+  Otherwise the book goes back: a key that held nothing before is let go, one that did has its first address before
+  dialled first again (or the job's list in place of what it booked). Two jobs on one key: the last to end puts it
+  back, and one that kept it keeps it for both.
+- **A registration meanwhile stays.** The book goes back only while the key's first address is still one the jobs
+  booked. The end reads that and puts the book back in one turn of the io lane (an end on another thread is posted
+  there), so a registration posted during the job lands before the end (and the key is left to it) or after it (and
+  books the key again).
+
+How many addresses one key holds is Amp's bound (16 in Amp v10); how many keys the book holds, Amp's too
+(`PeerLinkConfig::dial_book_room` past links and dials). Bench: `JobBookingsTest.*`, and each job's own
+rows (`AmpPunchCoordinatorTest.ATargetBooksTheInitiatorAloneAndPutsItsBookBack`, `…AnInitiatorBooksTheTargetAlone…`,
+`…ASignalingBurstBooksItsFirstPeerAlone…`, `PunchLogicTest.AWinnerNamingAnotherPeerBooksNothing`, the DHT's in
+DHT.md § 8.2).
+
 ### 4.3 Retry
 
 A Down peer is not dialed for a job before `retry_at`: 5 min, doubling to 30 min; after a refusal
@@ -390,6 +417,10 @@ Rules built on it:
   down, or it refused — up but busy). Other rendezvous relays are never waited on or redialed: one
   may be the very peer being reached (a contact that relays), and dialing it is the dual-NAT dial
   the park exists to prevent (hard lab `B-HARD-CALL-NAT-COLD-DIRTY` caught a surface-wide park).
+  The walk books each relay's address again right before it dials it, and a redial books the seed again first: what
+  the surface booked when the walk started can have left the dial book by then (a job put its book back, or the book's
+  key cap let the key go; § 4.2b). Bench: `ParkTest.TheWalkBooksASeedAgainBeforeItDialsIt`,
+  `…ARedialBooksTheSeedAgain`.
   The park runs on a bench too: `mesh::test::ParkHarness` (`mesh/testing/park_harness.h`, internal to the mesh since
   v12) puts a
   phone's MeshHost and the product's `CircuitRendezvousCoordinator` with relays that answer, answer
