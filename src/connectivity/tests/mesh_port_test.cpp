@@ -9,6 +9,7 @@
 #include "crypto/MlDsa.h"
 #include "common/ValueJson.h"
 #include "mesh/dht/DhtRecordCodec.h"
+#include "mesh/host/AmpLinkConfig.h"
 #include "mesh/host/MeshHost.h"
 #include "mesh/reach/PeerReachRecord.h"
 #include "mesh/reach/PeerReachSelect.h"
@@ -1912,6 +1913,71 @@ TEST_F(MeshPortTest, AfterAMissOnlyTheRecordALookupRegisteredLastReadsAsDialled)
   ASSERT_EQ(dht->LocalRecord(peer).value_or(PeerRoutingRecord{}).issued_at, again->issued_at);
   dialled_with_no_walk("seq 2000 issued later");
   read_as_dialled("seq 2000 issued later, registered");
+}
+
+// A found peer whose key the dial book let go (full: Amp keeps its keys to the links, the dials and a room past them):
+// the record a lookup registered last is held, but no dial went to it. The reach says its dials found the key out of
+// the book (PeerReachCoordinator::DialsSeen), and the lookup after its miss registers the record again, with no walk,
+// and the next reach connects. The peer names a relay nothing reaches, so the open asks the DHT only after its miss.
+TEST_F(MeshPortTest, AFoundPeerWhoseKeyTheDialBookLetGoIsRegisteredAgainAfterAMiss) {
+  auto served = std::make_shared<Served>();
+  Node s;
+  Node a;
+  Node b;
+  ASSERT_TRUE(s.Start());
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  ConfigureDht(s, {}, true);
+  ASSERT_TRUE(b.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ASSERT_TRUE(a.host.RegisterEndpoint(s.host.LocalPeerId(), s.LoopbackMultiaddr()));
+  ConfigureDht(a, {s.host.LocalPeerId()}, false);
+  auto server = b.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(server, nullptr);
+  ASSERT_TRUE(server->Serve(served->Inbound(served)));
+  const std::string peer = b.host.LocalPeerId();
+  AmpDhtProtocol* dht = MeshHostInternal::AmpDht(a.host);
+  ASSERT_NE(dht, nullptr);
+  IDialRegistry* book = a.connectivity.Dial();
+  ASSERT_NE(book, nullptr);
+  const auto wait_dialable = [book, &peer](const bool dialable) {
+    for (int i = 0; i < 500 && book->IsDialable(peer) != dialable; ++i) {
+      std::this_thread::sleep_for(10ms);
+    }
+    return book->IsDialable(peer) == dialable;
+  };
+
+  // A lookup registers B's record, at B's address.
+  ASSERT_TRUE(StoreOwnRecord(b, s, 1000, 3600, {b.LoopbackMultiaddr()}));
+  FoundAnswers registered;
+  a.connectivity.LookUpPeerFound(peer, registered.Fn());
+  const auto found = registered.Wait(10s);
+  ASSERT_TRUE(found.has_value());
+  ASSERT_TRUE(found->known);
+  ASSERT_TRUE(wait_dialable(true));
+
+  // As many keys as the book keeps, registered after B's and unproved as B's is: B's, used least, goes first.
+  const pp::amp::PeerLinkConfig links = MakeMeshLinkConfig(a.host.Limits());
+  const size_t keys = links.max_links + 2 * links.max_concurrent_dials + links.dial_book_room;
+  for (size_t i = 0; i < keys; ++i) {
+    const std::string key = "fill-" + std::to_string(i);
+    const std::string ip = "/ip4/10.77." + std::to_string(i / 250) + "." + std::to_string(i % 250 + 1);
+    ASSERT_TRUE(book->RegisterUnprovenEndpoints(key, {ip + "/udp/9/adp/2/p2p/" + key}));
+  }
+  ASSERT_TRUE(wait_dialable(false)) << "B's key let go";
+  ASSERT_EQ(dht->LocalRecord(peer).value_or(PeerRoutingRecord{}).seq, 1000) << "its record still held";
+
+  a.connectivity.RegisterPeerRelays(peer, {"QmTWkSQAcGsETogTFKrPJ3GzdHG3vP9UwXVyp2HeK9YBvP"}); // no address anywhere
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  const DhtOpsStats before = dht->Stats();
+  const auto opened = OpenByClassAndWait(*port, peer, PeerReachRequest{}, pp::amp::ChannelClass::Control, 60s);
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(*opened) << opened->error().message;
+  EXPECT_EQ(opened->value().kind, PeerLinkKind::Direct);
+  EXPECT_EQ(dht->Stats().after_miss_lookups, before.after_miss_lookups) << "registered again, with no walk";
+  EXPECT_EQ(served->WaitFor(1, 5s), 1u);
+  auto session = opened->value().channel.session;
+  a.host.RunOnLane([&session]() { session.reset(); });
 }
 
 // A record held that no lookup registered is dialled with no walk, unless every way it names is one the reach record

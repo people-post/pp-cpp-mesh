@@ -399,8 +399,14 @@ for the peer is what that reach just failed at, if it is the record a lookup's a
 cache. Any other record held (a STORE taken here, a walk of the DHT's own; a lower `seq` held once a higher one
 registered expired, or the same `seq` issued at another time) was not dialled: it is registered and dialled first, with
 no walk and no turn of the minute spent, unless every way it names is one the reach record holds down (a record with
-no way here, as the walk judges it): that one was reached for all the same (v16.23.0), and the lookup looks past it. A
-port's lookup after its reach missed also looks past a held record that names no way but those the reach tried here
+no way here, as the walk judges it): that one was reached for all the same (v16.23.0), and the lookup looks past it.
+The record a lookup registered last counts as one not dialled when the reach's dials found the peer's key out of the
+dial book and none went out (v16.32.0; `PeerReachCoordinator::DialsSeen::none_booked`, carried in
+`MeshConnectivity::ReachTried`): a full dial book lets its keys used least go first, those with no proved address
+before those with, so a peer found long ago can be held with nothing booked. The reach's own dials say so (one was due
+and no key was booked, or its dial was answered `EndpointNotRegistered`), not a later look at the book; it is
+registered again as any other record held.
+A port's lookup after its reach missed also looks past a held record that names no way but those the reach tried here
 (v16.27.0): the proved addresses the reach record's last failed dial of the peer tried
 (`PeerReachFacts::dial_failed_at`, PEER_REACH.md § 4.2a), taken or not, when that dial failed since the open's first
 reach started; since v16.28.0 also every address this host's dials of the peer went to and failed at since then, proved

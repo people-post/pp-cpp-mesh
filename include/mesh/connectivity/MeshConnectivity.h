@@ -322,17 +322,22 @@ public:
    * DHT held does not answer; a newer one is registered as LookUpPeerFound registers, else `nothing_newer`.
    */
   void LookUpPeerAfterMiss(const std::string& peer_id, std::function<void(PeerLookUp)> done);
-  /** What the reach that missed tried: since when (PeerReachRecord::NowMs) and the relays it had for the peer. */
+  /**
+   * What the reach that missed tried: since when (PeerReachRecord::NowMs), the relays it had for the peer, and whether
+   * its dials found the peer's key out of the dial book and dialled nothing (PeerReachCoordinator::DialsSeen).
+   */
   struct ReachTried {
     int64_t since_ms = 0;
     std::vector<std::string> relays;
+    bool none_booked = false;
   };
   /**
    * LookUpPeerAfterMiss for a reach that tried `tried`: a record held that names no way but those this reach tried here
    * (the addresses the peer reach record's last failed dial tried, PeerReachFacts::dial_failed_at, and every address
    * this host's dials went to and failed at, PeerReachFacts::dial_tried, since `tried.since_ms`; the relays
    * `tried.relays`) was dialled in effect, and the walk looks past it (docs/DHT.md § 4.4). Read once the peer's failed
-   * dial is closed (PeerReachRecord::DialClosing), at most 200 ms on.
+   * dial is closed (PeerReachRecord::DialClosing), at most 200 ms on. With `tried.none_booked`, the record a lookup
+   * registered last was not dialled either (the dial book let the key go): it is registered again as any other.
    */
   void LookUpPeerAfterMiss(const std::string& peer_id, ReachTried tried, std::function<void(PeerLookUp)> done);
   /**

@@ -80,6 +80,8 @@ public:
       ok = ensure_connects;
       if (ok) {
         connected.insert(peer_key);
+      } else if (forget_on_miss) {
+        endpoints.erase(peer_key);
       }
     }
     if (const int delay = miss_delay_ms.load(); !ok && delay > 0) {
@@ -155,6 +157,8 @@ public:
   IChatPeerLinks::LinkCb held;
   /** What a missed dial reports. */
   IChatPeerLinks::Err miss_code = IChatPeerLinks::Err::DialInBackoff;
+  /** A missed dial's key leaves the book (as a full dial book lets a key go). */
+  bool forget_on_miss = false;
   std::atomic<int> ensure_calls{0};
   std::atomic<int> clear_backoff_calls{0};
   std::atomic<int> drop_calls{0};
@@ -270,6 +274,20 @@ protected:
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     return true;
+  }
+
+  /** What a reach's dials found (DialsSeen::none_booked), whatever its answer; none if it does not end in 30 s. */
+  std::optional<bool> NoneBooked() {
+    auto seen = std::make_shared<std::promise<bool>>();
+    auto told = seen->get_future();
+    (void)reach_->Ensure(Request(),
+                         [seen](PeerReachCoordinator::ReachRoe /*answer*/, PeerReachCoordinator::DialsSeen dials) {
+                           seen->set_value(dials.none_booked);
+                         });
+    if (told.wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
+      return std::nullopt;
+    }
+    return told.get();
   }
 
   static PeerReachRequest Request(PeerReachMode mode = PeerReachMode::Reach) {
@@ -839,6 +857,57 @@ TEST_F(PeerReachCoordinatorTest, UnreachablePeerFailsWithLastError) {
   ASSERT_FALSE(*out->result);
   EXPECT_EQ(out->result->error().GetCode(), PeerReachCoordinator::Err::CircuitFailed) << "the circuit ran last";
   EXPECT_FALSE(out->result->error().message.empty());
+}
+
+// Beside its answer, a reach tells whether its dials found the peer's key out of the dial book and dialled nothing
+// (DialsSeen::none_booked): no key was booked when it was to dial, or its dial was answered EndpointNotRegistered. A
+// dial that went out, answered any other way, says no, though a later one found the key gone.
+TEST_F(PeerReachCoordinatorTest, AReachTellsWhetherItsDialsFoundTheKeyOutOfTheBook) {
+  reach_->SetDeps({dial_.get(), nullptr, lane_}); // no circuit: each reach ends at its dial budget
+  EXPECT_EQ(NoneBooked(), std::optional<bool>(true)) << "no key booked: nothing dialled";
+  dial_->endpoints[kPeer] = kPublicMa;
+  dial_->miss_code = IChatPeerLinks::Err::EndpointNotRegistered;
+  EXPECT_EQ(NoneBooked(), std::optional<bool>(true)) << "the dial's own answer: not in the book";
+  EXPECT_EQ(dial_->ensure_calls.load(), 1);
+  dial_->miss_code = IChatPeerLinks::Err::TransportFailed;
+  EXPECT_EQ(NoneBooked(), std::optional<bool>(false)) << "the dial went out";
+
+  // The dial goes out and misses, its key leaves the book, and the redial finds none: one went out.
+  reach_->SetDialBudgetMsForTest(4000);
+  dial_->forget_on_miss = true;
+  EXPECT_EQ(NoneBooked(), std::optional<bool>(false)) << "a dial went out before the key left";
+  EXPECT_FALSE(dial_->IsDialable(kPeer));
+
+  // No key booked as the reach starts; then one is, and its dial is still out when the reach ends: it went out.
+  dial_->ensure_hangs = true;
+  const int dials = dial_->ensure_calls.load();
+  std::thread booked([this] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    (void)dial_->RegisterEndpoint(kPeer, kPublicMa);
+  });
+  EXPECT_EQ(NoneBooked(), std::optional<bool>(false)) << "a dial still out went out";
+  booked.join();
+  EXPECT_EQ(dial_->ensure_calls.load(), dials + 1);
+}
+
+// The same-LAN dial before the seed park is one of the reach's dials: answered EndpointNotRegistered, it found the key
+// out of the book; answered any other way, it went out, though the key then left and nothing more was dialled.
+TEST_F(PeerReachCoordinatorTest, ASameLanDialTellsWhetherItFoundTheKeyOutOfTheBook) {
+  reach_->SetSeedParkAwait([](std::function<void(bool)> done, int /*timeout_ms*/) { done(true); });
+  reach_->SetDeps(PeerReachPorts{dial_.get(), circuit_.get(), lane_, [] {
+                                   return std::vector<std::string>{"/ip4/10.0.0.9/udp/5/adp/2/p2p/12D3KooWSelf"};
+                                 }});
+  dial_->endpoints[kPeer] = kPrivateMa; // the circuit after the park connects
+  dial_->miss_code = IChatPeerLinks::Err::EndpointNotRegistered;
+  EXPECT_EQ(NoneBooked(), std::optional<bool>(true)) << "the LAN dial's own answer: not in the book";
+  EXPECT_EQ(dial_->ensure_calls.load(), 1) << "the LAN dial alone (after the park, the private Preferred is skipped)";
+
+  dial_->DropLink(kPeer); // the circuit's link: the next reach reaches again
+  dial_->miss_code = IChatPeerLinks::Err::TransportFailed;
+  dial_->forget_on_miss = true;
+  EXPECT_EQ(NoneBooked(), std::optional<bool>(false)) << "the LAN dial went out before the key left";
+  EXPECT_EQ(dial_->ensure_calls.load(), 2);
+  EXPECT_FALSE(dial_->IsDialable(kPeer));
 }
 
 // The direct dial's failure is the reach's when it ran last — callers branch on it (a transport

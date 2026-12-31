@@ -153,6 +153,11 @@ struct MeshPort::Attempt {
    * only a failed dial since then as one this open tried (MeshConnectivity::ReachTried).
    */
   int64_t reach_started_ms = 0;
+  /**
+   * The lane's: the last reach's dials found the peer's key out of the dial book and dialled nothing
+   * (PeerReachCoordinator::DialsSeen::none_booked), or the open found nothing to try (MeshConnectivity::ReachTried).
+   */
+  bool none_booked = false;
 
   /** False when it was answered already. */
   bool Answer(MeshPortOpenRoe result) {
@@ -482,7 +487,9 @@ bool MeshPort::LookUpAfterMiss(const AttemptPtr& attempt, const PeerReachCoordin
   attempt->reach_id = 0;
   // What the peer was dialable at just failed: the lookup looks past it (docs/DHT.md § 4.4).
   // What the reach tried: a record held that names no other way was dialled in effect, and the walk looks past it.
-  MeshConnectivity::ReachTried tried{attempt->reach_started_ms, attempt->request.advertised_relays};
+  // A reach whose dials found the key out of the dial book dialled nothing: the record registered last is a way again.
+  MeshConnectivity::ReachTried tried{attempt->reach_started_ms, attempt->request.advertised_relays,
+                                     attempt->none_booked};
   connectivity->LookUpPeerAfterMiss(
       attempt->peer_id, std::move(tried),
       [weak = weak_from_this(), attempt, failure](const MeshConnectivity::PeerLookUp& found) {
@@ -600,6 +607,8 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
   }
   if (attempt->request.mode == PeerReachMode::Reach && !relays_named && NothingToTry(peer_id)) {
     // Nothing to try is a miss already: AfterMiss looks the peer up now (as does Early, when its lookup was refused).
+    // No address in the dial book is the miss itself: nothing was dialled.
+    attempt->none_booked = true;
     if (LookUpAfterMiss(attempt, PeerReachCoordinator::Failure::Of(PeerReachCoordinator::Err::NoEndpoint,
                                                                    "mesh port: no address for the peer, and no relay "
                                                                    "or introducer to find it through"))) {
@@ -616,11 +625,13 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
   if (attempt->reach_started_ms == 0) {
     attempt->reach_started_ms = PeerReachRecord::NowMs();
   }
-  const PeerReachId id =
-      reach->Ensure(attempt->request, [weak = weak_from_this(), attempt](PeerReachCoordinator::ReachRoe reached) {
+  const PeerReachId id = reach->Ensure(
+      attempt->request,
+      [weak = weak_from_this(), attempt](PeerReachCoordinator::ReachRoe reached, PeerReachCoordinator::DialsSeen seen) {
         if (attempt->answered.load(std::memory_order_acquire)) {
           return;
         }
+        attempt->none_booked = seen.none_booked;
         auto self = weak.lock();
         if (!self) {
           (void)attempt->Answer(Gone());

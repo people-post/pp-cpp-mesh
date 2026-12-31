@@ -142,7 +142,7 @@ const char* PeerLinkKindName(const PeerLinkKind kind) {
 struct PeerReachCoordinator::Attempt {
   PeerReachId id = 0;
   PeerReachRequest req;
-  Done on_done;
+  DoneSeeing on_done;
   SeedParkAwait seed_park;
   int64_t dial_budget_ms = kDialBudgetMs;
   std::atomic<bool> settled{false};
@@ -158,6 +158,12 @@ struct PeerReachCoordinator::Attempt {
   bool assoc_started = false;
   bool assoc_done = false;
   int assoc_attempts = 0;
+  /** A dial was due and found no key of the peer's in the dial book (DialsSeen::none_booked). */
+  bool dial_unbooked = false;
+  /** A dial of the reach went out: answered other than DialErr::EndpointNotRegistered, or left unanswered. */
+  bool dial_went_out = false;
+  /** The direct dial (EnsureAssociation) is out, not answered yet. */
+  bool assoc_inflight = false;
   bool seed_park_preassoc_done = false;
   bool seed_park_ok = false;
   /**
@@ -252,6 +258,13 @@ void PeerReachCoordinator::SetDialBudgetMsForTest(const int budget_ms) {
 }
 
 PeerReachId PeerReachCoordinator::Ensure(PeerReachRequest request, Done on_done) {
+  return Ensure(std::move(request), on_done ? DoneSeeing([on_done = std::move(on_done)](ReachRoe result, DialsSeen) {
+                  on_done(std::move(result));
+                })
+                                            : DoneSeeing());
+}
+
+PeerReachId PeerReachCoordinator::Ensure(PeerReachRequest request, DoneSeeing on_done) {
   auto a = std::make_shared<Attempt>();
   a->req = std::move(request);
   a->on_done = std::move(on_done);
@@ -264,7 +277,7 @@ PeerReachId PeerReachCoordinator::Ensure(PeerReachRequest request, Done on_done)
   }
   const auto lane = Lane();
   if (!lane) {
-    Finish(a, NoDialRegistry());
+    Finish(a, NoDialRegistry(), DialsSeen{});
     return a->id;
   }
   PostOn(lane, [this, alive = alive_, a]() {
@@ -397,7 +410,7 @@ void PeerReachCoordinator::Cancel(const PeerReachId id) {
     }
   }
   if (a) {
-    Finish(a, Cancelled());
+    Finish(a, Cancelled(), DialsSeen{});
   }
 }
 
@@ -412,11 +425,17 @@ void PeerReachCoordinator::FailAll(const Failure& failure) {
     all = attempts_;
   }
   for (auto& [id, a] : all) {
-    Finish(a, failure);
+    Finish(a, failure, DialsSeen{});
   }
 }
 
 void PeerReachCoordinator::Finish(const AttemptPtr& a, ReachRoe result) {
+  // A dial still out when the reach ends went out (a refusal for want of an address is told at once).
+  const bool out = a->dial_went_out || a->assoc_inflight || a->lan_dial_inflight;
+  Finish(a, std::move(result), DialsSeen{a->dial_unbooked && !out});
+}
+
+void PeerReachCoordinator::Finish(const AttemptPtr& a, ReachRoe result, const DialsSeen seen) {
   if (a->settled.exchange(true, std::memory_order_acq_rel)) {
     return;
   }
@@ -424,9 +443,9 @@ void PeerReachCoordinator::Finish(const AttemptPtr& a, ReachRoe result) {
     std::lock_guard lock(mu_);
     attempts_.erase(a->id);
   }
-  Done done = std::move(a->on_done);
+  DoneSeeing done = std::move(a->on_done);
   if (done) {
-    done(std::move(result));
+    done(std::move(result), seen);
   }
 }
 
@@ -740,6 +759,7 @@ bool PeerReachCoordinator::MaybeDialOnOurLan(const AttemptPtr& a) {
     // Runs inside FinishDial, on the lane: no longer out (the timer below sees it), continue after.
     a->lan_dial_inflight = false;
     const bool ok = static_cast<bool>(assoc);
+    (!ok && assoc.error().GetCode() == DialErr::EndpointNotRegistered ? a->dial_unbooked : a->dial_went_out) = true;
     const bool connected_now = ok && AnyConnected(*a);
     const bool direct_now = connected_now && AnyConnectedDirect(*a);
     PostOn(lane, [this, alive, a, ok, connected_now, direct_now]() {
@@ -754,6 +774,7 @@ bool PeerReachCoordinator::MaybeDialOnOurLan(const AttemptPtr& a) {
       return;
     }
     a->lan_dial_inflight = false;
+    a->dial_went_out = true;
     log().info << "same-LAN dial no answer in " << kLanDialMs << " ms peer=" << a->Primary() << " (parking)";
     AbandonDial(a->Primary());
     Tick(a);
@@ -785,7 +806,11 @@ bool PeerReachCoordinator::MaybeStartAssociation(const AttemptPtr& a) {
   if (a->req.exclude_direct || a->relay_only) {
     return false;
   }
-  if (a->assoc_started || !AnyDialable(*a)) {
+  if (a->assoc_started) {
+    return false;
+  }
+  if (!AnyDialable(*a)) {
+    a->dial_unbooked = true; // the reach's own read, as it was to dial
     return false;
   }
   const bool circuit = circuit_.load(std::memory_order_acquire) != nullptr;
@@ -803,6 +828,7 @@ bool PeerReachCoordinator::MaybeStartAssociation(const AttemptPtr& a) {
   }
   IDialRegistry* dial = dial_.load(std::memory_order_acquire);
   a->assoc_started = true;
+  a->assoc_inflight = true;
   ++a->assoc_attempts;
   log().info << "EnsureAssociation start peer=" << a->Primary() << " attempt=" << a->assoc_attempts
              << " mode=" << (a->IsAwait() ? "await" : "reach");
@@ -829,10 +855,12 @@ bool PeerReachCoordinator::MaybeStartAssociation(const AttemptPtr& a) {
 
 void PeerReachCoordinator::OnAssociationDone(const AttemptPtr& a, DialRoe assoc, const bool connected_now,
                                              const bool direct_now) {
+  a->assoc_inflight = false;
   if (a->settled.load(std::memory_order_acquire)) {
     return;
   }
   if (assoc) {
+    a->dial_went_out = true;
     a->assoc_done = true;
     if (connected_now) {
       PeerReachResult r;
@@ -853,6 +881,8 @@ void PeerReachCoordinator::OnAssociationDone(const AttemptPtr& a, DialRoe assoc,
       return;
     }
   } else {
+    // Answered EndpointNotRegistered: nothing went out, the key was not in the dial book when the dial asked.
+    (assoc.error().GetCode() == DialErr::EndpointNotRegistered ? a->dial_unbooked : a->dial_went_out) = true;
     const Failure miss = WrapLinkFailure(assoc.error());
     // After the punch of a raced circuit, the circuit's miss stays the reach's answer: a redial's says less.
     if (!(a->race_punch_started && a->last_error.GetCode() == Err::CircuitFailed)) {
