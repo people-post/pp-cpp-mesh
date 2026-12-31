@@ -137,7 +137,7 @@ TEST(AmpPunchCoordinatorTest, SeedIntroducerColdPunchConnectsAToB) {
   harness->runtime_b->SetAcceptInbound(true);
 
   // Topology: A↔I and B↔I only — no direct A↔B endpoints registered initially.
-  // Introducer registers A/B under their PeerIds so ResolvePeerKey does not open a second ADP assoc.
+  // The introducer serves over the links A and B hold to it; its book entries for them open none.
   ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint("introducer", harness->ma_r)));
   ASSERT_TRUE(static_cast<bool>(harness->runtime_b->RegisterEndpoint("introducer", harness->ma_r)));
   ASSERT_TRUE(static_cast<bool>(harness->runtime_r->RegisterEndpoint(harness->peer_id_a, harness->ma_a)));
