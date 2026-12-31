@@ -463,6 +463,9 @@ void CircuitRendezvousCoordinator::ReserveColdSurface(const std::shared_ptr<Cold
       log().info << "circuit reserve walk done live=" << park->live;
       return;
     }
+    // The walk is staggered: what the surface registered at its start may be gone by now (a job put its book back,
+    // the book's key cap dropped it), so the hop is booked again right before it is dialled.
+    RegisterDialableEndpoint(chat->links, hop);
     if (!chat->links.GetLinkSnapshot(hop.peer_id).has_endpoint) {
       log().info << "circuit reserve skip peer=" << logging::LogId(hop.peer_id) << " reason=!endpoint";
       continue;
@@ -538,7 +541,8 @@ void CircuitRendezvousCoordinator::OnSeedDialMissed(IChatPeerLinks& links, const
   }
   if (redial) {
     log().info << "bootstrap seed park redial peer=" << logging::LogId(hop.peer_id);
-    links.ClearDialBackoff(hop.peer_id); // the miss armed a backoff that would refuse the redial
+    links.ClearDialBackoff(hop.peer_id);  // the miss armed a backoff that would refuse the redial
+    RegisterDialableEndpoint(links, hop); // booked again: the first dial's book may be gone by now
     links.EnsureAssociation(hop.peer_id, deferred_.Bind([this, links = &links, hop](IChatPeerLinks::LinkRoe assoc) {
       if (!assoc) {
         log().warning << "bootstrap seed park redial miss peer=" << logging::LogId(hop.peer_id)
