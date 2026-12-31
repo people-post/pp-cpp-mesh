@@ -506,6 +506,11 @@ void MeshConnectivity::WireDialRegistry(MeshHost* m, const MeshIoContext& io) {
   dial_registry_->SetAmpCircuitHops(chat && MeshHostInternal::AmpCircuitHops(*m) ? MeshHostInternal::AmpCircuitHops(*m)
                                                                                  : nullptr);
   dial_registry_->SetPostIo(io.post_io);
+  // The host's audience, read live: a reach built over this registry (the port's, a product's) keeps it.
+  dial_registry_->SetAllowsDirect(m ? std::function<bool(const std::string&)>([m](const std::string& peer_id) {
+    return MeshHostInternal::AllowsDirect(*m, peer_id);
+  })
+                                    : std::function<bool(const std::string&)>());
 }
 
 void MeshConnectivity::WireCircuitHopReach(MeshHost* m, const MeshIoContext& io) {
@@ -522,8 +527,9 @@ void MeshConnectivity::WireCircuitHopReach(MeshHost* m, const MeshIoContext& io)
       circuit->tunnel, circuit->hops, circuit->links,
       // Reach's dial surface and punch step are this object's reachability pieces (owned here, stable).
       [rendezvous = &rendezvous_](const std::string& exclude) { return rendezvous->DialableRelayIds(exclude); },
-      [punch = &punch_](const std::string& target_peer_id, PunchIntroducerWalk::Done on_done) {
-        punch->TryColdPunchAsync(target_peer_id, std::move(on_done));
+      [punch = &punch_](const std::string& target_peer_id, const PeerReachRole role,
+                        PunchIntroducerWalk::Done on_done) {
+        punch->TryColdPunchAsync(target_peer_id, std::move(on_done), role);
       },
       [punch = &punch_](const std::string& introducer_peer_key, const std::string& target_peer_id,
                         PunchIntroducerWalk::Done on_done) {

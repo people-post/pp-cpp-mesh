@@ -31,8 +31,12 @@ public:
   using IoPost = std::function<void(std::function<void()>)>;
   using IoAfter = std::function<void(std::chrono::milliseconds, std::function<void()>)>;
   using CollectRelays = std::function<std::vector<std::string>(const std::string& exclude_peer_id)>;
-  /** Optional L3.25b: Amp punch before circuit (H002). */
-  using TryPunchAsync = std::function<void(const std::string& target_peer_id, PunchIntroducerWalk::Done on_done)>;
+  /**
+   * Optional L3.25b: Amp punch before circuit (H002), toward the target as `role` says (PeerReachRole): a hop is a
+   * ThirdParty; a peer is what its reach says (CircuitReachHints::role).
+   */
+  using TryPunchAsync =
+      std::function<void(const std::string& target_peer_id, PeerReachRole role, PunchIntroducerWalk::Done on_done)>;
   /** Optional L3.25c: punch via an explicit introducer (circuit R1). */
   using TryPunchViaIntroducerAsync = std::function<void(
       const std::string& introducer_peer_key, const std::string& target_peer_id, PunchIntroducerWalk::Done on_done)>;

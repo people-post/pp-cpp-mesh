@@ -99,6 +99,12 @@ struct PeerReachRequest {
    * then starts at once anyway). Ignored by Await and exclude_direct (no direct dial to race). docs/PEER_REACH.md § 5.
    */
   bool race_circuit = false;
+  /**
+   * Whom the reach is for (PeerReachRole, the caller's word). Peer: outside the host's direct-connections audience
+   * (MeshHost::SetAddressDisclosure) the reach starts nothing direct, whatever the mode: no dial, no LAN dial, no
+   * punch, no race; a circuit only, settled Relayed. ThirdParty (a relay, store, node, seed or hop): as any reach.
+   */
+  PeerReachRole role = PeerReachRole::Peer;
 };
 
 struct PeerReachResult {
@@ -172,6 +178,11 @@ public:
      */
     VersionMismatch,
     Generic,
+    /**
+     * The peer is outside the host's direct-connections audience (MeshHost::SetAddressDisclosure): a direct upgrade
+     * is refused, or a dial it was not to start (DialErr::OutsideAudience); the relayed link stays (relay only).
+     */
+    OutsideAudience,
   };
   using Failure = CodedFailure<Err>;
   using ReachRoe = CodedRoe<PeerReachResult, Err>;
@@ -229,7 +240,8 @@ public:
   void AbortCircuitAttempts();
   /**
    * During a relayed call: punch toward `peer_id` with the circuit's relay as introducer. OK once a direct link is
-   * Connected — the call moves onto it by itself. `on_done` on the lane (inline when there is none).
+   * Connected — the call moves onto it by itself. `on_done` on the lane (inline when there is none). `peer_id` is a
+   * Peer (PeerReachRole): one outside the host's direct-connections audience is refused (OutsideAudience).
    */
   void UpgradeToDirect(const std::string& peer_id, std::function<void(UpgradeRoe)> on_done);
   /**

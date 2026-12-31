@@ -35,6 +35,11 @@ enum class PunchErr : int32_t {
   /** The introducer does not read our punch version (`bad_version`): it needs an update; another may not. */
   VersionMismatch,
   Generic,
+  /**
+   * The target is outside this host's direct-connections audience (MeshHost::SetAddressDisclosure): no punch toward
+   * it starts, and no other introducer is asked (relay only).
+   */
+  OutsideAudience,
 };
 
 using PunchFailure = CodedFailure<PunchErr>;

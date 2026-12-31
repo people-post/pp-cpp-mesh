@@ -202,8 +202,21 @@ public:
   PeerLoadBook& PeerLoads() { return peer_loads_; }
   const PeerLoadBook& PeerLoads() const { return peer_loads_; }
   /**
-   * Who may learn this node's address: applied to the services that would disclose it (punch target), now and whenever
+   * Who may learn this node's address: applied to the services that disclose it (punch target), now and whenever
    * they are rebuilt. Null = everyone. Not owned.
+   *
+   * The same gate is the floor for this node's own reaches toward a peer (PeerReachRole::Peer, the default), read
+   * live. Toward a peer outside the audience the mesh by itself starts nothing direct: no dial by address or on the
+   * LAN, no association by key (IDialRegistry::EnsureAssociation answers DialErr::OutsideAudience), no redial for a
+   * fresh link, no punch as initiator (PunchErr::OutsideAudience), no direct upgrade
+   * (PeerReachCoordinator::Err::OutsideAudience), and no DHT lookup for it (MeshPort's warm and lookups). A reach
+   * toward it takes a circuit only and settles Relayed; a link to it that is already up still settles a reach, and a
+   * port opens on that link. The gate is closed until its first publish: until then every peer is outside. What stays
+   * the caller's: ExistingLinkOnly, which never dials. A contact outside the audience is never asked to introduce.
+   *
+   * ThirdParty (a relay, store, node, seed or hop the caller dials for its own needs) is not held by the gate: the
+   * role is the caller's word (the mesh cannot tell a relay's PeerId from a person's device). The mesh's own third
+   * parties (seeds, introducers, DHT query peers, relays, media-relay hops) are not held by it either.
    */
   void SetAddressDisclosure(const AddressDisclosureGate* gate);
   void ConfigureAmpDht(AmpDhtProtocolConfig config);
@@ -596,7 +609,8 @@ private:
   std::unique_ptr<DialBackServer> amp_dial_back_server_;
   std::unique_ptr<DialBackClient> amp_dial_back_;
   std::unique_ptr<AmpPunchCoordinator> amp_punch_;
-  const AddressDisclosureGate* address_disclosure_ = nullptr;
+  /** SetAddressDisclosure's gate: set on the caller's thread, read on the io lane (the floor, the Blocked drop). */
+  std::atomic<const AddressDisclosureGate*> address_disclosure_{nullptr};
   /** The Amp stack the Blocked-peer link listener is installed on (one listener per stack). */
   const void* blocked_listener_amp_ = nullptr;
   /** Apply the gate to Amp's ch0 capability (listen multiaddrs per peer); after every Amp (re)build. */

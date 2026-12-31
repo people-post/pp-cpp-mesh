@@ -811,7 +811,7 @@ void MeshHost::EnsureAmpL4Coordinators() {
   }
   if (!amp_punch_) {
     amp_punch_ = std::make_unique<AmpPunchCoordinator>(amp_->Runtime(), metrics_);
-    amp_punch_->SetAddressDisclosure(address_disclosure_);
+    amp_punch_->SetAddressDisclosure(address_disclosure_.load(std::memory_order_acquire));
     amp_punch_->SetIntroducer(punch_introducer_);
   }
   if (!amp_dht_) {
@@ -1143,7 +1143,7 @@ AmpPunchCoordinator* MeshHost::AmpPunch() {
 }
 
 void MeshHost::SetAddressDisclosure(const AddressDisclosureGate* gate) {
-  address_disclosure_ = gate;
+  address_disclosure_.store(gate, std::memory_order_release);
   if (amp_punch_) {
     amp_punch_->SetAddressDisclosure(gate);
   }
@@ -1228,7 +1228,7 @@ void MeshHost::ApplyAddressDisclosureToAmp() {
   }
   // ch0 capability: our listen multiaddrs go only to peers that may learn our address (privacy Y2).
   pp::amp::ListenAddrDisclosure disclosure;
-  if (const AddressDisclosureGate* gate = address_disclosure_) {
+  if (const AddressDisclosureGate* gate = address_disclosure_.load(std::memory_order_acquire)) {
     disclosure = [gate](const std::string& remote_peer_id) { return gate->AllowsDirect(remote_peer_id); };
   }
   amp_->Runtime().SetListenAddrDisclosure(std::move(disclosure));
@@ -1238,7 +1238,7 @@ void MeshHost::ApplyAddressDisclosureToAmp() {
     // on the event stack); the listener dies with this Amp stack.
     auto& runtime = amp_->Runtime();
     (void)runtime.AddLinkEventListener([this, &runtime](const pp::amp::LinkEvent& event) {
-      const AddressDisclosureGate* gate = address_disclosure_;
+      const AddressDisclosureGate* gate = address_disclosure_.load(std::memory_order_acquire);
       if (event.kind == pp::amp::LinkEvent::Kind::Connected && gate && gate->IsBlocked(event.peer_id)) {
         MeshHostLog().info << "dropping a Blocked peer's link peer=" << logging::LogId(event.peer_id);
         (void)runtime.RequestDropLink(event.peer_id);

@@ -5,6 +5,7 @@
 #include "mesh/host/MeshPorts.h" // IsAdpMultiaddr and the link snapshot types
 #include "mesh/l4/shared/L4ProtocolIds.h"
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
+#include "mesh/shared/PeerReachRole.h"
 
 #include "common/CodedFailure.h"
 #include "common/Error.h"
@@ -49,6 +50,12 @@ public:
     return RegisterEndpoints(peer_key, multiaddrs);
   }
   virtual bool IsDialable(const std::string& peer_key) const = 0;
+  /**
+   * Whether this node may reach `peer_key` itself directly: dial it, punch toward it, or look it up (the host's
+   * direct-connections audience, MeshHost::SetAddressDisclosure). False: a reach toward it as a PeerReachRole::Peer
+   * starts nothing direct and goes through a relay. Asked only of a Peer, never of a ThirdParty. Default: yes.
+   */
+  virtual bool AllowsDirect(const std::string& /*peer_key*/) const { return true; }
   /** PeerLink Connected — stricter than IsDialable (has_endpoint alone is not enough). */
   virtual bool IsConnected(const std::string& peer_key) const {
     (void)peer_key;
@@ -71,6 +78,15 @@ public:
     if (on_done) {
       on_done(DialFailure::Of(DialErr::Generic, "ensure association not available"));
     }
+  }
+  /**
+   * EnsureAssociation toward `peer_key` as `role` says (PeerReachRole). The two-argument form dials as a Peer: one
+   * outside the host's audience is refused (DialErr::OutsideAudience) and nothing is dialled. A ThirdParty is dialled
+   * whatever the audience. Default: the two-argument form (a registry that holds no audience).
+   */
+  virtual void EnsureAssociation(const std::string& peer_key, PeerReachRole role, DialCb on_done) {
+    (void)role;
+    EnsureAssociation(peer_key, std::move(on_done));
   }
   virtual std::optional<std::string> PreferredMultiaddr(const std::string& peer_key) const = 0;
   virtual void ClearDialBackoff(const std::string& peer_key) = 0;
@@ -135,6 +151,8 @@ struct CircuitReachHints {
    * that relay within the walk's order; it never drops it.
    */
   std::string last_in_band;
+  /** Whom the reach is for (PeerReachRequest::role): the punch after a circuit miss punches toward it as that. */
+  PeerReachRole role = PeerReachRole::Peer;
 };
 
 /** L3: circuit bridge fallback when hop PeerId is not directly dialable. */

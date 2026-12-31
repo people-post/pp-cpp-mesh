@@ -3,6 +3,8 @@
 #include "amp/link/AmpRuntime.h"
 #include "mesh/reachability/punch/PunchLinkOps.h"
 #include "mesh/reachability/punch/PunchTypes.h"
+#include "mesh/shared/PeerReachRole.h"
+#include "mesh/types/AddressDisclosure.h"
 #include "common/CodedFailure.h"
 #include "common/Error.h"
 #include <atomic>
@@ -33,11 +35,19 @@ public:
   void Start() { stopped_.store(false, std::memory_order_release); }
   void Stop() { stopped_.store(true, std::memory_order_release); }
   bool IsStarted() const { return !stopped_.load(std::memory_order_acquire); }
+  /**
+   * The host's direct-connections audience: a punch toward a target outside it (by its PeerId: the target, or the
+   * peer a signaling burst's addresses name) is refused as OutsideAudience before anything is sent. None: every
+   * target. A cold punch toward a PeerReachRole::ThirdParty target is not held by it.
+   */
+  void SetAddressDisclosure(const AddressDisclosureGate* gate) { disclosure_.store(gate, std::memory_order_release); }
 
+  /** `role`: whom the target is (PeerReachRole); a Peer outside the audience is refused, a ThirdParty is not. */
   void TryColdPunchAsync(const std::string& introducer_peer_key, const std::string& target_peer_id,
                          const std::vector<std::string>& my_addrs, std::function<void(PunchRoe)> on_done,
-                         int window_ms = 2000);
+                         int window_ms = 2000, PeerReachRole role = PeerReachRole::Peer);
 
+  /** A direct upgrade of a peer's relayed link: the target is a Peer, held by the audience. */
   void TryUpgradePunchAsync(const std::string& introducer_peer_key, const std::string& target_peer_id,
                             const std::vector<std::string>& my_addrs, std::function<void(PunchRoe)> on_done,
                             int window_ms = 2000);
@@ -59,7 +69,7 @@ public:
 private:
   void RunPunchAsync(const std::string& introducer_peer_key, const std::string& target_peer_id,
                      const std::vector<std::string>& my_addrs, int window_ms, const std::string& reason,
-                     std::function<void(PunchRoe)> on_done);
+                     std::function<void(PunchRoe)> on_done, PeerReachRole role = PeerReachRole::Peer);
   PunchRoe RunPunch(const std::string& introducer_peer_key, const std::string& target_peer_id,
                     const std::vector<std::string>& my_addrs, int window_ms, const std::string& reason);
   /** Non-teardown SM work on the IO strand. */
@@ -67,8 +77,13 @@ private:
   /** Teardown lane — Close / on_done (AmpRuntime::PostDeferred). */
   void PostDeferred(std::function<void()> fn) { runtime_.PostDeferred(std::move(fn)); }
 
+  bool AllowsTarget(const std::string& peer_id) const {
+    return AllowsDirect(disclosure_.load(std::memory_order_acquire), peer_id);
+  }
+
   pp::amp::AmpRuntime& runtime_;
   std::atomic<bool> stopped_{true};
+  std::atomic<const AddressDisclosureGate*> disclosure_{nullptr};
 };
 
 } // namespace pp::mesh
