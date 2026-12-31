@@ -853,6 +853,73 @@ TEST(AmpPunchCoordinatorTest, ATargetBooksTheInitiatorAloneAndPutsItsBookBack) {
 }
 
 /**
+ * The same punch from the initiator's side, B's candidates naming a third peer beside B: A's burst on the
+ * introducer's sync books B alone, the target, and puts its book back when it ends without B.
+ */
+TEST(AmpPunchCoordinatorTest, AnInitiatorBooksTheTargetAloneAndPutsItsBookBack) {
+  const std::string third = "QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N";
+  const std::string third_addr = "/ip4/192.0.2.7/udp/1/adp/2/p2p/" + third;
+  PunchExpiryStageFixture f;
+  ASSERT_TRUE(PunchExpiryStageFixture::Create(&f));
+  auto& harness = *f.harness;
+  AmpPunchCoordinator punch_a(*harness.runtime_a);
+  AmpPunchCoordinator punch_i(*harness.runtime_r);
+  AmpPunchCoordinator punch_b(*harness.runtime_b);
+  punch_i.SetLocalCandidateAddrs({harness.ma_r});
+  punch_b.SetLocalCandidateAddrs({f.blackhole_b, third_addr});
+  punch_a.Start();
+  punch_i.Start();
+  punch_b.Start();
+  ASSERT_TRUE(f.AssocAAndBToIntroducer());
+  harness.io_a->SetUnreachable(harness.addr_b, true);
+  harness.io_b->SetUnreachable(harness.addr_a, true);
+
+  const std::shared_ptr<JobBookings> a_bookings = JobBookings::Of(*harness.runtime_a);
+  bool a_booked_b = false; // A's burst ran
+  auto punched =
+      test::WhilePumping([&] { return punch_a.TryColdPunch("introducer", harness.peer_id_b, {f.blackhole_a}, 200); },
+                         [&] {
+                           harness.PumpAll();
+                           a_booked_b = a_booked_b || a_bookings->JobsOn(harness.peer_id_b) > 0;
+                         });
+  ASSERT_FALSE(punched);
+  harness.PumpUntil([&] { return a_bookings->JobsOn(harness.peer_id_b) == 0; }, 2000); // A's burst ends
+  EXPECT_TRUE(a_booked_b);
+  EXPECT_EQ(a_bookings->JobsOn(harness.peer_id_b), 0U);
+  EXPECT_EQ(harness.runtime_a->PreferredMultiaddr(third), std::nullopt) << "a peer the burst was not for";
+  EXPECT_EQ(harness.runtime_a->PreferredMultiaddr(harness.peer_id_b), std::nullopt) << "put back: A had no key for B";
+  punch_a.Stop();
+  punch_i.Stop();
+  punch_b.Stop();
+}
+
+/**
+ * A signaling burst at B's addresses and a third peer's, B first, that lands nowhere: it books B alone, the peer its
+ * first address names, and puts the book back when it ends without B.
+ */
+TEST(AmpPunchCoordinatorTest, ASignalingBurstBooksItsFirstPeerAloneAndPutsItsBookBack) {
+  const std::string third = "QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N";
+  const std::string third_addr = "/ip4/192.0.2.7/udp/1/adp/2/p2p/" + third;
+  PunchExpiryStageFixture f;
+  ASSERT_TRUE(PunchExpiryStageFixture::Create(&f));
+  auto& harness = *f.harness;
+  AmpPunchCoordinator punch_a(*harness.runtime_a);
+  punch_a.Start();
+  const std::shared_ptr<JobBookings> a_bookings = JobBookings::Of(*harness.runtime_a);
+  std::optional<bool> landed;
+  punch_a.TrySignalingPunchBurstAsync(
+      {f.blackhole_b, third_addr}, [&](const AmpPunchCoordinator::PunchRoe& r) { landed = r && r->ok; }, 200);
+  EXPECT_EQ(a_bookings->JobsOn(harness.peer_id_b), 1U);
+  EXPECT_EQ(harness.runtime_a->PreferredMultiaddr(third), std::nullopt) << "a peer the burst was not for";
+  harness.PumpUntil([&] { return landed.has_value(); }, 2000);
+  ASSERT_EQ(landed, false);
+  EXPECT_EQ(a_bookings->JobsOn(harness.peer_id_b), 0U);
+  EXPECT_EQ(harness.runtime_a->PreferredMultiaddr(third), std::nullopt);
+  EXPECT_EQ(harness.runtime_a->PreferredMultiaddr(harness.peer_id_b), std::nullopt) << "put back: A had no key for B";
+  punch_a.Stop();
+}
+
+/**
  * L3.25 gap: sync-window expiry — A and B cannot reach each other, so the burst never auths within
  * the epoch → coded PunchFailed (caller falls through to circuit under H002).
  */
