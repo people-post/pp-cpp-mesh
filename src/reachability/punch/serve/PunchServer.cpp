@@ -7,6 +7,7 @@
 #include "amp/link/AdpMultiaddr.h"
 #include "mesh/l4/shared/WireVersion.h"
 #include "mesh/reachability/punch/PunchLogic.h"
+#include "mesh/shared/JobBookings.h"
 #include "common/Logger.h"
 #include "common/ValueJson.h"
 #include "common/Lifetime.h"
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <optional>
 namespace pp::mesh {
 namespace {
@@ -306,17 +308,26 @@ struct PunchServer::Impl {
     if (stopped.load(std::memory_order_acquire) || !runtime) {
       return;
     }
+    // The burst books its own peer alone, the offer's initiator, at the addresses that name it (the introducer's
+    // word), and the book is put back when it ends without that peer (docs/PEER_REACH.md § 4.2b). An initiator the
+    // offer did not name has nothing booked.
+    std::vector<std::string> initiator_addrs;
     for (const std::string& ma : SanitizePunchAddrs(sync.peer_addrs)) {
-      if (auto parsed = pp::amp::ParseAdpMultiaddr(ma)) {
-        if (!parsed->peer_id.empty()) {
-          (void)runtime->RegisterEndpoint(parsed->peer_id, ma,
-                                          pp::amp::AddressProof::Unproven); // the introducer's word
-        }
+      if (auto parsed = pp::amp::ParseAdpMultiaddr(ma);
+          parsed && !remote_peer_id.empty() && parsed->peer_id == remote_peer_id) {
+        initiator_addrs.push_back(ma);
       }
     }
+    std::shared_ptr<JobBookings> booked = initiator_addrs.empty() ? nullptr : JobBookings::Of(*runtime);
+    if (booked) {
+      booked->Book(remote_peer_id, initiator_addrs);
+    }
     auto complete = std::make_shared<std::function<void(PunchBurstResult)>>();
-    *complete = [this, session, sync, remote_peer_id](PunchBurstResult burst) mutable {
+    *complete = [this, session, sync, remote_peer_id, booked](PunchBurstResult burst) mutable {
       if (stopped.load(std::memory_order_acquire) || !runtime || !session) {
+        if (booked) {
+          booked->End(remote_peer_id);
+        }
         return;
       }
       std::string remote_id = remote_peer_id;
@@ -329,6 +340,9 @@ struct PunchServer::Impl {
         }
       }
       PublishIfPunchConnected(*runtime, remote_id, burst);
+      if (booked) {
+        booked->End(remote_peer_id, /*keep=*/burst.ok);
+      }
       PunchResult result;
       result.epoch_id = sync.epoch_id;
       result.ok = burst.ok;

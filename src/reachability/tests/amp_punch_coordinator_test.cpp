@@ -1,6 +1,7 @@
 #include "mesh/reachability/punch/AmpPunchCoordinator.h"
 #include "mesh/reachability/punch/PunchLogic.h"
 #include "mesh/reachability/punch/PunchTypes.h"
+#include "mesh/shared/JobBookings.h"
 
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/link/LinkIdentity.h"
@@ -808,6 +809,47 @@ BlackholePunchOutcome RunBlackholeCandidatePunch(const bool a_b_reachable) {
   punch_i.Stop();
   punch_b.Stop();
   return out;
+}
+
+/**
+ * A punch that lands nowhere (A and B cannot reach each other), A's candidates naming a third peer beside A: B's burst
+ * books A alone, the offer's initiator, and puts its book back when it ends without A (docs/PEER_REACH.md § 4.2b).
+ */
+TEST(AmpPunchCoordinatorTest, ATargetBooksTheInitiatorAloneAndPutsItsBookBack) {
+  const std::string third = "QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N";
+  PunchExpiryStageFixture f;
+  ASSERT_TRUE(PunchExpiryStageFixture::Create(&f));
+  auto& harness = *f.harness;
+  AmpPunchCoordinator punch_a(*harness.runtime_a);
+  AmpPunchCoordinator punch_i(*harness.runtime_r);
+  AmpPunchCoordinator punch_b(*harness.runtime_b);
+  punch_i.SetLocalCandidateAddrs({harness.ma_r});
+  punch_b.SetLocalCandidateAddrs({f.blackhole_b});
+  punch_a.Start();
+  punch_i.Start();
+  punch_b.Start();
+  ASSERT_TRUE(f.AssocAAndBToIntroducer());
+  harness.io_a->SetUnreachable(harness.addr_b, true);
+  harness.io_b->SetUnreachable(harness.addr_a, true);
+  const std::string third_addr = "/ip4/192.0.2.7/udp/1/adp/2/p2p/" + third;
+
+  const std::shared_ptr<JobBookings> b_bookings = JobBookings::Of(*harness.runtime_b);
+  bool b_booked_a = false; // B's burst ran
+  auto punched = test::WhilePumping(
+      [&] { return punch_a.TryColdPunch("introducer", harness.peer_id_b, {f.blackhole_a, third_addr}, 200); },
+      [&] {
+        harness.PumpAll();
+        b_booked_a = b_booked_a || b_bookings->JobsOn(harness.peer_id_a) > 0;
+      });
+  ASSERT_FALSE(punched);
+  harness.PumpUntil([&] { return b_bookings->JobsOn(harness.peer_id_a) == 0; }, 2000); // B's burst ends
+  EXPECT_TRUE(b_booked_a);
+  EXPECT_EQ(b_bookings->JobsOn(harness.peer_id_a), 0U);
+  EXPECT_EQ(harness.runtime_b->PreferredMultiaddr(third), std::nullopt) << "a peer the burst was not for";
+  EXPECT_EQ(harness.runtime_b->PreferredMultiaddr(harness.peer_id_a), std::nullopt) << "put back: B had no key for A";
+  punch_a.Stop();
+  punch_i.Stop();
+  punch_b.Stop();
 }
 
 /**
