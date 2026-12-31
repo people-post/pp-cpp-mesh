@@ -1,4 +1,5 @@
 #include "mesh/dht/client/DhtClient.h"
+#include "mesh/shared/JobBookings.h"
 #include "mesh/shared/ChannelEnds.h"
 
 #include "amp/L3/ChannelPolicy.h"
@@ -1776,58 +1777,57 @@ DhtLookupAnswer DhtClient::ReadRecords(const std::string& peer_key, const common
 void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::string& target_peer_id,
                            const bool note_table, std::function<void(CodedRoe<DhtLookupAnswer, Err>)> done) {
   const std::string& peer_key = candidate.peer_key;
-  // Where a hint's address is dialled, the session proves the PeerId: at a wrong address nobody answers as it.
-  std::string preferred_before; // a retry's: put back first if nobody answered at the hint's address
-  bool registered = false;      // none was known for the peer
+  // Where a hint's address is dialled, the session proves the PeerId: at a wrong address nobody answers as it. The ask
+  // books the hint's address for its peer alone, and when it ends the dial book is put back as the ask found it,
+  // unless another address was registered for the peer meanwhile (JobBookings; docs/DHT.md § 4.2, § 8.2).
+  std::shared_ptr<JobBookings> booked;
+  const auto book = [&](std::optional<std::vector<std::string>> put_back) {
+    booked = JobBookings::Of(runtime_);
+    booked->Book(peer_key, {candidate.hint_addr}, std::move(put_back));
+  };
   // A held-down peer the host's own walk asks at an address it did not fail at (a hint's, or a record's: a peer that
   // moved): dialled there alone, unproven, so a failure there tries no address the mark stands on and the record takes
-  // nothing from it, while a handshake completed there makes it Live. If nobody answers, the dial book is put back as
-  // it was known: the address dialled first before, then those the mark failed at (docs/DHT.md § 4.2).
-  std::optional<std::vector<std::string>> put_back;
+  // nothing from it, while a handshake completed there makes it Live. Put back is the book as it was known: the address
+  // dialled first before, then those the mark failed at (docs/DHT.md § 4.2).
   if (note_table && !candidate.hint_addr.empty()) {
     if (const std::optional<DhtReachMark> mark = MarkOf(peer_key); mark && !HoldsAt(*mark, candidate.hint_addr)) {
-      put_back.emplace();
+      std::vector<std::string> put_back;
       if (std::optional<std::string> before = runtime_.PreferredMultiaddr(peer_key)) {
-        put_back->push_back(std::move(*before));
+        put_back.push_back(std::move(*before));
       }
       for (const std::string& at : mark->failed_at) {
-        if (std::find(put_back->begin(), put_back->end(), at) == put_back->end()) {
-          put_back->push_back(at);
+        if (std::find(put_back.begin(), put_back.end(), at) == put_back.end()) {
+          put_back.push_back(at);
         }
       }
-      std::erase(*put_back, candidate.hint_addr);
-      (void)runtime_.RegisterEndpoints(peer_key, {candidate.hint_addr}, kNotProved);
+      std::erase(put_back, candidate.hint_addr);
+      book(std::move(put_back));
       std::lock_guard lock(stats_mutex_);
       ++reach_held_asked_elsewhere_;
     }
   }
-  if (!candidate.hint_addr.empty() && !put_back) {
+  if (!candidate.hint_addr.empty() && !booked) {
     const pp::amp::PeerLinkSnapshot link = runtime_.GetLinkSnapshot(peer_key);
-    if (!link.has_endpoint) {
-      (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr, kNotProved);
-      registered = true;
-    } else if (candidate.after_failure && link.phase != pp::amp::PeerLinkPhase::Connected &&
-               link.multiaddr != candidate.hint_addr) {
-      // Asked again after a failure (it may have moved): the hint's address is dialled first. A hint is not signed,
-      // so if nobody answers there, the address dialled first before is again (the hint's stays a later candidate).
-      preferred_before = link.multiaddr;
-      (void)runtime_.RegisterEndpoint(peer_key, candidate.hint_addr, kNotProved);
+    // None known for the peer; or asked again after a failure (it may have moved): the hint's address is dialled
+    // first. A hint is not signed, so it never stays in place of the address the peer was known at.
+    if (!link.has_endpoint || (candidate.after_failure && link.phase != pp::amp::PeerLinkPhase::Connected &&
+                               link.multiaddr != candidate.hint_addr)) {
+      book(std::nullopt);
     }
   }
-  if (!note_table && (registered || !preferred_before.empty())) {
-    // A helped walk's asker chose its target, so it chose which hints are dialled: when the ask ends, answered or
-    // not, the dial book is put back as the walk found it (a link it made stays, as Amp's rule is), unless another
-    // address was registered for the peer meanwhile (docs/DHT.md § 8.2).
-    done = [this, peer_key, hint = candidate.hint_addr, preferred_before,
+  auto answered = std::make_shared<bool>(false);
+  if (booked) {
+    // What stays when the ask ends: an address a record held for the peer names (the subject's own word made it
+    // first); for the host's own walk, the address of a peer it answered at that the table holds or that is the walk's
+    // target, and one a link to the peer stands on when it did not answer. A helped walk's asker chose its target, so
+    // it chose which hints are dialled: its book is put back, answered or not (a link it made stays, as Amp's rule
+    // is; docs/DHT.md § 8.2).
+    done = [this, booked, peer_key, target_peer_id, note_table, answered, hint = candidate.hint_addr,
             done = std::move(done)](CodedRoe<DhtLookupAnswer, Err> asked) {
-      // A record held for the peer that names the hint's address keeps it: the subject's own word made it first.
-      if (runtime_.PreferredMultiaddr(peer_key) == hint && !HeldNames(peer_key, hint)) {
-        if (preferred_before.empty()) {
-          runtime_.UnregisterEndpoint(peer_key);
-        } else {
-          (void)runtime_.RegisterEndpoint(peer_key, preferred_before, kNotProved);
-        }
-      }
+      const bool keep = HeldNames(peer_key, hint) ||
+                        (note_table && (*answered ? peer_key == target_peer_id || table_.FindKnown(peer_key).has_value()
+                                                  : runtime_.IsConnected(peer_key)));
+      booked->End(peer_key, keep);
       done(std::move(asked));
     };
   }
@@ -1845,31 +1845,12 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
   auto on = std::make_shared<pp::amp::LinkHandle>();
   Rpc(
       peer_key, request,
-      [this, peer_key, target_peer_id, note_table, hint = candidate.hint_addr, preferred_before, registered, put_back,
-       on, done = std::move(done)](RpcRoe resp) {
+      [this, peer_key, target_peer_id, note_table, answered, on, done = std::move(done)](RpcRoe resp) {
         if (!resp) {
-          // Nobody answered at the hint's address: it does not stay the peer's first for the host's other jobs. Only
-          // while it is still first: an address registered since (a record found) stays. A helped walk's ask puts the
-          // book back on any end (above).
-          const bool hint_first =
-              !runtime_.IsConnected(peer_key) && runtime_.PreferredMultiaddr(peer_key).value_or("") == hint;
-          // A record held for the peer that names the hint's address keeps it: the subject's own word made it first.
-          if (hint_first && !HeldNames(peer_key, hint)) {
-            if (put_back) {
-              if (put_back->empty()) {
-                runtime_.UnregisterEndpoint(peer_key);
-              } else {
-                (void)runtime_.RegisterEndpoints(peer_key, *put_back, kNotProved);
-              }
-            } else if (!preferred_before.empty()) {
-              (void)runtime_.RegisterEndpoint(peer_key, preferred_before, kNotProved);
-            } else if (registered && note_table) {
-              runtime_.UnregisterEndpoint(peer_key);
-            }
-          }
           done(CodedRoe<DhtLookupAnswer, Err>::error(resp.error()));
           return;
         }
+        *answered = true;
         if (resp->getString("op").value_or("") != "find_peer_result") {
           done(CodedRoe<DhtLookupAnswer, Err>::error(FailureFromErrorReply(*resp, "find_peer")));
           return;

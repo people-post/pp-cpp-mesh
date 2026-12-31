@@ -956,6 +956,46 @@ AmpDhtProtocol::FindPeerRoe OwnLookup(Helper& helper, const std::string& target,
   return wait.Wait(std::chrono::seconds(1), AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::Timeout, "unsettled"));
 }
 
+// The host's own walk asks a peer at a hint's address that a record it holds for the peer names, and nobody answers
+// there: the address stays in the dial book, the subject's own word (docs/DHT.md § 4.2).
+TEST(DhtHelpServerTest, AHintAHeldRecordNamesStaysThoughNobodyAnsweredThere) {
+  const Absent x = Absent::Make();
+  Helper helper = Helper::Make(true);
+  helper.RNames({}, {x.Record(5)});
+  ASSERT_TRUE(static_cast<bool>(OwnLookup(helper, x.peer_id, false))) << "B holds x's record";
+  ASSERT_FALSE(helper.h->runtime_b->PreferredMultiaddr(x.peer_id).has_value());
+
+  helper.RNames({{x.peer_id, x.address}});
+  (void)OwnLookup(helper, kNobody, false); // x asked where R named it: nobody answers there
+  EXPECT_EQ(helper.h->runtime_b->PreferredMultiaddr(x.peer_id).value_or(""), x.address);
+}
+
+// A held-down peer the host's own walk asks at an address the mark does not stand on is dialled there alone: the
+// failed dial tries none of the peer's other addresses, a proved one included (docs/DHT.md § 4.2).
+TEST(DhtHelpServerTest, AHeldDownPeerAskedElsewhereIsDialledThereAlone) {
+  const Absent x = Absent::Make();
+  Helper helper = Helper::Make(true, x.HeldDownOnB());
+  pp::amp::AmpRuntime& b = *helper.h->runtime_b;
+  ASSERT_TRUE(static_cast<bool>(b.RegisterEndpoint(x.peer_id, x.address))); // proved: the host's own word
+  const std::string elsewhere =
+      pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(10, 0, 9, 8, 9), x.peer_id).valueOr("");
+  helper.RNames({{x.peer_id, elsewhere}});
+  std::vector<std::vector<std::string>> proved_tried; // each failed dial of x's
+  (void)b.AddLinkEventListener([&](const pp::amp::LinkEvent& event) {
+    if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && event.dial_key == x.peer_id) {
+      proved_tried.push_back(event.proved_addresses_tried);
+    }
+  });
+
+  (void)OwnLookup(helper, kNobody, false);
+  EXPECT_EQ(helper.b->Stats().reach_held_asked_elsewhere, 1u);
+  ASSERT_FALSE(proved_tried.empty()) << "x was dialled where R named it";
+  for (const std::vector<std::string>& tried : proved_tried) {
+    EXPECT_TRUE(tried.empty()) << "a proved address was tried: " << tried.front();
+  }
+  EXPECT_EQ(b.PreferredMultiaddr(x.peer_id).value_or(""), x.address) << "put back";
+}
+
 // A record whose every way this host holds down does not end its own walk, which asks on to its end and keeps it
 // (docs/DHT.md § 4.4). That walk was the one a lookup after a miss would run: the lookup after the dial to it misses
 // answers at once, with no second walk.
