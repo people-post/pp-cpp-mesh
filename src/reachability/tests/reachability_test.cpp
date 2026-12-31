@@ -393,6 +393,7 @@ TEST(ReachabilityTest, AnAdpListenAddressTakesAnotherPortInEveryForm) {
   EXPECT_FALSE(pp::mesh::AdpListenAtPort(at("/dns4/relay.example", 1000), 1001).has_value());
   EXPECT_FALSE(pp::mesh::AdpListenAtPort("/ip4/10.0.0.9/tcp/1000" + peer, 1001).has_value());
   EXPECT_FALSE(pp::mesh::AdpListenAtPort("", 1001).has_value());
+  EXPECT_FALSE(pp::mesh::AdpListenAtPort(at("/ip4/10.0.0.9", 1000), 0).has_value()) << "no port to name";
 
   // A dual-stack wildcard: every address the host builds from it to advertise (its IPv4 and IPv6 ones) names the new
   // port.

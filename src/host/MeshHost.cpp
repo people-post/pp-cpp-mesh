@@ -677,8 +677,12 @@ void MeshHost::OnSocketCheck(const pp::amp::SocketCheck& amp_check) {
 
 void MeshHost::OnAmpPortChanged() {
   // The address the host listened on, at the socket's new port: an attached stack's address keeps its host.
-  auto moved = AdpListenAtPort(AmpListenMultiaddr(), amp_->LocalEndpoint().port);
+  const uint16_t port = amp_->LocalEndpoint().port;
+  auto moved = AdpListenAtPort(AmpListenMultiaddr(), port);
   if (!moved) {
+    // The check still says port_changed: what the host states of its addresses stays at the old port.
+    MeshHostLog().warning << "udp socket reopened on another port (" << port
+                          << "); the listen address cannot follow it and keeps the old port";
     return;
   }
   SetAmpListenMultiaddr(std::move(*moved));

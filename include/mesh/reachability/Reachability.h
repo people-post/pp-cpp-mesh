@@ -254,7 +254,7 @@ std::optional<int> UdpPortFromMultiaddr(const std::string& multiaddr);
 
 /**
  * An ADP listen address at another port: the same host (IPv4, IPv6, or a wildcard of either) and PeerId, `port` in
- * place of its own. Nothing for an address that is not ADP, or names a hostname.
+ * place of its own. Nothing for port 0, or an address that is not ADP or names a hostname.
  */
 std::optional<std::string> AdpListenAtPort(const std::string& listen_multiaddr, uint16_t port);
 

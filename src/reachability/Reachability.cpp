@@ -76,6 +76,9 @@ std::optional<int> UdpPortFromMultiaddr(const std::string& multiaddr) {
 }
 
 std::optional<std::string> AdpListenAtPort(const std::string& listen_multiaddr, const uint16_t port) {
+  if (port == 0) {
+    return std::nullopt; // no port to name
+  }
   auto parsed = pp::amp::ParseAdpMultiaddr(listen_multiaddr);
   if (!parsed || parsed->IsHostname()) {
     return std::nullopt;

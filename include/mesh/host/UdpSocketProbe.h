@@ -53,7 +53,9 @@ struct UdpSocketCheck {
    * the new port: a holder of the address reads it again. A router mapping held for the old port is deleted at the
    * reprobe that follows, which maps the new one. What helpers observed for the old port (their dial-back, a mapped
    * address, the reach verdict) stays among the advertised addresses, beside the new port, until that reprobe ends
-   * (kReachabilityReprobeAfterNetworkChange after the check, then the probe) — as after a network change.
+   * (kReachabilityReprobeAfterNetworkChange after the check, then the probe) — as after a network change. A listen
+   * address that cannot take the new port (the socket says port 0, or the address names a hostname) stays as it was,
+   * and the host logs a warning.
    */
   bool port_changed = false;
   /** Alive now: the first probe, or the one after the reopen, answered. */
