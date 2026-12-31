@@ -357,6 +357,81 @@ TEST(AmpPunchCoordinatorTest, AnIntroducerSwitchedOffRefusesAConnectAndStaysATar
   punch_b.Stop();
 }
 
+// The introducer introduces the PeerId asked for, over a link whose remote is that PeerId: a connect naming another of
+// its keys for the target — one its own book resolves to the target's link — is refused as target unknown, and no
+// link between A and B comes up.
+TEST(AmpPunchCoordinatorTest, AnIntroducerRefusesATargetNamedByAnotherKeyForItsLink) {
+  PunchExpiryStageFixture f;
+  ASSERT_TRUE(PunchExpiryStageFixture::Create(&f));
+  auto& harness = *f.harness;
+  ASSERT_TRUE(static_cast<bool>(harness.runtime_r->RegisterEndpoint("target-key", harness.ma_b)));
+  AmpPunchCoordinator punch_a(*harness.runtime_a);
+  AmpPunchCoordinator punch_i(*harness.runtime_r);
+  AmpPunchCoordinator punch_b(*harness.runtime_b);
+  punch_a.SetLocalCandidateAddrs({harness.ma_a});
+  punch_i.SetLocalCandidateAddrs({harness.ma_r});
+  punch_b.SetLocalCandidateAddrs({harness.ma_b});
+  punch_a.Start();
+  punch_i.Start();
+  punch_b.Start();
+  ASSERT_TRUE(f.AssocAAndBToIntroducer());
+  // The introducer's book names B's link by that key too: the case is real.
+  const std::optional<pp::amp::LinkHandle> by_key = harness.runtime_r->ConnectedLinkFor("target-key");
+  ASSERT_TRUE(by_key.has_value());
+  ASSERT_EQ(harness.runtime_r->SnapshotOf(*by_key)->peer_id, harness.peer_id_b);
+
+  auto refused =
+      test::WhilePumping([&] { return punch_a.TryColdPunch("introducer", "target-key", {harness.ma_a}, 3000); },
+                         MakeTriplePunchPump(harness));
+  ASSERT_FALSE(refused) << "the introducer introduced B under another key";
+  EXPECT_EQ(refused.error().GetCode(), AmpPunchCoordinator::Err::TargetUnknown) << refused.error().message;
+  for (int i = 0; i < 200; ++i) {
+    harness.PumpAll();
+  }
+  EXPECT_EQ(harness.runtime_a->LinksOfPeer(harness.peer_id_b).size(), 0u);
+  EXPECT_EQ(harness.runtime_b->LinksOfPeer(harness.peer_id_a).size(), 0u);
+
+  // By its PeerId, the same target is introduced.
+  auto punched =
+      test::WhilePumping([&] { return punch_a.TryColdPunch("introducer", harness.peer_id_b, {harness.ma_a}, 3000); },
+                         MakeTriplePunchPump(harness));
+  ASSERT_TRUE(static_cast<bool>(punched)) << punched.error().message;
+  EXPECT_TRUE(punched->ok) << punched->error;
+
+  punch_a.Stop();
+  punch_i.Stop();
+  punch_b.Stop();
+}
+
+// The initiator's sync leads with the target's endpoint as the introducer's link to it sees it: a target whose own
+// candidates reach nowhere is still punched to.
+TEST(AmpPunchCoordinatorTest, TheSyncLeadsWithTheTargetEndpointTheIntroducersLinkSees) {
+  PunchExpiryStageFixture f;
+  ASSERT_TRUE(PunchExpiryStageFixture::Create(&f));
+  auto& harness = *f.harness;
+  AmpPunchCoordinator punch_a(*harness.runtime_a);
+  AmpPunchCoordinator punch_i(*harness.runtime_r);
+  AmpPunchCoordinator punch_b(*harness.runtime_b);
+  punch_a.SetLocalCandidateAddrs({harness.ma_a});
+  punch_i.SetLocalCandidateAddrs({harness.ma_r});
+  punch_b.SetLocalCandidateAddrs({f.blackhole_b});
+  punch_a.Start();
+  punch_i.Start();
+  punch_b.Start();
+  ASSERT_TRUE(f.AssocAAndBToIntroducer());
+
+  auto punched =
+      test::WhilePumping([&] { return punch_a.TryColdPunch("introducer", harness.peer_id_b, {harness.ma_a}, 3000); },
+                         MakeTriplePunchPump(harness));
+  ASSERT_TRUE(static_cast<bool>(punched)) << punched.error().message;
+  EXPECT_TRUE(punched->ok) << punched->error;
+  EXPECT_NE(punched->winner_multiaddr, f.blackhole_b);
+
+  punch_a.Stop();
+  punch_i.Stop();
+  punch_b.Stop();
+}
+
 TEST(AmpPunchCoordinatorTest, ContactIntroducerColdPunchConnectsAToB) {
   auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;

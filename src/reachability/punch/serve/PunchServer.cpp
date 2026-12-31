@@ -110,14 +110,26 @@ struct PunchServer::Impl {
     return ma ? std::optional<std::string>(*ma) : std::nullopt;
   }
 
+  /** The endpoint the ADP link `link` sees for its peer — nothing once that link is gone, or for a carried one. */
+  std::optional<std::string> ObservedAddrOfLink(const pp::amp::LinkHandle link) {
+    const std::optional<pp::amp::LinkSnapshotEx> snapshot = runtime->SnapshotOf(link);
+    if (!snapshot || snapshot->transport != pp::amp::TransportClass::Adp || !snapshot->remote) {
+      return std::nullopt;
+    }
+    auto ma = pp::amp::FormatAdpMultiaddr(*snapshot->remote, snapshot->peer_id);
+    return ma ? std::optional<std::string>(*ma) : std::nullopt;
+  }
+
   void SendSyncPair(const std::shared_ptr<pp::amp::ChannelSession>& initiator_session,
                     const std::shared_ptr<pp::amp::ChannelSession>& target_session,
                     const std::string& initiator_peer_id, const std::string& epoch_id, int window_ms,
-                    const PunchConnectRequest& req, const PunchCandidates& candidates) {
-    // Each side bursts to the other's self-reported candidates led by what we observe for it.
+                    const PunchConnectRequest& req, const pp::amp::LinkHandle target_link,
+                    const PunchCandidates& candidates) {
+    // Each side bursts to the other's self-reported candidates led by what we observe for it: the target's from the
+    // link the introduction went over.
     PunchSync sync_to_initiator;
     sync_to_initiator.epoch_id = epoch_id;
-    sync_to_initiator.peer_addrs = WithObservedPunchAddr(ObservedAddrFor(req.target_peer_id), candidates.addrs);
+    sync_to_initiator.peer_addrs = WithObservedPunchAddr(ObservedAddrOfLink(target_link), candidates.addrs);
     sync_to_initiator.window_ms = window_ms;
 
     PunchSync sync_to_target;
@@ -166,18 +178,24 @@ struct PunchServer::Impl {
       return;
     }
     const pp::amp::LinkHandle link = *target_link;
+    // The target is the PeerId asked for: a link found by another of this node's keys for it is not introduced over.
+    if (const std::optional<pp::amp::LinkSnapshotEx> target = runtime->SnapshotOf(link);
+        !target || target->peer_id != req.target_peer_id) {
+      FailSession(initiator_session, epoch_id, PunchRefusal::TargetUnknown, "punch: no link to the target is up");
+      return;
+    }
 
     // The target leg's session, once bound (BindChannel, when its channel opened); empty before.
     auto target_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
     auto target_settled = std::make_shared<std::atomic<bool>>(false);
     auto finish_candidates = [this, target_settled, target_holder, initiator_session, initiator_peer_id, epoch_id,
-                              window_ms, req](CodedRoe<PunchCandidates, PunchErr> value) {
+                              window_ms, req, link](CodedRoe<PunchCandidates, PunchErr> value) {
       if (target_settled->exchange(true, std::memory_order_acq_rel)) {
         return;
       }
       const std::shared_ptr<pp::amp::ChannelSession> target_session = *target_holder; // empty: never bound
       // Stay on strand: candidate frames may arrive under mux — continue via PostStrand.
-      PostStrand([this, target_session, initiator_session, initiator_peer_id, epoch_id, window_ms, req,
+      PostStrand([this, target_session, initiator_session, initiator_peer_id, epoch_id, window_ms, req, link,
                   value = std::move(value)]() mutable {
         if (stopped.load(std::memory_order_acquire) || !runtime) {
           if (target_session) {
@@ -207,7 +225,7 @@ struct PunchServer::Impl {
           FailSession(initiator_session, epoch_id, PunchRefusal::NoCandidates, "punch: target returned no candidates");
           return;
         }
-        SendSyncPair(initiator_session, target_session, initiator_peer_id, epoch_id, window_ms, req, *value);
+        SendSyncPair(initiator_session, target_session, initiator_peer_id, epoch_id, window_ms, req, link, *value);
       });
     };
 
