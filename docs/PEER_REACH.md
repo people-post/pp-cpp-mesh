@@ -188,6 +188,7 @@ One record per PeerId, owned by `MeshConnectivity`, living on the mesh I/O lane,
 | `fails_in_row` | for the retry backoff |
 | `failed_at` | where the last counted failure was: the proved addresses tried, or the lost link's (§ 4.2a) |
 | `unanswered_at` | when a proved address last went unanswered, nobody outside heard: a fact (§ 4.2a, v16.21.0) |
+| `dial_failed_at` | the proved addresses the last failed dial tried (taken or not), and when: a fact (§ 4.2a) |
 
 Facts only: no addresses to dial (the dial book has them; `failed_at` says only where a failure was), nothing a peer
 reports about itself or others.
@@ -290,6 +291,11 @@ address tried (`failures_not_taken_unproven`), silence while no outside peer was
 `PeerReachFacts::unanswered_at_ms` (v16.21.0) keeps when a dial at a proved address last went unanswered while nobody
 outside was heard (a dial that would have been taken had someone outside been heard), a fact for ordering and never a
 verdict: it sets no state and no retry time, the peer is still dialled, and a connect or a network change clears it.
+
+`PeerReachFacts::dial_failed_at` (v16.27.0) keeps the proved addresses the last failed dial of the peer tried, and when
+(`dial_failed_at_ms`), whether the failure was taken or not taken because nobody outside was heard: what a dial here
+just failed at, for a port's lookup after its reach missed (DHT.md § 4.4). It does not judge the peer (the
+down-judgement reads nothing from it), and a connect or a network change clears it.
 
 ### 4.3 Retry
 

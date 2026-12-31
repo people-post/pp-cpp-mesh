@@ -399,7 +399,14 @@ for the peer is what that reach just failed at, if it is the record a lookup's a
 cache. Any other record held (a STORE taken here, a walk of the DHT's own; a lower `seq` held once a higher one
 registered expired, or the same `seq` issued at another time) was not dialled: it is registered and dialled first, with
 no walk and no turn of the minute spent, unless every way it names is one the reach record holds down (a record with
-no way here, as the walk judges it): that one was reached for all the same (v16.23.0), and the lookup looks past it.
+no way here, as the walk judges it): that one was reached for all the same (v16.23.0), and the lookup looks past it. A
+port's lookup after its reach missed also looks past a held record that names no way but those the reach tried here
+(v16.27.0): the proved addresses the reach record's last failed dial of the peer tried
+(`PeerReachFacts::dial_failed_at`, PEER_REACH.md § 4.2a), taken or not, when that dial failed since the open's first
+reach started, and the relays the reach had (`MeshConnectivity::ReachTried`). An address it did not try, or a relay it
+did not have, is a way. Two limits: only the last failed dial counts, so a reach whose rounds dialled different
+addresses leaves the last set alone (one more dial at worst); and a dial reports only the proved addresses it tried, so
+a held record naming an address tried only unproven is dialled once more.
 Two lookups' answers registered out of order cost at most one such dial. The lookup runs with a `seq` floor, the
 held record's (`DhtLookup::Limits::seq_floor`): a record at or below it is nothing found, and the walk goes on
 (helped: the next helper is asked, § 8.4). A newer record answers as any record does. If none turns up, the held
@@ -407,20 +414,25 @@ record answers with `nothing_newer`: it stays held, no miss is kept, and the por
 (`LookUpPeerAfterMiss` answers `known: false`, `nothing_newer`; `known: true` if the walk left the peer connected).
 One such walk a target runs per 60 s (`kNotFoundCacheMs`); another inside that answers the same at once, with no
 walk. A walk nobody answered (refused here before it asked anyone, § 8.2; nobody to ask; no answer heard) does not
-use up the 60 s. A second lookup after a miss while the first still walks answers `nothing_newer` at once: that open
-fails, and the next finds what the first registered. With nothing held it is an ordinary lookup. The floor stays on
+use up the 60 s; one whose asks left and none was answered fails `NobodyAnswered` (v16.27.0), its message the last
+ask's failure. An ask that ended before anything was sent (no address known for the peer, or its not-served hold
+answering for it, § 8.4) did not leave, and the hold's "serves no DHT" is no word given in this walk. A second
+lookup after a miss while the first still walks answers `nothing_newer` at once: that open fails, and the next finds
+what the first registered. With nothing held it is an ordinary lookup. The floor stays on
 this host: nothing on the wire changes. The status counts `after_miss_lookups` and `after_miss_nothing_newer`.
 
-**Beside the reach (v16.25.0).** The port does not wait for the reach's whole budget when the reach record takes one of
-the reach's failed dials (PEER_REACH.md § 4.2a: a proved address was tried, and its answer or its silence counts): at
-that failure it starts the lookup after a miss, and the reach goes on meanwhile. A record the lookup registers is
-newer than what the reach dialled, so the reach's next dial goes where it says (a dial still in flight elsewhere is
-cut: PEER_REACH.md § 4.4). If the reach misses all the same, the port reaches once more, as after any lookup after a
-miss that registered a record; if it misses while the lookup still walks, the lookup's answer decides, as above. One
-that found nothing newer leaves the open with the reach's failure, which says so, as the lookup after the reach does. A
-miss the record does not take (only unproven addresses tried, or silence while nobody outside was heard) starts
-nothing early: the lookup follows the reach, as before. It is still the open's one lookup after a miss; one refused
-here (§ 8.4) is not, and the lookup after the reach asks again.
+**Beside the reach (v16.25.0).** The port does not wait for the reach's whole budget when one of the reach's dials
+fails at a proved address (PEER_REACH.md § 4.2a), whether the record takes its answer or its silence or, since
+v16.27.0, does not take its silence only because nobody outside was heard: at that failure it starts the lookup after
+a miss, and the reach goes on meanwhile. A record the lookup registers is newer than what the reach dialled, so the
+reach's next dial goes where it says (a dial still in flight elsewhere is cut: PEER_REACH.md § 4.4). If the reach
+misses all the same, the port reaches once more, as after any lookup after a miss that registered a record; if it
+misses while the lookup still walks, the lookup's answer decides, as above. One that found nothing newer leaves the
+open with the reach's failure, which says so, as the lookup after the reach does. A miss at unproven addresses only,
+or a carried one, starts nothing early: the lookup follows the reach, as before. At most two walks an open: the early
+one (only after a failed dial at a proved address), handed back once when nobody answered (`NobodyAnswered`,
+v16.27.0: asks left this host and none was answered; this host's own count, never a helper's word) or when refused
+here (§ 8.4), then the one at the reach's end. No hold from either when nobody answered, as above.
 
 An answered record is used only when it reads (§ 4.5a), names the target `peer_id`, is not expired (§ 4.5b), and
 verifies: when its subject answered, under the session's key (which then becomes its `public_key_b64`); otherwise
@@ -693,6 +705,10 @@ A client reads `find_peer_timeout_ms`, `max_concurrent_lookups`, `k_bucket_size`
   flight at once, and a helped walk's dials keep their pace (dials from helping, below).
 - **Load:** nodes answer strangers' `find_peer`; the inbound rate limits stay, plus the per-lookup
   RPC bound.
+- **A lookup nobody answered is handed back (§ 4.4):** the port's lookup beside the reach that ends `NobodyAnswered`
+  gives the open its lookup back, once, and the one at the reach's end walks. With this host's own network down, that
+  is one walk more an open than before, each sent to nobody; the opens are the caller's, and the lookups in flight keep
+  their cap (§ 4.8). Only this host's own count hands it back: any reply, from any peer or helper, is an answer.
 - **Eclipse:** v1 mitigations above; the lab measures how many hostile nodes it takes. The subnet share counts the
   network an entry was last heard from on (§ 4.2 Diversity), and a record cannot point an entry at an IP its peer was
   not heard from on (v16.24.0): every way in takes its address on the IP of the link the word came over, at the link's
@@ -956,11 +972,18 @@ port's side below is the next minor):
 - **`NoHelpers`** (a new `DhtClient::Err`, after `Generic`): `helpers` is empty, or no helper it looked at could be
   asked now. It fails at once and never falls back to the query peers, since the consumer chose whom its lookups go
   to. It is no miss: nothing is negative-cached for the target.
+- **`NobodyAnswered`** (a new `DhtClient::Err`, v16.27.0, after `NoHelpers`): a lookup's asks left this host and none
+  was answered: no query peer a walk asked replied (§ 4.4), or no helper a helped lookup asked replied, whatever the
+  reason (no reply in time, the link failed, the channel ended with no reply: `ChannelFailed`). With no ask sent it is
+  `NoHelpers`, or `InvalidRequest` for a walk with nobody to ask, as before. A reply of any kind is an answer: an
+  error reply or one that does not read (`ProtocolError`), a refusal (`VersionMismatch`, `NotServed`), a helper's
+  unfinished walk. The lookup then fails as the last one said. It is no miss: nothing is kept for the target, and a
+  lookup after a miss gives its minute back (§ 4.4).
 - **A whole lookup's time** is at most 24 s (`kHelpedLookupBudgetMs`): the first helper and its one ask again, then
-  one more. At it the lookup fails `Timeout`, which is no miss either (nothing is negative-cached), and the ask still
-  in flight is let go: its channel closes, which ends the ask at the helper too and frees its slot there. A walk still
-  settling at that helper keeps what it finds for this asker (§ 8.6), so the next lookup of the target is answered
-  from it.
+  one more. At it the lookup fails `Timeout` (`NobodyAnswered` if no helper replied), which is no miss either
+  (nothing is negative-cached), and the ask still in flight is let go: its channel closes, which ends the ask at the
+  helper too and frees its slot there. A walk still settling at that helper keeps what it finds for this asker
+  (§ 8.6), so the next lookup of the target is answered from it.
 - **The asker's link.** Its ask waits up to 10 s (`kHelpedAskTimeoutMs`) and its channel holds the link warm until
   answered, as the helper's does (§ 8.2), and lets it go on any way out.
 - **Which helper first** (`AmpDhtProtocolConfig::helper_order`, the consumer's choice):

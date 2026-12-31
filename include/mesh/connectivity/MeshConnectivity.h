@@ -298,6 +298,12 @@ public:
      * dialled again for it.
      */
     bool nothing_newer = false;
+    /**
+     * The lookup ran and had no word on the peer: nobody it asked answered (or it had nobody to ask; DHT.md § 4.4: such
+     * a walk keeps no miss and spends no minute). `known` is false. A port's lookup beside its reach hands the open's
+     * lookup back once then.
+     */
+    bool nobody_answered = false;
   };
   /** LookUpPeer, answering what it learned beside `known`. */
   void LookUpPeerFound(const std::string& peer_id, std::function<void(PeerLookUp)> done);
@@ -307,6 +313,17 @@ public:
    * DHT held does not answer; a newer one is registered as LookUpPeerFound registers, else `nothing_newer`.
    */
   void LookUpPeerAfterMiss(const std::string& peer_id, std::function<void(PeerLookUp)> done);
+  /** What the reach that missed tried: since when (PeerReachRecord::NowMs) and the relays it had for the peer. */
+  struct ReachTried {
+    int64_t since_ms = 0;
+    std::vector<std::string> relays;
+  };
+  /**
+   * LookUpPeerAfterMiss for a reach that tried `tried`: a record held that names no way but those this reach tried here
+   * (the addresses the peer reach record's last failed dial tried, PeerReachFacts::dial_failed_at, since
+   * `tried.since_ms`; the relays `tried.relays`) was dialled in effect, and the walk looks past it (docs/DHT.md § 4.4).
+   */
+  void LookUpPeerAfterMiss(const std::string& peer_id, ReachTried tried, std::function<void(PeerLookUp)> done);
   /**
    * Tests: each LookUpPeerAfterMiss from now on is handed to `hold` as `go` and starts only when the test calls it
    * (any thread, at most once, while this lives); none (empty) lets them run at once again. Any thread.
@@ -350,14 +367,15 @@ public:
   std::vector<std::string> ChoosePeers(const std::vector<std::string>& candidates, size_t max) const;
 
 private:
-  friend class MeshPort; // WatchTakenMiss: the port's, not API
+  friend class MeshPort; // WatchDialMiss: the port's, not API
 
   /**
-   * `on_taken` once, on the io lane, when the record takes a failed dial to `peer_id` (one it counts: a proved address
-   * tried, PEER_REACH.md § 4.2a), while the returned token lives. A port's open watches its peer while its reach runs:
-   * the lookup after a miss starts then, beside the reach (docs/DHT.md § 4.4). Any thread.
+   * `on_missed` once, on the io lane, when a dial to `peer_id` fails at a proved address (PEER_REACH.md § 4.2a: one the
+   * record takes, or one it does not take only because nobody outside was heard; not a carried, yielding or
+   * unproven-only dial), while the returned token lives. A port's open watches its peer while its reach runs: the
+   * lookup after a miss starts then, beside the reach (docs/DHT.md § 4.4). Any thread.
    */
-  std::shared_ptr<void> WatchTakenMiss(const std::string& peer_id, std::function<void()> on_taken);
+  std::shared_ptr<void> WatchDialMiss(const std::string& peer_id, std::function<void()> on_missed);
   MeshHost* mesh() const { return deps_.mesh ? deps_.mesh() : nullptr; }
   std::shared_ptr<pp::SerialExecutor> StateLane() const;
   void SetStateLane(std::shared_ptr<pp::SerialExecutor> lane);
@@ -439,7 +457,13 @@ private:
   bool NewerThanRegisteredOnLane(const std::string& peer_id, RegisteredRecord record) const;
   void RegisterPeerRelaysOnLane(const std::string& peer_id, const std::vector<std::string>& relays);
   /** LookUpPeerFound and LookUpPeerAfterMiss. */
-  void LookUpPeerIn(const std::string& peer_id, bool after_miss, std::function<void(PeerLookUp)> done);
+  void LookUpPeerIn(const std::string& peer_id, bool after_miss, std::optional<ReachTried> tried,
+                    std::function<void(PeerLookUp)> done);
+  void LookUpAfterMissHeld(const std::string& peer_id, std::optional<ReachTried> tried,
+                           std::function<void(PeerLookUp)> done);
+  /** The record held has no way here: held down (AmpDhtProtocol::NoWayHere), or, with `tried`, tried by the reach. */
+  bool NoWayHereOnLane(const AmpDhtProtocol& dht, const PeerRoutingRecord& held,
+                       const std::optional<ReachTried>& tried) const;
   mutable std::mutex listen_book_mu_;
   std::shared_ptr<const ListenBook> listen_book_ = std::make_shared<const ListenBook>();
   mutable std::mutex hop_policy_mu_;
@@ -470,14 +494,14 @@ private:
   std::function<void(std::function<void()> go)> test_after_miss_hold_; // test_hold_mu_
   /** Shared with the link listener, which lives as long as the Amp stack it was added to. */
   std::shared_ptr<PeerReachRecord> reach_record_ = std::make_shared<PeerReachRecord>();
-  /** WatchTakenMiss's watchers by peer; the reach record's listener holds it too (it outlives this). */
-  struct TakenMissWatchers {
+  /** WatchDialMiss's watchers by peer; the reach record's listener holds it too (it outlives this). */
+  struct DialMissWatchers {
     std::mutex mu;
     std::unordered_multimap<std::string, std::weak_ptr<std::function<void()>>> by_peer; // mu
     /** The live watchers of `peer_id`, taken out: each is told once. */
     std::vector<std::shared_ptr<std::function<void()>>> Take(const std::string& peer_id);
   };
-  std::shared_ptr<TakenMissWatchers> taken_miss_watchers_ = std::make_shared<TakenMissWatchers>();
+  std::shared_ptr<DialMissWatchers> dial_miss_watchers_ = std::make_shared<DialMissWatchers>();
   const void* reach_record_amp_ = nullptr; // the Amp stack already feeding it (edges only)
   PunchIntroducerWalk punch_;
   CircuitRendezvousCoordinator rendezvous_;

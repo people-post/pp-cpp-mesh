@@ -68,6 +68,15 @@ struct PeerReachFacts {
    * Any Connected clears it; it belongs to the network it was set on (after a local network change it reads 0).
    */
   int64_t unanswered_at_ms = 0;
+  /**
+   * The proved addresses the last failed dial tried (LinkEvent::proved_addresses_tried), whether the failure was taken
+   * (silence, a proved answer) or not taken because nobody outside was heard (not carried, not yielding), and when (the
+   * record's clock, ms; 0 when none). What a dial here just failed at, for the lookup after a miss (docs/DHT.md § 4.4):
+   * it does not judge the peer, and the down-judgement reads nothing from it. Any Connected clears it; it belongs to
+   * the network it was set on (after a local network change it reads empty).
+   */
+  std::vector<std::string> dial_failed_at;
+  int64_t dial_failed_at_ms = 0;
 };
 
 /** Failures the record was told of, and why some were not taken (docs/PEER_REACH.md § 4). */
@@ -125,6 +134,7 @@ private:
     PeerReachFacts facts;
     uint64_t down_network_gen = 0;
     uint64_t unanswered_network_gen = 0;
+    uint64_t dial_failed_network_gen = 0;
     int64_t touched_ms = 0;
   };
 
@@ -137,6 +147,9 @@ private:
             std::vector<std::string> failed_at, bool answer);
   /** A failed dial at a proved address, not carried, not taken because nobody outside was heard. */
   void NoteUnanswered(const std::string& peer_id, int64_t now_ms, uint64_t network_gen);
+  /** A failed dial's proved addresses, taken or not taken because nobody outside was heard (`dial_failed_at`). */
+  void NoteDialFailedAt(const std::string& peer_id, std::vector<std::string> tried, int64_t now_ms,
+                        uint64_t network_gen);
   /** Whether a failure event says anything of its peer (None); counts the reason when not. */
   NotTaken Says(const pp::amp::LinkEvent& event);
   static PeerReachFacts AsOf(const Entry& entry, uint64_t network_gen);

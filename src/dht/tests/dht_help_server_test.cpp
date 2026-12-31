@@ -698,6 +698,35 @@ TEST(DhtHelpServerTest, AWalkWhoseAsksWereRefusedHereSaysItDidNotWalk) {
   EXPECT_EQ(helper.b->Stats().asks_refused_here, refused);
 }
 
+// The host's own walk whose every ask this host refused itself (its one dial slot taken, and R needs a dial) sent
+// nothing: it is no NobodyAnswered, which counts only asks that left this host (docs/DHT.md § 8.4).
+TEST(DhtHelpServerTest, AnOwnWalkWhoseAsksWereAllRefusedHereIsNoNobodyAnswered) {
+  Helper helper = Helper::Make(true, {}, [](pp::amp::PeerLinkConfig& c) { c.max_concurrent_dials = 1; });
+  test::AmpMeshTripleHarness& h = *helper.h;
+  (void)h.runtime_b->RequestDropLink(h.peer_id_r); // so asking R needs a dial
+  h.PumpUntil([&] { return !h.runtime_b->IsConnected(h.peer_id_r); });
+  ASSERT_FALSE(h.runtime_b->IsConnected(h.peer_id_r));
+  // B's one dial slot: its own dial to an address nobody answers at.
+  const auto nowhere = pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(10, 0, 9, 9, 9), kNobodyElse);
+  ASSERT_TRUE(static_cast<bool>(nowhere));
+  ASSERT_TRUE(static_cast<bool>(h.runtime_b->RegisterEndpoint("nowhere", *nowhere)));
+  h.runtime_b->EnsureAssociation("nowhere", [](pp::amp::LinkRoe) {});
+  h.PumpAll();
+  const uint64_t refused = helper.b->Stats().asks_refused_here;
+  const uint64_t r_asked = helper.r->Stats().inbound_find_peer;
+
+  SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+  helper.b->FindPeer(kNobody, [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
+  h.PumpUntil([&] { return wait.IsSettled(); }, 20'000);
+  ASSERT_TRUE(wait.IsSettled());
+  const AmpDhtProtocol::FindPeerRoe found =
+      wait.Wait(std::chrono::milliseconds(0), AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::Generic, "unset"));
+  ASSERT_FALSE(found);
+  EXPECT_GT(helper.b->Stats().asks_refused_here, refused) << "R's ask was refused here";
+  EXPECT_EQ(helper.r->Stats().inbound_find_peer, r_asked) << "nothing reached R";
+  EXPECT_EQ(found.error().GetCode(), AmpDhtProtocol::Err::ConcurrencyLimit) << found.error().message;
+}
+
 // A walk that could not ask one of the closest it knew (refused here) has not looked there: no record is no miss.
 // Answered not walked, and nothing kept for the asker (§ 8.2).
 TEST(DhtHelpServerTest, AHelpedWalkThatSkippedOneOfTheClosestKeepsNoMiss) {

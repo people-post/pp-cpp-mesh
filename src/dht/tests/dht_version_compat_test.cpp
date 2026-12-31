@@ -197,6 +197,23 @@ protected:
     return wait.Wait(std::chrono::seconds(5), AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::Timeout, "unsettled"));
   }
 
+  /** Find, pumping up to `within_ms` (a walk that waits out a silent peer's ask). */
+  AmpDhtProtocol::FindPeerRoe FindWithin(AmpDhtProtocol& client, const std::string& target, const int within_ms) {
+    SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+    client.FindPeer(target, [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); });
+    h_->PumpUntil([&]() { return wait.IsSettled(); }, within_ms);
+    return wait.Wait(std::chrono::seconds(5), AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::Timeout, "unsettled"));
+  }
+
+  /** "silent": a query peer at an address where nothing answers. */
+  void RegisterSilent() {
+    pp::adp::IpEndpoint nowhere = h_->addr_b;
+    nowhere.port = static_cast<uint16_t>(nowhere.port + 1000);
+    const auto at = pp::amp::FormatAdpMultiaddr(nowhere, "QmSilentQueryPeer");
+    ASSERT_TRUE(static_cast<bool>(at));
+    ASSERT_TRUE(static_cast<bool>(h_->runtime_a->RegisterEndpoint("silent", *at)));
+  }
+
   std::unique_ptr<test::AmpMeshHarness> h_;
   std::vector<std::shared_ptr<pp::amp::ChannelSession>> fake_sessions_;
 };
@@ -360,6 +377,22 @@ TEST_F(DhtVersionCompatTest, ASeedsBadVersionIsAVersionMismatchNotAProtocolError
   h_->runtime_b->RemoveProtocolHandler(kDhtProtocolId);
 }
 
+// A query peer's error reply is its answer: the walk fails as it said, never NobodyAnswered (docs/DHT.md § 8.4).
+TEST_F(DhtVersionCompatTest, AWalkWhoseOnlyPeerRepliedWithAnErrorFailsAsItSaid) {
+  FakeSeed([](const common::Object& request) {
+    return R"({"op":"error","req_id":")" + request.getString("req_id").value_or("") +
+           R"(","version":1,"code":"busy","message":"busy"})";
+  });
+  AmpDhtProtocol client(*h_->runtime_a);
+  client.Configure(ClientConfig(false));
+  client.Start();
+  auto found = Find(client, "QmSomeone");
+  ASSERT_FALSE(static_cast<bool>(found));
+  EXPECT_EQ(found.error().GetCode(), DhtClient::Err::ProtocolError) << found.error().message;
+  client.Stop();
+  h_->runtime_b->RemoveProtocolHandler(kDhtProtocolId);
+}
+
 TEST_F(DhtVersionCompatTest, APeerThatServesNoDhtIsNotServed) {
   h_->runtime_b->SetRefuseUnhandledOpens(true); // as a product host does: no handler, OpenAck "no handler"
   AmpDhtProtocol client(*h_->runtime_a);
@@ -402,6 +435,40 @@ TEST_F(DhtVersionCompatTest, APeerThatServesNoDhtIsHeldUntilItsOffersChange) {
   ASSERT_FALSE(static_cast<bool>(asked));
   EXPECT_EQ(asked.error().GetCode(), DhtClient::Err::VersionMismatch) << asked.error().message;
   EXPECT_FALSE(fake_sessions_.empty());
+  client.Stop();
+}
+
+// A peer under its not-served hold gave no word in this walk (the hold answered for it, nothing was sent): with the
+// other query peer silent, nobody answered (docs/DHT.md § 8.4).
+TEST_F(DhtVersionCompatTest, AWalkWhosePeerIsHeldAsServingNoDhtAndTheRestSilentIsNobodyAnswered) {
+  h_->runtime_b->SetRefuseUnhandledOpens(true); // B serves no DHT
+  RegisterSilent();
+  AmpDhtProtocolConfig cfg = ClientConfig(false);
+  cfg.query_peer_keys = {"seed", "silent"};
+  AmpDhtProtocol client(*h_->runtime_a);
+  client.Configure(cfg);
+  client.Start();
+  auto first = FindWithin(client, "QmSomeone", 40'000);
+  ASSERT_FALSE(static_cast<bool>(first));
+  EXPECT_NE(first.error().GetCode(), DhtClient::Err::NobodyAnswered) << "B said it serves no DHT, in this walk";
+
+  auto held = FindWithin(client, "QmSomeone", 40'000);
+  ASSERT_FALSE(static_cast<bool>(held));
+  EXPECT_EQ(held.error().GetCode(), DhtClient::Err::NobodyAnswered) << held.error().message;
+  client.Stop();
+}
+
+// A walk whose every ask ended before anything left this host (no address known for its one query peer) sent nothing:
+// no NobodyAnswered, which counts only asks that left (docs/DHT.md § 8.4).
+TEST_F(DhtVersionCompatTest, AWalkWhoseAsksAllEndedHereIsNoNobodyAnswered) {
+  AmpDhtProtocolConfig cfg = ClientConfig(false);
+  cfg.query_peer_keys = {"unlisted"}; // no endpoint registered for it
+  AmpDhtProtocol client(*h_->runtime_a);
+  client.Configure(cfg);
+  client.Start();
+  auto found = FindWithin(client, "QmSomeone", 40'000);
+  ASSERT_FALSE(static_cast<bool>(found));
+  EXPECT_NE(found.error().GetCode(), DhtClient::Err::NobodyAnswered) << found.error().message;
   client.Stop();
 }
 

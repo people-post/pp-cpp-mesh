@@ -68,6 +68,15 @@ public:
      * Generic, so the values before it keep their numbers.
      */
     NoHelpers,
+    /**
+     * A lookup's asks left this host and none was answered: no query peer a walk asked, no helper a helped lookup
+     * asked, replied at all (docs/DHT.md § 4.4). This host's own count, never a helper's word: a reply of any kind, a
+     * refusal or an error reply included (IsPeersWord), is an answer. The message is the last ask's failure. No miss,
+     * as `Timeout` is not. After `NoHelpers`. Asks this host refused itself (IsLocalRefusal) or that ended here
+     * (EndedHere: no address known, the not-served hold) never left: a walk all of whose asks were refused here fails
+     * `ConcurrencyLimit`, a helped lookup `NoHelpers`.
+     */
+    NobodyAnswered,
   };
 
   using Failure = CodedFailure<Err>;
@@ -156,10 +165,21 @@ public:
   /** An ask that failed this way is a refusal, not silence: the peer answered that it cannot serve us. */
   static bool IsRefusal(Err code) { return code == Err::VersionMismatch || code == Err::NotServed; }
   /**
+   * An ask that failed this way was answered all the same: the peer refused it (IsRefusal) or replied with what this
+   * host cannot use (ProtocolError: an error reply, or one that does not read). Not NobodyAnswered (docs/DHT.md § 8.4).
+   */
+  static bool IsPeersWord(Err code) { return IsRefusal(code) || code == Err::ProtocolError; }
+  /**
    * An ask that failed this way never left this host: its own link caps (or a yielding dial's headroom) or the help
    * pace refused it. No fact about the peer: a walk counts it not asked (DhtLookupReply::NotAsked).
    */
   static bool IsLocalRefusal(Err code) { return code == Err::ConcurrencyLimit; }
+  /**
+   * An ask that ended before anything left this host, with no word of the peer's in it: the client stopped, no address
+   * is known for the peer (EndpointNotRegistered), or the peer's not-served hold answered for it (`NotServed` from the
+   * hold, not from the peer). Neither a reply nor an ask that left: the walk and the helped lookup read it alike.
+   */
+  static bool EndedHere(const Failure& failure);
   /** What a `ping` learned of the peer it went to. */
   enum class PingHeard {
     /** It answered as itself and takes part. */
@@ -300,6 +320,11 @@ public:
    * (docs/DHT.md § 4.4). Never with the reach record unwired.
    */
   bool NoWayHere(const PeerRoutingRecord& record) const;
+  /**
+   * As above, with a second source: a way is also no way when the reach that just missed tried it here (`tried`, the
+   * same address as HoldsAt compares; a relay it had). The subject needs no hold then: the reach missed it.
+   */
+  bool NoWayHere(const PeerRoutingRecord& record, const DhtTriedHere& tried) const;
   /** What a walk for `asker` already found for `target_peer_id` or missed (docs/DHT.md § 8.6): that asker's only. */
   struct HelpHeld {
     /** Empty: a miss still in this asker's negative cache. */
@@ -358,6 +383,13 @@ private:
     Failure last_failure = Failure::Of(Err::NotFound, "find_peer not found");
     /** Asks that failed as refusals (`IsRefusal`): the peer cannot serve us, it did not just stay silent. */
     size_t refused = 0;
+    /**
+     * Asks that failed with the peer's word (`IsPeersWord`), given to this ask: replied, though not with an answer the
+     * walk could use. One that ended here (EndedHere) is not counted.
+     */
+    size_t said = 0;
+    /** Asks that ended before anything left this host (EndedHere): of `asked`, beside `not_asked`. */
+    size_t ended_here = 0;
   };
   /**
    * A `DhtLookup` toward `target_peer_id` from the query peers and the table (no cache, no cap), asking for `budget`.

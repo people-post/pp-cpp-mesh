@@ -240,19 +240,19 @@ PeerReachFacts MeshConnectivity::ReachFacts(const std::string& peer_id) const {
   return reach_record_->Facts(peer_id, NetworkGeneration());
 }
 
-std::shared_ptr<void> MeshConnectivity::WatchTakenMiss(const std::string& peer_id, std::function<void()> on_taken) {
-  if (peer_id.empty() || !on_taken) {
+std::shared_ptr<void> MeshConnectivity::WatchDialMiss(const std::string& peer_id, std::function<void()> on_missed) {
+  if (peer_id.empty() || !on_missed) {
     return nullptr;
   }
-  auto watch = std::make_shared<std::function<void()>>(std::move(on_taken));
-  std::lock_guard lock(taken_miss_watchers_->mu);
-  auto& by_peer = taken_miss_watchers_->by_peer;
+  auto watch = std::make_shared<std::function<void()>>(std::move(on_missed));
+  std::lock_guard lock(dial_miss_watchers_->mu);
+  auto& by_peer = dial_miss_watchers_->by_peer;
   std::erase_if(by_peer, [](const auto& entry) { return entry.second.expired(); });
   by_peer.emplace(peer_id, watch);
   return watch;
 }
 
-std::vector<std::shared_ptr<std::function<void()>>> MeshConnectivity::TakenMissWatchers::Take(
+std::vector<std::shared_ptr<std::function<void()>>> MeshConnectivity::DialMissWatchers::Take(
     const std::string& peer_id) {
   std::vector<std::shared_ptr<std::function<void()>>> live;
   std::lock_guard lock(mu);
@@ -288,14 +288,20 @@ void MeshConnectivity::WireReachRecord(MeshHost* m) {
   reach_record_amp_ = amp;
   // The listener dies with this Amp stack; it holds the record (not this) and the host, which owns
   // the stack. Link events arrive on the io lane.
-  (void)amp->Runtime().AddLinkEventListener([record = reach_record_, watchers = taken_miss_watchers_,
+  (void)amp->Runtime().AddLinkEventListener([record = reach_record_, watchers = dial_miss_watchers_,
                                              m](const pp::amp::LinkEvent& event) {
     const std::string peer = !event.peer_id.empty() ? event.peer_id : event.dial_key;
     const uint64_t gen = m->NetworkChangeGeneration();
     const PeerReachState before = record->Facts(peer, gen).state;
-    const uint64_t taken_before = record->Stats().failures_taken;
+    // A dial that failed at a proved address: one the record took, or one it did not take only because nobody outside
+    // was heard (WatchDialMiss).
+    const auto missed = [&record] {
+      const PeerReachRecordStats stats = record->Stats();
+      return stats.failures_taken + stats.failures_not_taken_nobody_heard;
+    };
+    const uint64_t missed_before = missed();
     record->OnLinkEvent(event, PeerReachRecord::NowMs(), gen);
-    if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && record->Stats().failures_taken > taken_before) {
+    if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && missed() > missed_before) {
       for (const auto& told : watchers->Take(peer)) {
         (*told)();
       }
@@ -794,20 +800,47 @@ void MeshConnectivity::LookUpPeer(const std::string& peer_id, std::function<void
 }
 
 void MeshConnectivity::LookUpPeerFound(const std::string& peer_id, std::function<void(PeerLookUp)> done) {
-  LookUpPeerIn(peer_id, false, std::move(done));
+  LookUpPeerIn(peer_id, false, std::nullopt, std::move(done));
 }
 
 void MeshConnectivity::LookUpPeerAfterMiss(const std::string& peer_id, std::function<void(PeerLookUp)> done) {
+  LookUpAfterMissHeld(peer_id, std::nullopt, std::move(done));
+}
+
+void MeshConnectivity::LookUpPeerAfterMiss(const std::string& peer_id, ReachTried tried,
+                                           std::function<void(PeerLookUp)> done) {
+  LookUpAfterMissHeld(peer_id, std::move(tried), std::move(done));
+}
+
+void MeshConnectivity::LookUpAfterMissHeld(const std::string& peer_id, std::optional<ReachTried> tried,
+                                           std::function<void(PeerLookUp)> done) {
   std::function<void(std::function<void()>)> hold;
   {
     std::lock_guard lock(test_hold_mu_);
     hold = test_after_miss_hold_;
   }
   if (hold) {
-    hold([this, peer_id, done = std::move(done)]() mutable { LookUpPeerIn(peer_id, true, std::move(done)); });
+    hold([this, peer_id, tried = std::move(tried), done = std::move(done)]() mutable {
+      LookUpPeerIn(peer_id, true, std::move(tried), std::move(done));
+    });
     return;
   }
-  LookUpPeerIn(peer_id, true, std::move(done));
+  LookUpPeerIn(peer_id, true, std::move(tried), std::move(done));
+}
+
+bool MeshConnectivity::NoWayHereOnLane(const AmpDhtProtocol& dht, const PeerRoutingRecord& held,
+                                       const std::optional<ReachTried>& tried) const {
+  if (!tried || tried->since_ms <= 0) {
+    return dht.NoWayHere(held); // no reach started: it tried nothing
+  }
+  DhtTriedHere here;
+  here.relays = tried->relays;
+  // What the last failed dial tried, if it failed since this reach started: an older one may be another reach's.
+  if (const PeerReachFacts facts = ReachFacts(held.peer_id);
+      facts.dial_failed_at_ms > 0 && facts.dial_failed_at_ms >= tried->since_ms) {
+    here.addresses = facts.dial_failed_at;
+  }
+  return dht.NoWayHere(held, here);
 }
 
 void MeshConnectivity::HoldLookUpsAfterMissForTest(std::function<void(std::function<void()> go)> hold) {
@@ -815,7 +848,7 @@ void MeshConnectivity::HoldLookUpsAfterMissForTest(std::function<void(std::funct
   test_after_miss_hold_ = std::move(hold);
 }
 
-void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after_miss,
+void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after_miss, std::optional<ReachTried> tried,
                                     std::function<void(PeerLookUp)> done) {
   // Held until answered (v11.4.1): an edge that invalidates the wiring answers what is still pending not known.
   auto pending = lookups_.Hold(std::move(done), AnswerNotKnown);
@@ -829,7 +862,7 @@ void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after
     found.helper = std::move(helper);
     return found;
   };
-  Post([this, peer_id, after_miss, tell, known]() {
+  Post([this, peer_id, after_miss, tried = std::move(tried), tell, known]() {
     IDialRegistry* dial = Dial();
     MeshHost* m = wired_ ? mesh() : nullptr;
     if (peer_id.empty() || !dial || !m) {
@@ -849,9 +882,10 @@ void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after
     if (after_miss) {
       // The record held is what the reach failed at only if it is the one a lookup registered last. Another (a STORE
       // taken here, a walk of the DHT's own) is registered now and dialled, with no walk, unless every way it names is
-      // one the reach record holds down: then it was dialled in effect, and the walk looks past it (docs/DHT.md § 4.4).
+      // one the reach record holds down or this reach tried here: then it was dialled in effect, and the walk looks
+      // past it (docs/DHT.md § 4.4).
       if (std::optional<PeerRoutingRecord> held = dht->LocalRecord(peer_id);
-          held && !DhtRegisteredOnLane(peer_id, {held->seq, held->issued_at}) && !dht->NoWayHere(*held)) {
+          held && !DhtRegisteredOnLane(peer_id, {held->seq, held->issued_at}) && !NoWayHereOnLane(*dht, *held, tried)) {
         const std::vector<std::string> relays = PeerRoutingRecordRelays(*held);
         if (!held->multiaddrs.empty() || !relays.empty()) {
           log().info << "DHT lookup after a miss: the record held was not dialled yet peer=" << logging::LogId(peer_id);
@@ -900,7 +934,9 @@ void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after
       if (!found || (found.value().record.multiaddrs.empty() && relays.empty())) {
         log().info << "DHT lookup found no address peer=" << logging::LogId(peer_id)
                    << (found ? std::string() : " error=" + found.error().message);
-        Post([tell, known]() { tell(known(false)); });
+        PeerLookUp none = known(false);
+        none.nobody_answered = !found && found.error().GetCode() == AmpDhtProtocol::Err::NobodyAnswered;
+        Post([tell, none]() { tell(none); });
         return;
       }
       // The helper as a relay is keyed: by the PeerId of the link its dial key reaches (an alias or an address names

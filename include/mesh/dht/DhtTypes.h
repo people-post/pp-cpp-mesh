@@ -252,6 +252,16 @@ struct DhtOpsStats {
   bool reach_wired = false;
 };
 
+/**
+ * What a reach that just missed a peer tried here (docs/DHT.md § 4.4), for the lookup after its miss: the addresses
+ * its last failed dial of the peer tried (proved ones; PeerReachFacts::dial_failed_at, since the reach started) and the
+ * relays it had for the peer. A held record that names no other way was dialled in effect (DhtClient::NoWayHere).
+ */
+struct DhtTriedHere {
+  std::vector<std::string> addresses;
+  std::vector<std::string> relays;
+};
+
 /** What the reach record holds against a peer it holds down (docs/DHT.md § 4.2, Liveness). */
 struct DhtReachMark {
   /** Failures taken in a row (the record's `fails_in_row`). */
