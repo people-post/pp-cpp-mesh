@@ -264,16 +264,15 @@ public:
   }
 
   void EnsureExistingAssociation(const std::string& peer_key, std::string refused, LinkCb on_complete) override {
-    OnLane("ensure an existing association", [&runtime = runtime_, peer_key, refused = std::move(refused),
-                                              on_complete = std::move(on_complete)] {
-      if (!runtime.IsConnected(peer_key)) { // checked where the link is used: no link, no dial
-        if (on_complete) {
-          on_complete(Failure::Of(Err::EndpointNotRegistered, refused));
-        }
-        return;
-      }
-      runtime.EnsureAssociation(peer_key, [on_complete](pp::amp::LinkRoe result) { on_complete(ToLinkRoe(result)); });
-    });
+    OnLane("ensure an existing association",
+           [&runtime = runtime_, peer_key, refused = std::move(refused), on_complete = std::move(on_complete)] {
+             if (!on_complete) {
+               return;
+             }
+             // Checked where the link is used: no link, no dial. A link that is up answers, and nothing here dials.
+             on_complete(runtime.IsConnected(peer_key) ? LinkRoe()
+                                                       : LinkRoe(Failure::Of(Err::EndpointNotRegistered, refused)));
+           });
   }
 
   void OpenChannelOnExistingLink(const std::string& peer_key, const std::string& protocol_id,
