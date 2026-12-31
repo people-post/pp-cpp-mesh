@@ -36,6 +36,11 @@ bool ExistingLinkOnly(const PeerReachRequest& request) {
   return request.mode == PeerReachMode::ExistingLinkOnly;
 }
 
+/** ExistingLinkOnly: the link to the peer went before its channel opened. */
+PortOpenFailure ExistingLinkWent() {
+  return Fail(PortOpenErr::NoAddress, "mesh port: the link to the peer went (existing link only)");
+}
+
 } // namespace
 
 PortOpenErr PortOpenErrOf(const PeerReachCoordinator::Err err) {
@@ -719,6 +724,14 @@ PeerLinkKind MeshPort::KindOf(const std::string& peer_id, const pp::amp::LinkHan
   return PeerLinkKind::Unknown;
 }
 
+std::optional<pp::amp::LinkHandle> MeshPort::ConnectedLinkOf(const std::string& peer_id) const {
+  std::lock_guard lock(mu_);
+  if (!mesh_ || !MeshHostInternal::Amp(*mesh_)) {
+    return std::nullopt;
+  }
+  return MeshHostInternal::Amp(*mesh_)->Runtime().ConnectedLinkFor(peer_id);
+}
+
 std::optional<pp::amp::LinkHandle> MeshPort::RelayedLinkOf(const std::string& peer_id) const {
   std::lock_guard lock(mu_);
   if (!mesh_ || !MeshHostInternal::Amp(*mesh_)) {
@@ -786,15 +799,32 @@ void MeshPort::OpenThroughAmp(const AttemptPtr& attempt) {
               std::move(opened_cb));
     return;
   }
-  // By the peer's key, never by the link the reach found: Amp opens on the peer's Connected link (OpenChannel's rule),
-  // so a channel opened while relayed stays on its link when a direct one lands, and the next open goes direct.
-  // ExistingLinkOnly stays on what its reach found: an open whose link went is not dialed again.
   const std::string& key = attempt->peer_id;
-  if (ExistingLinkOnly(attempt->request) && !IsConnected(key)) {
-    Forget(attempt);
-    (void)attempt->Answer(Fail(PortOpenErr::NoAddress, "mesh port: the link to the peer went (existing link only)"));
+  if (ExistingLinkOnly(attempt->request)) {
+    // On the link up now, taken here on the lane: Amp's open on a link starts no dial. A link that goes before the
+    // channel opens answers as one that went before this check. The channel stays on that link.
+    const auto link = ConnectedLinkOf(key);
+    if (!link) {
+      Forget(attempt);
+      (void)attempt->Answer(ExistingLinkWent());
+      return;
+    }
+    auto on_link = [opened_cb = std::move(opened_cb)](PortOpenRoe opened) mutable {
+      if (!opened && opened.error().GetCode() == PortOpenErr::LinkGone) {
+        opened_cb(ExistingLinkWent());
+        return;
+      }
+      opened_cb(std::move(opened));
+    };
+    if (attempt->cls) {
+      amp->Open(*link, *attempt->cls, remaining, std::move(attempt->handlers), std::move(on_link));
+    } else {
+      amp->Open(*link, remaining, std::move(attempt->handlers), std::move(on_link));
+    }
     return;
   }
+  // By the peer's key, never by the link the reach found: Amp opens on the peer's Connected link (OpenChannel's rule),
+  // so a channel opened while relayed stays on its link when a direct one lands, and the next open goes direct.
   if (attempt->cls) {
     amp->Open(key, *attempt->cls, remaining, std::move(attempt->handlers), std::move(opened_cb));
   } else {
