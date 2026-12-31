@@ -183,6 +183,15 @@ TEST(MeshConnectivityTest, AFullListenBookLosesTheKeyRegisteredLongestAgo) {
   for (size_t i = 2; i < kKeys; ++i) {
     ASSERT_TRUE(book->contains(key(i))) << "key " << i << " left in place of the oldest";
   }
+  // More keys past the full book: each takes the place of the next oldest, and the book stays at its bound.
+  for (size_t i = 1; i <= 3; ++i) {
+    connectivity.RegisterPeerListenMultiaddrs(key(kKeys + i), {Ma("203.0.113.7", 4001)});
+    const auto after = connectivity.PeerListenBook();
+    EXPECT_EQ(after->size(), kKeys) << "after key " << kKeys + i;
+    EXPECT_TRUE(after->contains(key(kKeys + i)));
+    EXPECT_FALSE(after->contains(key(1 + i))) << "the next oldest left";
+    EXPECT_TRUE(after->contains(key(2 + i))) << "and only it";
+  }
 }
 
 // A registration that tells nothing new publishes no new book; one that does, does.
