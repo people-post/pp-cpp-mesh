@@ -182,7 +182,12 @@ public:
 
   /** Bumped by every local network change: facts gathered before it describe another network. */
   uint64_t NetworkChangeGeneration() const { return network_change_gen_.load(std::memory_order_acquire); }
-  const std::string& AmpListenMultiaddr() const { return amp_listen_multiaddr_; }
+  /**
+   * The Amp socket's own listen address (`/ip…/udp/<port>/adp/…/p2p/<PeerId>`); empty while Amp is down. It follows the
+   * socket: after a socket check whose reopen came back on another port (UdpSocketCheck::port_changed) it names the new
+   * port, before the check's observer is told. A copy: any thread.
+   */
+  std::string AmpListenMultiaddr() const;
   /**
    * Ranked dialable Amp listen MAs for ch0 / DHT / invite (global /ip6 before private /ip4).
    * Empty when Amp is down. May expand wildcard binds via LAN + GlobalIpv6Addresses.
@@ -689,7 +694,14 @@ private:
   void OnOwnerListChanged(MeshOwnerLists::Kind kind);
   std::unique_ptr<IChatPeerLinks> chat_links_;
   std::shared_ptr<pp::adp::Clock> amp_clock_;
+  /** Guards amp_listen_multiaddr_: written on start, attach, stop and a port change (the io lane); read anywhere. */
+  mutable std::mutex listen_mu_;
   std::string amp_listen_multiaddr_;
+  void SetAmpListenMultiaddr(std::string listen);
+  /** A socket check's reopen came back on another port: the listen address and what is built on it follow. */
+  void OnAmpPortChanged();
+  /** MeshHostInternal::SetOnAddressesMoved: the io lane's. */
+  std::function<void()> on_addresses_moved_;
   std::string amp_last_error_;
   std::string last_error_;
   std::vector<std::string> bootstrap_peers_;

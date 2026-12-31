@@ -252,6 +252,12 @@ std::string BuildObservedHostProbeTarget(const std::string& observed_multiaddr, 
 /** UDP port from `/udp/<n>` in a multiaddr, if present. */
 std::optional<int> UdpPortFromMultiaddr(const std::string& multiaddr);
 
+/**
+ * An ADP listen address at another port: the same host (IPv4, IPv6, or a wildcard of either) and PeerId, `port` in
+ * place of its own. Nothing for an address that is not ADP, or names a hostname.
+ */
+std::optional<std::string> AdpListenAtPort(const std::string& listen_multiaddr, uint16_t port);
+
 /** True when listen IP is public — a seed on a public address skips UPnP. */
 bool ShouldSkipUpnpForListen(const std::string& bound_listen_multiaddr);
 

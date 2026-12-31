@@ -8,11 +8,13 @@
 #include "crypto/PeerId.h"
 #include "mesh/host/MeshHost.h"
 #include "mesh/host/UdpSocketProbe.h"
+#include "mesh/reachability/punch/AmpPunchCoordinator.h"
 #include "mesh/testing/mesh_harness_support.h"
 
 #include <gtest/gtest.h>
 #include <optional>
 #include <sodium.h>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -40,9 +42,14 @@ public:
     }
     deaf_ = false;
     ++reopens_;
+    if (reopen_to_) {
+      inner_ = std::move(reopen_to_); // a port the system picked, in use now: bound on another
+    }
     return {};
   }
   int reopens_ = 0;
+  /** Where a reopen binds instead (another port); none: its own. */
+  std::shared_ptr<pp::adp::DatagramIo> reopen_to_;
 
 private:
   std::shared_ptr<pp::adp::DatagramIo> inner_;
@@ -127,7 +134,56 @@ TEST_F(UdpSocketProbeTest, ADeadSocketIsReopenedAndHearsAgain) {
   EXPECT_TRUE(check->reopened);
   EXPECT_TRUE(check->alive) << check->error;
   EXPECT_NE(check->error.find("nothing received"), std::string::npos) << check->error; // Amp adds how long
+  EXPECT_FALSE(check->port_changed);
   EXPECT_EQ(io->reopens_, 1);
+}
+
+// A reopen that came back on another port: the host's listen address, the addresses it advertises and its punch
+// candidates name the new port before the check's observer is told.
+TEST_F(UdpSocketProbeTest, AReopenOnAnotherPortMovesTheHostsAddressesBeforeTheCheckIsTold) {
+  auto io = std::make_shared<DeafDatagramIo>(std::make_shared<pp::adp::MemoryDatagramIo>(hub_, addr_), true);
+  const pp::adp::IpEndpoint moved_to = pp::adp::IpEndpoint::V4(10, 0, 0, 9, 1001);
+  io->reopen_to_ = std::make_shared<pp::adp::MemoryDatagramIo>(hub_, moved_to);
+  Attach(io);
+  const std::string listen_before = host_.AmpListenMultiaddr();
+  ASSERT_NE(listen_before.find("/udp/1000/"), std::string::npos) << listen_before;
+  auto parsed = pp::amp::ParseAdpMultiaddr(listen_before);
+  ASSERT_TRUE(static_cast<bool>(parsed));
+  const auto expected = pp::amp::FormatAdpMultiaddr(moved_to, parsed->peer_id);
+  ASSERT_TRUE(static_cast<bool>(expected));
+
+  std::optional<UdpSocketCheck> check;
+  std::string listen_when_told;
+  std::vector<std::string> advertised_when_told;
+  std::vector<std::string> candidates_when_told;
+  host_.SetOnUdpSocketCheck([&](const UdpSocketCheck& c) {
+    check = c;
+    listen_when_told = host_.AmpListenMultiaddr();
+    advertised_when_told = host_.AdvertisedListenMultiaddrs();
+    if (const AmpPunchCoordinator* punch = MeshHostInternal::AmpPunch(host_)) {
+      candidates_when_told = punch->LocalCandidateAddrs();
+    }
+  });
+  host_.EnsureUdpSocketAlive(UdpSocketCheckReason::Requested);
+  for (int i = 0; i < 100 && !check; ++i) {
+    host_.Tick();
+    clock_->Advance(50);
+  }
+  host_.SetOnUdpSocketCheck({});
+  ASSERT_TRUE(check.has_value());
+  EXPECT_TRUE(check->reopened);
+  EXPECT_TRUE(check->port_changed);
+  EXPECT_TRUE(check->alive) << check->error;
+  EXPECT_EQ(listen_when_told, *expected);
+  ASSERT_FALSE(advertised_when_told.empty());
+  for (const std::string& ma : advertised_when_told) {
+    EXPECT_NE(ma.find("/udp/1001/"), std::string::npos) << ma;
+  }
+  ASSERT_NE(MeshHostInternal::AmpPunch(host_), nullptr);
+  ASSERT_FALSE(candidates_when_told.empty());
+  for (const std::string& ma : candidates_when_told) {
+    EXPECT_EQ(ma.find("/udp/1000/"), std::string::npos) << ma;
+  }
 }
 
 TEST_F(UdpSocketProbeTest, ASocketThatCannotBeReopenedStaysDeadAndSaysWhy) {

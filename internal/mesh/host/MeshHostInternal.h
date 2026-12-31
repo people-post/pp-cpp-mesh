@@ -37,6 +37,13 @@ public:
   static DialBackClient* AmpDialBack(MeshHost& host) { return host.AmpDialBack(); }
   static AmpPunchCoordinator* AmpPunch(MeshHost& host) { return host.AmpPunch(); }
   /**
+   * Run on the io lane after the host's addresses moved to the socket's new port (UdpSocketCheck::port_changed), before
+   * the check's observer is told: what is published from them is rebuilt first. Set on the io lane; empty: none.
+   */
+  static void SetOnAddressesMoved(MeshHost& host, std::function<void()> on_moved) {
+    host.on_addresses_moved_ = std::move(on_moved);
+  }
+  /**
    * Whether this host may dial, punch toward or look up `peer_id` itself (the gate SetAddressDisclosure gave, read
    * now; none given: yes). Third parties the mesh dials for its own needs are not asked about.
    */

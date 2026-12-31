@@ -1,5 +1,8 @@
 #include "mesh/reachability/Reachability.h"
 
+#include "amp/link/AdpMultiaddr.h"
+#include "mesh/reachability/AmpObservedAddrs.h"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -375,4 +378,28 @@ TEST(ReachVerdictTest, AGlobalIpv6AddressIsNoExemptionFromTheSeedFlowRule) {
   // Another of its addresses (a stable one while the flow uses a temporary one): no state there, a pass is reach.
   signals.dial_back_dialed = "/ip6/2001:db8:1::20/udp/4001/adp/2/p2p/A";
   EXPECT_TRUE(pp::mesh::DialBackProvesReach(signals, false, {}));
+}
+
+// A listen address at the socket's new port, for each form a host holds: an IPv4 address or wildcard, an IPv6 address
+// or wildcard (a dual-stack socket's). The host and PeerId stay; a hostname or a non-ADP address gives nothing.
+TEST(ReachabilityTest, AnAdpListenAddressTakesAnotherPortInEveryForm) {
+  const std::string peer = "/p2p/12D3KooWObservedPeer";
+  const auto at = [&](const std::string& host, uint16_t port) { return host + pp::amp::AdpUdpSegment(port) + peer; };
+  for (const std::string host : {"/ip4/10.0.0.9", "/ip4/0.0.0.0", "/ip6/::1", "/ip6/2001:db8::5", "/ip6/::"}) {
+    const auto moved = pp::mesh::AdpListenAtPort(at(host, 1000), 1001);
+    ASSERT_TRUE(moved.has_value()) << host;
+    EXPECT_EQ(*moved, at(host, 1001));
+  }
+  EXPECT_FALSE(pp::mesh::AdpListenAtPort(at("/dns4/relay.example", 1000), 1001).has_value());
+  EXPECT_FALSE(pp::mesh::AdpListenAtPort("/ip4/10.0.0.9/tcp/1000" + peer, 1001).has_value());
+  EXPECT_FALSE(pp::mesh::AdpListenAtPort("", 1001).has_value());
+
+  // A dual-stack wildcard: every address the host builds from it to advertise (its IPv4 and IPv6 ones) names the new
+  // port.
+  const auto moved = pp::mesh::AdpListenAtPort(at("/ip6/::", 1000), 1001);
+  ASSERT_TRUE(moved.has_value());
+  for (const std::string& ma :
+       pp::mesh::CollectAmpObservedAddrs(*moved, "12D3KooWObservedPeer", {}).MergedForAdvertise()) {
+    EXPECT_NE(ma.find("/udp/1001/"), std::string::npos) << ma;
+  }
 }

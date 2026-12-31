@@ -211,10 +211,11 @@ std::vector<std::string> MeshHost::AdvertisedRelays() const {
 }
 
 std::vector<std::string> MeshHost::AdvertisedAddresses() const {
-  if (!amp_ || amp_listen_multiaddr_.empty()) {
+  const std::string listen = AmpListenMultiaddr();
+  if (!amp_ || listen.empty()) {
     return {};
   }
-  const auto observed = CollectAmpObservedAddrs(amp_listen_multiaddr_, amp_->LocalPeerId(), reachability_->Snapshot());
+  const auto observed = CollectAmpObservedAddrs(listen, amp_->LocalPeerId(), reachability_->Snapshot());
   // The operator's word first, as configured: it knows what no observation can (a public address behind a load
   // balancer, a name). Then what the host observes, usable only.
   std::vector<std::string> addresses;
@@ -551,8 +552,8 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
   // Amp UDP accept is always on (Clients need inbound Amp for dial-back / LAN). Amp caps accepted associations from
   // the link config itself (v7.2).
   (*stack)->Runtime().SetAcceptInbound(true);
-  amp_listen_multiaddr_ = *listen;
-  (*stack)->Runtime().SetLocalListenMultiaddrs({amp_listen_multiaddr_});
+  SetAmpListenMultiaddr(*listen);
+  (*stack)->Runtime().SetLocalListenMultiaddrs({*listen});
   // Every protocol this host serves registers a handler: refuse opens for anything else, so a peer
   // asking for a service we do not run (e.g. broadcast admission on a plain relay or node) fails
   // at once instead of waiting out its request timeout.
@@ -654,11 +655,15 @@ void MeshHost::OnSocketCheck(const pp::amp::SocketCheck& amp_check) {
   check.reason = FromAmp(amp_check.reason);
   check.was_alive = amp_check.was_alive;
   check.reopened = amp_check.reopened;
+  check.port_changed = amp_check.port_changed;
   check.alive = amp_check.alive;
   check.error = amp_check.error;
   if (check.reopened && amp_) {
-    MeshHostLog().warning << "udp socket was dead (" << check.error << "); reopened on port "
-                          << amp_->LocalEndpoint().port;
+    MeshHostLog().warning << "udp socket was dead (" << check.error << "); reopened on "
+                          << (check.port_changed ? "another port " : "port ") << amp_->LocalEndpoint().port;
+    if (check.port_changed) {
+      OnAmpPortChanged(); // before the observer: a holder of the address reads it again when told
+    }
     // Amp probed the links, as after a network change; this host learns its addresses again.
     const uint64_t gen = network_change_gen_.fetch_add(1, std::memory_order_acq_rel) + 1;
     MakeL4IoAfter()(kReachabilityReprobeAfterNetworkChange, [this, gen]() { ReprobeAfterNetworkChange(gen, 5); });
@@ -667,6 +672,20 @@ void MeshHost::OnSocketCheck(const pp::amp::SocketCheck& amp_check) {
   }
   if (on_udp_socket_check_) {
     on_udp_socket_check_(check);
+  }
+}
+
+void MeshHost::OnAmpPortChanged() {
+  // The address the host listened on, at the socket's new port: an attached stack's address keeps its host.
+  auto moved = AdpListenAtPort(AmpListenMultiaddr(), amp_->LocalEndpoint().port);
+  if (!moved) {
+    return;
+  }
+  SetAmpListenMultiaddr(std::move(*moved));
+  // Amp's own listen addresses and the punch candidates; the DHT record follows at its next check (DhtClient, 1 s).
+  RefreshAdvertisedListenAddrs();
+  if (on_addresses_moved_) {
+    on_addresses_moved_();
   }
 }
 
@@ -977,7 +996,7 @@ void MeshHost::StopAmp() {
   }
   chat_links_.reset();
   amp_clock_.reset();
-  amp_listen_multiaddr_.clear();
+  SetAmpListenMultiaddr({});
   amp_last_error_.clear();
 }
 
@@ -994,9 +1013,9 @@ Roe<void> MeshHost::AttachAmpStack(std::unique_ptr<pp::amp::AmpStack> stack, std
   ApplyAddressDisclosureToAmp();
   BindAttachedNetworks();
   amp_->Start();
-  amp_listen_multiaddr_ = std::move(listen_multiaddr);
-  if (!amp_listen_multiaddr_.empty()) {
-    amp_->Runtime().SetLocalListenMultiaddrs({amp_listen_multiaddr_});
+  SetAmpListenMultiaddr(listen_multiaddr);
+  if (!listen_multiaddr.empty()) {
+    amp_->Runtime().SetLocalListenMultiaddrs({listen_multiaddr});
   }
   chat_links_ = NewAmpChatPeerLinks(amp_->Runtime());
   EnsureAmpL4Coordinators();
@@ -1107,26 +1126,38 @@ bool MeshHost::IsRunning() const {
   return static_cast<bool>(amp_);
 }
 
+std::string MeshHost::AmpListenMultiaddr() const {
+  std::lock_guard lock(listen_mu_);
+  return amp_listen_multiaddr_;
+}
+
+void MeshHost::SetAmpListenMultiaddr(std::string listen) {
+  std::lock_guard lock(listen_mu_);
+  amp_listen_multiaddr_ = std::move(listen);
+}
+
 std::vector<std::string> MeshHost::AdvertisedListenMultiaddrs() const {
-  if (!amp_ || amp_listen_multiaddr_.empty()) {
+  const std::string listen = AmpListenMultiaddr();
+  if (!amp_ || listen.empty()) {
     return {};
   }
-  const auto observed = CollectAmpObservedAddrs(amp_listen_multiaddr_, amp_->LocalPeerId(), reachability_->Snapshot());
+  const auto observed = CollectAmpObservedAddrs(listen, amp_->LocalPeerId(), reachability_->Snapshot());
   auto merged = observed.MergedForAdvertise();
   if (merged.empty()) {
-    merged.push_back(amp_listen_multiaddr_);
+    merged.push_back(listen);
   }
   return merged;
 }
 
 void MeshHost::RefreshAdvertisedListenAddrs() {
-  if (!amp_ || amp_listen_multiaddr_.empty()) {
+  const std::string listen = AmpListenMultiaddr();
+  if (!amp_ || listen.empty()) {
     return;
   }
-  const auto observed = CollectAmpObservedAddrs(amp_listen_multiaddr_, amp_->LocalPeerId(), reachability_->Snapshot());
+  const auto observed = CollectAmpObservedAddrs(listen, amp_->LocalPeerId(), reachability_->Snapshot());
   auto merged = observed.MergedForAdvertise();
   if (merged.empty()) {
-    merged.push_back(amp_listen_multiaddr_);
+    merged.push_back(listen);
   }
   amp_->Runtime().SetLocalListenMultiaddrs(std::move(merged));
   if (amp_punch_) {
@@ -1357,7 +1388,7 @@ AmpReachabilityProbeDeps MeshHost::MakeReachabilityDeps(bool try_upnp_first) con
   }
   deps.links = &amp_->Runtime();
   deps.dial_back = amp_dial_back_.get();
-  deps.amp_listen_multiaddr = amp_listen_multiaddr_;
+  deps.amp_listen_multiaddr = AmpListenMultiaddr();
   deps.local_peer_id = amp_->LocalPeerId();
   deps.bootstrap_peers = bootstrap_peers_;
   deps.advertised_multiaddrs = advertise_multiaddrs_;
@@ -1821,7 +1852,7 @@ std::optional<MeshChatDeps> MeshHost::ChatDeps() {
   io.post_after = MakeL4IoAfter();
   io.local_peer_id = amp_->LocalPeerId();
   // Keep raw bind here (hot path). Dialable advertise lives in AdvertisedListenMultiaddrs().
-  io.listen_multiaddr = amp_listen_multiaddr_;
+  io.listen_multiaddr = AmpListenMultiaddr();
   return MeshChatDeps{std::move(io), *chat_links_};
 }
 
