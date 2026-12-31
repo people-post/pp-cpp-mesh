@@ -10,9 +10,9 @@
 #include "common/Logger.h"
 #include "common/ValueJson.h"
 #include "common/Lifetime.h"
-#include "mesh/shared/AmpChannelOpen.h"
 #include "common/LogText.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <optional>
@@ -33,24 +33,6 @@ std::vector<uint8_t> JsonToBody(const std::string& json_utf8) {
 std::string MakeEpochId(const std::string& local_peer_id) {
   const auto ticks = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
   return "ep-" + local_peer_id.substr(0, std::min<size_t>(local_peer_id.size(), 8)) + "-" + std::to_string(ticks);
-}
-
-std::string ResolvePeerKey(pp::amp::AmpRuntime& runtime, const std::string& peer_id) {
-  if (peer_id.empty()) {
-    return {};
-  }
-  if (auto link_key = ConnectedLinkKeyOfPeer(runtime, peer_id)) {
-    return *link_key;
-  }
-  if (runtime.GetLinkSnapshot(peer_id).has_endpoint) {
-    return peer_id;
-  }
-  if (auto ma = runtime.PreferredMultiaddr(peer_id)) {
-    // Puts back what the book held: a proof it has stays (Amp's rule); none is added.
-    (void)runtime.RegisterEndpoint(peer_id, *ma, pp::amp::AddressProof::Unproven);
-    return peer_id;
-  }
-  return {};
 }
 
 } // namespace
@@ -177,12 +159,13 @@ struct PunchServer::Impl {
     const std::string epoch_id = MakeEpochId(runtime->LocalPeerId());
     const auto deadline = Clock::now() + std::chrono::milliseconds(window_ms + 3000);
 
-    const std::string target_key = ResolvePeerKey(*runtime, req.target_peer_id);
-    if (target_key.empty()) {
-      FailSession(initiator_session, epoch_id, PunchRefusal::TargetUnknown,
-                  "punch: target endpoint unknown to introducer");
+    // Only over a link to the target that is up now: an introduction starts no dial.
+    const std::optional<pp::amp::LinkHandle> target_link = runtime->ConnectedLinkFor(req.target_peer_id);
+    if (!target_link) {
+      FailSession(initiator_session, epoch_id, PunchRefusal::TargetUnknown, "punch: no link to the target is up");
       return;
     }
+    const pp::amp::LinkHandle link = *target_link;
 
     // The target leg's session, once bound (BindChannel, when its channel opened); empty before.
     auto target_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
@@ -229,81 +212,75 @@ struct PunchServer::Impl {
     };
 
     const auto read_timeout = PunchRemainingTimeout(deadline);
-    runtime->EnsureAssociation(target_key, [this, target_key, initiator_peer_id, req, epoch_id, window_ms,
-                                            finish_candidates, target_holder, deadline,
-                                            read_timeout](pp::amp::LinkRoe assoc) mutable {
-      if (!assoc) {
-        finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(WrapPunchLinkFailure(assoc.error())));
-        return;
-      }
-      runtime->OpenChannel(
-          target_key, kAmpPunchProtocolId, PunchJsonChannelPolicy(read_timeout),
-          [this, target_key, initiator_peer_id, req, epoch_id, window_ms, finish_candidates, target_holder, deadline,
-           read_timeout](pp::amp::ChannelRoe channel) mutable {
-            if (!channel) {
-              finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(WrapPunchLinkFailure(channel.error())));
-              return;
-            }
-            AmpAwaitChannelOpen(
-                *runtime, target_key, *channel, deadline,
-                [this, target_key, channel_id = *channel, initiator_peer_id, req, epoch_id, window_ms,
-                 finish_candidates, target_holder, read_timeout](const pp::amp::ChannelOpenRoe& opened) mutable {
-                  // Stopped while waiting: as a refused open (the poll this replaced checked it each turn).
-                  if (!opened || stopped.load(std::memory_order_acquire)) {
-                    finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
-                        PunchFailure::Of(PunchErr::ChannelFailed, "punch: target channel open failed")));
-                    return;
-                  }
-                  const pp::amp::LinkHandle link = runtime->SnapshotByDialKey(target_key).handle;
-                  const auto state = runtime->GetChannelState(link, channel_id);
-                  if (!state || *state != pp::amp::ChannelState::Open) {
-                    finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
-                        PunchFailure::Of(PunchErr::ChannelFailed, "punch: target channel open failed")));
-                    return;
-                  }
-                  *target_holder = runtime->BindChannel(
-                      link, channel_id, PunchJsonChannelPolicy(read_timeout),
-                      [finish_candidates](Roe<std::vector<uint8_t>> frame) {
-                        if (!frame) {
-                          finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
-                              PunchFailure::Of(PunchErr::ProtocolError, "punch: failed to read target candidates")));
-                          return false;
-                        }
-                        auto root = common::TryParseObject(std::string(frame->begin(), frame->end()));
-                        if (!root) {
-                          finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
-                              PunchFailure::Of(PunchErr::ProtocolError, "punch: invalid target candidates json")));
-                          return false;
-                        }
-                        if (auto refused = DecodePunchResult(*root); refused && !refused->ok) {
-                          finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(PunchFailure::Of(
-                              refused->refusal == PunchRefusal::Declined ? PunchErr::Declined : PunchErr::PunchFailed,
-                              detail::AppendFrom("punch: target refused", "target", refused->error))));
-                          return false;
-                        }
-                        auto decoded = DecodePunchCandidates(*root);
-                        if (!decoded) {
-                          finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
-                              PunchFailure::Of(PunchErr::ProtocolError, "punch: target candidates decode failed")));
-                          return false;
-                        }
-                        finish_candidates(*decoded);
-                        return true; // keep open for sync
-                      });
+    runtime->OpenChannel(
+        link, kAmpPunchProtocolId, PunchJsonChannelPolicy(read_timeout),
+        [this, link, initiator_peer_id, req, epoch_id, window_ms, finish_candidates, target_holder, deadline,
+         read_timeout](pp::amp::ChannelRoe channel) mutable {
+          if (!channel) {
+            finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(WrapPunchLinkFailure(channel.error())));
+            return;
+          }
+          const auto remaining =
+              std::max(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()),
+                       std::chrono::milliseconds(0));
+          runtime->AwaitChannelOpen(
+              link, *channel, remaining,
+              [this, link, channel_id = *channel, initiator_peer_id, req, epoch_id, window_ms, finish_candidates,
+               target_holder, read_timeout](const pp::amp::ChannelOpenRoe& opened) mutable {
+                // Stopped while waiting: as a refused open (the poll this replaced checked it each turn).
+                if (!opened || stopped.load(std::memory_order_acquire)) {
+                  finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
+                      PunchFailure::Of(PunchErr::ChannelFailed, "punch: target channel open failed")));
+                  return;
+                }
+                const auto state = runtime->GetChannelState(link, channel_id);
+                if (!state || *state != pp::amp::ChannelState::Open) {
+                  finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
+                      PunchFailure::Of(PunchErr::ChannelFailed, "punch: target channel open failed")));
+                  return;
+                }
+                *target_holder = runtime->BindChannel(
+                    link, channel_id, PunchJsonChannelPolicy(read_timeout),
+                    [finish_candidates](Roe<std::vector<uint8_t>> frame) {
+                      if (!frame) {
+                        finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
+                            PunchFailure::Of(PunchErr::ProtocolError, "punch: failed to read target candidates")));
+                        return false;
+                      }
+                      auto root = common::TryParseObject(std::string(frame->begin(), frame->end()));
+                      if (!root) {
+                        finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
+                            PunchFailure::Of(PunchErr::ProtocolError, "punch: invalid target candidates json")));
+                        return false;
+                      }
+                      if (auto refused = DecodePunchResult(*root); refused && !refused->ok) {
+                        finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(PunchFailure::Of(
+                            refused->refusal == PunchRefusal::Declined ? PunchErr::Declined : PunchErr::PunchFailed,
+                            detail::AppendFrom("punch: target refused", "target", refused->error))));
+                        return false;
+                      }
+                      auto decoded = DecodePunchCandidates(*root);
+                      if (!decoded) {
+                        finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
+                            PunchFailure::Of(PunchErr::ProtocolError, "punch: target candidates decode failed")));
+                        return false;
+                      }
+                      finish_candidates(*decoded);
+                      return true; // keep open for sync
+                    });
 
-                  PunchOffer offer;
-                  offer.initiator_peer_id = initiator_peer_id;
-                  offer.addrs = SanitizePunchAddrs(req.addrs);
-                  offer.epoch_id = epoch_id;
-                  offer.window_ms = window_ms;
-                  if (!*target_holder || !(*target_holder)->Send(JsonToBody(EncodePunchOffer(offer)))) {
-                    finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
-                        PunchFailure::Of(PunchErr::ProtocolError, "punch: failed to send offer")));
-                    return;
-                  }
-                });
-          });
-    });
+                PunchOffer offer;
+                offer.initiator_peer_id = initiator_peer_id;
+                offer.addrs = SanitizePunchAddrs(req.addrs);
+                offer.epoch_id = epoch_id;
+                offer.window_ms = window_ms;
+                if (!*target_holder || !(*target_holder)->Send(JsonToBody(EncodePunchOffer(offer)))) {
+                  finish_candidates(CodedRoe<PunchCandidates, PunchErr>::error(
+                      PunchFailure::Of(PunchErr::ProtocolError, "punch: failed to send offer")));
+                  return;
+                }
+              });
+        });
   }
 
   void RunBurstAndReply(const std::shared_ptr<pp::amp::ChannelSession>& session, PunchSync sync,

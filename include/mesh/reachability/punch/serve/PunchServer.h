@@ -15,9 +15,10 @@ namespace pp::mesh {
 /**
  * Serving side of Amp coordinated punch (`kAmpPunchProtocolId`, H009 / L3.25a–c), both inbound
  * roles:
- * - introducer: an initiator's `connect` → open a punch channel to the target, `offer`, collect its
- *   candidates, then `sync` both ends (each led by the address this node observes for it). Off
- *   (SetIntroducer): a `connect` is refused as `target_unknown`, so the initiator asks another;
+ * - introducer: an initiator's `connect` → open a punch channel to the target over a link to it that
+ *   is up now, `offer`, collect its candidates, then `sync` both ends (each led by the address this
+ *   node observes for it). It serves a connect only over that link and starts no dial: with none up,
+ *   or off (SetIntroducer), a `connect` is refused as `target_unknown`, so the initiator asks another;
  * - target: an introducer's `offer` → reply with our candidates, then on `sync` burst-dial the
  *   initiator and report the winner.
  * Strand model as AmpPunchCoordinator (docs/THREADING.md): frame handlers only PostToIo; teardown via
