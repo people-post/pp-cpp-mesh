@@ -237,7 +237,7 @@ A failure counts toward Down only when it says something about the peer (Amp v9.
   - Registered unproven, as another peer's word: every address the DHT registers (DHT.md § 6), and a rendezvous hop the
     DHT found; a circuit bridge's target address, named by the requester; a punch's addresses, from signaling or from
     the introducer, and the winner it names (for the punch's own peer, § 4.2b); a dial-back's targets, named by the
-  requester.
+    requester.
   - Registered unproven, as a copy of what the dial book held: every put-back of a preferred address (the punch's,
     the rendezvous surface's), and the copy of an alias's address onto its PeerId. A put-back of a proved address stays
     proved under its key; the copy onto another key proves nothing there.
