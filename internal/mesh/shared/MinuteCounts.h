@@ -35,7 +35,9 @@ private:
     Clock::time_point start{};
     size_t count = 0;
   };
-  static bool Over(const Window& window, Clock::time_point now) { return now - window.start >= std::chrono::minutes(1); }
+  static bool Over(const Window& window, Clock::time_point now) {
+    return now - window.start >= std::chrono::minutes(1);
+  }
 
   std::unordered_map<std::string, Window> windows_;
   size_t prune_past_;

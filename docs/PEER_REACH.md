@@ -345,6 +345,16 @@ the peer. One helper does it for every such job (`JobBookings`, one per Amp runt
   there), so a registration posted during the job lands before the end (and the key is left to it) or after it (and
   books the key again).
 
+**How many offers a punch target takes.** Each offer it takes books its initiator and starts a burst, so it is counted
+before anything is booked or dialled (`PunchTargetAdmission`), and declined at once past a cap: per introducer (the
+peer the offer came through) 64 sessions at once and 256 offers a minute; in all, 128 sessions at once and 1024 offers
+a minute. The introducer is usually the host's one relay, so its numbers hold every initiator reaching the host
+through it: about 150 devices within a minute (a phone coming online, a node after a restart; sized on a few devices
+an account) and about 50 offers at once at a call's start, each with room. A session holds its place from its accepted
+offer until both its channel and its burst are gone, however it ended; an introducer whose last link goes has its
+counts dropped. An initiator reads the refusal as `declined`, as it reads a target outside its audience: its walk
+tries no other introducer, and a link it meant to move off a circuit stays on the circuit. Bench: `PunchTargetAdmissionTest.*`, `PunchTargetCapsTest.*`.
+
 How many addresses one key holds is Amp's bound (16 in Amp v10); how many keys the book holds, Amp's too
 (`PeerLinkConfig::dial_book_room` past links and dials). Bench: `JobBookingsTest.*`, and each job's own
 rows (`AmpPunchCoordinatorTest.ATargetBooksTheInitiatorAloneAndPutsItsBookBack`, `…AnInitiatorBooksTheTargetAlone…`,
