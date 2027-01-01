@@ -207,7 +207,7 @@ TEST(DialBookBehindTest, ABookingThatFoundTheAddressHeldTakesNothingBack) {
   EXPECT_FALSE(bench.links.Holds(kPeer, At("203.0.113.5")));
 }
 
-// Two bookings of one address, the one that added it ending first: the other, still open, holds it until its own end.
+// Two bookings of one address, the one that added it ending first: the other, open, holds it until its own end.
 TEST(DialBookBehindTest, ABookingEndedWhileAnotherOfItsAddressIsOpenLeavesItToThatOne) {
   Bench bench;
   auto first = bench.Book(At("203.0.113.5"));

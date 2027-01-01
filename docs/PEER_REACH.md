@@ -380,7 +380,7 @@ A host told where a peer may be by another peer (a message naming an address) bo
 - **For a while.** The booking ends once: at `DialBooking::End`, when the handle goes, or `most` after booking
   (held to 60 s, `IDialRegistry::kBookBehindMost`), whichever comes first. At the end of a booking that added its
   address, in this order:
-  - another booking of the same peer and address, on the same links, made before that end and still open, takes it
+  - another booking of the same peer and address, on the same links, made before that end and open then, takes it
     over: the address goes at that booking's end, by these same steps. A booking made after the end does not;
   - the address is kept as the peer's own (Amp's `KeepEndpoint`, v10.3) where the peer's direct link stands at it: a
     connected link, not over a carrier, whose remote address (an IPv4-mapped one read as IPv4) is the booked IP and

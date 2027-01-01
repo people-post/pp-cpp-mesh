@@ -416,7 +416,7 @@ private:
 
     /**
      * On the io lane, at the end of a booking that added its address: another booking of the same peer and address,
-     * on the same links, made before that end and open still, takes over taking it back at its own end. One made after
+     * on the same links, made before that end and open then, takes over taking it back at its own end. One made after
      * the end does not: the end came first. True: one did.
      */
     bool PassOn(const Booked& booked) {

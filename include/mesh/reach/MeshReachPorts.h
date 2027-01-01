@@ -168,7 +168,7 @@ public:
    *
    * The booking ends at DialBooking::End, when the handle goes, or `most` after booking, whichever comes first.
    * Until then the address is the booking's alone: HeldMultiaddr and IsDialableByOwnAddress pass over it. At its end,
-   * when this booking is what added it: another booking of the same address for the peer, made before this end and
+   * when this booking is what added it: another booking of the same address for the peer, made before that end and
    * open on the same links, takes it over (it is taken back at that one's end); else the address is kept as the peer's
    * own where the peer's direct link stands at it (the link's remote address, an IPv4-mapped one read as IPv4, is this
    * address), and taken back where it does not. An address registered or proved meanwhile, or taken among the

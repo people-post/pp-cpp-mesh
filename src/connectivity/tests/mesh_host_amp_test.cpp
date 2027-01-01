@@ -761,7 +761,7 @@ TEST(MeshHostAmpTest, TheRendezvousSurfacePutsBackNoAddressBookedBehind) {
   (void)rendezvous.DialableRelayIds("");
   f.Run(2, 10);
   EXPECT_EQ(links.HeldMultiaddr(hop), std::nullopt) << "the booked address is not the hop's own";
-  EXPECT_EQ(links.PreferredMultiaddr(hop), booked) << "a dial still tries it";
+  EXPECT_EQ(links.PreferredMultiaddr(hop), booked) << "a dial tries it";
   rendezvous.Clear();
   f.host.Stop();
 }

@@ -545,7 +545,7 @@ TEST(ReachDhtMarksTest, APeerBookedAloneIsAskedWhereAHintNamesIt) {
   q->names = {{x->peer_id, x->ma}};
   (void)net.Walk(MarksNet::Nobody(1));
   EXPECT_GT(x->find_peer_asks, 0u) << "asked at the hint's address";
-  EXPECT_EQ(net.FailedDials(x->peer_id), 0u) << "the booked address was not dialled";
+  EXPECT_EQ(net.FailedDials(x->peer_id), 0u) << "not dialled at the booked address";
 }
 
 // A held-down peer asked elsewhere gets back what the book held as its own, and never an address booked behind: X,
@@ -564,7 +564,7 @@ TEST(ReachDhtMarksTest, AHeldDownPeerAskedElsewhereGetsNoBookedAddressBack) {
   q->names = {{x->peer_id, e2}};
   (void)net.Walk(MarksNet::Nobody(1));
   ASSERT_EQ(net.client->OutboundStats().reach_held_asked_elsewhere, 1u) << "asked at E2";
-  EXPECT_EQ(net.a->runtime->HeldMultiaddr(x->peer_id), e) << "put back: E, where it was held down";
+  EXPECT_EQ(net.a->runtime->HeldMultiaddr(x->peer_id), e) << "put back: E, where it is held down";
 }
 
 // A full bucket's oldest entry the dial book holds only an address booked behind for: the ping registers the entry's
