@@ -405,7 +405,9 @@ The record a lookup registered last counts as one not dialled when the reach's d
 dial book (v16.32.0; `PeerReachCoordinator::DialsSeen::none_booked`, carried in `MeshConnectivity::ReachTried`): a full
 dial book lets its keys used least go first, those with no proved address before those with, so a peer found long ago
 can be held with nothing booked. The reach's own dials say so (one was due and no key was booked, or its dial was
-answered `EndpointNotRegistered`), not a later look at the book; it is registered again as any other record held. That
+answered `EndpointNotRegistered`); so does the book when the lookup runs and holds none of the peer's own addresses (a
+peer booked alone, whose reach dialled only the booked address; v16.38.0). It is registered again as any other record
+held. That
 answer also ends a dial that had started and was waiting on its host name's address when the key left the book: it
 reads the same, at the cost of one more registration and dial of the held record in that open. Amp tells no link event
 for a dial it refuses so, so no lookup starts beside the reach for it (PEER_REACH.md § 4.2a).

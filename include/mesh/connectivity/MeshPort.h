@@ -236,10 +236,9 @@ private:
    * alone (BookedAlone) and has just started: the lookup after a miss starts now, beside the reach (docs/DHT.md § 4.4;
    * docs/PEER_REACH.md § 4.2c). Refused here, or answered by nobody, it hands the open's lookup back,
    * once: the one at the reach's end walks. Its answer, when the reach missed meanwhile, says what follows
-   * (LookUpAfterMiss). `booked_alone`: the dial book holds none of the peer's own addresses, so the record a lookup
-   * registered last is a way again (MeshConnectivity::ReachTried::none_booked).
+   * (LookUpAfterMiss).
    */
-  void LookUpBeside(const AttemptPtr& attempt, bool booked_alone = false);
+  void LookUpBeside(const AttemptPtr& attempt);
   /** The reach after this open's own lookup: `helper` after the other relays of its band, when the policy is Lower. */
   void RankHelperAsCarrier(const AttemptPtr& attempt, const std::string& helper) const;
   /**

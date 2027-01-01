@@ -671,7 +671,7 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
   if (!attempt->reached && !attempt->answered.load(std::memory_order_acquire)) {
     attempt->reach_id = id;
     if (look_up_beside) {
-      LookUpBeside(attempt, /*booked_alone=*/true);
+      LookUpBeside(attempt);
     } else {
       WatchDialMiss(attempt);
     }
@@ -716,7 +716,7 @@ void MeshPort::WatchDialMiss(const AttemptPtr& attempt) {
       });
 }
 
-void MeshPort::LookUpBeside(const AttemptPtr& attempt, const bool booked_alone) {
+void MeshPort::LookUpBeside(const AttemptPtr& attempt) {
   attempt->miss_watch.reset();
   if (attempt->answered.load(std::memory_order_acquire) || attempt->looked_up || attempt->reach_id == 0 ||
       attempt->reached || HeldByAudience(attempt->peer_id, attempt->request.role)) {
@@ -734,10 +734,9 @@ void MeshPort::LookUpBeside(const AttemptPtr& attempt, const bool booked_alone) 
   attempt->beside = Attempt::Beside::Pending;
   // A fresh record cuts a dial to an address it does not name, and the reach's next dial goes where it says
   // (docs/PEER_REACH.md § 4.4); the reach goes on meanwhile.
-  // Beside the reach, its relays are still to come: only the dial that failed was tried. A peer booked alone has none
-  // of its own addresses in the dial book: the record registered last was not dialled either.
+  // Beside the reach, its relays are still to come: only the dial that failed was tried.
   connectivity->LookUpPeerAfterMiss(
-      attempt->peer_id, MeshConnectivity::ReachTried{attempt->reach_started_ms, {}, booked_alone},
+      attempt->peer_id, MeshConnectivity::ReachTried{attempt->reach_started_ms, {}},
       [weak = weak_from_this(), attempt](const MeshConnectivity::PeerLookUp& found) {
         auto self = weak.lock();
         if (!self) {

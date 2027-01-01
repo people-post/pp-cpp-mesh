@@ -405,8 +405,9 @@ A host told where a peer may be by another peer (a message naming an address) bo
   address at once and looks the peer up beside its reach (`MeshPort::LookUpBeside`; v16.38.0): a record found cuts a
   dial to an address it does not name and the reach's next dial goes where it says (§ 4.4); a lookup that finds nothing
   leaves the dial alone, and the reach's end looks no more. A lookup refused here or answered by nobody hands the open's
-  lookup back once, so the one at the reach's end still walks. The record a lookup registered last is a way again here
-  (none of it is in the dial book): it is registered with no walk, and the reach goes on to it. With the DHT off it does
+  lookup back once, so the one at the reach's end still walks. The record a lookup registered last is a way again,
+  beside the reach and at its end (`AfterMiss` too), since none of it is in the dial book: it is registered with no
+  walk, and the reach goes on to it. With the DHT off it does
   not look. So a booking can make this host look the peer up; an open makes no lookup for a peer the direct-connections
   audience holds (`MeshPort::HeldByAudience`), booked or not.
 - **It leaves only by its own end (Amp v10.4).** A booked address leaves the dial book only by its booking's end
