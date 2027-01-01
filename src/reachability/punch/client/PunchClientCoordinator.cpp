@@ -100,7 +100,7 @@ void PunchClientCoordinator::TrySignalingPunchBurstAsync(const std::vector<std::
                      PunchBurstResult burst = ToPunchBurst(std::move(r));
                      PublishIfPunchConnected(runtime_, remote_peer_id, burst);
                      if (booked) {
-                       booked->End(/*keep=*/burst.ok);
+                       booked->End(/*keep=*/burst.ok && !burst.dialed.empty()); // kept only where the link stands
                      }
                      PunchResult result;
                      result.epoch_id = "signaling";
@@ -297,7 +297,8 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
                                         epoch = sync.epoch_id](PunchBurstResult burst) {
                             PublishIfPunchConnected(runtime_, target_peer_id, burst);
                             if (booked) {
-                              booked->End(/*keep=*/burst.ok);
+                              booked->End(/*keep=*/burst.ok &&
+                                          !burst.dialed.empty()); // kept only where the link stands
                             }
                             PunchResult result;
                             result.epoch_id = epoch;

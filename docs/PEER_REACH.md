@@ -333,10 +333,14 @@ the peer. One helper does it for every such job (`JobBookings`, one per Amp runt
 
 - **Only the job's own peer.** A punch target books the offer's initiator, a punch initiator its target, a signaling
   burst the first peer its addresses name; each at the addresses that name that peer, and nothing when none does. A
-  punch's winner is booked for the punch's peer only when it names that peer (or no peer).
+  punch's winner is the given address the peer's direct link stands at (Amp's `BurstDialResult::dialed`), booked for
+  the punch's peer only when it names that peer (or no peer). A burst whose link stands at none of them, or that
+  failed beside a direct link that came up another way, names no winner: its result's `winner_multiaddr` is empty,
+  and nothing is booked for it.
 - **In front, unproved.** The booked addresses are dialled first. A job that dials the peer at its own addresses alone
   (the walk asking a held-down peer elsewhere) gives the list the key held, to put back in their place.
-- **At the end.** A job that kept the peer (a burst that connected; the walk's own rule, DHT.md § 8.2) leaves the book.
+- **At the end.** A job that kept the peer (a burst that connected at a given address, its winner; the walk's own rule,
+  DHT.md § 8.2) leaves the book.
   Otherwise the book goes back: a key that held nothing before is let go, one that did has its first address before
   dialled first again (or the job's list in place of what it booked). Two jobs on one key: the last to end puts it
   back, and one that kept it keeps it for both.

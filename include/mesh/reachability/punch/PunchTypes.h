@@ -111,7 +111,8 @@ inline PunchRefusal PunchRefusalFromResult(const std::string_view code) {
 struct PunchResult {
   std::string epoch_id;
   bool ok = false;
-  std::string winner_multiaddr; // ADP multiaddr of winning path when ok
+  /** When ok: the given address the peer's direct link stands at; empty when at none (on the wire too, "" = none). */
+  std::string winner_multiaddr;
   /** Not ok: why (its wire `code`), and text for logs (the peer's words, decoded as one safe line: LogOutsideText). */
   PunchRefusal refusal = PunchRefusal::Ok;
   std::string error;

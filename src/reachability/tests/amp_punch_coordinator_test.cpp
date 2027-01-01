@@ -1111,7 +1111,8 @@ TEST(AmpPunchCoordinatorTest, ASignalingBurstLandedElsewherePutsTheBookBack) {
   AmpPunchCoordinator punch_a(*harness.runtime_a);
   punch_a.Start();
   const std::shared_ptr<JobBookings> a_bookings = JobBookings::Of(*harness.runtime_a);
-  ASSERT_FALSE(harness.runtime_a->GetLinkSnapshot(harness.peer_id_b).has_endpoint) << "A had no key for B";
+  const std::optional<std::string> before = harness.runtime_a->PreferredMultiaddr(harness.peer_id_b);
+  ASSERT_EQ(before, std::optional<std::string>(harness.ma_b)) << "B's PeerId reads the link's key";
   std::optional<AmpPunchCoordinator::PunchRoe> landed;
   punch_a.TrySignalingPunchBurstAsync(
       {f.blackhole_b}, [&](const AmpPunchCoordinator::PunchRoe& r) { landed = r; }, 500);
@@ -1122,7 +1123,7 @@ TEST(AmpPunchCoordinatorTest, ASignalingBurstLandedElsewherePutsTheBookBack) {
   EXPECT_EQ((*landed)->winner_multiaddr, "") << "none named";
   harness.PumpUntil([&] { return a_bookings->JobsOn(harness.peer_id_b) == 0; }, 200);
   EXPECT_EQ(a_bookings->JobsOn(harness.peer_id_b), 0U);
-  EXPECT_FALSE(harness.runtime_a->GetLinkSnapshot(harness.peer_id_b).has_endpoint) << "the book as it was";
+  EXPECT_EQ(harness.runtime_a->PreferredMultiaddr(harness.peer_id_b), before) << "the book as it was";
   punch_a.Stop();
 }
 

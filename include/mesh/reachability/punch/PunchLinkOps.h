@@ -55,8 +55,10 @@ std::chrono::milliseconds PunchRemainingTimeout(std::chrono::steady_clock::time_
 PunchBurstResult ToPunchBurst(pp::amp::BurstDialResult r);
 
 /**
- * After a burst: count an already-direct link as success and publish the winning address for
- * `known_peer_id` (or the PeerId in the dialed multiaddr).
+ * After a burst: count an already-direct link to the peer as success, naming no address (the last one dialled is not
+ * where it stands), and publish the burst's `dialed` for the peer: the given address its direct link stands at (Amp's
+ * BurstDialResult::dialed). The peer is `known_peer_id`, else the PeerId in `dialed`. A burst that names none
+ * publishes none and `dialed` stays empty, with or without a PeerId; the link itself is left as it is.
  */
 void PublishIfPunchConnected(pp::amp::AmpRuntime& runtime, const std::string& known_peer_id, PunchBurstResult& burst);
 

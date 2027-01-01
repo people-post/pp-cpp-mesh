@@ -349,7 +349,7 @@ struct PunchServer::Impl {
       }
       PublishIfPunchConnected(*runtime, remote_id, burst);
       if (booked) {
-        booked->End(/*keep=*/burst.ok);
+        booked->End(/*keep=*/burst.ok && !burst.dialed.empty()); // kept only where the link stands
       }
       PunchResult result;
       result.epoch_id = sync.epoch_id;
