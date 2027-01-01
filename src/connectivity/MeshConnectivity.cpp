@@ -656,6 +656,10 @@ void MeshConnectivity::ResetDialRegistry() {
   RunEdge([&]() {
     DetachPorts();
     objects_.Invalidate();
+    if (dial_registry_) {
+      // The transport runs on: the open bookings end while the links are set (not at a stop, where they may be gone).
+      dial_registry_->EndBookings();
+    }
     dial_registry_.reset();
   });
 }
