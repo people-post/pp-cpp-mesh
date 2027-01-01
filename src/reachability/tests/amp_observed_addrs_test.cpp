@@ -116,5 +116,47 @@ TEST(AmpObservedAddrsTest, IsUsableAdpListenRejectsWildcardAndLinkLocal) {
   EXPECT_TRUE(IsUsableAdpListen("/ip4/192.168.0.105/udp/60581/adp/2/p2p/12D3KooWPeer"));
 }
 
+// The rule reads the address the parser reads: every spelling of a refused address is refused.
+TEST(AmpObservedAddrsTest, IsUsableAdpListenJudgesTheAddressNotItsSpelling) {
+  const auto ma = [](const std::string& host) { return host + "/udp/48599/adp/2/p2p/12D3KooWPeer"; };
+  for (const std::string host : {
+           "/ip4/127.0.0.01",      // loopback, a leading zero
+           "/ip4/0.0.0.00",        // unspecified, a leading zero
+           "/ip4/169.254.075.55",  // link-local, a leading zero
+           "/ip4/192.168.122.001", // the virtual bridge network, a leading zero
+           "/ip6/0:0:0:0:0:0:0:1", // loopback, in full
+           "/ip6/::0001",          // loopback, leading zeros
+           "/ip6/0:0:0:0:0:0:0:0", // unspecified, in full
+           "/ip6/fE80::1",         // link-local, mixed case
+           "/ip6/FE80::1",         // link-local, upper case
+       }) {
+    EXPECT_FALSE(IsUsableAdpListen(ma(host))) << host;
+  }
+}
+
+// Loopback is 127.0.0.0/8 and link-local IPv6 is fe80::/10.
+TEST(AmpObservedAddrsTest, IsUsableAdpListenRefusesEachWholeRange) {
+  const auto ma = [](const std::string& host) { return host + "/udp/48599/adp/2/p2p/12D3KooWPeer"; };
+  for (const std::string host : {"/ip4/127.0.0.2", "/ip4/127.255.255.254", "/ip4/169.254.0.1", "/ip4/192.168.122.254",
+                                 "/ip6/fe90::1", "/ip6/febf:ffff::1"}) {
+    EXPECT_FALSE(IsUsableAdpListen(ma(host))) << host;
+  }
+  for (const std::string host : {"/ip4/126.255.255.255", "/ip4/128.0.0.1", "/ip4/169.253.0.1", "/ip4/192.168.121.1",
+                                 "/ip6/fe7f::1", "/ip6/fec0::1", "/ip6/::2", "/ip6/2001:db8::1"}) {
+    EXPECT_TRUE(IsUsableAdpListen(ma(host))) << host;
+  }
+}
+
+// An IPv4 address carried in IPv6 (::ffff:a.b.c.d) is judged as that IPv4 address.
+TEST(AmpObservedAddrsTest, IsUsableAdpListenReadsAnIpv4MappedAddressAsIpv4) {
+  const auto ma = [](const std::string& host) { return host + "/udp/48599/adp/2/p2p/12D3KooWPeer"; };
+  for (const std::string host : {"/ip6/::ffff:127.0.0.1", "/ip6/::ffff:127.1.2.3", "/ip6/::ffff:0.0.0.0",
+                                 "/ip6/::ffff:169.254.1.1", "/ip6/::ffff:192.168.122.9"}) {
+    EXPECT_FALSE(IsUsableAdpListen(ma(host))) << host;
+  }
+  EXPECT_TRUE(IsUsableAdpListen(ma("/ip6/::ffff:203.0.113.5")));
+  EXPECT_TRUE(IsUsableAdpListen(ma("/ip6/::ffff:192.168.0.105")));
+}
+
 } // namespace
 } // namespace pp::mesh
