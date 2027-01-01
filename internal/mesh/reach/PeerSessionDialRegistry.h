@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
-#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -265,7 +264,6 @@ public:
       if (static_cast<std::size_t>(of_peer) >= kBookBehindPerPeer) {
         return Error("dial registry: book behind: too many bookings open for the peer");
       }
-      booked->seq = behind_->next_seq++;
       behind_->open.push_back(booked);
     }
     const std::weak_ptr<Behind> weak = behind_;
@@ -276,6 +274,7 @@ public:
       }
       const Roe<bool> added = booked->links->AppendEndpoint(booked->peer_id, booked->multiaddr);
       booked->added = booked->added || (added && *added); // another booking's end may have passed it on already
+      booked->appended = true;
       post_after(most, [weak, booked]() {
         if (const auto behind = weak.lock()) {
           behind->End(booked);
@@ -329,10 +328,12 @@ public:
     if (links == nullptr || ending.empty()) {
       return;
     }
-    auto take_back = [links, ending = std::move(ending)]() {
+    // A booking made since is open: what these added passes on to it as at any end.
+    auto take_back = [weak = std::weak_ptr<Behind>(behind_), links, ending = std::move(ending)]() {
+      const auto behind = weak.lock();
       for (const auto& booked : ending) {
         if (booked->links == links) {
-          TakeBack(nullptr, *booked); // all end: none open to pass it on to
+          TakeBack(behind.get(), *booked);
         }
       }
     };
@@ -355,17 +356,20 @@ public:
   }
 
 private:
-  /** One address booked behind (BookBehind). `added` is the lane's; the rest is under Behind::mu once booked. */
+  /**
+   * One address booked behind (BookBehind). `added` and `appended` are the lane's; `ended` is under Behind::mu once
+   * booked.
+   */
   struct Booked {
     std::string peer_id;
     std::string multiaddr;
     pp::adp::IpEndpoint at;
     IChatPeerLinks* links = nullptr;
+    /** The address is this booking's to take back (its append added it, or an ended booking passed it on). */
     bool added = false;
+    /** Its append has run on the lane. */
+    bool appended = false;
     bool ended = false;
-    /** Its place in the order of bookings made; at its end, the first place not yet made (Behind::next_seq). */
-    uint64_t seq = 0;
-    uint64_t ended_before = 0;
   };
 
   /**
@@ -377,7 +381,6 @@ private:
     IChatPeerLinks* links = nullptr;
     std::function<void(std::function<void()>)> post_io;
     std::vector<std::shared_ptr<Booked>> open;
-    uint64_t next_seq = 0;
 
     bool Serves(const Booked& booked) {
       std::lock_guard lock(mu);
@@ -398,7 +401,6 @@ private:
         return false;
       }
       booked->ended = true;
-      booked->ended_before = next_seq;
       std::erase(open, booked);
       return true;
     }
@@ -415,14 +417,15 @@ private:
     }
 
     /**
-     * On the io lane, at the end of a booking that added its address: another booking of the same peer and address,
-     * on the same links, made before that end and open then, takes over taking it back at its own end. One made after
-     * the end does not: the end came first. True: one did.
+     * On the io lane, at the end of a booking that added its address: another open booking of the same peer and
+     * address, on the same links, whose append has run on the lane, takes over taking it back at its own end. The
+     * lane's order decides, not the order of the calls: a booking whose append has not run yet appends the address
+     * again itself, after it is taken back. True: one took it over.
      */
     bool PassOn(const Booked& booked) {
       std::lock_guard lock(mu);
       for (const auto& other : open) {
-        if (other->seq < booked.ended_before && other->links == booked.links && other->peer_id == booked.peer_id &&
+        if (other->appended && other->links == booked.links && other->peer_id == booked.peer_id &&
             SameAt(other->at, booked.at)) {
           other->added = true;
           return true;
@@ -434,8 +437,8 @@ private:
 
   /**
    * On the io lane, after a booking's end, when it added its address: another open booking of it takes it over
-   * (`behind`: the bookings open; none when all end at once); else the address is kept as the peer's own where the
-   * peer's direct link stands at it, and taken back where it does not.
+   * (Behind::PassOn; `behind`: the bookings, none once the registry went); else the address is kept as the peer's own
+   * where the peer's direct link stands at it, and taken back where it does not.
    */
   static void TakeBack(Behind* behind, const Booked& booked) {
     if (!booked.added || (behind != nullptr && behind->PassOn(booked))) {

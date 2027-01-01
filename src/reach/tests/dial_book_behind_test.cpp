@@ -221,31 +221,83 @@ TEST(DialBookBehindTest, ABookingEndedWhileAnotherOfItsAddressIsOpenLeavesItToTh
   EXPECT_EQ(bench.links.removes, 1);
 }
 
-// A booking of the same address made after another's end, before the lane takes that end's address back: the end
-// came first, so it takes its address back; the new booking adds it again, and takes it back at its own end.
-TEST(DialBookBehindTest, ABookingMadeAfterAnotherEndedDoesNotTakeItsAddressOver) {
-  Bench bench;
+/** A registry whose io lane is in the test's hand: each task waits in `lane` until the test runs it. */
+struct LaneBench : Bench {
   std::vector<std::function<void()>> lane;
-  bench.registry->SetPostIo([&lane](std::function<void()> task) { lane.push_back(std::move(task)); });
-  const auto run_lane = [&lane]() {
-    for (size_t i = 0; i < lane.size(); ++i) {
-      lane[i]();
-    }
+  LaneBench() {
+    registry->SetPostIo([this](std::function<void()> task) { lane.push_back(std::move(task)); });
+  }
+  /** The tasks waiting, in the order `order` gives (their places in `lane`); the lane is empty after. */
+  void Run(const std::vector<size_t>& order) {
+    auto tasks = std::move(lane);
     lane.clear();
-  };
+    for (const size_t i : order) {
+      tasks.at(i)();
+    }
+  }
+  void RunAll() {
+    while (!lane.empty()) {
+      auto tasks = std::move(lane);
+      lane.clear();
+      for (auto& task : tasks) {
+        task();
+      }
+    }
+  }
+};
+
+// The lane's order decides. A booking whose append runs after another's end took the address back appends it again
+// itself, and takes it back at its own end.
+TEST(DialBookBehindTest, ABookingWhoseAppendRunsAfterAnEndAppendsTheAddressAgain) {
+  LaneBench bench;
   auto first = bench.Book(At("203.0.113.5"));
   ASSERT_TRUE(first);
-  run_lane();
+  bench.RunAll();
   ASSERT_TRUE(bench.links.Holds(kPeer, At("203.0.113.5")));
   first->End(); // its taking back waits for the lane
   auto second = bench.Book(At("203.0.113.5"));
   ASSERT_TRUE(second);
-  run_lane();
+  bench.Run({0, 1}); // the first's taking back, then the second's append
   EXPECT_EQ(bench.links.removes, 1) << "the first's end took its address back";
   EXPECT_EQ(bench.links.appends, 2) << "the second added it again";
   EXPECT_TRUE(bench.links.Holds(kPeer, At("203.0.113.5")));
   second->End();
-  run_lane();
+  bench.RunAll();
+  EXPECT_FALSE(bench.links.Holds(kPeer, At("203.0.113.5")));
+}
+
+// A booking whose append runs before another's end takes the address back (the end called first, its taking back
+// posted last) takes the address over: it is held until that booking's own end.
+TEST(DialBookBehindTest, ABookingWhoseAppendRanBeforeAnEndTakesTheAddressOver) {
+  LaneBench bench;
+  auto first = bench.Book(At("203.0.113.5"));
+  ASSERT_TRUE(first);
+  bench.RunAll();
+  first->End();
+  auto second = bench.Book(At("203.0.113.5"));
+  ASSERT_TRUE(second);
+  bench.Run({1, 0}); // the second's append (the address is there: it adds nothing), then the first's taking back
+  EXPECT_TRUE(bench.links.Holds(kPeer, At("203.0.113.5"))) << "the second booking's now";
+  EXPECT_EQ(bench.links.removes, 0);
+  second->End();
+  bench.RunAll();
+  EXPECT_FALSE(bench.links.Holds(kPeer, At("203.0.113.5"))) << "taken back at the second's end";
+}
+
+// The same across a reset: a booking made after EndBookings, its append run before the bookings' taking back, takes
+// the address over.
+TEST(DialBookBehindTest, ABookingMadeAfterEndingTheBookingsTakesTheirAddressOver) {
+  LaneBench bench;
+  auto first = bench.Book(At("203.0.113.5"));
+  ASSERT_TRUE(first);
+  bench.RunAll();
+  bench.registry->EndBookings();
+  auto second = bench.Book(At("203.0.113.5"));
+  ASSERT_TRUE(second);
+  bench.Run({1, 0});
+  EXPECT_TRUE(bench.links.Holds(kPeer, At("203.0.113.5"))) << "the second booking's now";
+  second->End();
+  bench.RunAll();
   EXPECT_FALSE(bench.links.Holds(kPeer, At("203.0.113.5")));
 }
 
