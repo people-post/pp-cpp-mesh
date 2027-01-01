@@ -3743,16 +3743,14 @@ TEST_F(MeshPortTest, AnOpenTowardAPeerBookedAloneLooksItUpFirst) {
 }
 
 // A record naming no LAN address keeps the LAN address the peer is dialled at as its own (docs/PEER_REACH.md § 4.4),
-// and never one booked behind there: B booked alone at its LAN address, its record's address is what the key holds
-// as its own after the lookup.
+// and never one booked behind there: B booked alone at an address on this host's LAN (10.255.254.0/24, named as this
+// host's LAN for the test, so the row runs on every host), its record's address is what the key holds as its own after
+// the lookup.
 TEST_F(MeshPortTest, ARecordNamingNoLanAddressKeepsNoLanAddressBookedBehind) {
-  const std::optional<std::string> lan = OwnLanHost();
-  if (!lan) {
-    GTEST_SKIP() << "this host has no private IPv4 address on a LAN";
-  }
   BesideTheReach net;
   ASSERT_TRUE(net.Start());
-  const std::string on_lan = AtHost(*lan, net.b.LoopbackMultiaddr());
+  net.a.connectivity.SetLanIpv4HostsForTest(std::vector<std::string>{"10.255.254.1"});
+  const std::string on_lan = AtHost("10.255.254.2", net.b.LoopbackMultiaddr()); // nobody there
   auto booked = net.a.connectivity.Dial()->BookBehind(net.peer, on_lan, 30s);
   ASSERT_TRUE(booked) << booked.error().message;
   ASSERT_TRUE(net.RegisteredAt(on_lan));

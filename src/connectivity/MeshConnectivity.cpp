@@ -822,7 +822,13 @@ std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::stri
   if (key.empty() || multiaddrs.empty()) {
     return {};
   }
-  const AmpDialLocalContext local = CollectAmpDialLocalContext();
+  AmpDialLocalContext local = CollectAmpDialLocalContext();
+  {
+    std::lock_guard lock(test_hold_mu_);
+    if (test_lan_ipv4_hosts_) {
+      local.lan_ipv4_hosts = *test_lan_ipv4_hosts_;
+    }
+  }
   // A DHT record that names no address on this host's LAN says nothing of one: a publisher leaves its LAN addresses
   // out beside a public one (docs/DHT.md § 4.5). The address the peer is dialled at stays, when it is on this host's
   // LAN now (docs/PEER_REACH.md § 4.4).
@@ -989,6 +995,11 @@ bool MeshConnectivity::NoWayHereOnLane(const AmpDhtProtocol& dht, const PeerRout
 void MeshConnectivity::HoldLookUpsAfterMissForTest(std::function<void(std::function<void()> go)> hold) {
   std::lock_guard lock(test_hold_mu_);
   test_after_miss_hold_ = std::move(hold);
+}
+
+void MeshConnectivity::SetLanIpv4HostsForTest(std::optional<std::vector<std::string>> hosts) {
+  std::lock_guard lock(test_hold_mu_);
+  test_lan_ipv4_hosts_ = std::move(hosts);
 }
 
 void MeshConnectivity::RunOnceDialClosed(const std::string& peer_id, std::function<void()> run,
