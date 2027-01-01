@@ -388,7 +388,9 @@ A host told where a peer may be by another peer (a message naming an address) bo
     port;
   - otherwise it is taken back (Amp's `RemoveEndpoint`).
 
-  A booking that found the address held takes nothing back.
+  The booking holds its address (Amp v10.4) whether the address is the peer's own or not: a booking of an address the
+  peer holds as its own holds it where it stands, still the peer's own, and its end leaves it the peer's own. A
+  booking that found the address held by another booking takes nothing back.
 - **Not the peer's own (v16.37.0).** A dial tries a booked address (`PreferredMultiaddr`, `IsDialable`), and nothing
   else takes it as an address of the peer's: a booking changes nothing about how this host finds, registers or keeps
   an address of its own. `IDialRegistry::HeldMultiaddr` and `IsDialableByOwnAddress`, `MeshPort::HeldMultiaddr` and
@@ -407,11 +409,14 @@ A host told where a peer may be by another peer (a message naming an address) bo
   forgotten for the peer meanwhile goes ahead of it or around it. A single registration (`RegisterEndpoint`) puts its
   address first. A list of the peer's own addresses (`RegisterEndpoints`: a found record, a peer's listen addresses, a
   job's put-back) takes the first places, and the booked address stays behind it, still booked, unless the list names
-  it (the peer's own then, and the booking's end takes nothing back) or the peer's 16 candidates leave it no room (it
-  goes then, and the booking holds nothing). A forget of the peer's own addresses (`UnregisterEndpoint`: the undo of a
-  DHT ask, a ping or a job that failed, a relay's bridge target at the tunnel's end) leaves the booked address where it
-  stands, dialled next, with the peer's backoff as it is. An address registered or proved meanwhile, or taken among the
-  peer's own, is no booking's alone, and its end leaves it.
+  it (the peer's own then, and still booked). A forget of the peer's own addresses (`UnregisterEndpoint`: the undo of
+  a DHT ask, a ping or a job that failed, a relay's bridge target at the tunnel's end) leaves every booked address,
+  the peer's own or not, booked alone from then on, in its order, the first dialled next, with the peer's backoff as
+  it is. So a DHT ask or ping at the very address booked, answered or not, leaves it booked. An address registered or
+  proved meanwhile, or taken among the peer's own, stays the peer's own at its booking's end.
+- **Limit: 16 candidates.** A peer holds 16 candidates in the dial book. A registration or a proof past that lets the
+  last address booked alone go first, then the last of the peer's own; a list of 16 of the peer's own leaves no room
+  for one booked alone, which goes with its hold, and its booking holds nothing from then on.
 - **Refused.** An address that does not name the peer, a hostname, and an address not usable from here by the punch
   paths' rule (`IsUsableAdpListen`, on the address as parsed, in any spelling: the unspecified address, loopback
   127.0.0.0/8 and ::1, link-local 169.254.0.0/16 and fe80::/10, 192.168.122.0/24; an IPv4-mapped address read as its
