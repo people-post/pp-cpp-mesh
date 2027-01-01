@@ -3583,5 +3583,108 @@ TEST_F(MeshPortTest, AResetOfTheDialRegistryTakesBackWhatItsBookingsAdded) {
   EXPECT_TRUE(preferred_is(std::nullopt));
 }
 
+// A peer booked alone (BookBehind) has an address a dial tries, and none of its own: the registry's reads of the key's
+// own address, and the port's, pass over the booked one; a registration of it makes it the key's own (v16.37).
+TEST_F(MeshPortTest, APeerBookedAloneHasNoAddressOfItsOwnUntilOneIsRegistered) {
+  Node a;
+  ASSERT_TRUE(a.Start());
+  IDialRegistry* dial = a.connectivity.Dial();
+  ASSERT_NE(dial, nullptr);
+  auto port = a.connectivity.Port(kEcho, kCall);
+  ASSERT_NE(port, nullptr);
+  const std::string peer = "12D3KooWBookedAlonePeerForTheMeshPortTest";
+  const std::string only = "/ip4/203.0.113.13/udp/9/adp/2/p2p/" + peer;
+  auto booked = dial->BookBehind(peer, only, 30s);
+  ASSERT_TRUE(booked) << booked.error().message;
+  for (int i = 0; i < 40 && dial->PreferredMultiaddr(peer) != only; ++i) {
+    std::this_thread::sleep_for(50ms);
+  }
+  ASSERT_EQ(dial->PreferredMultiaddr(peer), only) << "a dial tries it";
+  EXPECT_TRUE(dial->IsDialable(peer));
+  EXPECT_EQ(dial->HeldMultiaddr(peer), std::nullopt);
+  EXPECT_FALSE(dial->IsDialableByOwnAddress(peer));
+  EXPECT_EQ(port->HeldMultiaddr(peer), std::nullopt);
+  EXPECT_EQ(port->PreferredMultiaddr(peer), only);
+
+  ASSERT_TRUE(a.host.RegisterEndpoint(peer, only));
+  EXPECT_EQ(dial->HeldMultiaddr(peer), only) << "registered: the key's own, before the book has it";
+  EXPECT_TRUE(dial->IsDialableByOwnAddress(peer));
+  for (int i = 0; i < 40 && port->HeldMultiaddr(peer) != only; ++i) {
+    std::this_thread::sleep_for(50ms);
+  }
+  EXPECT_EQ(port->HeldMultiaddr(peer), only);
+  booked->End();
+  std::this_thread::sleep_for(2100ms); // past the 2 s a registration is read before the book has it
+  EXPECT_EQ(dial->HeldMultiaddr(peer), only) << "its end takes back nothing it did not add";
+  EXPECT_TRUE(dial->IsDialableByOwnAddress(peer)) << "read from the book";
+}
+
+// A peer booked alone is looked up: LookUpPeer walks for it, and its record's address is the key's own then.
+TEST_F(MeshPortTest, LookUpPeerWalksForAPeerBookedAlone) {
+  BesideTheReach net;
+  ASSERT_TRUE(net.Start());
+  ASSERT_TRUE(StoreOwnRecord(net.b, net.s, 1000, 60, {net.b.LoopbackMultiaddr()}));
+  const std::string booked_at = "/ip4/203.0.113.14/udp/9/adp/2/p2p/" + net.peer;
+  auto booked = net.a.connectivity.Dial()->BookBehind(net.peer, booked_at, 30s);
+  ASSERT_TRUE(booked) << booked.error().message;
+  ASSERT_TRUE(net.RegisteredAt(booked_at));
+  const DhtOpsStats before = MeshHostInternal::AmpDht(net.a.host)->Stats();
+  auto found = std::make_shared<std::promise<bool>>();
+  net.a.connectivity.LookUpPeer(net.peer, [found](bool known) { found->set_value(known); });
+  auto known = found->get_future();
+  ASSERT_EQ(known.wait_for(10s), std::future_status::ready);
+  EXPECT_TRUE(known.get());
+  EXPECT_EQ(MeshHostInternal::AmpDht(net.a.host)->Stats().find_peer_issued, before.find_peer_issued + 1) << "walked";
+  EXPECT_EQ(net.a.connectivity.Dial()->HeldMultiaddr(net.peer), net.b.LoopbackMultiaddr());
+  booked->End();
+}
+
+// An open toward a peer booked alone looks it up first (MeshDhtLookup::Early, the default), as toward a peer with no
+// address: it is reached at its record's address, with no reach that missed at the booked one first.
+TEST_F(MeshPortTest, AnOpenTowardAPeerBookedAloneLooksItUpFirst) {
+  BesideTheReach net;
+  ASSERT_TRUE(net.Start());
+  ASSERT_TRUE(StoreOwnRecord(net.b, net.s, 1000, 60, {net.b.LoopbackMultiaddr()}));
+  const std::string booked_at = "/ip4/203.0.113.15/udp/9/adp/2/p2p/" + net.peer; // answers nothing
+  auto booked = net.a.connectivity.Dial()->BookBehind(net.peer, booked_at, 60s);
+  ASSERT_TRUE(booked) << booked.error().message;
+  ASSERT_TRUE(net.RegisteredAt(booked_at));
+  const DhtOpsStats before = MeshHostInternal::AmpDht(net.a.host)->Stats();
+  const auto opened = OpenAndWait(*net.port, net.peer, 30s);
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(*opened) << opened->error().message;
+  const DhtOpsStats after = MeshHostInternal::AmpDht(net.a.host)->Stats();
+  EXPECT_EQ(after.find_peer_issued, before.find_peer_issued + 1) << "looked up before the reach";
+  EXPECT_EQ(after.after_miss_lookups, before.after_miss_lookups) << "no miss at the booked address";
+  auto session = opened->value().channel.session;
+  net.a.host.RunOnLane([&session]() { session.reset(); });
+  booked->End();
+}
+
+// A record naming no LAN address keeps the LAN address the peer is dialled at as its own (docs/PEER_REACH.md § 4.4),
+// and never one booked behind there: B booked alone at its LAN address, its record's address is what the key holds
+// as its own after the lookup.
+TEST_F(MeshPortTest, ARecordNamingNoLanAddressKeepsNoLanAddressBookedBehind) {
+  const std::optional<std::string> lan = OwnLanHost();
+  if (!lan) {
+    GTEST_SKIP() << "this host has no private IPv4 address on a LAN";
+  }
+  BesideTheReach net;
+  ASSERT_TRUE(net.Start());
+  const std::string on_lan = AtHost(*lan, net.b.LoopbackMultiaddr());
+  auto booked = net.a.connectivity.Dial()->BookBehind(net.peer, on_lan, 30s);
+  ASSERT_TRUE(booked) << booked.error().message;
+  ASSERT_TRUE(net.RegisteredAt(on_lan));
+  ASSERT_TRUE(StoreOwnRecord(net.b, net.s, 1000, 60, {net.b.LoopbackMultiaddr()}));
+  auto answers = std::make_shared<FoundAnswers>();
+  net.a.connectivity.LookUpPeerAfterMiss(
+      net.peer, [answers](MeshConnectivity::PeerLookUp found) { answers->Fn()(std::move(found)); });
+  const auto found = answers->Wait(10s);
+  ASSERT_TRUE(found.has_value());
+  ASSERT_TRUE(found->known) << "registered";
+  EXPECT_EQ(net.a.connectivity.Dial()->HeldMultiaddr(net.peer), net.b.LoopbackMultiaddr()) << "the record's, not kept";
+  booked->End();
+}
+
 } // namespace
 } // namespace pp::mesh
