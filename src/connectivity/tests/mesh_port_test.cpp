@@ -3863,15 +3863,19 @@ TEST_F(MeshPortTest, ALookupBesideAnOpenTowardAPeerBookedAloneThatFindsNothingLe
   booked->End();
 }
 
-/** A's own addresses for `peer` forgotten, with its link, as the undo of a lookup's registration or a relay's end. */
+/**
+ * A's own addresses for `peer` forgotten, with its links, as the undo of a lookup's registration or a relay's end. An
+ * inbound link of B's that A has not yet seen close can register B's address again: both are done until neither
+ * comes back.
+ */
 bool ForgetPeersOwn(BesideTheReach& net) {
-  net.a.connectivity.Dial()->DropLink(net.peer);
-  MeshHostInternal::Amp(net.a.host)->Runtime().UnregisterEndpoint(net.peer);
-  const auto until = std::chrono::steady_clock::now() + 5s;
+  const auto until = std::chrono::steady_clock::now() + 10s;
   while ((net.a.connectivity.Dial()->IsConnected(net.peer) ||
           net.a.connectivity.Dial()->IsDialableByOwnAddress(net.peer)) &&
          std::chrono::steady_clock::now() < until) {
-    std::this_thread::sleep_for(10ms);
+    net.a.connectivity.Dial()->DropLink(net.peer);
+    MeshHostInternal::Amp(net.a.host)->Runtime().UnregisterEndpoint(net.peer);
+    std::this_thread::sleep_for(100ms);
   }
   return !net.a.connectivity.Dial()->IsConnected(net.peer) &&
          !net.a.connectivity.Dial()->IsDialableByOwnAddress(net.peer);
