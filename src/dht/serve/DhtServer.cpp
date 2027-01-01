@@ -7,6 +7,7 @@
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/L3/ChannelSession.h"
 #include "mesh/dht/DhtKey.h"
+#include "mesh/dht/DhtRecordAhead.h"
 #include "mesh/dht/DhtRecordCodec.h"
 #include "mesh/dht/serve/DhtHelpLimiter.h"
 #include "common/ValueJson.h"
@@ -462,6 +463,8 @@ struct DhtServer::Impl {
                   reject_code = "not_self";
                 } else if (PeerRoutingRecordExpired(*parsed, clocks.WallSeconds())) {
                   reject_code = "expired";
+                } else if (DhtRecordAhead(*parsed, clocks.WallSeconds())) {
+                  reject_code = "ahead";
                 } else if (auto verified = VerifyPeerRoutingRecord(*parsed, remote_pk); !verified) {
                   if (verified.error().GetCode() == PeerRoutingRecordErr::BadSignature) {
                     reject_code = "bad_signature";
@@ -476,7 +479,9 @@ struct DhtServer::Impl {
                   reject_code = "bad_key";
                 } else if (!parsed->public_key_b64.empty() && !SameTypedKey(parsed->public_key_b64, *own_key)) {
                   reject_code = "bad_key";
-                } else if (auto existing = store->Get(parsed->peer_id); existing && existing->seq > parsed->seq) {
+                } else if (auto existing = store->Get(parsed->peer_id);
+                           existing && existing->seq > parsed->seq &&
+                           !DhtRecordAhead(*existing, clocks.WallSeconds())) {
                   reject_code = "seq_regression";
                 } else if (parsed->public_key_b64 = *own_key; !store->Put(*parsed)) { // served checkable to anyone
                   reject_code = "store_failed";

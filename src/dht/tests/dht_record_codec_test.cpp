@@ -1,3 +1,4 @@
+#include "mesh/dht/DhtRecordAhead.h"
 #include "mesh/dht/DhtRecordCodec.h"
 #include "mesh/dht/DhtRecordStore.h"
 
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <ctime>
 #include <limits>
+#include <tuple>
 
 namespace pp::mesh {
 namespace {
@@ -385,8 +387,101 @@ TEST(DhtRecordStoreTest, ALowerSeqIsTakenOnceTheHigherHeldHasExpired) {
   EXPECT_EQ(store.Get(low.peer_id)->multiaddrs, low.multiaddrs);
 }
 
-// A store holds a record at most its capped ttl from when it took it, whatever `issued_at` it states: one second
-// ahead, far ahead, or at the type's most (expired, as before: the sum would overflow).
+// A store takes no record more than five minutes ahead of its clock (issued_at, or seq in ms); one it holds that its
+// clock, stepped back, now finds that far ahead gives way to the subject's next record, though that one's seq is lower.
+TEST(DhtRecordStoreTest, ARecordFarAheadOfTheClockIsNotTakenAndOneHeldGivesWay) {
+  int64_t wall_ms = int64_t{1'800'000'000} * 1000;
+  DhtRecordStore store(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  PeerRoutingRecord record;
+  record.peer_id = "12D3KooWAhead";
+  record.ttl_seconds = 3600;
+  record.multiaddrs = {"/ip4/203.0.113.7/udp/443/adp/2/p2p/12D3KooWAhead"};
+  record.issued_at = wall_ms / 1000 + 301;
+  record.seq = 1;
+  EXPECT_FALSE(store.Put(record)) << "issued ahead";
+  record.issued_at = wall_ms / 1000;
+  record.seq = wall_ms + 301'000;
+  EXPECT_FALSE(store.Put(record)) << "numbered ahead";
+  record.seq = wall_ms + 300'999;
+  ASSERT_TRUE(store.Put(record)) << "at the skew: its last ms";
+
+  wall_ms -= 10 * 60 * 1000; // the clock steps back: the record held is now ahead
+  PeerRoutingRecord next = record;
+  next.issued_at = wall_ms / 1000;
+  next.seq = wall_ms;
+  next.multiaddrs = {"/ip4/203.0.113.9/udp/443/adp/2/p2p/12D3KooWAhead"};
+  EXPECT_TRUE(store.Put(next)) << "the held one, far ahead, gives way";
+  ASSERT_TRUE(store.Get(next.peer_id).has_value());
+  EXPECT_EQ(store.Get(next.peer_id)->seq, next.seq);
+  PeerRoutingRecord lower = next;
+  lower.seq = next.seq - 1;
+  EXPECT_FALSE(store.Put(lower)) << "below one within the skew: refused, as before";
+}
+
+// docs/DHT.md § 4.5b: a record whose `issued_at` or `seq` is at 0 or at the type's most, in the store and the
+// found-record cache.
+TEST(DhtRecordStoreTest, ARecordAtZeroOrAtTheTypesMostIsTakenByItsRule) {
+  int64_t wall_ms = int64_t{1'800'000'000} * 1000;
+  const int64_t now = wall_ms / 1000;
+  constexpr int64_t kMost = std::numeric_limits<int64_t>::max();
+  DhtRecordStore store(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  DhtFoundRecords found(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  const auto record_at = [](const std::string& peer_id, const int64_t issued_at, const int64_t seq) {
+    PeerRoutingRecord record;
+    record.peer_id = peer_id;
+    record.seq = seq;
+    record.ttl_seconds = 3600;
+    record.issued_at = issued_at;
+    record.multiaddrs = {"/ip4/203.0.113.8/udp/443/adp/2/p2p/" + peer_id};
+    return record;
+  };
+  for (const auto& [name, issued_at, seq, taken] : std::vector<std::tuple<std::string, int64_t, int64_t, bool>>{
+           {"12D3KooWIssuedZero", 0, wall_ms, false},
+           {"12D3KooWIssuedMost", kMost, wall_ms, false},
+           {"12D3KooWSeqZero", now, 0, true},
+           {"12D3KooWSeqMost", now, kMost, false},
+       }) {
+    EXPECT_EQ(store.Put(record_at(name, issued_at, seq)), taken) << name;
+    EXPECT_EQ(found.Put(DhtFoundRecords::kSelf, record_at(name, issued_at, seq)), taken) << name;
+  }
+  EXPECT_TRUE(store.Put(record_at("12D3KooWSeqZero", now, wall_ms))) << "above 0";
+  EXPECT_FALSE(store.Put(record_at("12D3KooWSeqZero", now, kMost))) << "at the most: ahead";
+  EXPECT_EQ(store.Get("12D3KooWSeqZero")->seq, wall_ms);
+}
+
+// docs/DHT.md § 4.5b at the reader's clock where the bound's last ms no longer fits the type (and from there on): no
+// record is ahead. One second before it, the bound holds as at any clock.
+TEST(DhtRecordStoreTest, AtTheClockWhereTheBoundNoLongerFitsNoRecordIsAhead) {
+  constexpr int64_t kMost = std::numeric_limits<int64_t>::max();
+  constexpr int64_t kEdge = kMost / 1000 - kDhtRecordAheadSeconds;
+  const auto record_at = [](const std::string& peer_id, const int64_t issued_at, const int64_t seq) {
+    PeerRoutingRecord record;
+    record.peer_id = peer_id;
+    record.seq = seq;
+    record.ttl_seconds = 3600;
+    record.issued_at = issued_at;
+    record.multiaddrs = {"/ip4/203.0.113.8/udp/443/adp/2/p2p/" + peer_id};
+    return record;
+  };
+  const int64_t before = kEdge - 1;
+  const int64_t bound = before + kDhtRecordAheadSeconds;
+  EXPECT_FALSE(DhtRecordAhead(record_at("a", bound, bound * 1000 + 999), before)) << "at the bound";
+  EXPECT_TRUE(DhtRecordAhead(record_at("a", bound + 1, before * 1000), before)) << "issued_at past it";
+  EXPECT_TRUE(DhtRecordAhead(record_at("a", before, (bound + 1) * 1000), before)) << "seq past it";
+  EXPECT_FALSE(DhtRecordAhead(record_at("a", kMost, kMost), kEdge)) << "the edge: none ahead";
+  EXPECT_FALSE(DhtRecordAhead(record_at("a", kMost, kMost), kMost)) << "past the edge";
+
+  int64_t wall_ms = kEdge * 1000;
+  DhtRecordStore store(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  ASSERT_TRUE(store.Put(record_at("12D3KooWAtTheEdge", kEdge, kEdge * 1000))) << "taken at the edge's clock";
+  EXPECT_EQ(store.Get("12D3KooWAtTheEdge")->seq, kEdge * 1000);
+  wall_ms = before * 1000;
+  EXPECT_FALSE(store.Put(record_at("12D3KooWBeforeTheEdge", bound + 1, before * 1000))) << "ahead a second before";
+}
+
+// A store holds a record at most its capped ttl from when it took it, whatever `issued_at` it states within the skew:
+// one second ahead, or the skew's five minutes. Further ahead it is not taken; at the type's most it is expired (the
+// sum overflows).
 TEST(DhtRecordStoreTest, ARecordIsHeldAtMostItsTtlFromWhenItWasTaken) {
   int64_t wall_ms = int64_t{1'800'000'000} * 1000;
   DhtRecordStore store(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
@@ -402,16 +497,18 @@ TEST(DhtRecordStoreTest, ARecordIsHeldAtMostItsTtlFromWhenItWasTaken) {
   };
   ASSERT_TRUE(store.Put(record_at("12D3KooWNow", taken)));
   ASSERT_TRUE(store.Put(record_at("12D3KooWSecondAhead", taken + 1)));
-  ASSERT_TRUE(store.Put(record_at("12D3KooWFarAhead", taken + int64_t{10} * 365 * 24 * 3600)));
+  ASSERT_TRUE(store.Put(record_at("12D3KooWSkewAhead", taken + kDhtRecordAheadSeconds)));
+  EXPECT_FALSE(store.Put(record_at("12D3KooWFarAhead", taken + int64_t{10} * 365 * 24 * 3600)));
   EXPECT_FALSE(store.Put(record_at("12D3KooWMost", std::numeric_limits<int64_t>::max())));
   wall_ms += 60'000;
   EXPECT_TRUE(store.Get("12D3KooWNow").has_value()) << "at its ttl, still held";
   EXPECT_TRUE(store.Get("12D3KooWSecondAhead").has_value());
-  EXPECT_TRUE(store.Get("12D3KooWFarAhead").has_value());
+  EXPECT_TRUE(store.Get("12D3KooWSkewAhead").has_value());
   wall_ms += 1'000;
   EXPECT_FALSE(store.Get("12D3KooWNow").has_value());
   EXPECT_FALSE(store.Get("12D3KooWSecondAhead").has_value()) << "its ttl counts from when it was taken";
-  EXPECT_FALSE(store.Get("12D3KooWFarAhead").has_value()) << "its ttl counts from when it was taken";
+  EXPECT_FALSE(store.Get("12D3KooWSkewAhead").has_value()) << "its ttl counts from when it was taken";
+  EXPECT_FALSE(store.Get("12D3KooWFarAhead").has_value());
   EXPECT_FALSE(store.Get("12D3KooWMost").has_value());
 }
 
@@ -497,21 +594,40 @@ TEST(DhtFoundRecordsTest, FullItEvictsTheLeastRecentlyUsed) {
   EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWFour").has_value());
 }
 
-// As the store: a found record is held at most its capped ttl from when it was found, whatever `issued_at` it states.
+// As the store: a found record is held at most its capped ttl from when it was found, whatever `issued_at` it states
+// within the skew; one further ahead is not taken.
 TEST(DhtFoundRecordsTest, ARecordIsHeldAtMostItsTtlFromWhenItWasFound) {
   int64_t wall_ms = int64_t{1'800'000'000} * 1000;
   DhtFoundRecords found(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
   const int64_t taken = wall_ms / 1000;
-  PeerRoutingRecord ahead = FoundRecordFor("12D3KooWFarAhead", 1, taken + int64_t{10} * 365 * 24 * 3600);
+  PeerRoutingRecord ahead = FoundRecordFor("12D3KooWSkewAhead", 1, taken + kDhtRecordAheadSeconds);
   ahead.ttl_seconds = 60;
   ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, ahead));
+  PeerRoutingRecord far = FoundRecordFor("12D3KooWFarAhead", 1, taken + int64_t{10} * 365 * 24 * 3600);
+  EXPECT_FALSE(found.Put(DhtFoundRecords::kSelf, far));
   PeerRoutingRecord most = FoundRecordFor("12D3KooWMost", 1, std::numeric_limits<int64_t>::max());
   EXPECT_FALSE(found.Put(DhtFoundRecords::kSelf, most));
   wall_ms += 60'000;
-  EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWFarAhead").has_value()) << "at its ttl, still held";
+  EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWSkewAhead").has_value()) << "at its ttl, still held";
   wall_ms += 1'000;
-  EXPECT_FALSE(found.Get(DhtFoundRecords::kSelf, "12D3KooWFarAhead").has_value())
+  EXPECT_FALSE(found.Get(DhtFoundRecords::kSelf, "12D3KooWSkewAhead").has_value())
       << "its ttl counts from when it was found";
+}
+
+// As the store: a found record the clock, stepped back, now finds more than five minutes ahead gives way to the next.
+TEST(DhtFoundRecordsTest, AHeldRecordFarAheadOfTheClockGivesWayToTheNext) {
+  int64_t wall_ms = int64_t{1'800'000'000} * 1000;
+  DhtFoundRecords found(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  PeerRoutingRecord held = FoundRecordFor("12D3KooWAhead", wall_ms + 300'999, wall_ms / 1000);
+  ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, held)) << "at the skew: its last ms";
+  PeerRoutingRecord lower = FoundRecordFor("12D3KooWAhead", wall_ms, wall_ms / 1000);
+  EXPECT_FALSE(found.Put(DhtFoundRecords::kSelf, lower)) << "below one within the skew: refused";
+
+  wall_ms -= 10 * 60 * 1000; // the clock steps back: the record held is now ahead
+  PeerRoutingRecord next = FoundRecordFor("12D3KooWAhead", wall_ms, wall_ms / 1000);
+  EXPECT_TRUE(found.Put(DhtFoundRecords::kSelf, next)) << "the held one, far ahead, gives way";
+  ASSERT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWAhead").has_value());
+  EXPECT_EQ(found.Get(DhtFoundRecords::kSelf, "12D3KooWAhead")->seq, next.seq);
 }
 
 TEST(DhtFoundRecordsTest, ARecordExpiresOnTheHandedWallClock) {
