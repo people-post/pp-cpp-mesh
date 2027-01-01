@@ -54,8 +54,6 @@ struct PunchServer::Impl {
   std::atomic<bool> introducer{true};
   /** The offers this host takes as a target, and their sessions' places (docs/PEER_REACH.md § 4.2b). */
   PunchTargetAdmission admission;
-  /** An introducer whose last link went has its counts dropped (its sessions' channels went with it). */
-  pp::amp::LinkEventListenerId link_listener = 0;
   /**
    * A session's place as a target, from its accepted offer; null before. Held by the session's channel callback and by
    * its burst, so it goes back when both are gone, however the session ended.
@@ -533,13 +531,6 @@ void PunchServer::Start() {
   }
   started_ = true;
   impl_->stopped.store(false, std::memory_order_release);
-  impl_->link_listener =
-      runtime_.AddLinkEventListener(impl_->deferred.Bind([impl = impl_.get()](const pp::amp::LinkEvent& event) {
-        if (event.kind == pp::amp::LinkEvent::Kind::Dropped && !event.peer_id.empty() &&
-            !impl->runtime->IsConnected(event.peer_id)) {
-          impl->admission.DropIntroducer(event.peer_id);
-        }
-      }));
   runtime_.SetProtocolHandler(
       kAmpPunchProtocolId,
       impl_->deferred.Bind(
@@ -556,7 +547,6 @@ void PunchServer::Stop() {
   started_ = false;
   impl_->stopped.store(true, std::memory_order_release);
   runtime_.RemoveProtocolHandler(kAmpPunchProtocolId);
-  runtime_.RemoveLinkEventListener(impl_->link_listener);
   impl_->deferred.Invalidate();
 }
 

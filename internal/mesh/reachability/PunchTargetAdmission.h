@@ -4,7 +4,6 @@
 
 #include <chrono>
 #include <cstddef>
-#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -30,8 +29,7 @@ inline constexpr size_t kPunchTargetOffersPerMinute = 1024;
 
 /**
  * The punch target's admission: `Admit` counts an offer before anything is booked or dialled, and the `Slot` it returns
- * holds the session's place until the slot goes (the session's end, on any path). An introducer whose link went
- * (`DropIntroducer`) has its counts dropped: slots it held give nothing back after that. Thread-safe.
+ * holds the session's place until the slot goes (the session's end, on any path). Thread-safe.
  */
 class PunchTargetAdmission {
 public:
@@ -47,19 +45,16 @@ public:
   private:
     friend class PunchTargetAdmission;
     struct State;
-    Slot(std::weak_ptr<State> state, std::string introducer, uint64_t generation)
-        : state_(std::move(state)), introducer_(std::move(introducer)), generation_(generation) {}
+    Slot(std::weak_ptr<State> state, std::string introducer)
+        : state_(std::move(state)), introducer_(std::move(introducer)) {}
     std::weak_ptr<State> state_;
     std::string introducer_;
-    uint64_t generation_;
   };
 
   PunchTargetAdmission();
 
   /** A place for one more session from `introducer`, or null (declined: a cap is reached). */
   std::shared_ptr<Slot> Admit(const std::string& introducer, Clock::time_point now = Clock::now());
-  /** `introducer`'s link went: its sessions and its minute are forgotten. */
-  void DropIntroducer(const std::string& introducer);
   size_t Sessions() const;
   size_t SessionsFrom(const std::string& introducer) const;
 

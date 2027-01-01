@@ -3,14 +3,10 @@
 namespace pp::mesh {
 
 struct PunchTargetAdmission::Slot::State {
-  struct Introducer {
-    size_t sessions = 0;
-    uint64_t generation = 0;
-  };
   mutable std::mutex mu;
-  std::unordered_map<std::string, Introducer> introducers;
+  /** Sessions at once, per introducer (none: no entry). */
+  std::unordered_map<std::string, size_t> introducers;
   size_t sessions = 0;
-  uint64_t next_generation = 1;
   MinuteCounts offers_from{kPunchTargetSessions * 8};
   MinuteCounts offers{1};
 };
@@ -22,12 +18,12 @@ PunchTargetAdmission::Slot::~Slot() {
   }
   std::lock_guard lock(state->mu);
   const auto it = state->introducers.find(introducer_);
-  if (it == state->introducers.end() || it->second.generation != generation_) {
-    return; // its link went: dropped with it
+  if (it == state->introducers.end()) {
+    return;
   }
-  --it->second.sessions;
+  --it->second;
   --state->sessions;
-  if (it->second.sessions == 0) {
+  if (it->second == 0) {
     state->introducers.erase(it);
   }
 }
@@ -38,7 +34,7 @@ std::shared_ptr<PunchTargetAdmission::Slot> PunchTargetAdmission::Admit(const st
                                                                         const Clock::time_point now) {
   std::lock_guard lock(state_->mu);
   const auto it = state_->introducers.find(introducer);
-  const size_t from = it == state_->introducers.end() ? 0 : it->second.sessions;
+  const size_t from = it == state_->introducers.end() ? 0 : it->second;
   if (from >= kPunchTargetSessionsPerIntroducer || state_->sessions >= kPunchTargetSessions ||
       !state_->offers_from.Allows(introducer, kPunchTargetOffersPerIntroducerPerMinute, now) ||
       !state_->offers.Allows("", kPunchTargetOffersPerMinute, now)) {
@@ -46,24 +42,9 @@ std::shared_ptr<PunchTargetAdmission::Slot> PunchTargetAdmission::Admit(const st
   }
   state_->offers_from.Note(introducer, now);
   state_->offers.Note("", now);
-  Slot::State::Introducer& entry = state_->introducers[introducer];
-  if (entry.sessions == 0) {
-    entry.generation = state_->next_generation++;
-  }
-  ++entry.sessions;
+  ++state_->introducers[introducer];
   ++state_->sessions;
-  return std::shared_ptr<Slot>(new Slot(state_, introducer, entry.generation));
-}
-
-void PunchTargetAdmission::DropIntroducer(const std::string& introducer) {
-  std::lock_guard lock(state_->mu);
-  state_->offers_from.Forget(introducer);
-  const auto it = state_->introducers.find(introducer);
-  if (it == state_->introducers.end()) {
-    return;
-  }
-  state_->sessions -= it->second.sessions;
-  state_->introducers.erase(it);
+  return std::shared_ptr<Slot>(new Slot(state_, introducer));
 }
 
 size_t PunchTargetAdmission::Sessions() const {
@@ -74,7 +55,7 @@ size_t PunchTargetAdmission::Sessions() const {
 size_t PunchTargetAdmission::SessionsFrom(const std::string& introducer) const {
   std::lock_guard lock(state_->mu);
   const auto it = state_->introducers.find(introducer);
-  return it == state_->introducers.end() ? 0 : it->second.sessions;
+  return it == state_->introducers.end() ? 0 : it->second;
 }
 
 } // namespace pp::mesh

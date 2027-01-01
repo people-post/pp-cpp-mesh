@@ -1,6 +1,6 @@
 // The punch target's caps on a server (docs/PEER_REACH.md § 4.2b): an offer past an introducer's sessions is declined
-// before anything is booked; a session's place comes back however the session ends; an introducer's minute ends with
-// its link. A (the introducer, by hand) ↔ B (the target).
+// before anything is booked; a session's place comes back however the session ends.
+// A (the introducer, by hand) ↔ B (the target).
 
 #include "mesh/reachability/PunchTargetAdmission.h"
 #include "mesh/reachability/punch/AmpPunchCoordinator.h"
@@ -279,24 +279,6 @@ TEST(PunchTargetCapsTest, ABurstHoldsItsPlacePastItsChannel) {
   EXPECT_EQ(bench->Answer(*bench->Open(Bench::Offer(kOther))), "declined") << "the burst still runs";
   bench->Pump(6000);
   EXPECT_EQ(bench->Answer(*bench->Open(Bench::Offer(kOther))), "candidates") << "the burst ended";
-}
-
-// An introducer's offers a minute: each session ended at once (its channel closed); past the minute's share the next
-// is declined, until the introducer's link goes and a new one starts its minute again.
-TEST(PunchTargetCapsTest, AnIntroducersMinuteEndsWithItsLink) {
-  auto bench = Bench::Make();
-  ASSERT_NE(bench, nullptr);
-  for (size_t i = 0; i < kPunchTargetOffersPerIntroducerPerMinute; ++i) {
-    const auto s = bench->Open(Bench::Offer(kOther));
-    ASSERT_EQ(bench->Answer(*s), "candidates") << i;
-    s->session->Close();
-    bench->Pump(3);
-  }
-  ASSERT_EQ(bench->Answer(*bench->Open(Bench::Offer(kOther))), "declined");
-  (void)bench->h_->runtime_a->RequestDropLink("server");
-  bench->h_->PumpUntil([&] { return !bench->h_->runtime_b->IsConnected(bench->h_->peer_id_a); }, 5000);
-  ASSERT_TRUE(bench->Connect());
-  EXPECT_EQ(bench->Answer(*bench->Open(Bench::Offer(kOther))), "candidates");
 }
 
 } // namespace

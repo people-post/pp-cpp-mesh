@@ -1,5 +1,5 @@
 // The punch target's admission (docs/PEER_REACH.md § 4.2b): the caps per introducer and in all, places given back by
-// their slots, and a dropped introducer.
+// their slots.
 
 #include "mesh/reachability/PunchTargetAdmission.h"
 
@@ -81,31 +81,6 @@ TEST(PunchTargetAdmissionTest, ADeclinedOfferCountsNothing) {
   }
   held.clear();
   EXPECT_NE(admission.Admit(Introducer(1), kStart), nullptr) << "the declined ones took none of its minute";
-}
-
-TEST(PunchTargetAdmissionTest, ADroppedIntroducerGivesItsPlacesBackOnceAndStartsANewMinute) {
-  PunchTargetAdmission admission;
-  Slots held;
-  for (size_t i = 0; i < kPunchTargetSessionsPerIntroducer; ++i) {
-    held.push_back(admission.Admit(Introducer(1), kStart));
-  }
-  held.push_back(admission.Admit(Introducer(2), kStart));
-  admission.DropIntroducer(Introducer(1));
-  EXPECT_EQ(admission.SessionsFrom(Introducer(1)), 0u);
-  EXPECT_EQ(admission.Sessions(), 1u) << "only the other introducer's";
-  const auto after = admission.Admit(Introducer(1), kStart);
-  ASSERT_NE(after, nullptr);
-  held.erase(held.begin(), held.begin() + static_cast<std::ptrdiff_t>(kPunchTargetSessionsPerIntroducer));
-  EXPECT_EQ(admission.SessionsFrom(Introducer(1)), 1u) << "the dropped slots gave back nothing of the new one's";
-  EXPECT_EQ(admission.Sessions(), 2u);
-
-  for (size_t i = 1; i < kPunchTargetOffersPerIntroducerPerMinute; ++i) {
-    (void)admission.Admit(Introducer(3), kStart);
-  }
-  (void)admission.Admit(Introducer(3), kStart);
-  ASSERT_EQ(admission.Admit(Introducer(3), kStart), nullptr) << "its minute is used up";
-  admission.DropIntroducer(Introducer(3));
-  EXPECT_NE(admission.Admit(Introducer(3), kStart), nullptr) << "its link went: a new minute";
 }
 
 TEST(PunchTargetAdmissionTest, ASlotOutlivingItsAdmissionGivesNothingBack) {
