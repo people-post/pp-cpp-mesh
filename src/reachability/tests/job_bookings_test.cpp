@@ -72,6 +72,18 @@ TEST_F(JobBookingsTest, AJobOnAKeyNobodyHadLeavesNoKey) {
   EXPECT_EQ(First(), std::nullopt);
 }
 
+// An address booked behind (appended, v16.37) is not the key's own: a job puts back only what the key held as its own,
+// so the booked one never comes back as the key's own at the job's end.
+TEST_F(JobBookingsTest, AJobOnAKeyBookedAlonePutsNothingBack) {
+  Runtime().IoExecutor()->RunAndWait([&] { ASSERT_TRUE(Runtime().AppendEndpoint(peer_, At(7)).valueOr(false)); });
+  ASSERT_EQ(First(), At(7));
+  ASSERT_EQ(Runtime().HeldMultiaddr(peer_), std::nullopt);
+  const Booked booked = Book(peer_, {At(1)});
+  EXPECT_EQ(First(), At(1));
+  End(booked);
+  EXPECT_EQ(Runtime().HeldMultiaddr(peer_), std::nullopt) << "nothing of the key's own to put back";
+}
+
 TEST_F(JobBookingsTest, AJobOnAKnownKeyPutsBackTheAddressFirstBefore) {
   ASSERT_TRUE(Runtime().RegisterEndpoint(peer_, At(9)));
   const Booked booked = Book(peer_, {At(1)});
