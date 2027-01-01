@@ -317,6 +317,19 @@ TEST(DialBookBehindTest, AnAddressNotUsableFromHereIsRefused) {
   }
 }
 
+// The usable rule judges the address as parsed: every spelling, and each whole range.
+TEST(DialBookBehindTest, AnAddressNotUsableFromHereIsRefusedInAnySpelling) {
+  Bench bench;
+  for (const std::string ip :
+       {"127.0.0.01", "127.0.0.2", "0.0.0.00", "0:0:0:0:0:0:0:1", "::0001", "fE80::1", "fe90::1", "::ffff:127.0.0.2"}) {
+    EXPECT_FALSE(bench.Book(At(ip))) << ip;
+  }
+  EXPECT_EQ(bench.links.appends, 0);
+  for (const std::string ip : {"128.0.0.1", "fec0::1", "10.0.122.1"}) {
+    EXPECT_TRUE(bench.Book(At(ip))) << ip;
+  }
+}
+
 TEST(DialBookBehindTest, ARegistryWithNoLinksOrNoClockRefuses) {
   PeerSessionDialRegistry no_links;
   no_links.SetPostAfter([](std::chrono::milliseconds, std::function<void()>) {});
