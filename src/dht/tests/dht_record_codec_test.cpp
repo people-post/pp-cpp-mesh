@@ -449,6 +449,36 @@ TEST(DhtRecordStoreTest, ARecordAtZeroOrAtTheTypesMostIsTakenByItsRule) {
   EXPECT_EQ(store.Get("12D3KooWSeqZero")->seq, wall_ms);
 }
 
+// docs/DHT.md § 4.5b at the reader's clock where the bound's last ms no longer fits the type (and from there on): no
+// record is ahead. One second before it, the bound holds as at any clock.
+TEST(DhtRecordStoreTest, AtTheClockWhereTheBoundNoLongerFitsNoRecordIsAhead) {
+  constexpr int64_t kMost = std::numeric_limits<int64_t>::max();
+  constexpr int64_t kEdge = kMost / 1000 - kDhtRecordAheadSeconds;
+  const auto record_at = [](const std::string& peer_id, const int64_t issued_at, const int64_t seq) {
+    PeerRoutingRecord record;
+    record.peer_id = peer_id;
+    record.seq = seq;
+    record.ttl_seconds = 3600;
+    record.issued_at = issued_at;
+    record.multiaddrs = {"/ip4/203.0.113.8/udp/443/adp/2/p2p/" + peer_id};
+    return record;
+  };
+  const int64_t before = kEdge - 1;
+  const int64_t bound = before + kDhtRecordAheadSeconds;
+  EXPECT_FALSE(DhtRecordAhead(record_at("a", bound, bound * 1000 + 999), before)) << "at the bound";
+  EXPECT_TRUE(DhtRecordAhead(record_at("a", bound + 1, before * 1000), before)) << "issued_at past it";
+  EXPECT_TRUE(DhtRecordAhead(record_at("a", before, (bound + 1) * 1000), before)) << "seq past it";
+  EXPECT_FALSE(DhtRecordAhead(record_at("a", kMost, kMost), kEdge)) << "the edge: none ahead";
+  EXPECT_FALSE(DhtRecordAhead(record_at("a", kMost, kMost), kMost)) << "past the edge";
+
+  int64_t wall_ms = kEdge * 1000;
+  DhtRecordStore store(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  ASSERT_TRUE(store.Put(record_at("12D3KooWAtTheEdge", kEdge, kEdge * 1000))) << "taken at the edge's clock";
+  EXPECT_EQ(store.Get("12D3KooWAtTheEdge")->seq, kEdge * 1000);
+  wall_ms = before * 1000;
+  EXPECT_FALSE(store.Put(record_at("12D3KooWBeforeTheEdge", bound + 1, before * 1000))) << "ahead a second before";
+}
+
 // A store holds a record at most its capped ttl from when it took it, whatever `issued_at` it states within the skew:
 // one second ahead, or the skew's five minutes. Further ahead it is not taken; at the type's most it is expired (the
 // sum overflows).
