@@ -39,6 +39,8 @@ public:
   std::map<std::string, pp::amp::LinkSnapshotEx> links;
   int appends = 0;
   int removes = 0;
+  /** Amp's book refuses every append (the key's candidates full, a new key in a full book). */
+  bool refuse = false;
 
   /** The peer's direct link at `multiaddr` (its IP and port), in `phase`. */
   void LinkAt(const std::string& peer, const std::string& multiaddr,
@@ -58,6 +60,9 @@ public:
 
   Roe<bool> AppendEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
     ++appends;
+    if (refuse) {
+      return Error("dial book: refused");
+    }
     if (Holds(peer_key, multiaddr)) {
       return false;
     }
@@ -353,6 +358,140 @@ TEST(DialBookBehindTest, AtMostSixtyFourOpenOnARegistryAndATimeRunOutMakesRoom) 
   bench.Fire();
   EXPECT_TRUE(bench.Book(At("203.0.113.5")));
   EXPECT_EQ(IDialRegistry::kBookBehindOpen, 64U);
+}
+
+// ---- Amp's book refuses ----
+
+// The booking is returned before the lane reaches Amp's book: refused there, it holds nothing, and it counts until its
+// end.
+TEST(DialBookBehindTest, ABookingAmpsBookRefusedHoldsNothingAndCountsUntilItsEnd) {
+  Bench bench;
+  bench.links.refuse = true;
+  std::vector<DialBooking> open;
+  for (int i = 0; i < 4; ++i) {
+    auto booking = bench.Book(At("203.0.113." + std::to_string(10 + i)));
+    ASSERT_TRUE(booking) << i;
+    open.push_back(std::move(*booking));
+  }
+  EXPECT_EQ(bench.links.appends, 4);
+  EXPECT_FALSE(bench.links.Holds(kPeer, At("203.0.113.10")));
+  EXPECT_FALSE(bench.Book(At("203.0.113.20"))) << "each counts until its end";
+  for (auto& booking : open) {
+    booking.End();
+  }
+  EXPECT_EQ(bench.links.removes, 0) << "nothing is taken back";
+  bench.links.refuse = false;
+  EXPECT_TRUE(bench.Book(At("203.0.113.20")));
+}
+
+// ---- an end with no links, or other links ----
+
+// An end stops the counting whatever the links: with none set, nothing is taken back, and the places come back.
+TEST(DialBookBehindTest, BookingsEndedWithNoLinksGiveTheirPlacesBack) {
+  Bench bench;
+  std::vector<DialBooking> of_peer;
+  for (int i = 0; i < 4; ++i) {
+    auto booking = bench.Book(At("203.0.113." + std::to_string(10 + i)));
+    ASSERT_TRUE(booking) << i;
+    of_peer.push_back(std::move(*booking));
+  }
+  std::vector<DialBooking> others;
+  for (int i = 0; i < 60; ++i) {
+    const std::string peer = "12D3KooWPeer" + std::to_string(i);
+    auto booking = bench.Book(At("203.0.113.5", 4001, peer), 30s, peer);
+    ASSERT_TRUE(booking) << i;
+    others.push_back(std::move(*booking));
+  }
+  bench.registry->SetAmpLinks(nullptr);
+  for (auto& booking : of_peer) {
+    booking.End();
+  }
+  for (auto& booking : others) {
+    booking.End();
+  }
+  EXPECT_EQ(bench.links.removes, 0);
+  bench.registry->SetAmpLinks(&bench.links);
+  EXPECT_TRUE(bench.Book(At("203.0.113.20"))) << "a fifth for the peer";
+  std::vector<DialBooking> again;
+  for (int i = 0; i < 63; ++i) {
+    const std::string peer = "12D3KooWAgain" + std::to_string(i);
+    auto booking = bench.Book(At("203.0.113.6", 4001, peer), 30s, peer);
+    ASSERT_TRUE(booking) << i;
+    again.push_back(std::move(*booking));
+  }
+}
+
+// Links set to another object while a booking is open: its end gives its place back and takes nothing from either.
+TEST(DialBookBehindTest, ABookingOpenAcrossOtherLinksTakesNothingFromThemAndGivesItsPlaceBack) {
+  Bench bench;
+  std::vector<DialBooking> open;
+  for (int i = 0; i < 4; ++i) {
+    auto booking = bench.Book(At("203.0.113." + std::to_string(10 + i)));
+    ASSERT_TRUE(booking) << i;
+    open.push_back(std::move(*booking));
+  }
+  BookLinks other;
+  bench.registry->SetAmpLinks(&other);
+  ASSERT_TRUE(other.RegisterEndpoint(kPeer, At("203.0.113.10")));
+  for (auto& booking : open) {
+    booking.End();
+  }
+  EXPECT_EQ(other.removes, 0);
+  EXPECT_EQ(bench.links.removes, 0);
+  EXPECT_TRUE(other.Holds(kPeer, At("203.0.113.10")));
+  EXPECT_TRUE(bench.Book(At("203.0.113.20")));
+  EXPECT_EQ(other.appends, 1);
+}
+
+// ---- a reset with the transport running ----
+
+// EndBookings (the live reset, while the links are set): every open booking ends now and what each added goes.
+TEST(DialBookBehindTest, EndingTheBookingsTakesBackWhatEachAddedAndEndsThemOnce) {
+  Bench bench;
+  auto first = bench.Book(At("203.0.113.5"));
+  auto second = bench.Book(At("203.0.113.6", 4001, kOther), 30s, kOther);
+  auto standing = bench.Book(At("203.0.113.7"));
+  ASSERT_TRUE(first && second && standing);
+  bench.links.LinkAt(kPeer, At("203.0.113.7"));
+  bench.registry->EndBookings();
+  bench.registry.reset();
+  EXPECT_FALSE(bench.links.Holds(kPeer, At("203.0.113.5")));
+  EXPECT_FALSE(bench.links.Holds(kOther, At("203.0.113.6")));
+  EXPECT_TRUE(bench.links.Holds(kPeer, At("203.0.113.7"))) << "the link stands at it";
+  EXPECT_EQ(bench.links.removes, 2);
+  first->End();
+  bench.Fire();
+  EXPECT_EQ(bench.links.removes, 2) << "each ends once";
+}
+
+TEST(DialBookBehindTest, EndingTheBookingsGivesTheirPlacesBack) {
+  Bench bench;
+  std::vector<DialBooking> open;
+  for (int i = 0; i < 4; ++i) {
+    auto booking = bench.Book(At("203.0.113." + std::to_string(10 + i)));
+    ASSERT_TRUE(booking) << i;
+    open.push_back(std::move(*booking));
+  }
+  bench.registry->EndBookings();
+  EXPECT_EQ(bench.links.removes, 4);
+  for (auto& booking : open) {
+    booking.End();
+  }
+  EXPECT_EQ(bench.links.removes, 4) << "each ends once";
+  EXPECT_TRUE(bench.Book(At("203.0.113.20")));
+}
+
+// Bookings made on links set before: ending them takes nothing from either.
+TEST(DialBookBehindTest, EndingTheBookingsTakesNothingFromLinksSetBefore) {
+  Bench bench;
+  auto booking = bench.Book(At("203.0.113.5"));
+  ASSERT_TRUE(booking);
+  BookLinks other;
+  bench.registry->SetAmpLinks(&other);
+  bench.registry->EndBookings();
+  EXPECT_EQ(bench.links.removes, 0);
+  EXPECT_EQ(other.removes, 0);
+  EXPECT_TRUE(bench.Book(At("203.0.113.6")));
 }
 
 // ---- the registry goes first ----

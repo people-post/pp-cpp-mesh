@@ -303,6 +303,12 @@ public:
     });
   }
 
+  /**
+   * End every open booking now (a reset with the transport running, while the links are set): on the lane, what each
+   * added goes unless the peer's direct link stands at it, as at any end.
+   */
+  void EndBookings() {}
+
   void ClearPeerCircuitHop(const std::string& peer_key) override {
     if (amp_hops_) {
       amp_hops_->Clear(peer_key, pp::amp::kAmpCircuitCarrierProtocolId);

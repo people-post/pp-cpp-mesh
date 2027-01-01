@@ -3558,5 +3558,30 @@ TEST_F(MeshPortTest, APeerBookedAgainRightAfterItsBookingsDialFailedIsDialledAtO
   again->End();
 }
 
+// A reset of the dial registry with the transport running ends its open bookings: what each added goes from the book.
+TEST_F(MeshPortTest, AResetOfTheDialRegistryTakesBackWhatItsBookingsAdded) {
+  Node a;
+  ASSERT_TRUE(a.Start());
+  IDialRegistry* dial = a.connectivity.Dial();
+  ASSERT_NE(dial, nullptr);
+  const std::string peer = "12D3KooWResetBookedPeerForTheMeshPortTest";
+  const std::string only = "/ip4/203.0.113.12/udp/9/adp/2/p2p/" + peer;
+  const auto preferred_is = [&](const std::optional<std::string>& want) {
+    for (int i = 0; i < 40 && a.connectivity.Dial()->PreferredMultiaddr(peer) != want; ++i) {
+      std::this_thread::sleep_for(50ms);
+    }
+    return a.connectivity.Dial()->PreferredMultiaddr(peer) == want;
+  };
+  auto booked = dial->BookBehind(peer, only, 30s);
+  ASSERT_TRUE(booked) << booked.error().message;
+  ASSERT_TRUE(preferred_is(only));
+  a.connectivity.ResetDialRegistry();
+  a.connectivity.Wire();
+  ASSERT_NE(a.connectivity.Dial(), nullptr);
+  EXPECT_TRUE(preferred_is(std::nullopt)) << "the booking's address is taken back at the reset";
+  booked->End(); // its handle outlives the registry: nothing more
+  EXPECT_TRUE(preferred_is(std::nullopt));
+}
+
 } // namespace
 } // namespace pp::mesh
