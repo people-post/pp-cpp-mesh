@@ -154,10 +154,11 @@ public:
    * makes this host dial an address.
    *
    * Refused: an address that is not an ADP address with an IP (a hostname is refused), or that does not name
-   * `peer_id` (an empty one included); an address not usable from here, by the punch paths' rule (IsUsableAdpListen:
-   * the unspecified address, 127.0.0.1, ::1, link-local, 192.168.122.0/24; an IPv4-mapped address read as its IPv4
-   * one); `most` of 0 or less (a longer one is held to kBookBehindMost); a registry with kBookBehindOpen bookings open,
-   * or kBookBehindPerPeer for this peer.
+   * `peer_id` (an empty one included); an address not usable from here, by the punch paths' rule (IsUsableAdpListen,
+   * on the address as parsed, in any spelling: the unspecified address, loopback 127.0.0.0/8 and ::1, link-local
+   * 169.254.0.0/16 and fe80::/10, 192.168.122.0/24; an IPv4-mapped address read as its IPv4 one); `most` of 0 or less
+   * (a longer one is held to kBookBehindMost); a registry with kBookBehindOpen bookings open, or kBookBehindPerPeer for
+   * this peer.
    *
    * The booking is returned before Amp's dial book takes the address, on the io lane: refused there (the peer's
    * candidates full, a new peer in a full book), it holds nothing and counts until its end. An end stops the counting

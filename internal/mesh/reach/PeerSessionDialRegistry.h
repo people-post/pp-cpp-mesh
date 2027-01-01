@@ -229,7 +229,8 @@ public:
     if (most <= std::chrono::milliseconds::zero()) {
       return Error("dial registry: book behind: a time of 0 or less");
     }
-    // A hostname, and what no peer is reached at from here, are not usable (the punch paths' rule).
+    // A hostname, and what no peer is reached at from here, are not usable (the punch paths' rule, on the parsed
+    // address: every spelling alike, an IPv4-mapped address read as its IPv4 one).
     if (!IsUsableAdpListen(multiaddr)) {
       return Error("dial registry: book behind: the address is not usable from here");
     }
@@ -237,14 +238,7 @@ public:
     if (!parsed || parsed->peer_id.empty() || parsed->peer_id != peer_id) {
       return Error("dial registry: book behind: the address does not name the peer");
     }
-    // An IPv4-mapped address is read as its IPv4 one, by the same rule.
     const pp::adp::IpEndpoint at = Unmapped(parsed->endpoint);
-    if (at.family != parsed->endpoint.family) {
-      const auto as_ipv4 = pp::amp::FormatAdpMultiaddr(at, peer_id);
-      if (!as_ipv4 || !IsUsableAdpListen(*as_ipv4)) {
-        return Error("dial registry: book behind: the address is not usable from here");
-      }
-    }
     if (!amp_links_ || !post_after_) {
       return Error("dial registry not available");
     }
