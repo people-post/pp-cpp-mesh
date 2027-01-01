@@ -18,7 +18,7 @@ inline constexpr int64_t kDhtRecordAheadSeconds = 5 * 60;
  */
 inline bool DhtRecordAhead(const PeerRoutingRecord& record, const int64_t now_seconds) {
   constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
-  if (now_seconds > kMax / 1000 - kDhtRecordAheadSeconds) {
+  if (now_seconds >= kMax / 1000 - kDhtRecordAheadSeconds) {
     return false;
   }
   const int64_t bound_seconds = now_seconds + kDhtRecordAheadSeconds;
