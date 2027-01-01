@@ -5,9 +5,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <utility>
+#include <vector>
 
 namespace pp::mesh {
 namespace {
@@ -48,8 +51,9 @@ void MeshNodeReputation::Load() {
   if (!root || root->getIf<int64_t>("schema_version").value_or(0) != kSchemaVersion) {
     return;
   }
-  // Each row as a run of ours could have written it, by this run's clock: a strike no later than now, a demotion no
-  // longer than the longest from now, a count of strikes from none to kMostStrikes.
+  // Each row as a run of ours could have written it, by this run's clock: times from none, a strike no later than now,
+  // a demotion no longer than the longest from now, a count of strikes from none to kMostStrikes; and of a book's
+  // rows, the kMaxEntries struck latest, as a run keeps them.
   const int64_t now = NowMs();
   auto read = [now](const Object* object, Book& book) {
     if (!object) {
@@ -61,11 +65,24 @@ void MeshNodeReputation::Load() {
         continue;
       }
       Entry entry;
-      entry.demoted_until_ms = std::min(row->getIf<int64_t>("demoted_until_ms").value_or(0), now + kMaxDemotionMs);
-      entry.last_strike_ms = std::min(row->getIf<int64_t>("last_strike_ms").value_or(0), now);
+      entry.demoted_until_ms =
+          std::clamp<int64_t>(row->getIf<int64_t>("demoted_until_ms").value_or(0), 0, now + kMaxDemotionMs);
+      entry.last_strike_ms = std::clamp<int64_t>(row->getIf<int64_t>("last_strike_ms").value_or(0), 0, now);
       entry.strikes =
           static_cast<int>(std::clamp<int64_t>(row->getIf<int64_t>("strikes").value_or(0), 0, kMostStrikes));
       book[key] = entry;
+    }
+    if (book.size() > kMaxEntries) {
+      std::vector<std::pair<int64_t, std::string>> by_strike;
+      by_strike.reserve(book.size());
+      for (const auto& [key, entry] : book) {
+        by_strike.emplace_back(entry.last_strike_ms, key);
+      }
+      const auto kept = by_strike.begin() + static_cast<std::ptrdiff_t>(kMaxEntries);
+      std::nth_element(by_strike.begin(), kept, by_strike.end(), std::greater<>());
+      for (auto it = kept; it != by_strike.end(); ++it) {
+        book.erase(it->second);
+      }
     }
   };
   std::lock_guard lock(mu_);
