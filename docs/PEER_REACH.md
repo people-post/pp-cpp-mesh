@@ -397,10 +397,10 @@ A host told where a peer may be by another peer (a message naming an address) bo
   `MeshPeerLinkSnapshot::has_own_endpoint` pass over it (Amp's `HeldMultiaddr` and `has_own_endpoint`, v10.3; a
   registration is the key's own at once, before the book has it). So a peer booked alone is looked up as one with no
   address (`LookUpPeer`, an open's early lookup), the DHT pings and asks it where its entry or a hint names it, a hop
-  booked alone is not taken as reachable, a relay's bridge target held only booked is the bridge's to forget, the
-  reachability probe registers its configured seed, and neither a job's put-back (§ 4.2b), the LAN address kept beside
-  a record (§ 4.4), the rendezvous surface's hops nor an alias copied onto a PeerId (`PreferDialKey`) make a booked
-  address the peer's own. An open toward a peer booked alone (`MeshDhtLookup::Early`, the default) waits for that
+  booked alone is not taken as reachable, a relay's bridge target held only booked is registered and forgotten by the
+  bridge as a target it does not hold (the booked address stays, below), the reachability probe registers its
+  configured seed, and neither a job's put-back (§ 4.2b), the LAN address kept beside a record (§ 4.4), the rendezvous
+  surface's hops nor an alias copied onto a PeerId (`PreferDialKey`) make a booked address the peer's own. An open toward a peer booked alone (`MeshDhtLookup::Early`, the default) waits for that
   lookup before its reach dials the booked address, as toward a peer with no address; with the DHT off it does not
   look. So a booking can make this host look the peer up; an open makes no lookup for a peer the direct-connections
   audience holds (`MeshPort::HeldByAudience`), booked or not.
