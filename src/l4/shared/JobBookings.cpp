@@ -51,7 +51,7 @@ std::shared_ptr<JobBookings::Booking> JobBookings::Book(const std::string& peer_
   assert(lane_->RunsTasksOnCurrentThread());
   std::lock_guard lock(mutex_);
   Key& key = keys_[peer_key];
-  const std::optional<std::string> first = runtime_.PreferredMultiaddr(peer_key);
+  const std::optional<std::string> first = runtime_.HeldMultiaddr(peer_key); // an address booked behind is not put back
   if (key.jobs++ == 0) {
     key = Key{.jobs = 1};
     if (first) {

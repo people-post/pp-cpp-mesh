@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -130,6 +131,11 @@ public:
     return false;
   }
 
+  bool IsDialableByOwnAddress(const std::string& peer_key) const override {
+    return amp_links_ &&
+           (amp_links_->PublishedLinkSnapshot(peer_key).has_own_endpoint || amp_links_->PublishedIsConnected(peer_key));
+  }
+
   bool IsConnected(const std::string& peer_key) const override {
     return amp_links_ && amp_links_->PublishedIsConnected(peer_key);
   }
@@ -183,6 +189,10 @@ public:
       }
     }
     return std::nullopt;
+  }
+
+  std::optional<std::string> HeldMultiaddr(const std::string& peer_key) const override {
+    return amp_links_ ? amp_links_->PublishedHeldMultiaddr(peer_key) : std::nullopt;
   }
 
   void ClearDialBackoff(const std::string& peer_key) override {
@@ -255,6 +265,7 @@ public:
       if (static_cast<std::size_t>(of_peer) >= kBookBehindPerPeer) {
         return Error("dial registry: book behind: too many bookings open for the peer");
       }
+      booked->seq = behind_->next_seq++;
       behind_->open.push_back(booked);
     }
     const std::weak_ptr<Behind> weak = behind_;
@@ -264,7 +275,7 @@ public:
         return;
       }
       const Roe<bool> added = booked->links->AppendEndpoint(booked->peer_id, booked->multiaddr);
-      booked->added = added && *added;
+      booked->added = booked->added || (added && *added); // another booking's end may have passed it on already
       post_after(most, [weak, booked]() {
         if (const auto behind = weak.lock()) {
           behind->End(booked);
@@ -287,7 +298,7 @@ public:
       }
       auto take_back = [weak, booked]() {
         if (const auto held = weak.lock(); held && held->IsCurrent(*booked)) {
-          TakeBack(*booked);
+          TakeBack(held.get(), *booked);
         }
       };
       if (post) {
@@ -321,7 +332,7 @@ public:
     auto take_back = [links, ending = std::move(ending)]() {
       for (const auto& booked : ending) {
         if (booked->links == links) {
-          TakeBack(*booked);
+          TakeBack(nullptr, *booked); // all end: none open to pass it on to
         }
       }
     };
@@ -344,7 +355,7 @@ public:
   }
 
 private:
-  /** One address booked behind (BookBehind). `added` is the lane's; `ended` is under Behind::mu. */
+  /** One address booked behind (BookBehind). `added` is the lane's; the rest is under Behind::mu once booked. */
   struct Booked {
     std::string peer_id;
     std::string multiaddr;
@@ -352,6 +363,9 @@ private:
     IChatPeerLinks* links = nullptr;
     bool added = false;
     bool ended = false;
+    /** Its place in the order of bookings made; at its end, the first place not yet made (Behind::next_seq). */
+    uint64_t seq = 0;
+    uint64_t ended_before = 0;
   };
 
   /**
@@ -363,6 +377,7 @@ private:
     IChatPeerLinks* links = nullptr;
     std::function<void(std::function<void()>)> post_io;
     std::vector<std::shared_ptr<Booked>> open;
+    uint64_t next_seq = 0;
 
     bool Serves(const Booked& booked) {
       std::lock_guard lock(mu);
@@ -383,6 +398,7 @@ private:
         return false;
       }
       booked->ended = true;
+      booked->ended_before = next_seq;
       std::erase(open, booked);
       return true;
     }
@@ -395,15 +411,48 @@ private:
           return;
         }
       }
-      TakeBack(*booked);
+      TakeBack(this, *booked);
+    }
+
+    /**
+     * On the io lane, at the end of a booking that added its address: another booking of the same peer and address,
+     * on the same links, made before that end and open still, takes over taking it back at its own end. One made after
+     * the end does not: the end came first. True: one did.
+     */
+    bool PassOn(const Booked& booked) {
+      std::lock_guard lock(mu);
+      for (const auto& other : open) {
+        if (other->seq < booked.ended_before && other->links == booked.links && other->peer_id == booked.peer_id &&
+            SameAt(other->at, booked.at)) {
+          other->added = true;
+          return true;
+        }
+      }
+      return false;
     }
   };
 
-  /** On the io lane, after a booking's end: what it added goes unless the peer's direct link stands at it. */
-  static void TakeBack(const Booked& booked) {
-    if (booked.added && !StandsAt(booked.links->SnapshotByPeerId(booked.peer_id), booked)) {
-      (void)booked.links->RemoveEndpoint(booked.peer_id, booked.multiaddr);
+  /**
+   * On the io lane, after a booking's end, when it added its address: another open booking of it takes it over
+   * (`behind`: the bookings open; none when all end at once); else the address is kept as the peer's own where the
+   * peer's direct link stands at it, and taken back where it does not.
+   */
+  static void TakeBack(Behind* behind, const Booked& booked) {
+    if (!booked.added || (behind != nullptr && behind->PassOn(booked))) {
+      return;
     }
+    if (StandsAt(booked.links->SnapshotByPeerId(booked.peer_id), booked)) {
+      (void)booked.links->KeepEndpoint(booked.peer_id, booked.multiaddr);
+      return;
+    }
+    (void)booked.links->RemoveEndpoint(booked.peer_id, booked.multiaddr);
+  }
+
+  /** The same IP address and port (both as Unmapped gives them). */
+  static bool SameAt(const pp::adp::IpEndpoint& a, const pp::adp::IpEndpoint& b) {
+    const std::size_t bytes = a.family == pp::adp::IpEndpoint::Family::V4 ? 4 : 16;
+    return a.family == b.family && a.port == b.port &&
+           std::equal(a.addr.begin(), a.addr.begin() + bytes, b.addr.begin());
   }
 
   /** An IPv4-mapped IPv6 address as its IPv4 one; the scope is not compared. */
@@ -426,10 +475,7 @@ private:
         link.path_kind == pp::amp::LinkPathKind::Carrier || !link.remote) {
       return false;
     }
-    const pp::adp::IpEndpoint remote = Unmapped(*link.remote);
-    const std::size_t bytes = remote.family == pp::adp::IpEndpoint::Family::V4 ? 4 : 16;
-    return remote.family == booked.at.family && remote.port == booked.at.port &&
-           std::equal(remote.addr.begin(), remote.addr.begin() + bytes, booked.at.addr.begin());
+    return SameAt(Unmapped(*link.remote), booked.at);
   }
 
   void PostAmpIo(std::function<void()> task) {

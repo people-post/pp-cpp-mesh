@@ -19,12 +19,14 @@ public:
   DisclosureGatedPeerLinks(IChatPeerLinks& inner, const AddressDisclosureGate& gate);
 
   std::optional<std::string> PreferredMultiaddr(const std::string& peer_id) const override;
+  std::optional<std::string> HeldMultiaddr(const std::string& peer_id) const override;
   Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) override;
   Roe<void> RegisterEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) override;
   Roe<void> RegisterUnprovenEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) override;
   Roe<void> RegisterUnprovenEndpoint(const std::string& peer_key, const std::string& multiaddr) override;
   Roe<bool> AppendEndpoint(const std::string& peer_key, const std::string& multiaddr) override;
   bool RemoveEndpoint(const std::string& peer_key, const std::string& multiaddr) override;
+  bool KeepEndpoint(const std::string& peer_key, const std::string& multiaddr) override;
   void EnsureAssociation(const std::string& peer_key, LinkCb on_complete) override;
   void OpenChannel(const std::string& peer_key, const std::string& protocol_id, pp::amp::ChannelPolicy policy,
                    ChannelCb on_complete) override;
@@ -51,6 +53,7 @@ public:
   bool PublishedIsConnected(const std::string& peer_key) const override;
   bool PublishedIsReachable(const std::string& peer_id) const override;
   std::optional<std::string> PublishedPreferredMultiaddr(const std::string& peer_id) const override;
+  std::optional<std::string> PublishedHeldMultiaddr(const std::string& peer_id) const override;
   bool PublishedIsConnectedRelayed(const std::string& peer_id) const override;
   bool PublishedIsConnectedDirect(const std::string& peer_key) const override;
   void MarkWarm(const std::string& peer_key) override;

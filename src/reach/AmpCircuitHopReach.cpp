@@ -160,13 +160,13 @@ void AmpCircuitHopReach::TryEnsureHopReachableAsync(const std::string& hop_peer_
     return;
   }
   auto run = [this, hop_peer_id, on_done = std::move(on_done)]() mutable {
-    if (links_.IsConnected(hop_peer_id) || links_.GetLinkSnapshot(hop_peer_id).has_endpoint) {
+    if (links_.IsConnected(hop_peer_id) || links_.GetLinkSnapshot(hop_peer_id).has_own_endpoint) {
       on_done(CircuitReachRoe());
       return;
     }
     auto after_punch = [this, hop_peer_id,
                         on_done = std::move(on_done)](PunchIntroducerWalk::WalkRoe /*punched*/) mutable {
-      if (links_.GetLinkSnapshot(hop_peer_id).has_endpoint || links_.IsConnected(hop_peer_id)) {
+      if (links_.GetLinkSnapshot(hop_peer_id).has_own_endpoint || links_.IsConnected(hop_peer_id)) {
         on_done(CircuitReachRoe());
         return;
       }

@@ -147,6 +147,7 @@ MeshPeerLinkSnapshot ToMeshPeerLinkSnapshot(const pp::amp::PeerLinkSnapshot& sna
   out.backoff_remaining = snap.backoff_remaining;
   out.detail = snap.detail;
   out.has_endpoint = snap.has_endpoint;
+  out.has_own_endpoint = snap.has_own_endpoint;
   out.carrier_backed = snap.carrier_backed;
   out.multiaddr = snap.multiaddr;
   return out;
@@ -209,6 +210,10 @@ public:
     return runtime_.WithIoLock([&] { return runtime_.PreferredMultiaddr(peer_id); });
   }
 
+  std::optional<std::string> HeldMultiaddr(const std::string& peer_id) const override {
+    return runtime_.WithIoLock([&] { return runtime_.HeldMultiaddr(peer_id); });
+  }
+
   Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
     return RegisterOne(peer_key, multiaddr, pp::amp::AddressProof::Proved);
   }
@@ -232,6 +237,10 @@ public:
 
   bool RemoveEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
     return runtime_.WithIoLock([&] { return runtime_.RemoveEndpoint(peer_key, multiaddr); });
+  }
+
+  bool KeepEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
+    return runtime_.WithIoLock([&] { return runtime_.KeepEndpoint(peer_key, multiaddr); });
   }
 
   void EnsureAssociation(const std::string& peer_key, LinkCb on_complete) override {
@@ -352,6 +361,16 @@ public:
       return view->PreferredMultiaddr(peer_id);
     }
     return PreferredMultiaddr(peer_id);
+  }
+
+  std::optional<std::string> PublishedHeldMultiaddr(const std::string& peer_id) const override {
+    if (auto pending = PendingMultiaddr(peer_id)) {
+      return pending; // registered, not yet in the book: the key's own
+    }
+    if (const auto view = PublishedView()) {
+      return view->HeldMultiaddr(peer_id);
+    }
+    return HeldMultiaddr(peer_id);
   }
 
   bool PublishedIsConnectedRelayed(const std::string& peer_id) const override {
@@ -525,11 +544,12 @@ private:
     if (it == pending_.end()) {
       return snap;
     }
-    if (snap.has_endpoint || std::chrono::steady_clock::now() - it->second.noted > kPendingFor) {
-      pending_.erase(it); // in the book (or long since)
+    if (snap.has_own_endpoint || std::chrono::steady_clock::now() - it->second.noted > kPendingFor) {
+      pending_.erase(it); // in the book (or long since); an address booked behind alone is not the registration
       return snap;
     }
     snap.has_endpoint = true;
+    snap.has_own_endpoint = true;
     snap.multiaddr = it->second.multiaddr;
     if (snap.phase == MeshPeerLinkPhase::Unavailable) {
       snap.phase = MeshPeerLinkPhase::Idle;

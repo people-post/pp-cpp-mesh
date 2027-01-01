@@ -165,10 +165,21 @@ public:
   bool IsConnected(const std::string& key) const;
   /** A link to `peer_id` (direct or relayed) is Connected (AmpGuest::IsReachable). */
   bool IsReachable(const std::string& peer_id) const;
-  /** An address is registered under `key` (its snapshot's has_endpoint). */
+  /**
+   * An address is in the dial book under `key` (its snapshot's has_endpoint), which may be one booked behind on another
+   * peer's word (IDialRegistry::BookBehind): the snapshot's has_own_endpoint for one the key holds as its own.
+   */
   bool HasEndpoint(const std::string& key) const;
-  /** The address the dial book tries first for `key`. */
+  /**
+   * The address a dial of `key` tries now, which may be one booked behind on another peer's word: HeldMultiaddr for an
+   * address the key holds as its own.
+   */
   std::optional<std::string> PreferredMultiaddr(const std::string& key) const;
+  /**
+   * The address the dial book holds for `key` as its own (v16.37; AmpGuest::HeldMultiaddr): an address there by a
+   * booking alone is passed over, so an open booking changes nothing it answers.
+   */
+  std::optional<std::string> HeldMultiaddr(const std::string& key) const;
   /** `key`'s link phase, backoff and address, for a UI (AmpGuest::GetLinkSnapshot). */
   pp::amp::PeerLinkSnapshot LinkSnapshot(const std::string& key) const;
   /** Tests: this port's reach dials for `budget_ms` (PeerReachCoordinator::SetDialBudgetMsForTest). Any thread. */

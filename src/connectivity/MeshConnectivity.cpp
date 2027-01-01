@@ -830,7 +830,7 @@ std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::stri
   if (proof == pp::amp::AddressProof::Unproven && dial_registry_ &&
       std::none_of(multiaddrs.begin(), multiaddrs.end(),
                    [&local](const std::string& ma) { return OnOurLan(ma, local); })) {
-    if (auto preferred = dial_registry_->PreferredMultiaddr(key); preferred && OnOurLan(*preferred, local)) {
+    if (auto preferred = dial_registry_->HeldMultiaddr(key); preferred && OnOurLan(*preferred, local)) {
       kept = std::move(*preferred);
     }
   }
@@ -1033,7 +1033,7 @@ void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after
       return;
     }
     // After a miss, what it was dialable at just failed: it is looked up all the same (docs/DHT.md § 4.4).
-    if (dial->IsConnected(peer_id) || (!after_miss && dial->IsDialable(peer_id))) {
+    if (dial->IsConnected(peer_id) || (!after_miss && dial->IsDialableByOwnAddress(peer_id))) {
       tell(known(true));
       return;
     }

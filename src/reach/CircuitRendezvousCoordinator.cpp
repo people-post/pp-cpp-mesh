@@ -174,7 +174,7 @@ std::vector<std::string> CircuitRendezvousCoordinator::DialableRelayIds(const st
     if (links && !hop.multiaddr.empty()) {
       RegisterDialableEndpoint(*links, hop);
     } else if (links) {
-      if (auto ma = links->PreferredMultiaddr(hop.peer_id); ma && CircuitHopDialBookAllowsRegister(*ma)) {
+      if (auto ma = links->HeldMultiaddr(hop.peer_id); ma && CircuitHopDialBookAllowsRegister(*ma)) {
         (void)links->RegisterUnprovenEndpoint(hop.peer_id, *ma); // puts back what the book held
       }
     }

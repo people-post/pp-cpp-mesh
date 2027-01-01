@@ -488,7 +488,7 @@ void ReachabilityEngine::ProbeSeed(AmpReachabilityProbeDeps deps, ReachabilitySn
   // second link, and the two drop each other (the other key's first exchanges fail).
   const std::string seed_peer_id = pp::amp::PeerIdFromMultiaddr(*seed_ma);
   const std::string seed_key = seed_peer_id.empty() ? std::string("reachability:seed") : seed_peer_id;
-  if (!deps.links->GetLinkSnapshot(seed_key).has_endpoint) {
+  if (!deps.links->GetLinkSnapshot(seed_key).has_own_endpoint) {
     if (auto registered = deps.links->RegisterEndpoint(seed_key, *seed_ma); !registered) {
       result.signals.seed_dial_error = registered.error().message;
       Complete(std::move(result), /*classify=*/true);

@@ -87,7 +87,17 @@ public:
   virtual Roe<void> RegisterUnprovenEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) {
     return RegisterEndpoints(peer_key, multiaddrs);
   }
+  /**
+   * The key has an address to dial, or a connected link; the address may be one booked behind on another peer's word
+   * (BookBehind): IsDialableByOwnAddress for one the key holds as its own.
+   */
   virtual bool IsDialable(const std::string& peer_key) const = 0;
+  /**
+   * IsDialable, counting only an address the key's own record holds as its own (an address there by a booking alone
+   * passed over), or a connected link (v16.37): an open booking changes nothing it answers. For a reader that skips
+   * finding or registering an address when the key has one. Default: IsDialable (a registry that books nothing).
+   */
+  virtual bool IsDialableByOwnAddress(const std::string& peer_key) const { return IsDialable(peer_key); }
   /**
    * Whether this node may reach `peer_key` itself directly: dial it, punch toward it, or look it up (the host's
    * direct-connections audience, MeshHost::SetAddressDisclosure). False: a reach toward it as a PeerReachRole::Peer
@@ -126,7 +136,19 @@ public:
     (void)role;
     EnsureAssociation(peer_key, std::move(on_done));
   }
+  /**
+   * The address a dial of `peer_key` tries now, which may be one booked behind on another peer's word (BookBehind):
+   * HeldMultiaddr for an address the key holds as its own.
+   */
   virtual std::optional<std::string> PreferredMultiaddr(const std::string& peer_key) const = 0;
+  /**
+   * The address the dial book holds for `peer_key` as its own (v16.37): PreferredMultiaddr's answer with every address
+   * there by a booking alone passed over, so an open booking changes nothing it answers. For a reader that registers,
+   * puts back or keeps an address as the key's. Default: PreferredMultiaddr (a registry that books nothing).
+   */
+  virtual std::optional<std::string> HeldMultiaddr(const std::string& peer_key) const {
+    return PreferredMultiaddr(peer_key);
+  }
   virtual void ClearDialBackoff(const std::string& peer_key) = 0;
   virtual void AbortInflightDial(const std::string& peer_key) = 0;
   /**
@@ -145,13 +167,15 @@ public:
    * are. A peer the book does not hold is booked at this address alone.
    *
    * The booking ends at DialBooking::End, when the handle goes, or `most` after booking, whichever comes first.
-   * At its end the address stays where the peer's direct link stands at it (the link's remote address, an IPv4-mapped
-   * one read as IPv4, is this address); otherwise it is taken back, when this booking is what added it. An address
-   * registered or proved meanwhile, or taken among the peer's own addresses, stays: it is not this booking's
-   * alone. Taking back a peer's only address lets the peer go from the dial book with its backoff, so a peer booked
-   * again right after a failed dial to its last booking is dialled at once: this call's own bounds (kBookBehindOpen at
-   * once, kBookBehindPerPeer for one peer, each at most kBookBehindMost) are what limit how often another peer's word
-   * makes this host dial an address.
+   * Until then the address is the booking's alone: HeldMultiaddr and IsDialableByOwnAddress pass over it. At its end,
+   * when this booking is what added it: another booking of the same address for the peer, made before this end and
+   * open on the same links, takes it over (it is taken back at that one's end); else the address is kept as the peer's
+   * own where the peer's direct link stands at it (the link's remote address, an IPv4-mapped one read as IPv4, is this
+   * address), and taken back where it does not. An address registered or proved meanwhile, or taken among the
+   * peer's own addresses, stays: it is not this booking's alone. Taking back a peer's only address lets the peer go
+   * from the dial book with its backoff, so a peer booked again right after a failed dial to its last booking is
+   * dialled at once: this call's own bounds (kBookBehindOpen at once, kBookBehindPerPeer for one peer, each at most
+   * kBookBehindMost) are what limit how often another peer's word makes this host dial an address.
    *
    * Refused: an address that is not an ADP address with an IP (a hostname is refused), or that does not name
    * `peer_id` (an empty one included); an address not usable from here, by the punch paths' rule (IsUsableAdpListen,

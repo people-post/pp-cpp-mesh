@@ -446,6 +446,14 @@ std::optional<std::string> MeshPort::PreferredMultiaddr(const std::string& key) 
                           [&key](const pp::amp::AmpGuest& guest) { return guest.PreferredMultiaddr(key); });
 }
 
+std::optional<std::string> MeshPort::HeldMultiaddr(const std::string& key) const {
+  if (key.empty()) {
+    return std::nullopt;
+  }
+  return ReadThroughGuest(std::optional<std::string>{},
+                          [&key](const pp::amp::AmpGuest& guest) { return guest.HeldMultiaddr(key); });
+}
+
 pp::amp::PeerLinkSnapshot MeshPort::LinkSnapshot(const std::string& key) const {
   if (key.empty()) {
     return {};
@@ -536,7 +544,8 @@ bool MeshPort::ShouldLookUp(const std::string& peer_id, const PeerReachRole role
     return false;
   }
   IDialRegistry* dial = connectivity->Dial();
-  return dial && !HeldByAudience(peer_id, role) && !dial->IsDialable(peer_id) && !dial->IsConnected(peer_id);
+  return dial && !HeldByAudience(peer_id, role) && !dial->IsDialableByOwnAddress(peer_id) &&
+         !dial->IsConnected(peer_id);
 }
 
 bool MeshPort::HeldByAudience(const std::string& peer_id, const PeerReachRole role) const {
