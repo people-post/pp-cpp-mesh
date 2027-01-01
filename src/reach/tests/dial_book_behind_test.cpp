@@ -302,8 +302,12 @@ TEST(DialBookBehindTest, AnAddressNotUsableFromHereIsRefused) {
   for (const std::string ip : {"0.0.0.0", "::", "127.0.0.1", "::1", "169.254.75.55", "fe80::1", "192.168.122.5"}) {
     EXPECT_FALSE(bench.Book(At(ip))) << ip;
   }
+  // An IPv4-mapped address is read as its IPv4 one.
+  for (const std::string ip : {"::ffff:127.0.0.1", "::ffff:169.254.75.55", "::ffff:0.0.0.0"}) {
+    EXPECT_FALSE(bench.Book(At(ip))) << ip;
+  }
   EXPECT_EQ(bench.links.appends, 0);
-  for (const std::string ip : {"203.0.113.5", "192.168.1.20", "10.0.0.7", "2001:db8::20"}) {
+  for (const std::string ip : {"203.0.113.5", "192.168.1.20", "10.0.0.7", "2001:db8::20", "::ffff:203.0.113.6"}) {
     EXPECT_TRUE(bench.Book(At(ip))) << ip;
   }
 }
