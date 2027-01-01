@@ -11,6 +11,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include <chrono>
 #include <functional>
 #include <future>
@@ -877,15 +879,21 @@ TEST(AmpPunchCoordinatorTest, AnInitiatorBooksTheTargetAloneAndPutsItsBookBack) 
 
   const std::shared_ptr<JobBookings> a_bookings = JobBookings::Of(*harness.runtime_a);
   bool a_booked_b = false; // A's burst ran
+  std::vector<std::string> booked_for_b;
   auto punched =
       test::WhilePumping([&] { return punch_a.TryColdPunch("introducer", harness.peer_id_b, {f.blackhole_a}, 200); },
                          [&] {
                            harness.PumpAll();
-                           a_booked_b = a_booked_b || a_bookings->JobsOn(harness.peer_id_b) > 0;
+                           if (a_bookings->JobsOn(harness.peer_id_b) > 0) {
+                             a_booked_b = true;
+                             booked_for_b = a_bookings->BookedOn(harness.peer_id_b);
+                           }
                          });
   ASSERT_FALSE(punched);
   harness.PumpUntil([&] { return a_bookings->JobsOn(harness.peer_id_b) == 0; }, 2000); // A's burst ends
   EXPECT_TRUE(a_booked_b);
+  EXPECT_FALSE(booked_for_b.empty());
+  EXPECT_EQ(std::count(booked_for_b.begin(), booked_for_b.end(), third_addr), 0) << "B's key: B's addresses alone";
   EXPECT_EQ(a_bookings->JobsOn(harness.peer_id_b), 0U);
   EXPECT_EQ(harness.runtime_a->PreferredMultiaddr(third), std::nullopt) << "a peer the burst was not for";
   EXPECT_EQ(harness.runtime_a->PreferredMultiaddr(harness.peer_id_b), std::nullopt) << "put back: A had no key for B";

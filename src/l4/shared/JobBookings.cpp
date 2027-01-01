@@ -127,6 +127,12 @@ size_t JobBookings::JobsOn(const std::string& peer_key) const {
   return it == keys_.end() ? 0 : it->second.jobs;
 }
 
+std::vector<std::string> JobBookings::BookedOn(const std::string& peer_key) const {
+  std::lock_guard lock(mutex_);
+  const auto it = keys_.find(peer_key);
+  return it == keys_.end() ? std::vector<std::string>{} : it->second.booked;
+}
+
 void JobBookings::PutBackLocked(const std::string& peer_key, const Key& key) {
   const std::optional<std::string> first = runtime_.PreferredMultiaddr(peer_key);
   if (!first || !Has(key.booked, *first)) {

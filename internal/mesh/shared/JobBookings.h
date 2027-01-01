@@ -78,6 +78,8 @@ public:
                                 std::optional<std::vector<std::string>> put_back = std::nullopt);
   /** The jobs running on `peer_key`. */
   size_t JobsOn(const std::string& peer_key) const;
+  /** What the jobs running on `peer_key` registered for it. */
+  std::vector<std::string> BookedOn(const std::string& peer_key) const;
 
 private:
   struct Key {
