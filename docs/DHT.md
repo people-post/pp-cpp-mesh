@@ -405,7 +405,13 @@ The record a lookup registered last counts as one not dialled when the reach's d
 dial book (v16.32.0; `PeerReachCoordinator::DialsSeen::none_booked`, carried in `MeshConnectivity::ReachTried`): a full
 dial book lets its keys used least go first, those with no proved address before those with, so a peer found long ago
 can be held with nothing booked. The reach's own dials say so (one was due and no key was booked, or its dial was
-answered `EndpointNotRegistered`), not a later look at the book; it is registered again as any other record held. That
+answered `EndpointNotRegistered`); so does the book when the lookup runs and holds none of the peer's own addresses (a
+peer booked alone, whose reach dialled only the booked address; v16.38.0). It is registered again as any other record
+held. A record the reach dialled and failed at is still looked past when every way it names was tried since the reach
+began (below), whatever the book holds when the lookup runs; one naming a way the reach did not try is registered again
+and dialled, its untried ways with it. A dial this host ended by its own timeout at an address not proved for the peer
+is not among the tried, so a record naming only such an address is registered and dialled once more when the peer's own
+addresses left the book before the lookup (as when the book let the key go; one lookup an open). That
 answer also ends a dial that had started and was waiting on its host name's address when the key left the book: it
 reads the same, at the cost of one more registration and dial of the held record in that open. Amp tells no link event
 for a dial it refuses so, so no lookup starts beside the reach for it (PEER_REACH.md § 4.2a).
@@ -447,7 +453,8 @@ moved, known here only from its record, whether nobody or another node answers a
 the dial is closed (its last attempt told, above, and known by its dial's handle, not by the identity that answered it:
 PEER_REACH.md § 4.2a). Any other miss at unproven addresses only, or a carried one, starts nothing early: the lookup
 follows the reach, as before. At most two walks an open: the early one (only after a failed dial at a proved address, or
-at an address the record held names), handed back once when nobody answered (`NobodyAnswered`, v16.27.0: asks left this
+at an address the record held names, or at once beside the reach to a peer booked alone, PEER_REACH.md § 4.2c), handed
+back once when nobody answered (`NobodyAnswered`, v16.27.0: asks left this
 host and none was answered; this host's own count, never a helper's word) or when refused here (§ 8.4), then the one at
 the reach's end. No hold from either when nobody answered, as above.
 
@@ -1049,13 +1056,16 @@ port's side below is the next minor):
 |-------|-----------------------------------------------------|
 | `Off` | never |
 | `AfterMiss` | only after a reach to it missed (`MeshPort::LookUpAfterMiss`), not before the open nor in `Warm` |
-| `Early` (default, today's) | before the open, in `Warm`, and after a miss |
+| `Early` (default, today's) | before the open (beside the reach for a peer booked alone), in `Warm`, and after a miss |
 
 `AfterMiss` asks a helper only when the peer's known addresses and relays did not answer, so a helper learns fewer
 targets. A peer the port has nothing to try for (no address, no relay named) is a miss at once, so `AfterMiss` looks
-it up then. An open looks a peer up at most twice: before the reach (`Early`) and after a miss. The one before is
-answered by a record held, if there is one; the one after a miss looks past it (§ 4.4), and inside 60 s of the last
-such walk for that peer answers `nothing_newer` with no walk. A refused one (below) does not count.
+it up then. An open looks a peer up at most twice: before the reach (`Early`; beside it for a peer booked alone,
+PEER_REACH.md § 4.2c) and after a miss. The one before is answered by a record held, if there is one; so is every one
+after a miss toward a peer with none of its own addresses in the dial book (a peer booked alone), beside the reach or
+at its end, the record a lookup registered last included (§ 4.4). Otherwise the one after a miss looks past it (§ 4.4),
+and inside 60 s of the last such walk for that peer answers `nothing_newer` with no walk. A refused one (below) does
+not count.
 
 **After a miss, one more helper may learn the target.** A helper that found the target for this asker answers from
 memory for 60 s (§ 8.2); a lookup after a miss passes over what it answers at or below the record held, and asks the

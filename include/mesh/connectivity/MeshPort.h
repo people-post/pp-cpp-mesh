@@ -57,7 +57,10 @@ using MeshPortOpenCb = std::function<void(MeshPortOpenRoe)>;
  * Before reaching a peer it has no address for, an open (and Warm) looks the peer up in the DHT and registers what
  * its record holds (`MeshConnectivity::LookUpPeerFound`), as the host's policy says (`MeshHopPolicy::dht_lookup`,
  * docs/DHT.md § 8.4): `Early` before the reach and after a miss, `AfterMiss` only after a miss (a peer with nothing to
- * try is one at once), `Off` never; one lookup an open. A lookup the DHT refuses here (its lookups in flight at their
+ * try is one at once), `Off` never; one lookup an open. An open toward a peer booked alone
+ * (`IDialRegistry::BookBehind`, no address of its own) dials the booked address at once and looks the peer up beside
+ * its reach instead (v16.38.0, docs/PEER_REACH.md § 4.2c); Warm, with no reach to look beside, looks it up first as any
+ * peer with no address of its own. A lookup the DHT refuses here (its lookups in flight at their
  * cap, `ConcurrencyLimit`) is not looked at, never a miss of the peer: it does not count as the open's lookup, nothing
  * is kept against the peer, and the next reach asks again. Under `MeshHopPolicy::helper_as_carrier` Lower, the reach
  * after the open's own lookup walks the helper that found the peer after the other relays of its band
@@ -229,8 +232,9 @@ private:
    */
   void WatchDialMiss(const AttemptPtr& attempt);
   /**
-   * On the lane: a dial to the peer failed at a proved address while the reach runs: the lookup after a miss starts
-   * now, beside the reach (docs/DHT.md § 4.4). Refused here, or answered by nobody, it hands the open's lookup back,
+   * On the lane: a dial to the peer failed at a proved address while the reach runs, or the reach is to a peer booked
+   * alone (BookedAlone) and has just started: the lookup after a miss starts now, beside the reach (docs/DHT.md § 4.4;
+   * docs/PEER_REACH.md § 4.2c). Refused here, or answered by nobody, it hands the open's lookup back,
    * once: the one at the reach's end walks. Its answer, when the reach missed meanwhile, says what follows
    * (LookUpAfterMiss).
    */
@@ -247,6 +251,11 @@ private:
    * held by the audience as `role` (HeldByAudience).
    */
   bool ShouldLookUp(const std::string& peer_id, PeerReachRole role) const;
+  /**
+   * For a peer with no address of its own (ShouldLookUp): a dial tries one booked behind (IDialRegistry::BookBehind).
+   * An open that would look such a peer up first dials it at once and looks it up beside the reach (LookUpBeside).
+   */
+  bool BookedAlone(const std::string& peer_id) const;
   /** On the lane: the kind of `link` to `peer_id` now (Unknown: it went). */
   PeerLinkKind KindOf(const std::string& peer_id, pp::amp::LinkHandle link) const;
   /** On the lane: the peer's relayed (carrier) link, if one is up. */

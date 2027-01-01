@@ -1056,10 +1056,11 @@ void MeshConnectivity::LookUpPeerIn(const std::string& peer_id, const bool after
     if (after_miss) {
       // The record held is what the reach failed at only if it is the one a lookup registered last, and the reach's
       // dials found its key in the dial book. Another (a STORE taken here, a walk of the DHT's own), or that one when
-      // the book let its key go (the reach's own answer, ReachTried::none_booked), is registered now and dialled, with
-      // no walk, unless every way it names is one the reach record holds down or this reach tried here: then it was
-      // dialled in effect, and the walk looks past it (docs/DHT.md § 4.4).
-      const bool none_booked = tried && tried->none_booked;
+      // the book let its key go (ReachTried::none_booked) or holds none of the peer's own addresses now (the peer
+      // booked alone), is registered now and dialled, with no walk, unless every way it names is one the reach record
+      // holds down or this reach tried here: then it was dialled in effect, and the walk looks past it (docs/DHT.md
+      // § 4.4).
+      const bool none_booked = (tried && tried->none_booked) || !dial->IsDialableByOwnAddress(peer_id);
       if (std::optional<PeerRoutingRecord> held = dht->LocalRecord(peer_id);
           held && (none_booked || !DhtRegisteredOnLane(peer_id, {held->seq, held->issued_at})) &&
           !NoWayHereOnLane(*dht, *held, tried)) {

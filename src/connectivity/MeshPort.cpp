@@ -548,6 +548,16 @@ bool MeshPort::ShouldLookUp(const std::string& peer_id, const PeerReachRole role
          !dial->IsConnected(peer_id);
 }
 
+bool MeshPort::BookedAlone(const std::string& peer_id) const {
+  MeshConnectivity* connectivity = nullptr;
+  {
+    std::lock_guard lock(mu_);
+    connectivity = connectivity_;
+  }
+  IDialRegistry* dial = connectivity ? connectivity->Dial() : nullptr;
+  return dial && dial->IsDialable(peer_id); // asked only for a peer with no address of its own (ShouldLookUp)
+}
+
 bool MeshPort::HeldByAudience(const std::string& peer_id, const PeerReachRole role) const {
   if (role != PeerReachRole::Peer) {
     return false;
@@ -591,8 +601,12 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
   const bool relays_named = !attempt->request.advertised_relays.empty();
   // ExistingLinkOnly finds no address of its own: a lookup would register one for a peer it may not reach. Named
   // relays come before a lookup (HR005): the lookup is for when they and the addresses fail.
-  if (!attempt->looked_up && !attempt->asked_early && !ExistingLinkOnly(attempt->request) && !relays_named &&
-      ShouldLookUp(peer_id, attempt->request.role)) {
+  const bool look_up = !attempt->looked_up && !attempt->asked_early && !ExistingLinkOnly(attempt->request) &&
+                       !relays_named && ShouldLookUp(peer_id, attempt->request.role);
+  // A peer booked alone (BookBehind) is dialled at its booked address at once, and looked up beside the reach: a found
+  // record cuts that dial and the reach goes where it says (docs/PEER_REACH.md § 4.2c).
+  const bool look_up_beside = look_up && BookedAlone(peer_id);
+  if (look_up && !look_up_beside) {
     // No address for the peer: ask the DHT first (what a product did before an invite), then go on either way.
     attempt->looked_up = true;
     attempt->asked_early = true;
@@ -656,7 +670,11 @@ void MeshPort::OpenOnLane(const AttemptPtr& attempt) {
       });
   if (!attempt->reached && !attempt->answered.load(std::memory_order_acquire)) {
     attempt->reach_id = id;
-    WatchDialMiss(attempt);
+    if (look_up_beside) {
+      LookUpBeside(attempt);
+    } else {
+      WatchDialMiss(attempt);
+    }
   }
 }
 

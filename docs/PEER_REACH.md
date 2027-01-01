@@ -369,7 +369,7 @@ rows (`AmpPunchCoordinatorTest.ATargetBooksTheInitiatorAloneAndPutsItsBookBack`,
 `…ASignalingBurstBooksItsFirstPeerAlone…`, `PunchLogicTest.AWinnerNamingAnotherPeerBooksNothing`, the DHT's in
 DHT.md § 8.2).
 
-### 4.2c An address on another peer's word, behind (v16.36.0; v16.37.0)
+### 4.2c An address on another peer's word, behind (v16.36.0; v16.37.0; v16.38.0)
 
 A host told where a peer may be by another peer (a message naming an address) books it with
 `IDialRegistry::BookBehind(peer_id, multiaddr, most)`, which returns a `DialBooking`:
@@ -392,19 +392,24 @@ A host told where a peer may be by another peer (a message naming an address) bo
   peer holds as its own holds it where it stands, still the peer's own, and its end leaves it the peer's own. A
   booking that found the address held by another booking takes nothing back.
 - **Not the peer's own (v16.37.0).** A dial tries a booked address (`PreferredMultiaddr`, `IsDialable`), and nothing
-  else takes it as an address of the peer's: a booking changes nothing about how this host finds, registers or keeps
-  an address of its own. `IDialRegistry::HeldMultiaddr` and `IsDialableByOwnAddress`, `MeshPort::HeldMultiaddr` and
+  else takes it as an address of the peer's: a booking changes nothing about how this host finds, registers or keeps an
+  address of its own. `IDialRegistry::HeldMultiaddr` and `IsDialableByOwnAddress`, `MeshPort::HeldMultiaddr` and
   `MeshPeerLinkSnapshot::has_own_endpoint` pass over it (Amp's `HeldMultiaddr` and `has_own_endpoint`, v10.3; a
   registration is the key's own at once, before the book has it). So a peer booked alone is looked up as one with no
-  address (`LookUpPeer`, an open's early lookup), the DHT pings and asks it where its entry or a hint names it, a hop
-  booked alone is not taken as reachable, a relay's bridge target held only booked is registered and forgotten by the
-  bridge as a target it does not hold (the booked address stays, below), the reachability probe registers its
-  configured seed, and neither a job's put-back (§ 4.2b), the LAN address kept beside a record (§ 4.4), the rendezvous
-  surface's hops nor an alias copied onto a PeerId (`PreferDialKey`) make a booked address the peer's own. An open
-  toward a peer booked alone (`MeshDhtLookup::Early`, the default) waits for that lookup before its reach dials the
-  booked address, as toward a peer with no address; with the DHT off it does not look. So a booking can make this
-  host look the peer up; an open makes no lookup for a peer the direct-connections audience holds
-  (`MeshPort::HeldByAudience`), booked or not.
+  address (`LookUpPeer`, `Warm`; an open looks it up beside its reach, below), the DHT pings and asks it where its entry
+  or a hint names it, a hop booked alone is not taken as reachable, a relay's bridge target held only booked is
+  registered and forgotten by the bridge as a target it does not hold (the booked address stays, below), the
+  reachability probe registers its configured seed, and neither a job's put-back (§ 4.2b), the LAN address kept beside a
+  record (§ 4.4), the rendezvous surface's hops nor an alias copied onto a PeerId (`PreferDialKey`) make a booked
+  address the peer's own. An open toward a peer booked alone (`MeshDhtLookup::Early`, the default) dials the booked
+  address at once and looks the peer up beside its reach (`MeshPort::LookUpBeside`; v16.38.0): a record found cuts a
+  dial to an address it does not name and the reach's next dial goes where it says (§ 4.4); a lookup that finds nothing
+  leaves the dial alone, and the reach's end looks no more. A lookup refused here or answered by nobody hands the open's
+  lookup back once, so the one at the reach's end still walks. The record a lookup registered last is a way again,
+  beside the reach and at its end (`AfterMiss` too), since none of it is in the dial book: it is registered with no
+  walk, and the reach goes on to it. With the DHT off it does
+  not look. So a booking can make this host look the peer up; an open makes no lookup for a peer the direct-connections
+  audience holds (`MeshPort::HeldByAudience`), booked or not.
 - **It leaves only by its own end (Amp v10.4).** A booked address leaves the dial book only by its booking's end
   (`RemoveEndpoint`), by the dial book letting the peer go when full, or by the book's stop: what is registered or
   forgotten for the peer meanwhile goes ahead of it or around it. A single registration (`RegisterEndpoint`) puts its
