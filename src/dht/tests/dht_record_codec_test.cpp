@@ -479,6 +479,27 @@ TEST(DhtRecordStoreTest, AtTheClockWhereTheBoundNoLongerFitsNoRecordIsAhead) {
   EXPECT_FALSE(store.Put(record_at("12D3KooWBeforeTheEdge", bound + 1, before * 1000))) << "ahead a second before";
 }
 
+// The other end: at a reader's clock more than 300 s below INT64_MIN / 1000 s, where the bound in ms no longer fits
+// the type, no record is ahead. No caller's clock reaches it (WallSeconds() is a ms clock over 1000): the check is
+// whole on its own. At the last clock where the bound fits it holds as at any clock.
+TEST(DhtRecordStoreTest, AtAClockBelowWhereTheBoundFitsNoRecordIsAhead) {
+  constexpr int64_t kLeast = std::numeric_limits<int64_t>::min();
+  constexpr int64_t kLow = kLeast / 1000 - kDhtRecordAheadSeconds; // the least clock whose bound fits
+  PeerRoutingRecord record;
+  record.issued_at = kLeast; // never ahead by issued_at: only the seq bound is read
+  for (const int64_t now : {kLow - 1, kLeast}) {
+    record.seq = 0;
+    EXPECT_FALSE(DhtRecordAhead(record, now)) << now;
+    record.seq = std::numeric_limits<int64_t>::max();
+    EXPECT_FALSE(DhtRecordAhead(record, now)) << now;
+  }
+  const int64_t bound_ms = (kLow + kDhtRecordAheadSeconds) * 1000 + 999;
+  record.seq = bound_ms;
+  EXPECT_FALSE(DhtRecordAhead(record, kLow)) << "at the bound";
+  record.seq = bound_ms + 1;
+  EXPECT_TRUE(DhtRecordAhead(record, kLow)) << "past it";
+}
+
 // A store holds a record at most its capped ttl from when it took it, whatever `issued_at` it states within the skew:
 // one second ahead, or the skew's five minutes. Further ahead it is not taken; at the type's most it is expired (the
 // sum overflows).
