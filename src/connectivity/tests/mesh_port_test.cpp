@@ -3765,6 +3765,30 @@ TEST_F(MeshPortTest, AnOpenTowardAPeerBookedAloneDialsTheBookedAddressAtOnce) {
   booked->End();
 }
 
+// A peer with no address at all, booked or its own, is looked up before the reach (MeshDhtLookup::Early): no lookup
+// beside or after a reach, and one reach, at the record's address.
+TEST_F(MeshPortTest, AnOpenTowardAPeerWithNoAddressLooksItUpBeforeTheReach) {
+  BesideTheReach net;
+  ASSERT_TRUE(net.Start());
+  ASSERT_TRUE(StoreOwnRecord(net.b, net.s, 1000, 60, {net.b.LoopbackMultiaddr()}));
+  ASSERT_FALSE(net.a.connectivity.Dial()->IsDialable(net.peer));
+  auto after_a_miss = std::make_shared<std::atomic<int>>(0);
+  net.a.connectivity.HoldLookUpsAfterMissForTest([after_a_miss](const std::function<void()>& go) {
+    ++*after_a_miss;
+    go();
+  });
+  const DhtOpsStats before = MeshHostInternal::AmpDht(net.a.host)->Stats();
+  const auto opened = OpenAndWait(*net.port, net.peer, 30s);
+  net.a.connectivity.HoldLookUpsAfterMissForTest({});
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(*opened) << opened->error().message;
+  EXPECT_EQ(MeshHostInternal::AmpDht(net.a.host)->Stats().find_peer_issued, before.find_peer_issued + 1) << "one walk";
+  EXPECT_EQ(after_a_miss->load(), 0) << "looked up before the reach, not after a miss";
+  EXPECT_EQ(net.port->ReachesStartedForTest(), 1U);
+  auto session = opened->value().channel.session;
+  net.a.host.RunOnLane([&session]() { session.reset(); });
+}
+
 // The lookup beside the reach to a peer booked alone finds its record: the dial at the booked address (where nothing
 // answers) is cut, and the reach's next dial reaches B where the record says, inside the one reach, well before the
 // booked dial's silence (8 s) ends (docs/PEER_REACH.md § 4.2c, § 4.4).
