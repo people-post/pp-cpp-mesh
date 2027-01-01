@@ -757,6 +757,13 @@ TEST(DhtSelfSeqTest, AfterTheClockSteppedBackMoreThanFiveMinutesTheSeqIsTheWallT
   EXPECT_EQ(DhtClient::NextSelfSeq(kWall + 10 * 60 * 1000, kWall), kWall) << "stepped back ten minutes";
   EXPECT_EQ(DhtClient::NextSelfSeq(std::numeric_limits<int64_t>::max() - 1, kWall), kWall);
   EXPECT_EQ(DhtClient::NextSelfSeq(std::numeric_limits<int64_t>::max(), kWall), kWall) << "no overflow";
+  // At or below 0 only on a clock at or below 0: the record signed then says an issued_at not positive (expired).
+  EXPECT_EQ(DhtClient::NextSelfSeq(kWall, 0), 0) << "a clock at 0, the last far above";
+  EXPECT_EQ(DhtClient::NextSelfSeq(kWall, -1), -1) << "a clock below 0";
+  EXPECT_EQ(DhtClient::NextSelfSeq(std::numeric_limits<int64_t>::max(), std::numeric_limits<int64_t>::min()),
+            std::numeric_limits<int64_t>::min())
+      << "at the type's ends";
+  EXPECT_EQ(DhtClient::NextSelfSeq(-1, kWall), kWall) << "the clock back: the wall time again";
 }
 
 TEST(DhtPublishBackoffTest, ARefusedPublishWaitsLongerEachTimeUpToTheRepublish) {

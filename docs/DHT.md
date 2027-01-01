@@ -492,9 +492,10 @@ clock that did not step back, a record signed after a restart is above any signe
 4.3), and a lookup past the old one (§ 4.4) finds it. The `seq` is an order, bounded only by the readers' clocks (§
 4.5b): it is never more than 5 minutes ahead of the host's own clock; past that (the clock stepped back that far), it
 is the wall time again, and a held record that far ahead of a reader's clock gives way to it (§ 4.5b). A limit: across
-a restart with the clock set back less than that, the new records are below the last one signed before, so a store
-that holds that one refuses them (`seq_regression`) and lookups keep to it, until the host's clock passes its `seq` or
-it expires.
+a restart with the clock set back, the new records are below the last one signed before, so a store that holds that
+one refuses them (`seq_regression`) and lookups keep to it, until the host's clock passes its `seq` or it expires; a
+store whose clock finds the held one more than 5 minutes ahead lets it give way. The `seq` is not kept across
+restarts: kept, and never past the skew ahead, it shortens only a set-back of less than 5 minutes.
 Nothing in the DHT pauses it while a host is in the background: taking part is for always-on nodes (§ 2).
 
 A relayed host's record names its relays (`current_relays` — `MeshHost::AdvertisedRelays`, those it is parked on while
