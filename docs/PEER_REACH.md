@@ -402,12 +402,16 @@ A host told where a peer may be by another peer (a message naming an address) bo
   lookup before its reach dials the booked address, as toward a peer with no address; with the DHT off it does not
   look. So a booking can make this host look the peer up; an open makes no lookup for a peer the direct-connections
   audience holds (`MeshPort::HeldByAudience`), booked or not.
-- **What others did meanwhile stays.** An address registered or proved meanwhile, or taken among the peer's own
-  addresses, is no booking's alone, and its end leaves it. A list of the peer's own addresses registered during a
-  booking (Amp's `RegisterEndpoints`: a found record, a peer's listen addresses, a job's put-back) takes the key's
-  candidates, and the booked address goes with them unless the list names it: the peer's own list outranks another
-  peer's word. The booking stays open and counts, and its end takes nothing back. A single registration
-  (`RegisterEndpoint`) puts its address first and leaves the booked one behind it.
+- **It leaves only by its own end (Amp v10.4).** A booked address leaves the dial book only by its booking's end
+  (`RemoveEndpoint`), by the dial book letting the peer go when full, or by the book's stop: what is registered or
+  forgotten for the peer meanwhile goes ahead of it or around it. A single registration (`RegisterEndpoint`) puts its
+  address first. A list of the peer's own addresses (`RegisterEndpoints`: a found record, a peer's listen addresses, a
+  job's put-back) takes the first places, and the booked address stays behind it, still booked, unless the list names
+  it (the peer's own then, and the booking's end takes nothing back) or the peer's 16 candidates leave it no room (it
+  goes then, and the booking holds nothing). A forget of the peer's own addresses (`UnregisterEndpoint`: the undo of a
+  DHT ask, a ping or a job that failed, a relay's bridge target at the tunnel's end) leaves the booked address where it
+  stands, dialled next, with the peer's backoff as it is. An address registered or proved meanwhile, or taken among the
+  peer's own, is no booking's alone, and its end leaves it.
 - **Refused.** An address that does not name the peer, a hostname, and an address not usable from here by the punch
   paths' rule (`IsUsableAdpListen`, on the address as parsed, in any spelling: the unspecified address, loopback
   127.0.0.0/8 and ::1, link-local 169.254.0.0/16 and fe80::/10, 192.168.122.0/24; an IPv4-mapped address read as its
@@ -418,8 +422,10 @@ A host told where a peer may be by another peer (a message naming an address) bo
 - **Amp's book refuses.** The booking is returned before Amp's dial book takes the address, on the io lane. Refused
   there (the peer's 16 candidates full, a new peer in a full book), it holds nothing and counts until its end.
 - **The backoff.** Taking back a peer's only address lets the peer go from the dial book with its backoff, so a peer
-  booked again right after a failed dial to its last booking is dialled at once. These bounds (64, 4, 60 s) are what
-  limit how often another peer's word makes this host dial an address.
+  booked again right after a failed dial to its last booking is dialled at once. A registration that changes the
+  address the peer is dialled at first clears its backoff, so after one forgotten again the booked address may be
+  dialled at once too. These bounds (64, 4, 60 s) are what limit how often another peer's word makes this host dial an
+  address.
 - **A reset.** `MeshConnectivity::ResetDialRegistry`, with the transport running, ends the open bookings while the
   links are set: what each added is taken back as at any end. At the mesh's stop the dial book goes with the
   transport; a booking open then is not taken back, and its end and its time running out do nothing.

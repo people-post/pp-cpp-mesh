@@ -3611,10 +3611,9 @@ bool AppendedOnLane(Node& node, const std::string& peer, const std::string& mult
   return added;
 }
 
-// A list registration of the peer's own addresses during an open booking: the list takes the key's candidates, and
-// the booked address goes with them unless the list names it. The peer's own list outranks another peer's word; the
-// booking stays open, and its end takes back nothing (docs/PEER_REACH.md § 4.2c).
-TEST_F(MeshPortTest, AListRegisteredDuringABookingTakesTheKeysCandidatesTheBookedAddressWithThem) {
+// A list registration of the peer's own addresses during an open booking goes ahead of the booked address, which stays
+// behind it, still booked, until its booking's end takes it back (Amp v10.4; docs/PEER_REACH.md § 4.2c).
+TEST_F(MeshPortTest, AListRegisteredDuringABookingGoesAheadOfTheBookedAddress) {
   Node a;
   ASSERT_TRUE(a.Start());
   IDialRegistry* dial = a.connectivity.Dial();
@@ -3636,11 +3635,12 @@ TEST_F(MeshPortTest, AListRegisteredDuringABookingTakesTheKeysCandidatesTheBooke
   ASSERT_EQ(dial->PreferredMultiaddr(peer), booked_at);
   ASSERT_TRUE(dial->RegisterEndpoints(peer, {own}));
   ASSERT_TRUE(held_is(own));
-  EXPECT_EQ(dial->PreferredMultiaddr(peer), own);
+  EXPECT_EQ(dial->PreferredMultiaddr(peer), own) << "the list first";
+  EXPECT_FALSE(AppendedOnLane(a, peer, booked_at)) << "the booked address stays behind the list";
   booked->End();
   std::this_thread::sleep_for(200ms);
   EXPECT_TRUE(held_is(own)) << "its end takes back nothing of the list's";
-  EXPECT_TRUE(AppendedOnLane(a, peer, booked_at)) << "the booked address went with the list";
+  EXPECT_TRUE(AppendedOnLane(a, peer, booked_at)) << "taken back at its booking's end";
 }
 
 // A single registration during an open booking puts its address first and leaves the booked one behind it; the

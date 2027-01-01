@@ -614,6 +614,40 @@ TEST(ReachDhtMarksTest, ACandidateBookedAloneIsPingedAtItsHintsAddress) {
   EXPECT_EQ(net.FailedDials(x->peer_id), 0u);
 }
 
+// A peer booked alone, asked at a hint's address where nobody answers: the walk's undo forgets what it registered and
+// leaves the booked address, dialled next (Amp v10.4; docs/PEER_REACH.md § 4.2c).
+TEST(ReachDhtMarksTest, AnAskAtADeadHintLeavesTheBookedAddress) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  Node* x = net.AddServer(20);
+  net.MakeA({q});
+  const std::string booked = pp::amp::FormatAdpMultiaddr(OutsideAddress(21), x->peer_id).valueOr(""); // nobody
+  const std::string dead = pp::amp::FormatAdpMultiaddr(OutsideAddress(23), x->peer_id).valueOr("");   // nobody
+  ASSERT_TRUE(net.a->runtime->AppendEndpoint(x->peer_id, booked).valueOr(false));
+  q->names = {{x->peer_id, dead}};
+  (void)net.Walk(MarksNet::Nobody(1));
+  net.PumpUntil([] { return false; }, 2000);
+  EXPECT_EQ(net.a->runtime->PreferredMultiaddr(x->peer_id).value_or("<none>"), booked);
+  EXPECT_TRUE(net.a->runtime->RemoveEndpoint(x->peer_id, booked)) << "still its booking's to take back";
+}
+
+// A candidate booked alone, pinged at a hint's address where nobody answers: the ping's undo leaves the booked address.
+TEST(ReachDhtMarksTest, ACandidatePingedAtADeadHintLeavesTheBookedAddress) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  Node* x = net.AddServer(20);
+  net.MakeA({q});
+  const std::string booked = pp::amp::FormatAdpMultiaddr(OutsideAddress(21), x->peer_id).valueOr(""); // nobody
+  const std::string dead = pp::amp::FormatAdpMultiaddr(OutsideAddress(23), x->peer_id).valueOr("");   // nobody
+  ASSERT_TRUE(net.a->runtime->AppendEndpoint(x->peer_id, booked).valueOr(false));
+  ASSERT_EQ(net.table->NoteCandidate(x->peer_id, dead, q->peer_id, net.Now()), DhtRoutingTable::Noted::Added);
+  net.client->PingCandidatesIfDue();
+  net.PumpUntil([] { return false; }, 5000);
+  EXPECT_FALSE(net.table->Contains(x->peer_id)) << "nobody answered there";
+  EXPECT_EQ(net.a->runtime->PreferredMultiaddr(x->peer_id).value_or("<none>"), booked);
+  EXPECT_TRUE(net.a->runtime->RemoveEndpoint(x->peer_id, booked)) << "still its booking's to take back";
+}
+
 // The same for a record A holds: a signed record naming the held-down entry elsewhere seeds it there.
 TEST(ReachDhtMarksTest, AHeldRecordNamingAHeldDownEntryElsewhereSeedsItThere) {
   MarksNet net;
