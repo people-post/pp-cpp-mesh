@@ -732,6 +732,40 @@ TEST(MeshHostAmpTest, APeerAnsweringFromAnotherAddressIsLiveAndTheDialedAddressP
   f.host.Stop();
 }
 
+// A hop with no address of its own but one booked behind (an appended address, v16.37): the walk for a bridge puts
+// back only what the book held as the hop's own, so the booked one is not made the hop's own.
+TEST(MeshHostAmpTest, TheRendezvousSurfacePutsBackNoAddressBookedBehind) {
+  ASSERT_GE(sodium_init(), 0);
+  SilentPeerFixture f;
+  f.SetUp();
+  if (::testing::Test::HasFatalFailure()) {
+    return;
+  }
+  auto keys = crypto::MlDsa::GenerateKeyPair();
+  const std::string hop = *crypto::PeerIdFromMlDsaPublicKey(keys->public_key);
+  const std::string booked = *pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(203, 0, 113, 23, 2323), hop);
+  auto& links = MeshHostInternal::Amp(f.host)->Runtime();
+  ASSERT_TRUE(links.AppendEndpoint(hop, booked).valueOr(false));
+  ASSERT_EQ(links.HeldMultiaddr(hop), std::nullopt);
+
+  CircuitRendezvousCoordinator rendezvous;
+  CircuitRendezvousDeps deps;
+  deps.mesh = [&f]() { return &f.host; };
+  deps.rendezvous_candidates = [&hop]() {
+    MeshHopCandidate by_book; // no address of its own
+    by_book.peer_id = hop;
+    by_book.affinity = MeshHopAffinity::DhtDiscovered;
+    return std::vector<MeshHopCandidate>{by_book};
+  };
+  rendezvous.SetDeps(std::move(deps));
+  (void)rendezvous.DialableRelayIds("");
+  f.Run(2, 10);
+  EXPECT_EQ(links.HeldMultiaddr(hop), std::nullopt) << "the booked address is not the hop's own";
+  EXPECT_EQ(links.PreferredMultiaddr(hop), booked) << "a dial still tries it";
+  rendezvous.Clear();
+  f.host.Stop();
+}
+
 // The rendezvous surface's hops, walked for a bridge (DialableRelayIds): a hop the DHT found is registered unproved,
 // and so is a hop's address the dial book held, put back. A hop the app named (a contact) is its word: proved
 // (docs/PEER_REACH.md § 4.2a). Each is dialled where nobody answers; the failed dial says what it tried as proved.
