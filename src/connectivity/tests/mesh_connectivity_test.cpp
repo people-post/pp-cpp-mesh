@@ -79,6 +79,14 @@ TEST(MeshConnectivityTest, AnUndialableLanAddressIsNotDialledInAnySpelling) {
     connectivity.RegisterPeerListenMultiaddrs("account:bob", {ma}, [&peer_id](const std::string& id) { peer_id = id; });
     EXPECT_EQ(peer_id, kPeer) << ma << ": dialable";
   }
+  // An address the dial book does not parse (another wire version, not ADP) in those ranges is skipped too.
+  for (const std::string& ma : {std::string("/ip4/169.254.1.1/udp/4001/adp/9/p2p/") + kPeer,
+                                std::string("/ip4/192.168.122.5/tcp/4001/p2p/") + kPeer}) {
+    MeshConnectivity connectivity;
+    std::string peer_id = "unset";
+    connectivity.RegisterPeerListenMultiaddrs("account:bob", {ma}, [&peer_id](const std::string& id) { peer_id = id; });
+    EXPECT_TRUE(peer_id.empty()) << ma << ": none was dialable";
+  }
   for (const std::string host : {"169.254.075.55", "192.168.122.001"}) {
     MeshConnectivity connectivity;
     std::string peer_id = "unset";

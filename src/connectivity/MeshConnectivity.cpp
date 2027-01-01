@@ -104,11 +104,15 @@ bool HeldRecordNamesTried(MeshHost* m, const std::string& peer, const PeerReachF
 /**
  * A peer's listen address in a LAN range no peer is dialled at: link-local 169.254.0.0/16 and the virtual bridge
  * network 192.168.122.0/24. Judged by the address as parsed: an IPv4 address carried in IPv6 (::ffff:a.b.c.d) is
- * judged as that IPv4 address.
+ * judged as that IPv4 address. An address the dial book does not parse (another wire version, not ADP) is judged by
+ * its IPv4 host.
  */
 bool IsUndialableLanListenAddress(const std::string& ma) {
   const auto parsed = pp::amp::ParseAdpMultiaddr(ma);
-  if (!parsed || parsed->IsHostname()) {
+  if (!parsed) {
+    return IsLikelyUndialableLanIpv4(IpHostFromMultiaddrPrefix(ma));
+  }
+  if (parsed->IsHostname()) {
     return false;
   }
   const auto& a = parsed->endpoint.addr;
