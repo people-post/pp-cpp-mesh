@@ -401,8 +401,8 @@ TEST(DhtRecordStoreTest, ARecordFarAheadOfTheClockIsNotTakenAndOneHeldGivesWay) 
   record.issued_at = wall_ms / 1000;
   record.seq = wall_ms + 301'000;
   EXPECT_FALSE(store.Put(record)) << "numbered ahead";
-  record.seq = wall_ms + 300'000;
-  ASSERT_TRUE(store.Put(record)) << "at the skew";
+  record.seq = wall_ms + 300'999;
+  ASSERT_TRUE(store.Put(record)) << "at the skew: its last ms";
 
   wall_ms -= 10 * 60 * 1000; // the clock steps back: the record held is now ahead
   PeerRoutingRecord next = record;
@@ -550,6 +550,22 @@ TEST(DhtFoundRecordsTest, ARecordIsHeldAtMostItsTtlFromWhenItWasFound) {
   wall_ms += 1'000;
   EXPECT_FALSE(found.Get(DhtFoundRecords::kSelf, "12D3KooWSkewAhead").has_value())
       << "its ttl counts from when it was found";
+}
+
+// As the store: a found record the clock, stepped back, now finds more than five minutes ahead gives way to the next.
+TEST(DhtFoundRecordsTest, AHeldRecordFarAheadOfTheClockGivesWayToTheNext) {
+  int64_t wall_ms = int64_t{1'800'000'000} * 1000;
+  DhtFoundRecords found(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  PeerRoutingRecord held = FoundRecordFor("12D3KooWAhead", wall_ms + 300'999, wall_ms / 1000);
+  ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, held)) << "at the skew: its last ms";
+  PeerRoutingRecord lower = FoundRecordFor("12D3KooWAhead", wall_ms, wall_ms / 1000);
+  EXPECT_FALSE(found.Put(DhtFoundRecords::kSelf, lower)) << "below one within the skew: refused";
+
+  wall_ms -= 10 * 60 * 1000; // the clock steps back: the record held is now ahead
+  PeerRoutingRecord next = FoundRecordFor("12D3KooWAhead", wall_ms, wall_ms / 1000);
+  EXPECT_TRUE(found.Put(DhtFoundRecords::kSelf, next)) << "the held one, far ahead, gives way";
+  ASSERT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWAhead").has_value());
+  EXPECT_EQ(found.Get(DhtFoundRecords::kSelf, "12D3KooWAhead")->seq, next.seq);
 }
 
 TEST(DhtFoundRecordsTest, ARecordExpiresOnTheHandedWallClock) {
