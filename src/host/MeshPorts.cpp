@@ -226,6 +226,14 @@ public:
     return Register(peer_key, multiaddrs, pp::amp::AddressProof::Unproven);
   }
 
+  Roe<bool> AppendEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
+    return runtime_.WithIoLock([&] { return runtime_.AppendEndpoint(peer_key, multiaddr); });
+  }
+
+  bool RemoveEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
+    return runtime_.WithIoLock([&] { return runtime_.RemoveEndpoint(peer_key, multiaddr); });
+  }
+
   void EnsureAssociation(const std::string& peer_key, LinkCb on_complete) override {
     OnLane("ensure an association", [&runtime = runtime_, peer_key, on_complete = std::move(on_complete)] {
       runtime.EnsureAssociation(peer_key, [on_complete](pp::amp::LinkRoe result) { on_complete(ToLinkRoe(result)); });

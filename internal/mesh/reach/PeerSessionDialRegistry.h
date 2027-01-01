@@ -8,6 +8,7 @@
 #include "mesh/reach/MeshReachPorts.h"
 
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <optional>
 #include <string>
@@ -28,6 +29,10 @@ public:
   bool AllowsDirect(const std::string& peer_key) const override { return !allows_direct_ || allows_direct_(peer_key); }
   /** AmpRuntime::PostToIo — mutations must run on the Amp IO strand (MeshPump). */
   void SetPostIo(std::function<void(std::function<void()>)> post_io) { post_io_ = std::move(post_io); }
+  /** AmpRuntime::PostAfter — a booking's time (BookBehind) runs out on the Amp clock, on the io lane. */
+  void SetPostAfter(std::function<void(std::chrono::milliseconds, std::function<void()>)> post_after) {
+    post_after_ = std::move(post_after);
+  }
 
   Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
     if (!amp_links_) {
@@ -230,6 +235,7 @@ private:
   std::function<bool(const std::string&)> allows_direct_;
   AmpCircuitHopRegistry* amp_hops_ = nullptr;
   std::function<void(std::function<void()>)> post_io_;
+  std::function<void(std::chrono::milliseconds, std::function<void()>)> post_after_;
 };
 
 } // namespace pp::mesh

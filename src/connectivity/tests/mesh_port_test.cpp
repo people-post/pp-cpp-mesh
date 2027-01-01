@@ -3484,5 +3484,79 @@ TEST(MeshPortErrTest, ReachFailuresMapToPortOpenErrs) {
   EXPECT_STREQ(PeerReachErrName(Err::NoEndpoint), "NoEndpoint");
 }
 
+// BookBehind on the registry a product reaches through, over Amp's dial book: the address goes after what the key
+// holds, and the booking's end takes back what it added (docs/PEER_REACH.md § 4.2c).
+TEST_F(MeshPortTest, ABookingBehindGoesAfterWhatTheKeyHoldsAndItsEndTakesItBack) {
+  Node a;
+  ASSERT_TRUE(a.Start());
+  IDialRegistry* dial = a.connectivity.Dial();
+  ASSERT_NE(dial, nullptr);
+  const std::string held_peer = "12D3KooWHeldPeerForTheMeshPortTest";
+  const std::string held = "/ip4/203.0.113.8/udp/9/adp/2/p2p/" + held_peer;
+  const std::string behind = "/ip4/203.0.113.9/udp/9/adp/2/p2p/" + held_peer;
+  ASSERT_TRUE(dial->RegisterEndpoint(held_peer, held));
+  const auto preferred_is = [&](const std::string& peer, const std::optional<std::string>& want) {
+    for (int i = 0; i < 40 && dial->PreferredMultiaddr(peer) != want; ++i) {
+      std::this_thread::sleep_for(50ms);
+    }
+    return dial->PreferredMultiaddr(peer) == want;
+  };
+  ASSERT_TRUE(preferred_is(held_peer, held));
+  auto booked = dial->BookBehind(held_peer, behind, 30s);
+  ASSERT_TRUE(booked) << booked.error().message;
+  std::this_thread::sleep_for(200ms);
+  EXPECT_TRUE(preferred_is(held_peer, held)) << "the key's first address stays first";
+
+  const std::string new_peer = "12D3KooWNewPeerForTheMeshPortTest";
+  const std::string only = "/ip4/203.0.113.10/udp/9/adp/2/p2p/" + new_peer;
+  auto alone = dial->BookBehind(new_peer, only, 30s);
+  ASSERT_TRUE(alone) << alone.error().message;
+  EXPECT_TRUE(preferred_is(new_peer, only)) << "a peer the book did not hold is booked at this address alone";
+  alone->End();
+  EXPECT_TRUE(preferred_is(new_peer, std::nullopt)) << "its end lets the peer go";
+  booked->End();
+  EXPECT_TRUE(preferred_is(held_peer, held));
+}
+
+// Taking back a peer's only address lets it go with its backoff: booked again right after a failed dial to its last
+// booking, the peer is dialled at once. BookBehind's own bounds limit how often that can happen.
+TEST_F(MeshPortTest, APeerBookedAgainRightAfterItsBookingsDialFailedIsDialledAtOnce) {
+  Node a;
+  ASSERT_TRUE(a.Start());
+  IDialRegistry* dial = a.connectivity.Dial();
+  ASSERT_NE(dial, nullptr);
+  const std::string peer = "12D3KooWSilentBookedPeerForTheMeshPortTest";
+  const std::string address = "/ip4/203.0.113.11/udp/9/adp/2/p2p/" + peer; // answers nothing
+  const auto dial_once = [&](const std::chrono::milliseconds wait) -> std::optional<DialRoe> {
+    auto answer = std::make_shared<std::promise<DialRoe>>();
+    dial->EnsureAssociation(peer, PeerReachRole::ThirdParty, [answer](DialRoe r) { answer->set_value(std::move(r)); });
+    auto future = answer->get_future();
+    if (future.wait_for(wait) != std::future_status::ready) {
+      return std::nullopt;
+    }
+    return future.get();
+  };
+
+  auto first = dial->BookBehind(peer, address, 60s);
+  ASSERT_TRUE(first) << first.error().message;
+  const auto failed = dial_once(20s);
+  ASSERT_TRUE(failed.has_value()) << "the dial ran past its budget";
+  ASSERT_FALSE(*failed);
+  ASSERT_NE(failed->error().GetCode(), DialErr::DialInBackoff) << failed->error().message;
+  const auto held_back = dial_once(2s);
+  ASSERT_TRUE(held_back.has_value());
+  ASSERT_FALSE(*held_back);
+  EXPECT_EQ(held_back->error().GetCode(), DialErr::DialInBackoff) << "the failed dial armed the backoff";
+
+  first->End();
+  auto again = dial->BookBehind(peer, address, 60s);
+  ASSERT_TRUE(again) << again.error().message;
+  const auto redialled = dial_once(300ms);
+  EXPECT_FALSE(redialled.has_value() && !*redialled && redialled->error().GetCode() == DialErr::DialInBackoff)
+      << "booked again, the peer is dialled at once";
+  dial->AbortInflightDial(peer);
+  again->End();
+}
+
 } // namespace
 } // namespace pp::mesh

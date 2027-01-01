@@ -40,6 +40,12 @@ public:
   Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
     return inner_.RegisterEndpoint(peer_key, multiaddr);
   }
+  Roe<bool> AppendEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
+    return inner_.AppendEndpoint(peer_key, multiaddr);
+  }
+  bool RemoveEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
+    return inner_.RemoveEndpoint(peer_key, multiaddr);
+  }
   void EnsureAssociation(const std::string& peer_key, LinkCb on_complete) override {
     inner_.EnsureAssociation(peer_key, std::move(on_complete));
   }

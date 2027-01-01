@@ -510,6 +510,7 @@ void MeshConnectivity::WireDialRegistry(MeshHost* m, const MeshIoContext& io) {
   dial_registry_->SetAmpCircuitHops(chat && MeshHostInternal::AmpCircuitHops(*m) ? MeshHostInternal::AmpCircuitHops(*m)
                                                                                  : nullptr);
   dial_registry_->SetPostIo(io.post_io);
+  dial_registry_->SetPostAfter(io.post_after);
   // The host's audience, read live: a reach built over this registry (the port's, a product's) keeps it.
   dial_registry_->SetAllowsDirect(m ? std::function<bool(const std::string&)>([m](const std::string& peer_id) {
     return MeshHostInternal::AllowsDirect(*m, peer_id);
