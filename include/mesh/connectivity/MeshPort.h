@@ -229,8 +229,9 @@ private:
    */
   void WatchDialMiss(const AttemptPtr& attempt);
   /**
-   * On the lane: a dial to the peer failed at a proved address while the reach runs: the lookup after a miss starts
-   * now, beside the reach (docs/DHT.md § 4.4). Refused here, or answered by nobody, it hands the open's lookup back,
+   * On the lane: a dial to the peer failed at a proved address while the reach runs, or the reach is to a peer booked
+   * alone (BookedAlone) and has just started: the lookup after a miss starts now, beside the reach (docs/DHT.md § 4.4;
+   * docs/PEER_REACH.md § 4.2c). Refused here, or answered by nobody, it hands the open's lookup back,
    * once: the one at the reach's end walks. Its answer, when the reach missed meanwhile, says what follows
    * (LookUpAfterMiss).
    */
@@ -247,6 +248,11 @@ private:
    * held by the audience as `role` (HeldByAudience).
    */
   bool ShouldLookUp(const std::string& peer_id, PeerReachRole role) const;
+  /**
+   * For a peer with no address of its own (ShouldLookUp): a dial tries one booked behind (IDialRegistry::BookBehind).
+   * An open that would look such a peer up first dials it at once and looks it up beside the reach (LookUpBeside).
+   */
+  bool BookedAlone(const std::string& peer_id) const;
   /** On the lane: the kind of `link` to `peer_id` now (Unknown: it went). */
   PeerLinkKind KindOf(const std::string& peer_id, pp::amp::LinkHandle link) const;
   /** On the lane: the peer's relayed (carrier) link, if one is up. */
