@@ -69,6 +69,29 @@ TEST(PunchLogicTest, DialableDropsUndialableHosts) {
   EXPECT_EQ(SanitizePunchAddrs({wildcard}), (std::vector<std::string>{wildcard}));
 }
 
+// A peer's candidates are judged as addresses, whatever their spelling; a sync's list is read by the same rule.
+TEST(PunchLogicTest, DialableJudgesAddressesNotTheirSpelling) {
+  const std::string lan = "/ip4/192.168.1.20/udp/9/adp/2/p2p/12D3KooWA";
+  const std::vector<std::string> refused = {
+      "/ip4/127.0.0.01/udp/9/adp/2/p2p/12D3KooWA",      "/ip4/127.0.0.2/udp/9/adp/2/p2p/12D3KooWA",
+      "/ip4/0.0.0.00/udp/9/adp/2/p2p/12D3KooWA",        "/ip6/::0001/udp/9/adp/2/p2p/12D3KooWA",
+      "/ip6/0:0:0:0:0:0:0:0/udp/9/adp/2/p2p/12D3KooWA", "/ip6/fE80::1/udp/9/adp/2/p2p/12D3KooWA",
+      "/ip6/fe90::1/udp/9/adp/2/p2p/12D3KooWA",         "/ip6/::ffff:127.0.0.1/udp/9/adp/2/p2p/12D3KooWA",
+  };
+  std::vector<std::string> in = {lan};
+  in.insert(in.end(), refused.begin(), refused.end());
+  EXPECT_EQ(DialablePunchAddrs(in), (std::vector<std::string>{lan}));
+
+  PunchSync sync;
+  sync.epoch_id = "ep-1";
+  sync.peer_addrs = in;
+  const auto root = common::TryParseObject(EncodePunchSync(sync));
+  ASSERT_TRUE(root);
+  const auto decoded = DecodePunchSync(*root);
+  ASSERT_TRUE(decoded);
+  EXPECT_EQ(decoded->peer_addrs, (std::vector<std::string>{lan}));
+}
+
 TEST(PunchLogicTest, WindowOpenBounds) {
   EXPECT_TRUE(PunchWindowOpen(1000, 500, 1200));
   EXPECT_FALSE(PunchWindowOpen(1000, 500, 1600));
