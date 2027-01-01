@@ -326,16 +326,15 @@ struct PunchServer::Impl {
         initiator_addrs.push_back(ma);
       }
     }
-    std::shared_ptr<JobBookings> booked = initiator_addrs.empty() ? nullptr : JobBookings::Of(*runtime);
-    if (booked) {
-      booked->Book(remote_peer_id, initiator_addrs);
-    }
+    // Held by the burst's callback: a burst that ends without answering still ends its booking.
+    const std::shared_ptr<JobBookings::Booking> booked =
+        initiator_addrs.empty() ? nullptr : JobBookings::Of(*runtime)->Book(remote_peer_id, initiator_addrs);
     auto complete = std::make_shared<std::function<void(PunchBurstResult)>>();
     // The burst holds the session's place too: the channel may end before it does.
     *complete = [this, session, sync, remote_peer_id, booked, held = *slot](PunchBurstResult burst) mutable {
       if (stopped.load(std::memory_order_acquire) || !runtime || !session) {
         if (booked) {
-          booked->End(remote_peer_id);
+          booked->End();
         }
         return;
       }
@@ -350,7 +349,7 @@ struct PunchServer::Impl {
       }
       PublishIfPunchConnected(*runtime, remote_id, burst);
       if (booked) {
-        booked->End(remote_peer_id, /*keep=*/burst.ok);
+        booked->End(/*keep=*/burst.ok);
       }
       PunchResult result;
       result.epoch_id = sync.epoch_id;

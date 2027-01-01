@@ -200,10 +200,8 @@ TEST(AmpPunchCoordinatorTest, SeedIntroducerColdPunchConnectsAToB) {
   EXPECT_EQ(harness->runtime_b->LinksOfPeer(harness->peer_id_a).size(), 1u);
   // L3.25b: initiator address-book upsert — soft migration IsDialable(peer_id) on the dialer.
   EXPECT_TRUE(harness->runtime_a->GetLinkSnapshot(harness->peer_id_b).has_endpoint);
-  // Target may already be Connected via inbound A026; book upsert is best-effort there.
-  if (harness->runtime_b->GetLinkSnapshot(harness->peer_id_a).has_endpoint) {
-    EXPECT_TRUE(harness->runtime_b->PreferredMultiaddr(harness->peer_id_a).has_value());
-  }
+  // The target's burst connected, so it kept what it booked for the initiator (docs/PEER_REACH.md § 4.2b).
+  EXPECT_TRUE(harness->runtime_b->PreferredMultiaddr(harness->peer_id_a).has_value());
 
   punch_a.Stop();
   punch_i.Stop();

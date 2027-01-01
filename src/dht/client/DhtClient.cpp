@@ -1780,10 +1780,10 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
   // Where a hint's address is dialled, the session proves the PeerId: at a wrong address nobody answers as it. The ask
   // books the hint's address for its peer alone, and when it ends the dial book is put back as the ask found it,
   // unless another address was registered for the peer meanwhile (JobBookings; docs/DHT.md § 4.2, § 8.2).
-  std::shared_ptr<JobBookings> booked;
+  // Held by the ask's callback: an ask that ends without answering still ends its booking.
+  std::shared_ptr<JobBookings::Booking> booked;
   const auto book = [&](std::optional<std::vector<std::string>> put_back) {
-    booked = JobBookings::Of(runtime_);
-    booked->Book(peer_key, {candidate.hint_addr}, std::move(put_back));
+    booked = JobBookings::Of(runtime_)->Book(peer_key, {candidate.hint_addr}, std::move(put_back));
   };
   // A held-down peer the host's own walk asks at an address it did not fail at (a hint's, or a record's: a peer that
   // moved): dialled there alone, unproven, so a failure there tries no address the mark stands on and the record takes
@@ -1827,7 +1827,7 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
       const bool keep = HeldNames(peer_key, hint) ||
                         (note_table && (*answered ? peer_key == target_peer_id || table_.FindKnown(peer_key).has_value()
                                                   : runtime_.IsConnected(peer_key)));
-      booked->End(peer_key, keep);
+      booked->End(keep);
       done(std::move(asked));
     };
   }

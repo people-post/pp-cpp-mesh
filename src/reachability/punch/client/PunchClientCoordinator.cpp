@@ -85,17 +85,15 @@ void PunchClientCoordinator::TrySignalingPunchBurstAsync(const std::vector<std::
       }
     }
   }
-  std::shared_ptr<JobBookings> booked = named_addrs.empty() ? nullptr : JobBookings::Of(runtime_);
-  if (booked) {
-    booked->Book(remote_peer_id, named_addrs);
-  }
+  const std::shared_ptr<JobBookings::Booking> booked =
+      named_addrs.empty() ? nullptr : JobBookings::Of(runtime_)->Book(remote_peer_id, named_addrs);
   const int burst_window = window_ms > 0 ? window_ms : 2000;
   PrimeThenBurst(runtime_, sanitized, std::chrono::milliseconds(burst_window),
                  [this, on_done = std::move(on_done), remote_peer_id, booked](pp::amp::BurstDialResult r) mutable {
                    PunchBurstResult burst = ToPunchBurst(std::move(r));
                    PublishIfPunchConnected(runtime_, remote_peer_id, burst);
                    if (booked) {
-                     booked->End(remote_peer_id, /*keep=*/burst.ok);
+                     booked->End(/*keep=*/burst.ok);
                    }
                    PunchResult result;
                    result.epoch_id = "signaling";
@@ -284,16 +282,14 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
                               target_addrs.push_back(ma);
                             }
                           }
-                          std::shared_ptr<JobBookings> booked =
-                              target_addrs.empty() ? nullptr : JobBookings::Of(runtime_);
-                          if (booked) {
-                            booked->Book(target_peer_id, target_addrs);
-                          }
+                          const std::shared_ptr<JobBookings::Booking> booked =
+                              target_addrs.empty() ? nullptr
+                                                   : JobBookings::Of(runtime_)->Book(target_peer_id, target_addrs);
                           auto apply = [this, finish, target_peer_id, booked,
                                         epoch = sync.epoch_id](PunchBurstResult burst) {
                             PublishIfPunchConnected(runtime_, target_peer_id, burst);
                             if (booked) {
-                              booked->End(target_peer_id, /*keep=*/burst.ok);
+                              booked->End(/*keep=*/burst.ok);
                             }
                             PunchResult result;
                             result.epoch_id = epoch;

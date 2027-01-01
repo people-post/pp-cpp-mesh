@@ -9,7 +9,23 @@ namespace {
 
 constexpr pp::amp::AddressProof kNotProved = pp::amp::AddressProof::Unproven;
 
+bool Has(const std::vector<std::string>& list, const std::string& ma) {
+  return std::find(list.begin(), list.end(), ma) != list.end();
+}
+
 } // namespace
+
+JobBookings::Booking::~Booking() {
+  if (!ended_.exchange(true)) {
+    owner_->EndJob(peer_key_, /*keep=*/false, /*posted=*/true); // its holder went: wherever that runs, posted
+  }
+}
+
+void JobBookings::Booking::End(const bool keep) {
+  if (!ended_.exchange(true)) {
+    owner_->EndJob(peer_key_, keep, /*posted=*/false);
+  }
+}
 
 std::shared_ptr<JobBookings> JobBookings::Of(pp::amp::AmpRuntime& runtime) {
   static std::mutex mutex;
@@ -26,20 +42,51 @@ std::shared_ptr<JobBookings> JobBookings::Of(pp::amp::AmpRuntime& runtime) {
   return made;
 }
 
-JobBookings::JobBookings(pp::amp::AmpRuntime& runtime) : runtime_(runtime) {}
+JobBookings::JobBookings(pp::amp::AmpRuntime& runtime) : runtime_(runtime), lane_(runtime.IoExecutor()) {}
 
-void JobBookings::Book(const std::string& peer_key, const std::vector<std::string>& multiaddrs,
-                       std::optional<std::vector<std::string>> put_back) {
+std::shared_ptr<JobBookings::Booking> JobBookings::Book(const std::string& peer_key,
+                                                        const std::vector<std::string>& multiaddrs,
+                                                        std::optional<std::vector<std::string>> put_back) {
+  if (lane_->RunsTasksOnCurrentThread()) {
+    BookOnLane(peer_key, multiaddrs, std::move(put_back));
+  } else {
+    // The read of the book and the registrations, one lane turn: no registration posted through a port between them.
+    lane_->RunAndWait([&] { BookOnLane(peer_key, multiaddrs, std::move(put_back)); });
+  }
+  return std::shared_ptr<Booking>(new Booking(shared_from_this(), peer_key));
+}
+
+void JobBookings::BookOnLane(const std::string& peer_key, const std::vector<std::string>& multiaddrs,
+                             std::optional<std::vector<std::string>> put_back) {
   std::lock_guard lock(mutex_);
   Key& key = keys_[peer_key];
-  const bool alone = put_back.has_value();
+  const std::optional<std::string> first = runtime_.PreferredMultiaddr(peer_key);
   if (key.jobs++ == 0) {
     key = Key{.jobs = 1};
-    if (put_back) {
-      key.before = std::move(*put_back);
+    if (first) {
+      key.before.push_back(*first);
+    }
+  } else if (first && !Has(key.booked, *first)) {
+    // Registered by another while a job ran: what is first now is what the key gets back first.
+    std::erase(key.before, *first);
+    if (!key.replace) {
+      key.before.clear();
+    }
+    key.before.insert(key.before.begin(), *first);
+  }
+  const bool alone = put_back.has_value();
+  if (put_back) {
+    // The job's word for the key's candidates, after what the key gets back already.
+    if (!key.replace) {
       key.replace = true;
-    } else if (std::optional<std::string> first = runtime_.PreferredMultiaddr(peer_key)) {
-      key.before.push_back(std::move(*first));
+      if (key.jobs == 1) {
+        key.before.clear(); // the first job: its list is the key's candidates
+      }
+    }
+    for (const std::string& ma : *put_back) {
+      if (!Has(key.before, ma)) {
+        key.before.push_back(ma);
+      }
     }
   }
   if (alone) {
@@ -55,12 +102,17 @@ void JobBookings::Book(const std::string& peer_key, const std::vector<std::strin
   }
 }
 
-void JobBookings::End(const std::string& peer_key, const bool keep) {
-  if (!runtime_.OnDriverThread()) {
-    // Off the lane: the end is the lane's next turn of its own, as registrations posted through the ports are.
-    runtime_.PostToIo([self = shared_from_this(), peer_key, keep] { self->End(peer_key, keep); });
+void JobBookings::EndJob(const std::string& peer_key, const bool keep, const bool posted) {
+  if (!posted && lane_->RunsTasksOnCurrentThread()) {
+    EndOnLane(peer_key, keep);
     return;
   }
+  // Off the lane: the end is the lane's next turn of its own, as registrations posted through the ports are. After the
+  // runtime went, the lane drops it.
+  lane_->Post([self = shared_from_this(), peer_key, keep] { self->EndOnLane(peer_key, keep); });
+}
+
+void JobBookings::EndOnLane(const std::string& peer_key, const bool keep) {
   std::lock_guard lock(mutex_);
   const auto it = keys_.find(peer_key);
   if (it == keys_.end()) {
@@ -85,7 +137,7 @@ size_t JobBookings::JobsOn(const std::string& peer_key) const {
 
 void JobBookings::PutBackLocked(const std::string& peer_key, const Key& key) {
   const std::optional<std::string> first = runtime_.PreferredMultiaddr(peer_key);
-  if (!first || std::find(key.booked.begin(), key.booked.end(), *first) == key.booked.end()) {
+  if (!first || !Has(key.booked, *first)) {
     return; // none of the jobs' first now: registered by another, or forgotten already
   }
   if (key.before.empty()) {
