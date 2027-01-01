@@ -930,6 +930,28 @@ TEST(AmpPunchCoordinatorTest, ASignalingBurstBooksItsFirstPeerAloneAndPutsItsBoo
   punch_a.Stop();
 }
 
+/** A signaling burst that lands: its job ends, and B's book keeps the address it landed at. */
+TEST(AmpPunchCoordinatorTest, ASignalingBurstThatLandsEndsItsJobAndKeepsTheWinner) {
+  PunchExpiryStageFixture f;
+  ASSERT_TRUE(PunchExpiryStageFixture::Create(&f));
+  auto& harness = *f.harness;
+  AmpPunchCoordinator punch_a(*harness.runtime_a);
+  punch_a.Start();
+  const std::shared_ptr<JobBookings> a_bookings = JobBookings::Of(*harness.runtime_a);
+  ASSERT_EQ(harness.runtime_a->PreferredMultiaddr(harness.peer_id_b), std::nullopt) << "A had no key for B";
+  std::optional<AmpPunchCoordinator::PunchRoe> landed;
+  punch_a.TrySignalingPunchBurstAsync({harness.ma_b}, [&](const AmpPunchCoordinator::PunchRoe& r) { landed = r; }, 500);
+  harness.PumpUntil([&] { return landed.has_value(); }, 4000);
+  ASSERT_TRUE(landed.has_value());
+  ASSERT_TRUE(*landed) << landed->error().message;
+  ASSERT_TRUE((*landed)->ok);
+  EXPECT_EQ((*landed)->winner_multiaddr, harness.ma_b);
+  harness.PumpUntil([&] { return a_bookings->JobsOn(harness.peer_id_b) == 0; }, 200);
+  EXPECT_EQ(a_bookings->JobsOn(harness.peer_id_b), 0U);
+  EXPECT_EQ(harness.runtime_a->PreferredMultiaddr(harness.peer_id_b).value_or(""), harness.ma_b) << "kept";
+  punch_a.Stop();
+}
+
 /** A signaling burst whose coordinator stops before the lane's turn: it answers NotStarted and books nothing. */
 TEST(AmpPunchCoordinatorTest, ASignalingBurstStoppedBeforeItsTurnBooksNothing) {
   PunchExpiryStageFixture f;
