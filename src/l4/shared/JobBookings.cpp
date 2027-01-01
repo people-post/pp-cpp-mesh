@@ -1,6 +1,7 @@
 #include "mesh/shared/JobBookings.h"
 
 #include <algorithm>
+#include <cassert>
 #include <utility>
 
 namespace pp::mesh {
@@ -47,17 +48,7 @@ JobBookings::JobBookings(pp::amp::AmpRuntime& runtime) : runtime_(runtime), lane
 std::shared_ptr<JobBookings::Booking> JobBookings::Book(const std::string& peer_key,
                                                         const std::vector<std::string>& multiaddrs,
                                                         std::optional<std::vector<std::string>> put_back) {
-  if (lane_->RunsTasksOnCurrentThread()) {
-    BookOnLane(peer_key, multiaddrs, std::move(put_back));
-  } else {
-    // The read of the book and the registrations, one lane turn: no registration posted through a port between them.
-    lane_->RunAndWait([&] { BookOnLane(peer_key, multiaddrs, std::move(put_back)); });
-  }
-  return std::shared_ptr<Booking>(new Booking(shared_from_this(), peer_key));
-}
-
-void JobBookings::BookOnLane(const std::string& peer_key, const std::vector<std::string>& multiaddrs,
-                             std::optional<std::vector<std::string>> put_back) {
+  assert(lane_->RunsTasksOnCurrentThread());
   std::lock_guard lock(mutex_);
   Key& key = keys_[peer_key];
   const std::optional<std::string> first = runtime_.PreferredMultiaddr(peer_key);
@@ -93,13 +84,14 @@ void JobBookings::BookOnLane(const std::string& peer_key, const std::vector<std:
     if (runtime_.RegisterEndpoints(peer_key, multiaddrs, kNotProved)) {
       key.booked.insert(key.booked.end(), multiaddrs.begin(), multiaddrs.end());
     }
-    return;
+    return std::shared_ptr<Booking>(new Booking(shared_from_this(), peer_key));
   }
   for (const std::string& ma : multiaddrs) {
     if (runtime_.RegisterEndpoint(peer_key, ma, kNotProved)) {
       key.booked.push_back(ma);
     }
   }
+  return std::shared_ptr<Booking>(new Booking(shared_from_this(), peer_key));
 }
 
 void JobBookings::EndJob(const std::string& peer_key, const bool keep, const bool posted) {

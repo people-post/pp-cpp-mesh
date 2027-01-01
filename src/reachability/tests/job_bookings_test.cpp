@@ -3,12 +3,9 @@
 
 #include <gtest/gtest.h>
 
-#include <atomic>
-#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 
 namespace pp::mesh {
 namespace {
@@ -31,6 +28,14 @@ protected:
   std::string At(const int host) const { return "/ip4/198.51.100." + std::to_string(host) + "/udp/4001" + tail_; }
   std::optional<std::string> First() { return Runtime().PreferredMultiaddr(peer_); }
   using Booked = std::shared_ptr<JobBookings::Booking>;
+  /** A job's Book, on the lane as every job's is (`on`: another JobBookings than the fixture's). */
+  Booked Book(const std::string& key, const std::vector<std::string>& multiaddrs,
+              std::optional<std::vector<std::string>> put_back = std::nullopt, JobBookings* on = nullptr) {
+    Booked booked;
+    Runtime().IoExecutor()->RunAndWait(
+        [&] { booked = (on != nullptr ? *on : *bookings_).Book(key, multiaddrs, std::move(put_back)); });
+    return booked;
+  }
   /** A job's end, off the lane as the test is: posted there, and run. */
   void End(const Booked& booked, const bool keep = false) {
     booked->End(keep);
@@ -61,7 +66,7 @@ protected:
 };
 
 TEST_F(JobBookingsTest, AJobOnAKeyNobodyHadLeavesNoKey) {
-  const Booked booked = bookings_->Book(peer_, {At(1), At(2)});
+  const Booked booked = Book(peer_, {At(1), At(2)});
   EXPECT_EQ(First(), At(2));
   End(booked);
   EXPECT_EQ(First(), std::nullopt);
@@ -69,15 +74,15 @@ TEST_F(JobBookingsTest, AJobOnAKeyNobodyHadLeavesNoKey) {
 
 TEST_F(JobBookingsTest, AJobOnAKnownKeyPutsBackTheAddressFirstBefore) {
   ASSERT_TRUE(Runtime().RegisterEndpoint(peer_, At(9)));
-  const Booked booked = bookings_->Book(peer_, {At(1)});
+  const Booked booked = Book(peer_, {At(1)});
   EXPECT_EQ(First(), At(1));
   End(booked);
   EXPECT_EQ(First(), At(9));
 }
 
 TEST_F(JobBookingsTest, TwoJobsOnOneKeyPutItBackWhenTheLastEnds) {
-  const Booked one = bookings_->Book(peer_, {At(1)});
-  const Booked two = bookings_->Book(peer_, {At(2)});
+  const Booked one = Book(peer_, {At(1)});
+  const Booked two = Book(peer_, {At(2)});
   EXPECT_EQ(bookings_->JobsOn(peer_), 2U);
   End(one);
   EXPECT_EQ(First(), At(2)); // the other job still dials there
@@ -87,15 +92,15 @@ TEST_F(JobBookingsTest, TwoJobsOnOneKeyPutItBackWhenTheLastEnds) {
 }
 
 TEST_F(JobBookingsTest, AnAddressRegisteredMeanwhileStays) {
-  const Booked booked = bookings_->Book(peer_, {At(1)});
+  const Booked booked = Book(peer_, {At(1)});
   ASSERT_TRUE(Runtime().RegisterEndpoint(peer_, At(5)));
   End(booked);
   EXPECT_EQ(First(), At(5));
 }
 
 TEST_F(JobBookingsTest, AJobThatKeepsLeavesWhatTheJobsRegistered) {
-  const Booked one = bookings_->Book(peer_, {At(1)});
-  const Booked two = bookings_->Book(peer_, {At(2)});
+  const Booked one = Book(peer_, {At(1)});
+  const Booked two = Book(peer_, {At(2)});
   End(one, /*keep=*/true);
   End(two);
   EXPECT_EQ(First(), At(2));
@@ -103,15 +108,15 @@ TEST_F(JobBookingsTest, AJobThatKeepsLeavesWhatTheJobsRegistered) {
 
 TEST_F(JobBookingsTest, APutBackListTakesThePlaceOfTheAddressFirstBefore) {
   ASSERT_TRUE(Runtime().RegisterEndpoint(peer_, At(9)));
-  const Booked booked = bookings_->Book(peer_, {At(1)}, std::vector<std::string>{At(7), At(8)});
+  const Booked booked = Book(peer_, {At(1)}, std::vector<std::string>{At(7), At(8)});
   End(booked);
   EXPECT_EQ(First(), At(7));
 }
 
 TEST_F(JobBookingsTest, APutBackListIsAllTheKeyIsDialledAt) {
-  ASSERT_TRUE(Runtime().RegisterEndpoints(peer_, {At(1), At(9)}));                        // proved: the host's own word
-  const Booked booked = bookings_->Book(peer_, {At(1)}, std::vector<std::string>{At(7)}); // At(1) alone, proof kept
-  std::optional<std::vector<std::string>> proved_tried;                                   // the dial's, once it failed
+  ASSERT_TRUE(Runtime().RegisterEndpoints(peer_, {At(1), At(9)}));             // proved: the host's own word
+  const Booked booked = Book(peer_, {At(1)}, std::vector<std::string>{At(7)}); // At(1) alone, proof kept
+  std::optional<std::vector<std::string>> proved_tried;                        // the dial's, once it failed
   const auto listening = Runtime().AddLinkEventListener([&](const pp::amp::LinkEvent& event) {
     if (event.dial_key == peer_ && event.kind == pp::amp::LinkEvent::Kind::DialFailed) {
       proved_tried = event.proved_addresses_tried;
@@ -135,7 +140,7 @@ TEST_F(JobBookingsTest, APutBackListIsAllTheKeyIsDialledAt) {
 TEST_F(JobBookingsTest, ARegistrationPostedDuringTheJobStaysWhicheverLandsFirst) {
   for (const bool lands_first : {true, false}) {
     Runtime().UnregisterEndpoint(peer_);
-    const Booked booked = bookings_->Book(peer_, {At(1)});
+    const Booked booked = Book(peer_, {At(1)});
     const auto post_registration = [this] {
       Runtime().PostToIo([this] { (void)Runtime().RegisterEndpoint(peer_, At(5), pp::amp::AddressProof::Unproven); });
     };
@@ -154,8 +159,8 @@ TEST_F(JobBookingsTest, ARegistrationPostedDuringTheJobStaysWhicheverLandsFirst)
 }
 
 TEST_F(JobBookingsTest, AJobEndsOnce) {
-  const Booked one = bookings_->Book(peer_, {At(1)});
-  const Booked two = bookings_->Book(peer_, {At(2)});
+  const Booked one = Book(peer_, {At(1)});
+  const Booked two = Book(peer_, {At(2)});
   End(one);
   End(one, /*keep=*/true);
   EXPECT_EQ(bookings_->JobsOn(peer_), 1U);
@@ -165,15 +170,15 @@ TEST_F(JobBookingsTest, AJobEndsOnce) {
 
 TEST_F(JobBookingsTest, ABookingLetGoUnendedEndsItsJobAsNotKept) {
   ASSERT_TRUE(Runtime().RegisterEndpoint(peer_, At(9)));
-  Booked booked = bookings_->Book(peer_, {At(1)});
+  Booked booked = Book(peer_, {At(1)});
   booked.reset(); // a job's callback dropped uncalled
   EXPECT_EQ(bookings_->JobsOn(peer_), 1U) << "posted to the lane";
   h_->PumpBoth();
   EXPECT_EQ(bookings_->JobsOn(peer_), 0U);
   EXPECT_EQ(First(), At(9));
 
-  Booked ended = bookings_->Book(peer_, {At(1)});
-  const Booked other = bookings_->Book(peer_, {At(2)});
+  Booked ended = Book(peer_, {At(1)});
+  const Booked other = Book(peer_, {At(2)});
   End(ended);
   ended.reset();
   h_->PumpBoth();
@@ -183,9 +188,9 @@ TEST_F(JobBookingsTest, ABookingLetGoUnendedEndsItsJobAsNotKept) {
 
 // Registered by anything else between two jobs: the later job finds it first and takes it as what the key gets back.
 TEST_F(JobBookingsTest, AnAddressRegisteredBetweenTwoJobsIsPutBack) {
-  const Booked one = bookings_->Book(peer_, {At(1)});
+  const Booked one = Book(peer_, {At(1)});
   ASSERT_TRUE(Runtime().RegisterEndpoint(peer_, At(5)));
-  const Booked two = bookings_->Book(peer_, {At(2)});
+  const Booked two = Book(peer_, {At(2)});
   End(one);
   End(two);
   EXPECT_EQ(First(), At(5));
@@ -193,9 +198,9 @@ TEST_F(JobBookingsTest, AnAddressRegisteredBetweenTwoJobsIsPutBack) {
   // Behind it, what was to go back before: At(7), proved throughout, is tried after At(5).
   Runtime().UnregisterEndpoint(peer_);
   ASSERT_TRUE(Runtime().RegisterEndpoints(peer_, {At(7)}));
-  const Booked listed = bookings_->Book(peer_, {At(7)}, std::vector<std::string>{At(7)});
+  const Booked listed = Book(peer_, {At(7)}, std::vector<std::string>{At(7)});
   ASSERT_TRUE(Runtime().RegisterEndpoint(peer_, At(5), pp::amp::AddressProof::Unproven));
-  const Booked later = bookings_->Book(peer_, {At(2)});
+  const Booked later = Book(peer_, {At(2)});
   End(listed);
   End(later);
   EXPECT_EQ(First(), At(5));
@@ -208,8 +213,8 @@ TEST_F(JobBookingsTest, AListJobAndAnotherOverlapInEitherOrder) {
   for (const bool list_first : {true, false}) {
     ASSERT_TRUE(Runtime().RegisterEndpoints(peer_, {At(9)}));
     const std::vector<std::string> list{At(7)};
-    const Booked first = list_first ? bookings_->Book(peer_, {At(1)}, list) : bookings_->Book(peer_, {At(1)});
-    const Booked second = list_first ? bookings_->Book(peer_, {At(2)}) : bookings_->Book(peer_, {At(2)}, list);
+    const Booked first = list_first ? Book(peer_, {At(1)}, list) : Book(peer_, {At(1)});
+    const Booked second = list_first ? Book(peer_, {At(2)}) : Book(peer_, {At(2)}, list);
     End(first);
     End(second);
     EXPECT_EQ(bookings_->JobsOn(peer_), 0U);
@@ -217,57 +222,11 @@ TEST_F(JobBookingsTest, AListJobAndAnotherOverlapInEitherOrder) {
   }
 }
 
-// Off the lane, a Book is one lane turn: it waits for the turn running before it reads the book (so nothing on the
-// lane runs between its read and its registrations), and holds nothing of its own meanwhile: the bookings answer.
-TEST_F(JobBookingsTest, AnOffLaneBookWaitsForTheLanesTurn) {
-  std::atomic<bool> release{false};
-  std::atomic<bool> in_turn{false};
-  std::thread lane_turn([&] {
-    Runtime().IoExecutor()->RunAndWait([&] {
-      in_turn = true;
-      while (!release) {
-        std::this_thread::yield();
-      }
-    });
-  });
-  while (!in_turn) {
-    std::this_thread::yield();
-  }
-  std::atomic<bool> booked_yet{false};
-  Booked booked;
-  std::thread booker([&] {
-    booked = bookings_->Book(peer_, {At(1)});
-    booked_yet = true;
-  });
-  std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  std::atomic<bool> answered{false};
-  size_t jobs_meanwhile = 99;
-  std::thread reader([&] {
-    jobs_meanwhile = bookings_->JobsOn(peer_);
-    answered = true;
-  });
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (!answered && std::chrono::steady_clock::now() < deadline) {
-    std::this_thread::yield();
-  }
-  const bool answered_in_turn = answered;
-  const bool booked_in_turn = booked_yet;
-  release = true; // whatever happened, the threads end
-  lane_turn.join();
-  booker.join();
-  reader.join();
-  EXPECT_TRUE(answered_in_turn) << "the waiting Book held the bookings";
-  EXPECT_EQ(jobs_meanwhile, 0U) << "the Book ran during another lane turn";
-  EXPECT_FALSE(booked_in_turn);
-  EXPECT_EQ(bookings_->JobsOn(peer_), 1U);
-  End(booked);
-}
-
 TEST_F(JobBookingsTest, OneRuntimeHasOneWhileItIsHeld) {
   const std::shared_ptr<JobBookings> one = JobBookings::Of(Runtime());
   EXPECT_EQ(JobBookings::Of(Runtime()), one);
   EXPECT_NE(JobBookings::Of(*h_->runtime_b), one);
-  const Booked booked = one->Book(peer_, {At(1)});
+  const Booked booked = Book(peer_, {At(1)}, std::nullopt, one.get());
   EXPECT_EQ(JobBookings::Of(Runtime())->JobsOn(peer_), 1U);
   End(booked);
 }

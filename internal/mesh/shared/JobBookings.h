@@ -25,8 +25,9 @@ namespace pp::mesh {
  * it (`Booking::End`'s `keep`), and only while the key's first address is one the jobs booked: an address registered
  * meanwhile and still first stays. It reads the book from Amp alone (PreferredMultiaddr).
  *
- * Every read of the book and the registration or put-back that follows it run in one turn of the io lane (off the lane,
- * a `Book` runs there and waits for it; an end is posted there), where registrations posted through the ports also run.
+ * Every read of the book and the registration or put-back that follows it run in one turn of the io lane, where
+ * registrations posted through the ports also run: a `Book` is on the lane (every job begins there), and an end off it
+ * is posted there.
  *
  * Any thread. Amp is called under its lock: Amp runs none of its callbacks under its own locks (they register
  * addresses themselves), so nothing Amp waits for waits for this one.
@@ -56,7 +57,8 @@ public:
 
   /**
    * The one for `runtime`: the one a running job holds, else a new one. A job holds it from its Book to its end (its
-   * Booking), so none outlives its runtime's lane: an end posted after the runtime went is dropped with the lane. Any
+   * Booking), so none outlives its runtime's lane. An end posted while the runtime stops or after it went is dropped:
+   * the book is not put back then (a stopped runtime is not started again; its host makes a new one). Any
    * thread.
    */
   static std::shared_ptr<JobBookings> Of(pp::amp::AmpRuntime& runtime);
@@ -69,8 +71,8 @@ public:
   /**
    * A job on `peer_key` begins: `multiaddrs` are registered for it, unproven, each in front in turn (RegisterEndpoint;
    * one Amp refuses is not counted as the job's). With `put_back`, they replace the key's candidates instead (the job
-   * dials them alone, RegisterEndpoints), and `put_back` is what the key gets back, in place of its candidates. One
-   * lane turn: off the lane it runs there and waits.
+   * dials them alone, RegisterEndpoints), and `put_back` is what the key gets back, in place of its candidates. On the
+   * io lane, in one turn.
    */
   std::shared_ptr<Booking> Book(const std::string& peer_key, const std::vector<std::string>& multiaddrs,
                                 std::optional<std::vector<std::string>> put_back = std::nullopt);
@@ -87,8 +89,6 @@ private:
     std::vector<std::string> booked;
     bool kept = false;
   };
-  void BookOnLane(const std::string& peer_key, const std::vector<std::string>& multiaddrs,
-                  std::optional<std::vector<std::string>> put_back);
   /** A job on `peer_key` ended: on the lane now, or posted there (`posted`: always posted). */
   void EndJob(const std::string& peer_key, bool keep, bool posted);
   void EndOnLane(const std::string& peer_key, bool keep);

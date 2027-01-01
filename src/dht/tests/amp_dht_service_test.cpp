@@ -985,7 +985,7 @@ TEST(AmpDhtProtocolTest, ARecordReachesTheClosestThatJoinedAfterItWentOut) {
   // B's clock steps; each step ends in a tick, which also takes up what the last publish asked for.
   const auto step = [&](const int64_t ms) {
     h->clock->Advance(ms);
-    node_b.Tick();
+    h->runtime_b->IoExecutor()->RunAndWait([&] { node_b.Tick(); }); // on the io lane, as Tick is
   };
   constexpr int64_t kFirstMs = int64_t{DhtClient::kPublishSettleFirstSeconds} * 1000;
 

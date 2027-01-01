@@ -85,28 +85,36 @@ void PunchClientCoordinator::TrySignalingPunchBurstAsync(const std::vector<std::
       }
     }
   }
-  const std::shared_ptr<JobBookings::Booking> booked =
-      named_addrs.empty() ? nullptr : JobBookings::Of(runtime_)->Book(remote_peer_id, named_addrs);
-  const int burst_window = window_ms > 0 ? window_ms : 2000;
-  PrimeThenBurst(runtime_, sanitized, std::chrono::milliseconds(burst_window),
-                 [this, on_done = std::move(on_done), remote_peer_id, booked](pp::amp::BurstDialResult r) mutable {
-                   PunchBurstResult burst = ToPunchBurst(std::move(r));
-                   PublishIfPunchConnected(runtime_, remote_peer_id, burst);
-                   if (booked) {
-                     booked->End(/*keep=*/burst.ok);
-                   }
-                   PunchResult result;
-                   result.epoch_id = "signaling";
-                   result.ok = burst.ok;
-                   result.winner_multiaddr = burst.dialed;
-                   result.error = burst.ok ? "" : burst.error;
-                   if (burst.ok) {
-                     on_done(result);
-                   } else {
-                     on_done(PunchRoe::error(
-                         Failure::Of(Err::PunchFailed, burst.error.empty() ? "punch burst failed" : burst.error)));
-                   }
-                 });
+  // Booked and started in one lane turn, as the sync's burst is: the caller may be on any thread, and waits for none.
+  PostStrand([this, sanitized, named_addrs = std::move(named_addrs), remote_peer_id, window_ms,
+              on_done = std::move(on_done)]() mutable {
+    if (!IsStarted()) {
+      on_done(PunchRoe::error(Failure::Of(Err::NotStarted, "punch: not started")));
+      return;
+    }
+    const std::shared_ptr<JobBookings::Booking> booked =
+        named_addrs.empty() ? nullptr : JobBookings::Of(runtime_)->Book(remote_peer_id, named_addrs);
+    const int burst_window = window_ms > 0 ? window_ms : 2000;
+    PrimeThenBurst(runtime_, sanitized, std::chrono::milliseconds(burst_window),
+                   [this, on_done = std::move(on_done), remote_peer_id, booked](pp::amp::BurstDialResult r) mutable {
+                     PunchBurstResult burst = ToPunchBurst(std::move(r));
+                     PublishIfPunchConnected(runtime_, remote_peer_id, burst);
+                     if (booked) {
+                       booked->End(/*keep=*/burst.ok);
+                     }
+                     PunchResult result;
+                     result.epoch_id = "signaling";
+                     result.ok = burst.ok;
+                     result.winner_multiaddr = burst.dialed;
+                     result.error = burst.ok ? "" : burst.error;
+                     if (burst.ok) {
+                       on_done(result);
+                     } else {
+                       on_done(PunchRoe::error(
+                           Failure::Of(Err::PunchFailed, burst.error.empty() ? "punch burst failed" : burst.error)));
+                     }
+                   });
+  });
 }
 
 PunchClientCoordinator::PunchRoe PunchClientCoordinator::TryColdPunch(const std::string& introducer_peer_key,

@@ -343,10 +343,11 @@ the peer. One helper does it for every such job (`JobBookings`, one per Amp runt
 - **A registration meanwhile stays.** The book goes back only while the key's first address is still one the jobs
   booked; and a job that begins while another runs and finds first an address no job booked (registered by anything
   else since) takes that address as the one to put back, in front of what was to go back before. Each read of the book
-  and the registration or put-back that follows it are one turn of the io lane (a Book off the lane runs there and
-  waits; an end is posted there), so a registration posted through a port lands before or after, never between.
+  and the registration or put-back that follows it are one turn of the io lane (every job begins on the lane; an end
+  off it is posted there), so a registration posted through a port lands before or after, never between.
 - **Every job ends.** A job holds its booking in the callbacks it waits on; a callback dropped without being called
-  ends the booking as not kept when it goes. An end posted after the runtime went is dropped with its lane.
+  ends the booking as not kept when it goes. An end posted while the runtime stops, or after it went, is dropped, and
+  the book is not put back: the host does not start a stopped runtime again, it makes a new one.
 
 **How many offers a punch target takes.** Each offer it takes books its initiator and starts a burst, so it is counted
 before anything is booked or dialled (`PunchTargetAdmission`), and declined at once past a cap: per introducer (the

@@ -907,6 +907,8 @@ TEST(AmpPunchCoordinatorTest, ASignalingBurstBooksItsFirstPeerAloneAndPutsItsBoo
   std::optional<bool> landed;
   punch_a.TrySignalingPunchBurstAsync(
       {f.blackhole_b, third_addr}, [&](const AmpPunchCoordinator::PunchRoe& r) { landed = r && r->ok; }, 200);
+  EXPECT_EQ(a_bookings->JobsOn(harness.peer_id_b), 0U) << "booked in the lane's turn, with the burst's start";
+  harness.PumpUntil([&] { return a_bookings->JobsOn(harness.peer_id_b) == 1U || landed.has_value(); }, 2000);
   EXPECT_EQ(a_bookings->JobsOn(harness.peer_id_b), 1U);
   EXPECT_EQ(harness.runtime_a->PreferredMultiaddr(third), std::nullopt) << "a peer the burst was not for";
   harness.PumpUntil([&] { return landed.has_value(); }, 2000);
@@ -915,6 +917,26 @@ TEST(AmpPunchCoordinatorTest, ASignalingBurstBooksItsFirstPeerAloneAndPutsItsBoo
   EXPECT_EQ(harness.runtime_a->PreferredMultiaddr(third), std::nullopt);
   EXPECT_EQ(harness.runtime_a->PreferredMultiaddr(harness.peer_id_b), std::nullopt) << "put back: A had no key for B";
   punch_a.Stop();
+}
+
+/** A signaling burst whose coordinator stops before the lane's turn: it answers NotStarted and books nothing. */
+TEST(AmpPunchCoordinatorTest, ASignalingBurstStoppedBeforeItsTurnBooksNothing) {
+  PunchExpiryStageFixture f;
+  ASSERT_TRUE(PunchExpiryStageFixture::Create(&f));
+  auto& harness = *f.harness;
+  AmpPunchCoordinator punch_a(*harness.runtime_a);
+  punch_a.Start();
+  const std::shared_ptr<JobBookings> a_bookings = JobBookings::Of(*harness.runtime_a);
+  std::optional<AmpPunchCoordinator::PunchRoe> answered;
+  punch_a.TrySignalingPunchBurstAsync(
+      {f.blackhole_b}, [&](AmpPunchCoordinator::PunchRoe r) { answered = std::move(r); }, 200);
+  punch_a.Stop();
+  harness.PumpUntil([&] { return answered.has_value(); }, 2000);
+  ASSERT_TRUE(answered.has_value());
+  ASSERT_FALSE(static_cast<bool>(*answered));
+  EXPECT_EQ(answered->error().GetCode(), AmpPunchCoordinator::Err::NotStarted);
+  EXPECT_EQ(a_bookings->JobsOn(harness.peer_id_b), 0U);
+  EXPECT_EQ(harness.runtime_a->PreferredMultiaddr(harness.peer_id_b), std::nullopt);
 }
 
 /**

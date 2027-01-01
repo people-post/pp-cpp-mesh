@@ -290,7 +290,8 @@ public:
   /** One walk of A's own (FindPeer of a target nobody holds a record for unless one is given), to its end. */
   DhtFindRoe Walk(const std::string& target) {
     std::optional<DhtFindRoe> result;
-    client->FindPeer(target, [&result](DhtFindRoe r) { result = std::move(r); });
+    a->runtime->IoExecutor()->RunAndWait( // on the io lane, as FindPeer is
+        [&] { client->FindPeer(target, [&result](DhtFindRoe r) { result = std::move(r); }); });
     PumpUntil([&] { return result.has_value(); });
     EXPECT_TRUE(result.has_value()) << "the walk ended";
     PumpUntil([] { return false; }, 400); // asks still in flight settle
