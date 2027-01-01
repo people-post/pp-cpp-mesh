@@ -2,4 +2,5 @@
 pp_mesh_add_folder_library(shared
   SOURCES
     JobBookings.cpp
-    MediaFrame.cpp)
+    MediaFrame.cpp
+    MinuteCounts.cpp)
