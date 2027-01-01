@@ -72,8 +72,9 @@ TEST(MeshConnectivityTest, AnUndialableLanAddressIsNotDialledInAnySpelling) {
                                               [&peer_id](const std::string& id) { peer_id = id; });
     EXPECT_TRUE(peer_id.empty()) << host << ": none was dialable";
   }
-  for (const std::string& ma : {ma6("::ffff:203.0.113.7"), ma6("::ffff:192.168.121.5"), ma6("2001:db8::ffff:a9fe:101"),
-                                Ma("192.168.121.5", 4001), Ma("169.253.1.1", 4001), Ma("10.0.122.1", 4001)}) {
+  for (const std::string& ma :
+       {ma6("::ffff:203.0.113.7"), ma6("::ffff:192.168.121.5"), ma6("2001:db8::ffff:a9fe:101"), ma6("a9fe::1"),
+        ma6("c0a8:7a00::1"), Ma("192.168.121.5", 4001), Ma("169.253.1.1", 4001), Ma("10.0.122.1", 4001)}) {
     MeshConnectivity connectivity;
     std::string peer_id;
     connectivity.RegisterPeerListenMultiaddrs("account:bob", {ma}, [&peer_id](const std::string& id) { peer_id = id; });
