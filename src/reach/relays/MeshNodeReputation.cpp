@@ -15,6 +15,8 @@ namespace {
 using common::Object;
 
 constexpr int64_t kSchemaVersion = 1;
+/** More strikes than a run of ours counts: each takes a demotion of a week at least, so this is many thousand years. */
+constexpr int64_t kMostStrikes = 1'000'000;
 
 } // namespace
 
@@ -46,7 +48,10 @@ void MeshNodeReputation::Load() {
   if (!root || root->getIf<int64_t>("schema_version").value_or(0) != kSchemaVersion) {
     return;
   }
-  auto read = [](const Object* object, Book& book) {
+  // Each row as a run of ours could have written it, by this run's clock: a strike no later than now, a demotion no
+  // longer than the longest from now, a count of strikes from none to kMostStrikes.
+  const int64_t now = NowMs();
+  auto read = [now](const Object* object, Book& book) {
     if (!object) {
       return;
     }
@@ -56,9 +61,10 @@ void MeshNodeReputation::Load() {
         continue;
       }
       Entry entry;
-      entry.demoted_until_ms = row->getIf<int64_t>("demoted_until_ms").value_or(0);
-      entry.last_strike_ms = row->getIf<int64_t>("last_strike_ms").value_or(0);
-      entry.strikes = static_cast<int>(row->getIf<int64_t>("strikes").value_or(0));
+      entry.demoted_until_ms = std::min(row->getIf<int64_t>("demoted_until_ms").value_or(0), now + kMaxDemotionMs);
+      entry.last_strike_ms = std::min(row->getIf<int64_t>("last_strike_ms").value_or(0), now);
+      entry.strikes =
+          static_cast<int>(std::clamp<int64_t>(row->getIf<int64_t>("strikes").value_or(0), 0, kMostStrikes));
       book[key] = entry;
     }
   };
