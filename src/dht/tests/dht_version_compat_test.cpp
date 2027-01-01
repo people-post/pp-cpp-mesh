@@ -345,6 +345,34 @@ TEST_F(DhtVersionCompatTest, AStoreOfARecordMoreThanFiveMinutesAheadIsRefused) {
   seed.Stop();
 }
 
+// docs/DHT.md § 4.3, § 4.5b: a STORE whose `issued_at` or `seq` is at 0 or at the type's most.
+TEST_F(DhtVersionCompatTest, AStoreAtZeroOrAtTheTypesMostIsAnsweredByItsRule) {
+  AmpDhtProtocol seed(*h_->runtime_b);
+  AmpDhtProtocolConfig seed_cfg;
+  seed_cfg.local_peer_id = h_->peer_id_b;
+  seed_cfg.participate = true;
+  seed.Configure(seed_cfg);
+  seed.Start();
+  const PeerRoutingRecord base = SignedRecord(h_->peer_id_a, h_->ma_a, h_->alice);
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  constexpr int64_t kMost = std::numeric_limits<int64_t>::max();
+  const auto code_of = [&](const PeerRoutingRecord& record) {
+    const common::Object answer = Parse(Ask(StoreRequest(record)));
+    return answer.getString("code").value_or(answer.getString("op").value_or(""));
+  };
+  EXPECT_EQ(code_of(Resigned(base, h_->alice, 0, now * 1000)), "expired") << "issued at 0";
+  EXPECT_EQ(code_of(Resigned(base, h_->alice, kMost, now * 1000)), "expired")
+      << "issued at the most: its end overflows";
+  EXPECT_EQ(code_of(Resigned(base, h_->alice, now, kMost)), "ahead") << "numbered at the most";
+  EXPECT_FALSE(seed.LocalRecord(h_->peer_id_a).has_value());
+  EXPECT_EQ(code_of(Resigned(base, h_->alice, now, 0)), "store_result") << "numbered at 0";
+  ASSERT_TRUE(seed.LocalRecord(h_->peer_id_a).has_value());
+  EXPECT_EQ(code_of(Resigned(base, h_->alice, now, kMost)), "ahead")
+      << "at the most, over one held: ahead, not a regression";
+  EXPECT_EQ(seed.LocalRecord(h_->peer_id_a)->seq, 0);
+  seed.Stop();
+}
+
 // A store whose clock stepped back holds a record now far ahead of it: the subject's next record takes its place, where
 // a seq below a held one is otherwise refused.
 TEST_F(DhtVersionCompatTest, AHeldRecordFarAheadOfTheStoresClockGivesWayToTheNext) {

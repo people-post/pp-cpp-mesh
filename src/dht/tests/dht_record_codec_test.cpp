@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <ctime>
 #include <limits>
+#include <tuple>
 
 namespace pp::mesh {
 namespace {
@@ -415,6 +416,37 @@ TEST(DhtRecordStoreTest, ARecordFarAheadOfTheClockIsNotTakenAndOneHeldGivesWay) 
   PeerRoutingRecord lower = next;
   lower.seq = next.seq - 1;
   EXPECT_FALSE(store.Put(lower)) << "below one within the skew: refused, as before";
+}
+
+// docs/DHT.md § 4.5b: a record whose `issued_at` or `seq` is at 0 or at the type's most, in the store and the
+// found-record cache.
+TEST(DhtRecordStoreTest, ARecordAtZeroOrAtTheTypesMostIsTakenByItsRule) {
+  int64_t wall_ms = int64_t{1'800'000'000} * 1000;
+  const int64_t now = wall_ms / 1000;
+  constexpr int64_t kMost = std::numeric_limits<int64_t>::max();
+  DhtRecordStore store(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  DhtFoundRecords found(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  const auto record_at = [](const std::string& peer_id, const int64_t issued_at, const int64_t seq) {
+    PeerRoutingRecord record;
+    record.peer_id = peer_id;
+    record.seq = seq;
+    record.ttl_seconds = 3600;
+    record.issued_at = issued_at;
+    record.multiaddrs = {"/ip4/203.0.113.8/udp/443/adp/2/p2p/" + peer_id};
+    return record;
+  };
+  for (const auto& [name, issued_at, seq, taken] : std::vector<std::tuple<std::string, int64_t, int64_t, bool>>{
+           {"12D3KooWIssuedZero", 0, wall_ms, false},
+           {"12D3KooWIssuedMost", kMost, wall_ms, false},
+           {"12D3KooWSeqZero", now, 0, true},
+           {"12D3KooWSeqMost", now, kMost, false},
+       }) {
+    EXPECT_EQ(store.Put(record_at(name, issued_at, seq)), taken) << name;
+    EXPECT_EQ(found.Put(DhtFoundRecords::kSelf, record_at(name, issued_at, seq)), taken) << name;
+  }
+  EXPECT_TRUE(store.Put(record_at("12D3KooWSeqZero", now, wall_ms))) << "above 0";
+  EXPECT_FALSE(store.Put(record_at("12D3KooWSeqZero", now, kMost))) << "at the most: ahead";
+  EXPECT_EQ(store.Get("12D3KooWSeqZero")->seq, wall_ms);
 }
 
 // A store holds a record at most its capped ttl from when it took it, whatever `issued_at` it states within the skew:
