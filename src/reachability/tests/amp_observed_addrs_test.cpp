@@ -141,8 +141,9 @@ TEST(AmpObservedAddrsTest, IsUsableAdpListenRefusesEachWholeRange) {
                                  "/ip6/fe90::1", "/ip6/febf:ffff::1"}) {
     EXPECT_FALSE(IsUsableAdpListen(ma(host))) << host;
   }
-  for (const std::string host : {"/ip4/126.255.255.255", "/ip4/128.0.0.1", "/ip4/169.253.0.1", "/ip4/192.168.121.1",
-                                 "/ip6/fe7f::1", "/ip6/fec0::1", "/ip6/::2", "/ip6/2001:db8::1"}) {
+  for (const std::string host :
+       {"/ip4/126.255.255.255", "/ip4/128.0.0.1", "/ip4/169.253.0.1", "/ip4/192.168.121.1", "/ip6/fe7f::1",
+        "/ip6/fec0::1", "/ip6/::2", "/ip6/2001:db8::1", "/ip4/10.0.122.1", "/ip6/2001:db8::ffff:7f00:1"}) {
     EXPECT_TRUE(IsUsableAdpListen(ma(host))) << host;
   }
 }
