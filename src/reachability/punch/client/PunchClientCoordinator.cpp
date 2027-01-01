@@ -7,6 +7,7 @@
 #include "common/SettledWait.h"
 #include "common/ValueJson.h"
 #include "mesh/shared/AmpChannelOpen.h"
+#include "mesh/reachability/PunchJobEnd.h"
 #include "mesh/shared/JobBookings.h"
 
 #include <atomic>
@@ -99,9 +100,7 @@ void PunchClientCoordinator::TrySignalingPunchBurstAsync(const std::vector<std::
                    [this, on_done = std::move(on_done), remote_peer_id, booked](pp::amp::BurstDialResult r) mutable {
                      PunchBurstResult burst = ToPunchBurst(std::move(r));
                      PublishIfPunchConnected(runtime_, remote_peer_id, burst);
-                     if (booked) {
-                       booked->End(/*keep=*/burst.ok && !burst.dialed.empty()); // kept only where the link stands
-                     }
+                     EndPunchJob(booked, burst);
                      PunchResult result;
                      result.epoch_id = "signaling";
                      result.ok = burst.ok;
@@ -296,10 +295,7 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
                           auto apply = [this, finish, target_peer_id, booked,
                                         epoch = sync.epoch_id](PunchBurstResult burst) {
                             PublishIfPunchConnected(runtime_, target_peer_id, burst);
-                            if (booked) {
-                              booked->End(/*keep=*/burst.ok &&
-                                          !burst.dialed.empty()); // kept only where the link stands
-                            }
+                            EndPunchJob(booked, burst);
                             PunchResult result;
                             result.epoch_id = epoch;
                             result.ok = burst.ok;
