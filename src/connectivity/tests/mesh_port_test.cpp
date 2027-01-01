@@ -3583,6 +3583,81 @@ TEST_F(MeshPortTest, AResetOfTheDialRegistryTakesBackWhatItsBookingsAdded) {
   EXPECT_TRUE(preferred_is(std::nullopt));
 }
 
+/** Amp's AppendEndpoint of `multiaddr` for `peer` on A's lane: true when it added it (the book did not hold it). */
+bool AppendedOnLane(Node& node, const std::string& peer, const std::string& multiaddr) {
+  bool added = false;
+  node.host.RunOnLane(
+      [&] { added = MeshHostInternal::Amp(node.host)->Runtime().AppendEndpoint(peer, multiaddr).valueOr(false); });
+  return added;
+}
+
+// A list registration of the peer's own addresses during an open booking: the list takes the key's candidates, and
+// the booked address goes with them unless the list names it. The peer's own list outranks another peer's word; the
+// booking stays open, and its end takes back nothing (docs/PEER_REACH.md § 4.2c).
+TEST_F(MeshPortTest, AListRegisteredDuringABookingTakesTheKeysCandidatesTheBookedAddressWithThem) {
+  Node a;
+  ASSERT_TRUE(a.Start());
+  IDialRegistry* dial = a.connectivity.Dial();
+  ASSERT_NE(dial, nullptr);
+  const std::string peer = "12D3KooWListDuringABookingForTheMeshPortTest";
+  const std::string booked_at = "/ip4/203.0.113.17/udp/9/adp/2/p2p/" + peer;
+  const std::string own = "/ip4/203.0.113.18/udp/9/adp/2/p2p/" + peer;
+  const auto held_is = [&](const std::optional<std::string>& want) {
+    for (int i = 0; i < 40 && dial->HeldMultiaddr(peer) != want; ++i) {
+      std::this_thread::sleep_for(50ms);
+    }
+    return dial->HeldMultiaddr(peer) == want;
+  };
+  auto booked = dial->BookBehind(peer, booked_at, 30s);
+  ASSERT_TRUE(booked) << booked.error().message;
+  for (int i = 0; i < 40 && dial->PreferredMultiaddr(peer) != booked_at; ++i) {
+    std::this_thread::sleep_for(50ms);
+  }
+  ASSERT_EQ(dial->PreferredMultiaddr(peer), booked_at);
+  ASSERT_TRUE(dial->RegisterEndpoints(peer, {own}));
+  ASSERT_TRUE(held_is(own));
+  EXPECT_EQ(dial->PreferredMultiaddr(peer), own);
+  booked->End();
+  std::this_thread::sleep_for(200ms);
+  EXPECT_TRUE(held_is(own)) << "its end takes back nothing of the list's";
+  EXPECT_TRUE(AppendedOnLane(a, peer, booked_at)) << "the booked address went with the list";
+}
+
+// A single registration during an open booking puts its address first and leaves the booked one behind it; the
+// booking's end takes the booked one back.
+TEST_F(MeshPortTest, ARegistrationDuringABookingLeavesTheBookedAddressBehindIt) {
+  Node a;
+  ASSERT_TRUE(a.Start());
+  IDialRegistry* dial = a.connectivity.Dial();
+  ASSERT_NE(dial, nullptr);
+  const std::string peer = "12D3KooWOneDuringABookingForTheMeshPortTest";
+  const std::string booked_at = "/ip4/203.0.113.19/udp/9/adp/2/p2p/" + peer;
+  const std::string own = "/ip4/203.0.113.20/udp/9/adp/2/p2p/" + peer;
+  auto booked = dial->BookBehind(peer, booked_at, 30s);
+  ASSERT_TRUE(booked) << booked.error().message;
+  for (int i = 0; i < 40 && dial->PreferredMultiaddr(peer) != booked_at; ++i) {
+    std::this_thread::sleep_for(50ms);
+  }
+  ASSERT_EQ(dial->PreferredMultiaddr(peer), booked_at);
+  ASSERT_TRUE(dial->RegisterEndpoint(peer, own));
+  for (int i = 0; i < 40 && dial->HeldMultiaddr(peer) != own; ++i) {
+    std::this_thread::sleep_for(50ms);
+  }
+  ASSERT_EQ(dial->HeldMultiaddr(peer), own);
+  EXPECT_FALSE(AppendedOnLane(a, peer, booked_at)) << "the booked address is behind the registered one";
+  booked->End();
+  bool taken_back = false;
+  for (int i = 0; i < 40 && !taken_back; ++i) {
+    std::this_thread::sleep_for(50ms);
+    a.host.RunOnLane([&] {
+      // RemoveEndpoint answers false once the booking's end took it back (nothing appended is left there).
+      taken_back = !MeshHostInternal::Amp(a.host)->Runtime().RemoveEndpoint(peer, booked_at);
+    });
+  }
+  EXPECT_TRUE(taken_back) << "the booking's end took it back";
+  EXPECT_EQ(dial->HeldMultiaddr(peer), own);
+}
+
 // A peer booked alone (BookBehind) has an address a dial tries, and none of its own: the registry's reads of the key's
 // own address, and the port's, pass over the booked one; a registration of it makes it the key's own (v16.37).
 TEST_F(MeshPortTest, APeerBookedAloneHasNoAddressOfItsOwnUntilOneIsRegistered) {

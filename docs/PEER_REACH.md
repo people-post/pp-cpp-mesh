@@ -380,8 +380,9 @@ A host told where a peer may be by another peer (a message naming an address) bo
 - **For a while.** The booking ends once: at `DialBooking::End`, when the handle goes, or `most` after booking
   (held to 60 s, `IDialRegistry::kBookBehindMost`), whichever comes first. At the end of a booking that added its
   address, in this order:
-  - another booking of the same peer and address, on the same links, made before that end and open then, takes it
-    over: the address goes at that booking's end, by these same steps. A booking made after the end does not;
+  - another open booking of the same peer and address, on the same links, whose append has run on the io lane, takes
+    it over: the address goes at that booking's end, by these same steps. The lane's order decides, not the order of
+    the calls: a booking whose append runs after the address was taken back appends it again itself;
   - the address is kept as the peer's own (Amp's `KeepEndpoint`, v10.3) where the peer's direct link stands at it: a
     connected link, not over a carrier, whose remote address (an IPv4-mapped one read as IPv4) is the booked IP and
     port;
@@ -397,9 +398,16 @@ A host told where a peer may be by another peer (a message naming an address) bo
   booked alone is not taken as reachable, a relay's bridge target held only booked is the bridge's to forget, the
   reachability probe registers its configured seed, and neither a job's put-back (§ 4.2b), the LAN address kept beside
   a record (§ 4.4), the rendezvous surface's hops nor an alias copied onto a PeerId (`PreferDialKey`) make a booked
-  address the peer's own.
+  address the peer's own. An open toward a peer booked alone (`MeshDhtLookup::Early`, the default) waits for that
+  lookup before its reach dials the booked address, as toward a peer with no address; with the DHT off it does not
+  look. So a booking can make this host look the peer up; an open makes no lookup for a peer the direct-connections
+  audience holds (`MeshPort::HeldByAudience`), booked or not.
 - **What others did meanwhile stays.** An address registered or proved meanwhile, or taken among the peer's own
-  addresses, is no booking's alone, and its end leaves it.
+  addresses, is no booking's alone, and its end leaves it. A list of the peer's own addresses registered during a
+  booking (Amp's `RegisterEndpoints`: a found record, a peer's listen addresses, a job's put-back) takes the key's
+  candidates, and the booked address goes with them unless the list names it: the peer's own list outranks another
+  peer's word. The booking stays open and counts, and its end takes nothing back. A single registration
+  (`RegisterEndpoint`) puts its address first and leaves the booked one behind it.
 - **Refused.** An address that does not name the peer, a hostname, and an address not usable from here by the punch
   paths' rule (`IsUsableAdpListen`, on the address as parsed, in any spelling: the unspecified address, loopback
   127.0.0.0/8 and ::1, link-local 169.254.0.0/16 and fe80::/10, 192.168.122.0/24; an IPv4-mapped address read as its

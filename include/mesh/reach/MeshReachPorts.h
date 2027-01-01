@@ -168,11 +168,13 @@ public:
    *
    * The booking ends at DialBooking::End, when the handle goes, or `most` after booking, whichever comes first.
    * Until then the address is the booking's alone: HeldMultiaddr and IsDialableByOwnAddress pass over it. At its end,
-   * when this booking is what added it: another booking of the same address for the peer, made before that end and
-   * open on the same links, takes it over (it is taken back at that one's end); else the address is kept as the peer's
-   * own where the peer's direct link stands at it (the link's remote address, an IPv4-mapped one read as IPv4, is this
-   * address), and taken back where it does not. An address registered or proved meanwhile, or taken among the
-   * peer's own addresses, stays: it is not this booking's alone. Taking back a peer's only address lets the peer go
+   * when this booking is what added it: another open booking of the same address for the peer, on the same links, whose
+   * append has run on the io lane, takes it over (it is taken back at that one's end); else the address is kept as the
+   * peer's own where the peer's direct link stands at it (the link's remote address, an IPv4-mapped one read as IPv4,
+   * is this address), and taken back where it does not. An address registered or proved meanwhile, or taken among the
+   * peer's own addresses, stays: it is not this booking's alone. A list of the peer's own addresses registered during
+   * a booking takes the key's candidates, the booked address with them unless the list names it; the booking stays
+   * open and counts, and its end takes nothing back. Taking back a peer's only address lets the peer go
    * from the dial book with its backoff, so a peer booked again right after a failed dial to its last booking is
    * dialled at once: this call's own bounds (kBookBehindOpen at once, kBookBehindPerPeer for one peer, each at most
    * kBookBehindMost) are what limit how often another peer's word makes this host dial an address.
