@@ -232,8 +232,11 @@ TEST(MeshNodeReputationTest, AFileTimeBelowNoneReadsAsNone) {
   read.SetPersistPath(path);
   read.Load();
   read.NoteContradiction("QmOther", "", MeshNodeReputation::NowMs()); // writes every row back
-  std::ifstream in(path);
-  const std::string written((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  std::string written;
+  {
+    std::ifstream in(path); // closed before the remove: Windows removes no open file
+    written.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  }
   std::filesystem::remove(path);
   EXPECT_EQ(written.find(std::to_string(least)), std::string::npos) << written;
   EXPECT_NE(written.find("\"QmF\""), std::string::npos);
