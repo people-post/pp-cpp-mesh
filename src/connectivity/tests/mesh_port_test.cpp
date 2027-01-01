@@ -3649,13 +3649,19 @@ TEST_F(MeshPortTest, AnOpenTowardAPeerBookedAloneLooksItUpFirst) {
   auto booked = net.a.connectivity.Dial()->BookBehind(net.peer, booked_at, 60s);
   ASSERT_TRUE(booked) << booked.error().message;
   ASSERT_TRUE(net.RegisteredAt(booked_at));
+  auto after_a_miss = std::make_shared<std::atomic<int>>(0);
+  net.a.connectivity.HoldLookUpsAfterMissForTest([after_a_miss](const std::function<void()>& go) {
+    ++*after_a_miss;
+    go();
+  });
   const DhtOpsStats before = MeshHostInternal::AmpDht(net.a.host)->Stats();
   const auto opened = OpenAndWait(*net.port, net.peer, 30s);
+  net.a.connectivity.HoldLookUpsAfterMissForTest({});
   ASSERT_TRUE(opened.has_value());
   ASSERT_TRUE(*opened) << opened->error().message;
-  const DhtOpsStats after = MeshHostInternal::AmpDht(net.a.host)->Stats();
-  EXPECT_EQ(after.find_peer_issued, before.find_peer_issued + 1) << "looked up before the reach";
-  EXPECT_EQ(after.after_miss_lookups, before.after_miss_lookups) << "no miss at the booked address";
+  EXPECT_EQ(MeshHostInternal::AmpDht(net.a.host)->Stats().find_peer_issued, before.find_peer_issued + 1)
+      << "looked up before the reach";
+  EXPECT_EQ(after_a_miss->load(), 0) << "no lookup beside or after a reach";
   auto session = opened->value().channel.session;
   net.a.host.RunOnLane([&session]() { session.reset(); });
   booked->End();
