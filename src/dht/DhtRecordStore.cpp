@@ -1,5 +1,6 @@
 #include "mesh/dht/DhtRecordStore.h"
 
+#include "mesh/dht/DhtRecordAhead.h"
 #include "mesh/dht/DhtRecordCodec.h"
 
 #include <limits>
@@ -37,7 +38,7 @@ bool DhtRecordStore::Put(PeerRoutingRecord record) {
     return false;
   }
   const int64_t now = clocks_.WallSeconds();
-  if (PeerRoutingRecordExpired(record, now)) {
+  if (PeerRoutingRecordExpired(record, now) || DhtRecordAhead(record, now)) {
     return false;
   }
   const int64_t effective_expiry = EffectiveExpirySeconds(record, now);
@@ -46,9 +47,10 @@ bool DhtRecordStore::Put(PeerRoutingRecord record) {
   }
   std::lock_guard lock(mutex_);
   const auto it = by_peer_id_.find(record.peer_id);
-  // A higher seq held refuses it while live; one expired (not pruned yet) is no longer the subject's record.
+  // A higher seq held refuses it while live; one expired (not pruned yet) refuses nothing, nor one this clock now
+  // finds too far ahead (it stepped back since the record was taken).
   if (it != by_peer_id_.end() && it->second.record.seq > record.seq &&
-      !StoredExpired(it->second.effective_expiry_seconds, now)) {
+      !StoredExpired(it->second.effective_expiry_seconds, now) && !DhtRecordAhead(it->second.record, now)) {
     return false;
   }
   if (it == by_peer_id_.end() && by_peer_id_.size() >= kMaxRecords) {
@@ -143,7 +145,7 @@ bool DhtFoundRecords::Put(const std::string& found_for, PeerRoutingRecord record
     return false;
   }
   const int64_t now = clocks_.WallSeconds();
-  if (PeerRoutingRecordExpired(record, now)) {
+  if (PeerRoutingRecordExpired(record, now) || DhtRecordAhead(record, now)) {
     return false;
   }
   const int64_t effective_expiry = EffectiveExpirySeconds(record, now);
@@ -155,7 +157,8 @@ bool DhtFoundRecords::Put(const std::string& found_for, PeerRoutingRecord record
   std::lock_guard lock(mutex_);
   if (const auto it = by_key_.find(key); it != by_key_.end()) {
     Entry& entry = *it->second;
-    if (entry.record.seq > record.seq && !StoredExpired(entry.effective_expiry_seconds, now)) {
+    if (entry.record.seq > record.seq && !StoredExpired(entry.effective_expiry_seconds, now) &&
+        !DhtRecordAhead(entry.record, now)) {
       return false;
     }
     entry.record = std::move(record);

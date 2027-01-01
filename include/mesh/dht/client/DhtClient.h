@@ -160,6 +160,7 @@ public:
   /**
    * The seq of the host's next own record (docs/DHT.md § 4.5): the wall time in ms, or one above the last if that is
    * not above it. A record signed after a restart is above any signed before it, on a clock that did not step back.
+   * Never more than five minutes ahead of `wall_ms`: past that, the wall time.
    */
   static int64_t NextSelfSeq(int64_t last_seq, int64_t wall_ms);
   /** An ask that failed this way is a refusal, not silence: the peer answered that it cannot serve us. */

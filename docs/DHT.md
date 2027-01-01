@@ -305,10 +305,11 @@ first that fails:
 | it reads (§ 4.5a steps 1–3) | `invalid_record` (malformed); `bad_version` (older, newer, unknown algorithm) |
 | its `peer_id` is the sender's (the session's PeerId) | `not_self` |
 | not expired (§ 4.5b: 60 s grace) | `expired` |
+| its `issued_at`, and its `seq` read as ms, no more than 5 minutes ahead of this node's clock (§ 4.5b) | `ahead` |
 | its signature holds under the sender's session key | `bad_signature` (`invalid_record` for other failures) |
 | no unknown critical extension | `bad_version` |
 | its `public_key_b64`, if any, is the sender's key | `bad_key` |
-| its `seq` is not below the stored one's (a live one: an expired one refuses nothing, v16.15.0) | `seq_regression` |
+| its `seq` is not below the stored one's (a live one: an expired one refuses nothing, v16.15.0, nor one now more than 5 minutes ahead of this node's clock) | `seq_regression` |
 | the store takes it (§ 4.8) | `store_failed` |
 
 An accepted record is stored with the sender's session key as its `public_key_b64`, so anyone it is served to can
@@ -488,9 +489,12 @@ answers at.
 A record's `seq` (v16.15.0) is the publisher's wall time in ms since the Unix epoch, or one above its last `seq` if
 that is not above it (`DhtClient::NextSelfSeq`). Its publishes are at least a second apart (`kGateCheckMs`), so on a
 clock that did not step back, a record signed after a restart is above any signed before it: stores take it at once (§
-4.3), and a lookup past the old one (§ 4.4) finds it. The `seq` stays an order, nothing more (§ 4.5b). A limit: across
-a restart with the clock set back, the new records are below the last one signed before, so a store that holds that
-one refuses them (`seq_regression`) and lookups keep to it, until the host's clock passes its `seq` or it expires.
+4.3), and a lookup past the old one (§ 4.4) finds it. The `seq` is an order, bounded only by the readers' clocks (§
+4.5b): it is never more than 5 minutes ahead of the host's own clock; past that (the clock stepped back that far), it
+is the wall time again, and a held record that far ahead of a reader's clock gives way to it (§ 4.5b). A limit: across
+a restart with the clock set back less than that, the new records are below the last one signed before, so a store
+that holds that one refuses them (`seq_regression`) and lookups keep to it, until the host's clock passes its `seq` or
+it expires.
 Nothing in the DHT pauses it while a host is in the background: taking part is for always-on nodes (§ 2).
 
 A relayed host's record names its relays (`current_relays` — `MeshHost::AdvertisedRelays`, those it is parked on while
@@ -555,7 +559,11 @@ record type.
   (`/p2p/<peer_id>`); otherwise the record is malformed. A publisher puts in only ADP addresses (§ 4.5). A reader registers them ranked for dialling, skipping
   likely undialable LAN ones (`MeshConnectivity::RegisterPeerListenMultiaddrs`).
 - `seq` orders one subject's records, the higher the newer; no reader takes a time from it (`issued_at` is the
-  record's time). How a publisher picks it: § 4.5.
+  record's time), only a bound: a publisher picks it as its wall time in ms (§ 4.5), so a reader takes no record whose
+  `seq` is more than 5 minutes ahead of its own clock, nor one whose `issued_at` is (`DhtRecordAhead`, internal). A
+  store refuses one (`ahead`, § 4.3); a lookup skips one in an answer, not held against whoever served it; a store or
+  the found-record cache holding one that its clock, stepped back, now finds that far ahead lets the subject's next
+  record take its place, whatever its `seq`. The writer's time is bounded by the reader's clock plus that skew.
 - `seq`, `ttl_seconds`, `issued_at` (Unix seconds): a record is expired once now > `issued_at` + `ttl_seconds` +
   60 s of clock grace, and at once when `ttl_seconds` or `issued_at` is not positive (`PeerRoutingRecordExpired`).
   An expired record is not stored, not served and not used; it is not held against whoever served it. A store keeps

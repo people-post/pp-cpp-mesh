@@ -1,3 +1,4 @@
+#include "mesh/dht/DhtRecordAhead.h"
 #include "mesh/dht/DhtRecordCodec.h"
 #include "mesh/dht/DhtRecordStore.h"
 
@@ -416,8 +417,9 @@ TEST(DhtRecordStoreTest, ARecordFarAheadOfTheClockIsNotTakenAndOneHeldGivesWay) 
   EXPECT_FALSE(store.Put(lower)) << "below one within the skew: refused, as before";
 }
 
-// A store holds a record at most its capped ttl from when it took it, whatever `issued_at` it states: one second
-// ahead, far ahead, or at the type's most (expired, as before: the sum would overflow).
+// A store holds a record at most its capped ttl from when it took it, whatever `issued_at` it states within the skew:
+// one second ahead, or the skew's five minutes. Further ahead it is not taken; at the type's most it is expired (the
+// sum overflows).
 TEST(DhtRecordStoreTest, ARecordIsHeldAtMostItsTtlFromWhenItWasTaken) {
   int64_t wall_ms = int64_t{1'800'000'000} * 1000;
   DhtRecordStore store(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
@@ -433,16 +435,18 @@ TEST(DhtRecordStoreTest, ARecordIsHeldAtMostItsTtlFromWhenItWasTaken) {
   };
   ASSERT_TRUE(store.Put(record_at("12D3KooWNow", taken)));
   ASSERT_TRUE(store.Put(record_at("12D3KooWSecondAhead", taken + 1)));
-  ASSERT_TRUE(store.Put(record_at("12D3KooWFarAhead", taken + int64_t{10} * 365 * 24 * 3600)));
+  ASSERT_TRUE(store.Put(record_at("12D3KooWSkewAhead", taken + kDhtRecordAheadSeconds)));
+  EXPECT_FALSE(store.Put(record_at("12D3KooWFarAhead", taken + int64_t{10} * 365 * 24 * 3600)));
   EXPECT_FALSE(store.Put(record_at("12D3KooWMost", std::numeric_limits<int64_t>::max())));
   wall_ms += 60'000;
   EXPECT_TRUE(store.Get("12D3KooWNow").has_value()) << "at its ttl, still held";
   EXPECT_TRUE(store.Get("12D3KooWSecondAhead").has_value());
-  EXPECT_TRUE(store.Get("12D3KooWFarAhead").has_value());
+  EXPECT_TRUE(store.Get("12D3KooWSkewAhead").has_value());
   wall_ms += 1'000;
   EXPECT_FALSE(store.Get("12D3KooWNow").has_value());
   EXPECT_FALSE(store.Get("12D3KooWSecondAhead").has_value()) << "its ttl counts from when it was taken";
-  EXPECT_FALSE(store.Get("12D3KooWFarAhead").has_value()) << "its ttl counts from when it was taken";
+  EXPECT_FALSE(store.Get("12D3KooWSkewAhead").has_value()) << "its ttl counts from when it was taken";
+  EXPECT_FALSE(store.Get("12D3KooWFarAhead").has_value());
   EXPECT_FALSE(store.Get("12D3KooWMost").has_value());
 }
 
@@ -528,20 +532,23 @@ TEST(DhtFoundRecordsTest, FullItEvictsTheLeastRecentlyUsed) {
   EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWFour").has_value());
 }
 
-// As the store: a found record is held at most its capped ttl from when it was found, whatever `issued_at` it states.
+// As the store: a found record is held at most its capped ttl from when it was found, whatever `issued_at` it states
+// within the skew; one further ahead is not taken.
 TEST(DhtFoundRecordsTest, ARecordIsHeldAtMostItsTtlFromWhenItWasFound) {
   int64_t wall_ms = int64_t{1'800'000'000} * 1000;
   DhtFoundRecords found(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
   const int64_t taken = wall_ms / 1000;
-  PeerRoutingRecord ahead = FoundRecordFor("12D3KooWFarAhead", 1, taken + int64_t{10} * 365 * 24 * 3600);
+  PeerRoutingRecord ahead = FoundRecordFor("12D3KooWSkewAhead", 1, taken + kDhtRecordAheadSeconds);
   ahead.ttl_seconds = 60;
   ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, ahead));
+  PeerRoutingRecord far = FoundRecordFor("12D3KooWFarAhead", 1, taken + int64_t{10} * 365 * 24 * 3600);
+  EXPECT_FALSE(found.Put(DhtFoundRecords::kSelf, far));
   PeerRoutingRecord most = FoundRecordFor("12D3KooWMost", 1, std::numeric_limits<int64_t>::max());
   EXPECT_FALSE(found.Put(DhtFoundRecords::kSelf, most));
   wall_ms += 60'000;
-  EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWFarAhead").has_value()) << "at its ttl, still held";
+  EXPECT_TRUE(found.Get(DhtFoundRecords::kSelf, "12D3KooWSkewAhead").has_value()) << "at its ttl, still held";
   wall_ms += 1'000;
-  EXPECT_FALSE(found.Get(DhtFoundRecords::kSelf, "12D3KooWFarAhead").has_value())
+  EXPECT_FALSE(found.Get(DhtFoundRecords::kSelf, "12D3KooWSkewAhead").has_value())
       << "its ttl counts from when it was found";
 }
 

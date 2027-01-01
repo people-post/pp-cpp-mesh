@@ -9,6 +9,7 @@
 #include "mesh/dht/DhtKey.h"
 #include "mesh/dht/DhtNetwork.h"
 #include "mesh/dht/DhtRecordCodec.h"
+#include "mesh/dht/DhtRecordAhead.h"
 #include "mesh/dht/client/DhtRecordWays.h"
 #include "mesh/dht/client/DhtTableSeeds.h"
 #include "common/LogText.h"
@@ -22,6 +23,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -149,6 +151,14 @@ int64_t DhtClient::NextPublishSettleSeconds(const int64_t previous_seconds, cons
 }
 
 int64_t DhtClient::NextSelfSeq(const int64_t last_seq, const int64_t wall_ms) {
+  constexpr int64_t kAheadMs = kDhtRecordAheadSeconds * 1000;
+  // The last at or past the bound ahead of this clock (it stepped back): a store refuses one above it.
+  if (wall_ms <= std::numeric_limits<int64_t>::max() - kAheadMs && last_seq >= wall_ms + kAheadMs) {
+    return wall_ms;
+  }
+  if (last_seq == std::numeric_limits<int64_t>::max()) {
+    return wall_ms;
+  }
   return std::max(last_seq + 1, wall_ms);
 }
 
@@ -1732,8 +1742,8 @@ DhtLookupAnswer DhtClient::ReadRecords(const std::string& peer_key, const common
         saw_bad = true;
         continue;
       }
-      if (PeerRoutingRecordExpired(*parsed, now_sec)) {
-        continue; // stale, or our clocks differ — not misbehaviour
+      if (PeerRoutingRecordExpired(*parsed, now_sec) || DhtRecordAhead(*parsed, now_sec)) {
+        continue; // stale, or too far ahead: our clocks differ — not misbehaviour
       }
       bool from_subject = false;
       if (!responder.empty() && responder == target_peer_id) {
