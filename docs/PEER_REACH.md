@@ -382,7 +382,7 @@ A host told where a peer may be by another peer (a message naming an address) bo
   address, in this order:
   - another open booking of the same peer and address, on the same links, whose append has run on the io lane, takes
     it over: the address goes at that booking's end, by these same steps. The lane's order decides, not the order of
-    the calls: a booking whose append runs after the address was taken back appends it again itself;
+    the calls: a booking whose append runs after the address is taken back appends it again itself;
   - the address is kept as the peer's own (Amp's `KeepEndpoint`, v10.3) where the peer's direct link stands at it: a
     connected link, not over a carrier, whose remote address (an IPv4-mapped one read as IPv4) is the booked IP and
     port;
