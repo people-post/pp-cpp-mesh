@@ -200,7 +200,10 @@ TEST(AmpPunchCoordinatorTest, SeedIntroducerColdPunchConnectsAToB) {
   EXPECT_EQ(harness->runtime_b->LinksOfPeer(harness->peer_id_a).size(), 1u);
   // L3.25b: initiator address-book upsert — soft migration IsDialable(peer_id) on the dialer.
   EXPECT_TRUE(harness->runtime_a->GetLinkSnapshot(harness->peer_id_b).has_endpoint);
-  // The target's burst connected, so it kept what it booked for the initiator (docs/PEER_REACH.md § 4.2b).
+  // Each side's burst connected and ended its job keeping what it booked: the winner's address, booked just before the
+  // end, stays (docs/PEER_REACH.md § 4.2b).
+  EXPECT_EQ(JobBookings::Of(*harness->runtime_a)->JobsOn(harness->peer_id_b), 0U);
+  EXPECT_EQ(JobBookings::Of(*harness->runtime_b)->JobsOn(harness->peer_id_a), 0U);
   EXPECT_TRUE(harness->runtime_b->PreferredMultiaddr(harness->peer_id_a).has_value());
 
   punch_a.Stop();
