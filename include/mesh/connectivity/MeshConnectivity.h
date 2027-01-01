@@ -341,7 +341,8 @@ public:
    * this host's dials went to and failed at, PeerReachFacts::dial_tried, since `tried.since_ms`; the relays
    * `tried.relays`) was dialled in effect, and the walk looks past it (docs/DHT.md § 4.4). Read once the peer's failed
    * dial is closed (PeerReachRecord::DialClosing), at most 200 ms on. With `tried.none_booked`, the record a lookup
-   * registered last was not dialled either (the dial book let the key go): it is registered again as any other. A
+   * registered last was not dialled either (the dial book let the key go, or holds the peer booked alone): it is
+   * registered again as any other (v16.38.0). A
    * reach that tried only a circuit, its peer never booked (a record naming relays alone), reads none_booked too; the
    * record is still looked past when its relays are the ones `tried.relays` names.
    */
