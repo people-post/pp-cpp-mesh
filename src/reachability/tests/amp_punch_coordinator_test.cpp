@@ -1097,6 +1097,24 @@ TEST(AmpPunchCoordinatorTest, AFailedBurstWithNoPeerGivenReadsThePeerFromItsAddr
   EXPECT_FALSE(harness->runtime_a->GetLinkSnapshot(harness->peer_id_b).has_endpoint) << "nothing booked for B";
 }
 
+// A failed burst for a known peer stays failed beside another peer's direct link, even when the last address it
+// dialled names that other peer: the peer is the one given, not the one an address names.
+TEST(AmpPunchCoordinatorTest, AFailedBurstForAKnownPeerStaysFailedBesideAnotherPeersLink) {
+  auto created = pp::mesh::test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto harness = std::move(*created);
+  ASSERT_TRUE(LinkAToB(*harness));
+  const std::string nobody = "/ip4/192.0.2.1/udp/1/adp/2/p2p/" + harness->peer_id_b;
+  PunchBurstResult burst;
+  burst.ok = false;
+  burst.dialed = nobody;
+  burst.error = "dial timed out";
+  PublishIfPunchConnected(*harness->runtime_a, "12D3KooWSomeoneElse", burst);
+  EXPECT_FALSE(burst.ok) << "B's link is not the known peer's";
+  EXPECT_EQ(burst.dialed, nobody);
+  EXPECT_EQ(burst.error, "dial timed out");
+}
+
 // A signaling burst at a peer already linked at none of the given addresses lands naming none, and its job puts the
 // book back: A's book for B is as it was (docs/PEER_REACH.md § 4.2b).
 TEST(AmpPunchCoordinatorTest, ASignalingBurstLandedElsewherePutsTheBookBack) {
