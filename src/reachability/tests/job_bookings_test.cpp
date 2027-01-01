@@ -135,6 +135,21 @@ TEST_F(JobBookingsTest, APutBackListIsAllTheKeyIsDialledAt) {
   EXPECT_TRUE(proved_tried->empty()) << "an address the list replaced was tried: " << proved_tried->front();
 }
 
+// Another's registration during a job stands first after it; a later job's put-back list then takes the place of the
+// address first before, as the first job's list would have.
+TEST_F(JobBookingsTest, APutBackListBroughtAfterAnotherRegisteredTakesThePlaceOfTheAddressFirstBefore) {
+  ASSERT_TRUE(Runtime().RegisterEndpoint(peer_, At(9))); // proved: a dial would try it again if it stayed
+  const Booked one = Book(peer_, {At(1)});
+  ASSERT_TRUE(Runtime().RegisterEndpoint(peer_, At(5), pp::amp::AddressProof::Unproven));
+  const Booked two = Book(peer_, {At(2)}, std::vector<std::string>{At(7)});
+  End(one);
+  End(two);
+  EXPECT_EQ(First(), At(5));
+  const std::optional<std::vector<std::string>> proved_tried = ProvedTriedOnADial();
+  ASSERT_TRUE(proved_tried);
+  EXPECT_TRUE(proved_tried->empty()) << "an address the list replaced was tried: " << proved_tried->front();
+}
+
 // A registration posted to the lane during a job (as a port's off the lane is) lands before the job's end, which
 // leaves the key to it, or after, booking the key again: it stays in either order.
 TEST_F(JobBookingsTest, ARegistrationPostedDuringTheJobStaysWhicheverLandsFirst) {
