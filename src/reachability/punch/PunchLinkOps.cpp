@@ -48,30 +48,15 @@ void PublishIfPunchConnected(pp::amp::AmpRuntime& runtime, const std::string& kn
     }
   }
   if (!burst.ok && PeerAlreadyConnectedDirect(runtime, peer_id)) {
+    // The link came up another way: the last address the burst dialled is not where it stands.
     burst.ok = true;
+    burst.dialed.clear();
+    burst.error.clear();
   }
-  if (!burst.ok) {
-    return;
+  if (!burst.ok || burst.dialed.empty()) {
+    return; // failed, or landed at none of the given addresses: nothing to publish
   }
-  std::string winner = burst.dialed;
-  if (winner.empty() && !peer_id.empty()) {
-    if (auto ma = runtime.PreferredMultiaddr(peer_id)) {
-      winner = *ma;
-    }
-  }
-  // Last resort: any endpoint record whose peer_id matches the authenticated PeerId.
-  if (winner.empty() && !peer_id.empty()) {
-    if (const auto link_key = ConnectedLinkKeyOfPeer(runtime, peer_id)) {
-      if (auto ma = runtime.PreferredMultiaddr(*link_key)) {
-        winner = *ma;
-      }
-    }
-  }
-  if (winner.empty()) {
-    return;
-  }
-  PublishPunchWinnerAddrs(runtime, peer_id, winner);
-  burst.dialed = winner;
+  PublishPunchWinnerAddrs(runtime, peer_id, burst.dialed);
 }
 
 PunchFailure WrapPunchLinkFailure(const pp::amp::LinkFailure& child) {

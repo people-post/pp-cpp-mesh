@@ -8,6 +8,7 @@
 #include "mesh/l4/shared/WireVersion.h"
 #include "mesh/reachability/PunchTargetAdmission.h"
 #include "mesh/reachability/punch/PunchLogic.h"
+#include "mesh/reachability/PunchJobEnd.h"
 #include "mesh/shared/JobBookings.h"
 #include "common/Logger.h"
 #include "common/ValueJson.h"
@@ -348,9 +349,7 @@ struct PunchServer::Impl {
         }
       }
       PublishIfPunchConnected(*runtime, remote_id, burst);
-      if (booked) {
-        booked->End(/*keep=*/burst.ok);
-      }
+      EndPunchJob(booked, burst);
       PunchResult result;
       result.epoch_id = sync.epoch_id;
       result.ok = burst.ok;
