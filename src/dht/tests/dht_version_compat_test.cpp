@@ -297,6 +297,131 @@ TEST_F(DhtVersionCompatTest, AStoreOfARecordWeCannotReadIsATypedBadVersion) {
   seed.Stop();
 }
 
+/** `record`, signed again by `identity` with `issued_at` (seconds) and `seq` as given. */
+PeerRoutingRecord Resigned(PeerRoutingRecord record, const pp::amp::MshIdentity& identity, const int64_t issued_at,
+                           const int64_t seq) {
+  record.issued_at = issued_at;
+  record.seq = seq;
+  record.signature_b64.clear();
+  const std::string key = record.public_key_b64;
+  auto signed_record = SignPeerRoutingRecord(record, identity.ml_dsa_secret_key);
+  EXPECT_TRUE(static_cast<bool>(signed_record));
+  signed_record->public_key_b64 = key;
+  return *signed_record;
+}
+
+/** A STORE request carrying `record`. */
+std::string StoreRequest(const PeerRoutingRecord& record) {
+  common::Object request;
+  request.set("op", "store");
+  request.set("req_id", "s");
+  request.set("version", int64_t{1});
+  request.set("record", PeerRoutingRecordToObject(record));
+  return common::DumpJson(request);
+}
+
+// A store takes no record whose issued_at or seq (ms) is more than five minutes ahead of its own clock: a writer's
+// time is bounded by the reader's clock plus the skew. Within five minutes, taken.
+TEST_F(DhtVersionCompatTest, AStoreOfARecordMoreThanFiveMinutesAheadIsRefused) {
+  AmpDhtProtocol seed(*h_->runtime_b);
+  AmpDhtProtocolConfig seed_cfg;
+  seed_cfg.local_peer_id = h_->peer_id_b;
+  seed_cfg.participate = true;
+  seed.Configure(seed_cfg);
+  seed.Start();
+  const PeerRoutingRecord base = SignedRecord(h_->peer_id_a, h_->ma_a, h_->alice);
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const auto code_of = [&](const PeerRoutingRecord& record) {
+    const common::Object answer = Parse(Ask(StoreRequest(record)));
+    return answer.getString("code").value_or(answer.getString("op").value_or(""));
+  };
+  EXPECT_EQ(code_of(Resigned(base, h_->alice, now + 310, 1)), "ahead") << "issued ahead";
+  EXPECT_EQ(code_of(Resigned(base, h_->alice, now, (now + 310) * 1000)), "ahead") << "numbered ahead";
+  EXPECT_FALSE(seed.LocalRecord(h_->peer_id_a).has_value());
+  EXPECT_EQ(code_of(Resigned(base, h_->alice, now + 290, (now + 290) * 1000)), "store_result") << "within the skew";
+  ASSERT_TRUE(seed.LocalRecord(h_->peer_id_a).has_value());
+  seed.Stop();
+}
+
+// A store whose clock stepped back holds a record now far ahead of it: the subject's next record takes its place, where
+// a seq below a held one is otherwise refused.
+TEST_F(DhtVersionCompatTest, AHeldRecordFarAheadOfTheStoresClockGivesWayToTheNext) {
+  int64_t wall_ms = static_cast<int64_t>(std::time(nullptr)) * 1000;
+  AmpDhtProtocol seed(*h_->runtime_b, AmpDhtProtocol::WorkerPost{},
+                      DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  AmpDhtProtocolConfig seed_cfg;
+  seed_cfg.local_peer_id = h_->peer_id_b;
+  seed_cfg.participate = true;
+  seed.Configure(seed_cfg);
+  seed.Start();
+  const PeerRoutingRecord base = SignedRecord(h_->peer_id_a, h_->ma_a, h_->alice);
+  const int64_t then = wall_ms / 1000;
+  const common::Object taken = Parse(Ask(StoreRequest(Resigned(base, h_->alice, then, wall_ms))));
+  ASSERT_EQ(taken.getString("op").value_or(""), "store_result") << common::DumpJson(taken);
+  wall_ms -= 10 * 60 * 1000; // the store's clock steps back ten minutes
+  const int64_t now = wall_ms / 1000;
+  const common::Object next = Parse(Ask(StoreRequest(Resigned(base, h_->alice, now, wall_ms))));
+  EXPECT_EQ(next.getString("op").value_or(""), "store_result") << common::DumpJson(next);
+  ASSERT_TRUE(seed.LocalRecord(h_->peer_id_a).has_value());
+  EXPECT_EQ(seed.LocalRecord(h_->peer_id_a)->seq, wall_ms);
+  seed.Stop();
+}
+
+// A record in an answer more than five minutes ahead of this host's clock is not taken, and not held against the
+// peer that served it (its clock may differ from ours); one within five minutes is.
+TEST_F(DhtVersionCompatTest, ARecordFarAheadInAnAnswerIsSkippedAndNotCountedAgainstThePeer) {
+  std::map<std::string, common::Object> records; // by PeerId
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const auto add = [&](const int64_t issued_at, const int64_t seq) {
+    auto keys = crypto::MlDsa::GenerateKeyPair();
+    EXPECT_TRUE(static_cast<bool>(keys));
+    PeerRoutingRecord record;
+    record.peer_id = pp::amp::PeerIdFromIdentityKey(keys->public_key);
+    record.seq = seq;
+    record.ttl_seconds = 3600;
+    record.issued_at = issued_at;
+    record.multiaddrs = {"/ip4/203.0.113.9/udp/443/adp/2/p2p/" + record.peer_id};
+    auto signed_record = SignPeerRoutingRecord(record, keys->secret_key);
+    EXPECT_TRUE(static_cast<bool>(signed_record));
+    signed_record->public_key_b64 = PeerRoutingPublicKeyB64(keys->public_key).valueOr("");
+    records[record.peer_id] = PeerRoutingRecordToObject(*signed_record);
+    return record.peer_id;
+  };
+  std::vector<std::string> ahead;
+  for (int i = 0; i < 2; ++i) {
+    ahead.push_back(add(now + 600, 1));            // issued ahead
+    ahead.push_back(add(now, (now + 600) * 1000)); // numbered ahead
+  }
+  const std::string within = add(now + 240, (now + 240) * 1000);
+  FakeSeed([&records](const common::Object& request) {
+    const std::string target = request.getString("peer_id").value_or("");
+    common::Object reply;
+    reply.set("op", "find_peer_result");
+    reply.set("req_id", request.getString("req_id").value_or(""));
+    reply.set("version", int64_t{1});
+    reply.set("peer_id", target);
+    std::vector<common::Value> list;
+    if (const auto it = records.find(target); it != records.end()) {
+      list.push_back(common::Value(std::make_shared<common::Object>(it->second)));
+    }
+    reply.set("records", common::makeArray(std::move(list)));
+    reply.set("closer_peers", common::makeArray({}));
+    return common::DumpJson(reply);
+  });
+  AmpDhtProtocol client(*h_->runtime_a);
+  client.Configure(ClientConfig(false));
+  client.Start();
+  for (const std::string& target : ahead) { // past the default penalty threshold (3)
+    auto found = Find(client, target);
+    ASSERT_FALSE(static_cast<bool>(found)) << target;
+    EXPECT_EQ(found.error().GetCode(), DhtClient::Err::NotFound) << found.error().message;
+  }
+  EXPECT_EQ(client.Stats().soft_reputation_penalized_peers, 0u) << "a clock ahead is not misbehaviour";
+  auto found = Find(client, within);
+  ASSERT_TRUE(static_cast<bool>(found)) << found.error().message;
+  client.Stop();
+}
+
 // Version 3 (docs/DHT.md § 8.5): a record with relays and no address is read, stored and served; one labelled 3 that
 // carries addresses is a form this build does not read, refused `bad_version` as any newer record is.
 TEST_F(DhtVersionCompatTest, AStoreOfARecordWithRelaysAndNoAddressIsKept) {

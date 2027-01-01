@@ -385,6 +385,37 @@ TEST(DhtRecordStoreTest, ALowerSeqIsTakenOnceTheHigherHeldHasExpired) {
   EXPECT_EQ(store.Get(low.peer_id)->multiaddrs, low.multiaddrs);
 }
 
+// A store takes no record more than five minutes ahead of its clock (issued_at, or seq in ms); one it holds that its
+// clock, stepped back, now finds that far ahead gives way to the subject's next record, though that one's seq is lower.
+TEST(DhtRecordStoreTest, ARecordFarAheadOfTheClockIsNotTakenAndOneHeldGivesWay) {
+  int64_t wall_ms = int64_t{1'800'000'000} * 1000;
+  DhtRecordStore store(DhtClocks{.wall_ms = [&wall_ms] { return wall_ms; }});
+  PeerRoutingRecord record;
+  record.peer_id = "12D3KooWAhead";
+  record.ttl_seconds = 3600;
+  record.multiaddrs = {"/ip4/203.0.113.7/udp/443/adp/2/p2p/12D3KooWAhead"};
+  record.issued_at = wall_ms / 1000 + 301;
+  record.seq = 1;
+  EXPECT_FALSE(store.Put(record)) << "issued ahead";
+  record.issued_at = wall_ms / 1000;
+  record.seq = wall_ms + 301'000;
+  EXPECT_FALSE(store.Put(record)) << "numbered ahead";
+  record.seq = wall_ms + 300'000;
+  ASSERT_TRUE(store.Put(record)) << "at the skew";
+
+  wall_ms -= 10 * 60 * 1000; // the clock steps back: the record held is now ahead
+  PeerRoutingRecord next = record;
+  next.issued_at = wall_ms / 1000;
+  next.seq = wall_ms;
+  next.multiaddrs = {"/ip4/203.0.113.9/udp/443/adp/2/p2p/12D3KooWAhead"};
+  EXPECT_TRUE(store.Put(next)) << "the held one, far ahead, gives way";
+  ASSERT_TRUE(store.Get(next.peer_id).has_value());
+  EXPECT_EQ(store.Get(next.peer_id)->seq, next.seq);
+  PeerRoutingRecord lower = next;
+  lower.seq = next.seq - 1;
+  EXPECT_FALSE(store.Put(lower)) << "below one within the skew: refused, as before";
+}
+
 // A store holds a record at most its capped ttl from when it took it, whatever `issued_at` it states: one second
 // ahead, far ahead, or at the type's most (expired, as before: the sum would overflow).
 TEST(DhtRecordStoreTest, ARecordIsHeldAtMostItsTtlFromWhenItWasTaken) {
