@@ -1,4 +1,5 @@
 #include "mesh/dht/AmpDhtProtocol.h"
+#include "mesh/shared/JobBookings.h"
 #include "mesh/dht/DhtRecordCodec.h"
 
 #include "common/SettledWait.h"
@@ -33,6 +34,7 @@ struct Helper {
   std::unique_ptr<AmpDhtProtocol> b;
   /** R's publish gate: open for its first publish, closed after Make. */
   std::shared_ptr<std::atomic<bool>> r_publishes = std::make_shared<std::atomic<bool>>(true);
+  AmpDhtProtocolConfig cfg_r; // R's, as configured
 
   /** B helps (or not) and has R in its table; A can reach B. */
   static Helper Make(const bool help, const std::function<void(AmpDhtProtocolConfig&)>& tune = {},
@@ -58,7 +60,8 @@ struct Helper {
       cfg.participate = true;
       return cfg;
     };
-    AmpDhtProtocolConfig cfg_r = config_for(h.peer_id_r, h.ma_r, h.relay, {});
+    out.cfg_r = config_for(h.peer_id_r, h.ma_r, h.relay, {});
+    AmpDhtProtocolConfig& cfg_r = out.cfg_r;
     // R keeps its own record from its first publish, which reaches nobody; then its gate closes, so the record is in
     // no other store and only R answers with it.
     auto r_publishes = out.r_publishes;
@@ -902,6 +905,42 @@ TEST(DhtHelpServerTest, AHelpedWalkLeavesTheDialBookAsItFoundIt) {
       << "nobody answered there: the host's own lookup took it back too";
 }
 
+// A helped walk asks a peer B has no address for, at the address its table holds, and the peer answers there: the
+// asker chose the target, so the book is put back, answered or not (docs/DHT.md § 8.2).
+TEST(DhtHelpServerTest, AHelpedWalksAskAnsweredWhereTheTableHoldsThePeerPutsTheBookBack) {
+  Helper helper = Helper::Make(true);
+  test::AmpMeshTripleHarness& h = *helper.h;
+  // R's record B holds names another address, so the record keeps nothing the ask books.
+  auto elsewhere = pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(10, 0, 0, 9, 2999), h.peer_id_r);
+  ASSERT_TRUE(static_cast<bool>(elsewhere));
+  helper.cfg_r.listen_multiaddrs = {*elsewhere};
+  helper.r_publishes->store(true);
+  helper.r->Configure(helper.cfg_r);
+  const auto b_holds_elsewhere = [&] {
+    const std::optional<PeerRoutingRecord> held = helper.b->LocalRecord(h.peer_id_r);
+    return held && held->multiaddrs == std::vector<std::string>{*elsewhere};
+  };
+  for (int i = 0; i < 20 && !b_holds_elsewhere(); ++i) {
+    h.runtime_r->IoExecutor()->RunAndWait([&] { helper.r->Tick(); });
+    h.PumpUntil(b_holds_elsewhere, 500);
+  }
+  ASSERT_TRUE(b_holds_elsewhere());
+  helper.r_publishes->store(false);
+  helper.RNames({});                            // R answers: nobody closer
+  h.runtime_b->UnregisterEndpoint(h.peer_id_r); // B keeps its link to R and no address for it
+  ASSERT_FALSE(h.runtime_b->GetLinkSnapshot(h.peer_id_r).has_endpoint);
+  const size_t r_answered = helper.r_named_answers->load();
+  bool booked = false; // B did book R for the ask: the test would pass with no booking at all otherwise
+  const common::Object walked = helper.Ask(Helper::FindPeerRequest(kNobody, common::Value(true)), 4000, [&](size_t) {
+    booked = booked || !JobBookings::Of(*h.runtime_b)->BookedOn(h.peer_id_r).empty();
+  });
+  EXPECT_EQ(walked.getString("op").value_or(""), "find_peer_result") << common::DumpJson(walked);
+  ASSERT_GT(helper.r_named_answers->load(), r_answered) << "B asked R, and R answered";
+  EXPECT_TRUE(booked);
+  helper.h->PumpUntil([&] { return !h.runtime_b->GetLinkSnapshot(h.peer_id_r).has_endpoint; }, 2'000);
+  EXPECT_FALSE(h.runtime_b->GetLinkSnapshot(h.peer_id_r).has_endpoint) << "put back as the walk found it";
+}
+
 /** A peer nobody runs: its own record, signed with its key, naming one address where nobody answers. */
 struct Absent {
   std::string peer_id;
@@ -954,6 +993,46 @@ AmpDhtProtocol::FindPeerRoe OwnLookup(Helper& helper, const std::string& target,
   helper.h->PumpUntil([&] { return wait.IsSettled(); }, 20'000);
   EXPECT_TRUE(wait.IsSettled());
   return wait.Wait(std::chrono::seconds(1), AmpDhtProtocol::Failure::Of(AmpDhtProtocol::Err::Timeout, "unsettled"));
+}
+
+// The host's own walk asks a peer at a hint's address that a record it holds for the peer names, and nobody answers
+// there: the address stays in the dial book, the subject's own word (docs/DHT.md § 4.2).
+TEST(DhtHelpServerTest, AHintAHeldRecordNamesStaysThoughNobodyAnsweredThere) {
+  const Absent x = Absent::Make();
+  Helper helper = Helper::Make(true);
+  helper.RNames({}, {x.Record(5)});
+  ASSERT_TRUE(static_cast<bool>(OwnLookup(helper, x.peer_id, false))) << "B holds x's record";
+  ASSERT_FALSE(helper.h->runtime_b->PreferredMultiaddr(x.peer_id).has_value());
+
+  helper.RNames({{x.peer_id, x.address}});
+  (void)OwnLookup(helper, kNobody, false); // x asked where R named it: nobody answers there
+  EXPECT_EQ(helper.h->runtime_b->PreferredMultiaddr(x.peer_id).value_or(""), x.address);
+}
+
+// A held-down peer the host's own walk asks at an address the mark does not stand on is dialled there alone: the
+// failed dial tries none of the peer's other addresses, a proved one included (docs/DHT.md § 4.2).
+TEST(DhtHelpServerTest, AHeldDownPeerAskedElsewhereIsDialledThereAlone) {
+  const Absent x = Absent::Make();
+  Helper helper = Helper::Make(true, x.HeldDownOnB());
+  pp::amp::AmpRuntime& b = *helper.h->runtime_b;
+  ASSERT_TRUE(static_cast<bool>(b.RegisterEndpoint(x.peer_id, x.address))); // proved: the host's own word
+  const std::string elsewhere =
+      pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(10, 0, 9, 8, 9), x.peer_id).valueOr("");
+  helper.RNames({{x.peer_id, elsewhere}});
+  std::vector<std::vector<std::string>> proved_tried; // each failed dial of x's
+  (void)b.AddLinkEventListener([&](const pp::amp::LinkEvent& event) {
+    if (event.kind == pp::amp::LinkEvent::Kind::DialFailed && event.dial_key == x.peer_id) {
+      proved_tried.push_back(event.proved_addresses_tried);
+    }
+  });
+
+  (void)OwnLookup(helper, kNobody, false);
+  EXPECT_EQ(helper.b->Stats().reach_held_asked_elsewhere, 1u);
+  ASSERT_FALSE(proved_tried.empty()) << "x was dialled where R named it";
+  for (const std::vector<std::string>& tried : proved_tried) {
+    EXPECT_TRUE(tried.empty()) << "a proved address was tried: " << tried.front();
+  }
+  EXPECT_EQ(b.PreferredMultiaddr(x.peer_id).value_or(""), x.address) << "put back";
 }
 
 // A record whose every way this host holds down does not end its own walk, which asks on to its end and keeps it

@@ -6,7 +6,9 @@
 #include "amp/L3/ChannelSession.h"
 #include "amp/link/AdpMultiaddr.h"
 #include "mesh/l4/shared/WireVersion.h"
+#include "mesh/reachability/PunchTargetAdmission.h"
 #include "mesh/reachability/punch/PunchLogic.h"
+#include "mesh/shared/JobBookings.h"
 #include "common/Logger.h"
 #include "common/ValueJson.h"
 #include "common/Lifetime.h"
@@ -15,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <optional>
 namespace pp::mesh {
 namespace {
@@ -49,6 +52,13 @@ struct PunchServer::Impl {
   std::vector<std::string>* local_addrs = nullptr;
   std::atomic<const AddressDisclosureGate*> disclosure{nullptr};
   std::atomic<bool> introducer{true};
+  /** The offers this host takes as a target, and their sessions' places (docs/PEER_REACH.md § 4.2b). */
+  PunchTargetAdmission admission;
+  /**
+   * A session's place as a target, from its accepted offer; null before. Held by the session's channel callback and by
+   * its burst, so it goes back when both are gone, however the session ended.
+   */
+  using SlotHolder = std::shared_ptr<std::shared_ptr<PunchTargetAdmission::Slot>>;
 
   /** Non-teardown SM work on AmpRuntime IO strand (connect/offer continuations). */
   void PostStrand(std::function<void()> fn) {
@@ -302,21 +312,30 @@ struct PunchServer::Impl {
   }
 
   void RunBurstAndReply(const std::shared_ptr<pp::amp::ChannelSession>& session, PunchSync sync,
-                        std::string remote_peer_id) {
+                        std::string remote_peer_id, const SlotHolder& slot) {
     if (stopped.load(std::memory_order_acquire) || !runtime) {
       return;
     }
+    // The burst books its own peer alone, the offer's initiator, at the addresses that name it (the introducer's
+    // word), and the book is put back when it ends without that peer (docs/PEER_REACH.md § 4.2b). An initiator the
+    // offer did not name has nothing booked.
+    std::vector<std::string> initiator_addrs;
     for (const std::string& ma : SanitizePunchAddrs(sync.peer_addrs)) {
-      if (auto parsed = pp::amp::ParseAdpMultiaddr(ma)) {
-        if (!parsed->peer_id.empty()) {
-          (void)runtime->RegisterEndpoint(parsed->peer_id, ma,
-                                          pp::amp::AddressProof::Unproven); // the introducer's word
-        }
+      if (auto parsed = pp::amp::ParseAdpMultiaddr(ma);
+          parsed && !remote_peer_id.empty() && parsed->peer_id == remote_peer_id) {
+        initiator_addrs.push_back(ma);
       }
     }
+    // Held by the burst's callback: a burst that ends without answering still ends its booking.
+    const std::shared_ptr<JobBookings::Booking> booked =
+        initiator_addrs.empty() ? nullptr : JobBookings::Of(*runtime)->Book(remote_peer_id, initiator_addrs);
     auto complete = std::make_shared<std::function<void(PunchBurstResult)>>();
-    *complete = [this, session, sync, remote_peer_id](PunchBurstResult burst) mutable {
+    // The burst holds the session's place too: the channel may end before it does.
+    *complete = [this, session, sync, remote_peer_id, booked, held = *slot](PunchBurstResult burst) mutable {
       if (stopped.load(std::memory_order_acquire) || !runtime || !session) {
+        if (booked) {
+          booked->End();
+        }
         return;
       }
       std::string remote_id = remote_peer_id;
@@ -329,6 +348,9 @@ struct PunchServer::Impl {
         }
       }
       PublishIfPunchConnected(*runtime, remote_id, burst);
+      if (booked) {
+        booked->End(/*keep=*/burst.ok);
+      }
       PunchResult result;
       result.epoch_id = sync.epoch_id;
       result.ok = burst.ok;
@@ -354,7 +376,8 @@ struct PunchServer::Impl {
 
   void HandleInboundFrame(const std::shared_ptr<pp::amp::ChannelSession>& session, const std::string& remote_peer_id,
                           const std::shared_ptr<std::string>& phase,
-                          const std::shared_ptr<std::string>& punch_remote_peer_id, const std::string& json_utf8) {
+                          const std::shared_ptr<std::string>& punch_remote_peer_id, const SlotHolder& slot,
+                          const std::string& json_utf8) {
     if (stopped.load(std::memory_order_acquire) || !runtime || !session) {
       return;
     }
@@ -411,6 +434,16 @@ struct PunchServer::Impl {
         FailSession(session, offer->epoch_id, PunchRefusal::Declined, "punch: target declines this initiator");
         return;
       }
+      // Counted before anything is booked or dialled: past a cap, declined at once.
+      *slot = admission.Admit(remote_peer_id);
+      if (!*slot) {
+        AmpPunchLog().info << "punch target declined epoch=" << logging::LogOutsideText(offer->epoch_id)
+                           << " (offers at their cap)";
+        CountServed("target_busy");
+        *phase = "refused";
+        FailSession(session, offer->epoch_id, PunchRefusal::Declined, "punch: target busy");
+        return;
+      }
       *phase = "await_sync";
       CountServed("target");
       *punch_remote_peer_id = offer->initiator_peer_id;
@@ -432,7 +465,7 @@ struct PunchServer::Impl {
         return;
       }
       *phase = "bursting";
-      RunBurstAndReply(session, *sync, *punch_remote_peer_id);
+      RunBurstAndReply(session, *sync, *punch_remote_peer_id, slot);
       return;
     }
     // An op we do not know (a newer peer's), or one this phase does not take: say so.
@@ -447,17 +480,18 @@ struct PunchServer::Impl {
     auto session_holder = std::make_shared<std::shared_ptr<pp::amp::ChannelSession>>();
     auto phase = std::make_shared<std::string>("await_first");
     auto punch_remote_peer_id = std::make_shared<std::string>();
+    auto slot = std::make_shared<std::shared_ptr<PunchTargetAdmission::Slot>>();
     *session_holder = runtime->BindChannel(
         handle, channel_id, PunchJsonChannelPolicy(std::chrono::milliseconds{8000}),
-        [this, session_holder, remote_peer_id, phase, punch_remote_peer_id](Roe<std::vector<uint8_t>> frame) {
+        [this, session_holder, remote_peer_id, phase, punch_remote_peer_id, slot](Roe<std::vector<uint8_t>> frame) {
           auto session = *session_holder;
           if (!session || !frame || stopped.load(std::memory_order_acquire)) {
             return false;
           }
           const std::string json_utf8(frame->begin(), frame->end());
           // Leave the mux stack before any dial/park/burst (Windows nested Drive UAF).
-          PostStrand([this, session, remote_peer_id, phase, punch_remote_peer_id, json_utf8]() {
-            HandleInboundFrame(session, remote_peer_id, phase, punch_remote_peer_id, json_utf8);
+          PostStrand([this, session, remote_peer_id, phase, punch_remote_peer_id, slot, json_utf8]() {
+            HandleInboundFrame(session, remote_peer_id, phase, punch_remote_peer_id, slot, json_utf8);
           });
           return true; // keep open across connect/offer → sync
         });

@@ -7,9 +7,11 @@
 #include "common/SettledWait.h"
 #include "common/ValueJson.h"
 #include "mesh/shared/AmpChannelOpen.h"
+#include "mesh/shared/JobBookings.h"
 
 #include <atomic>
 #include <chrono>
+#include <memory>
 namespace pp::mesh {
 namespace {
 
@@ -68,35 +70,51 @@ void PunchClientCoordinator::TrySignalingPunchBurstAsync(const std::vector<std::
       }
     }
   }
+  // The burst's peer is the one its first address naming a peer names: that peer alone is booked, at the addresses
+  // that name it (the peer's word, through signaling), and the book is put back when the burst ends without it
+  // (docs/PEER_REACH.md § 4.2b).
   std::string remote_peer_id;
+  std::vector<std::string> named_addrs;
   for (const std::string& ma : sanitized) {
-    if (auto parsed = pp::amp::ParseAdpMultiaddr(ma)) {
-      if (!parsed->peer_id.empty()) {
-        (void)runtime_.RegisterEndpoint(parsed->peer_id, ma,
-                                        pp::amp::AddressProof::Unproven); // the peer's word, through signaling
-        if (remote_peer_id.empty()) {
-          remote_peer_id = parsed->peer_id;
-        }
+    if (auto parsed = pp::amp::ParseAdpMultiaddr(ma); parsed && !parsed->peer_id.empty()) {
+      if (remote_peer_id.empty()) {
+        remote_peer_id = parsed->peer_id;
+      }
+      if (parsed->peer_id == remote_peer_id) {
+        named_addrs.push_back(ma);
       }
     }
   }
-  const int burst_window = window_ms > 0 ? window_ms : 2000;
-  PrimeThenBurst(runtime_, sanitized, std::chrono::milliseconds(burst_window),
-                 [this, on_done = std::move(on_done), remote_peer_id](pp::amp::BurstDialResult r) mutable {
-                   PunchBurstResult burst = ToPunchBurst(std::move(r));
-                   PublishIfPunchConnected(runtime_, remote_peer_id, burst);
-                   PunchResult result;
-                   result.epoch_id = "signaling";
-                   result.ok = burst.ok;
-                   result.winner_multiaddr = burst.dialed;
-                   result.error = burst.ok ? "" : burst.error;
-                   if (burst.ok) {
-                     on_done(result);
-                   } else {
-                     on_done(PunchRoe::error(
-                         Failure::Of(Err::PunchFailed, burst.error.empty() ? "punch burst failed" : burst.error)));
-                   }
-                 });
+  // Booked and started in one lane turn, as the sync's burst is: the caller may be on any thread, and waits for none.
+  PostStrand([this, sanitized, named_addrs = std::move(named_addrs), remote_peer_id, window_ms,
+              on_done = std::move(on_done)]() mutable {
+    if (!IsStarted()) {
+      on_done(PunchRoe::error(Failure::Of(Err::NotStarted, "punch: not started")));
+      return;
+    }
+    const std::shared_ptr<JobBookings::Booking> booked =
+        named_addrs.empty() ? nullptr : JobBookings::Of(runtime_)->Book(remote_peer_id, named_addrs);
+    const int burst_window = window_ms > 0 ? window_ms : 2000;
+    PrimeThenBurst(runtime_, sanitized, std::chrono::milliseconds(burst_window),
+                   [this, on_done = std::move(on_done), remote_peer_id, booked](pp::amp::BurstDialResult r) mutable {
+                     PunchBurstResult burst = ToPunchBurst(std::move(r));
+                     PublishIfPunchConnected(runtime_, remote_peer_id, burst);
+                     if (booked) {
+                       booked->End(/*keep=*/burst.ok);
+                     }
+                     PunchResult result;
+                     result.epoch_id = "signaling";
+                     result.ok = burst.ok;
+                     result.winner_multiaddr = burst.dialed;
+                     result.error = burst.ok ? "" : burst.error;
+                     if (burst.ok) {
+                       on_done(result);
+                     } else {
+                       on_done(PunchRoe::error(
+                           Failure::Of(Err::PunchFailed, burst.error.empty() ? "punch burst failed" : burst.error)));
+                     }
+                   });
+  });
 }
 
 PunchClientCoordinator::PunchRoe PunchClientCoordinator::TryColdPunch(const std::string& introducer_peer_key,
@@ -262,16 +280,25 @@ void PunchClientCoordinator::RunPunchAsync(const std::string& introducer_peer_ke
                           return false;
                         }
                         auto run_burst = [this, finish, target_peer_id, sync = *sync]() mutable {
+                          // The target alone is booked, at the addresses that name it (the introducer's word for
+                          // where it is), and the book is put back when the burst ends without it (docs/PEER_REACH.md
+                          // § 4.2b).
+                          std::vector<std::string> target_addrs;
                           for (const std::string& ma : SanitizePunchAddrs(sync.peer_addrs)) {
-                            if (auto parsed = pp::amp::ParseAdpMultiaddr(ma)) {
-                              if (!parsed->peer_id.empty()) {
-                                // The introducer's word for where the peer is.
-                                (void)runtime_.RegisterEndpoint(parsed->peer_id, ma, pp::amp::AddressProof::Unproven);
-                              }
+                            if (auto parsed = pp::amp::ParseAdpMultiaddr(ma);
+                                parsed && !target_peer_id.empty() && parsed->peer_id == target_peer_id) {
+                              target_addrs.push_back(ma);
                             }
                           }
-                          auto apply = [this, finish, target_peer_id, epoch = sync.epoch_id](PunchBurstResult burst) {
+                          const std::shared_ptr<JobBookings::Booking> booked =
+                              target_addrs.empty() ? nullptr
+                                                   : JobBookings::Of(runtime_)->Book(target_peer_id, target_addrs);
+                          auto apply = [this, finish, target_peer_id, booked,
+                                        epoch = sync.epoch_id](PunchBurstResult burst) {
                             PublishIfPunchConnected(runtime_, target_peer_id, burst);
+                            if (booked) {
+                              booked->End(/*keep=*/burst.ok);
+                            }
                             PunchResult result;
                             result.epoch_id = epoch;
                             result.ok = burst.ok;

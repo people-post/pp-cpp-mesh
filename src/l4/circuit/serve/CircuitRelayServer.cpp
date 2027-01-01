@@ -1,4 +1,5 @@
 #include "mesh/l4/circuit/serve/CircuitRelayServer.h"
+#include "mesh/shared/MinuteCounts.h"
 
 #include "mesh/l4/circuit/CircuitBridgeTarget.h"
 #include "common/metrics/MetricsRegistry.h"
@@ -231,12 +232,8 @@ struct CircuitRelayServer::Impl {
   size_t max_tunnels = kCircuitMaxTunnels;
   /** PeerId → parked inbound circuit channel from an answerer (op=reserve). */
   std::unordered_map<std::string, Reservation> reservations;
-  /** Dialer PeerId → when it last had this relay dial new target addresses, this minute. */
-  struct TargetWindow {
-    Clock::time_point start{};
-    size_t count = 0;
-  };
-  std::unordered_map<std::string, TargetWindow> new_targets_by_dialer;
+  /** Dialer PeerId → how many new target addresses it had this relay dial, this minute. */
+  MinuteCounts new_targets_by_dialer{kCircuitMaxTunnels};
   /** PeerId → ServeDial tunnels waiting for Connected / reserve (H010 event wait). */
   std::unordered_map<std::string, std::vector<CircuitTunnelId>> far_leg_waiters_;
 
@@ -274,20 +271,7 @@ struct CircuitRelayServer::Impl {
 
   /** One more new target address from `dialer` this minute, or false when it had its share. */
   bool TakeNewTargetLocked(const std::string& dialer) {
-    const auto now = Clock::now();
-    if (new_targets_by_dialer.size() > max_tunnels) {
-      std::erase_if(new_targets_by_dialer,
-                    [&](const auto& entry) { return now - entry.second.start >= std::chrono::minutes(1); });
-    }
-    TargetWindow& window = new_targets_by_dialer[dialer];
-    if (now - window.start >= std::chrono::minutes(1)) {
-      window = TargetWindow{now, 0};
-    }
-    if (window.count >= kCircuitMaxNewTargetsPerDialerPerMinute) {
-      return false;
-    }
-    ++window.count;
-    return true;
+    return new_targets_by_dialer.Take(dialer, kCircuitMaxNewTargetsPerDialerPerMinute, Clock::now());
   }
 
   /** Live standby circuits this relay serves, relay-wide and from `dialer`. Under `mu`. */
@@ -1168,6 +1152,7 @@ void CircuitRelayServer::SetCapacity(const size_t max_reservations, const size_t
   }
   if (max_tunnels > 0) {
     impl_->max_tunnels = max_tunnels;
+    impl_->new_targets_by_dialer.SetPrunePast(max_tunnels);
   }
 }
 

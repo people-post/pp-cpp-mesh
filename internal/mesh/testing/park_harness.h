@@ -70,6 +70,8 @@ public:
   bool PhoneConnectedTo(const std::string& relay_peer_id);
   /** The phone knows `relay_peer_id`'s address (as from a record it read), with no dial: registered only. */
   void PhoneKnowsAddressOf(const std::string& relay_peer_id);
+  /** The phone's dial book forgets `relay_peer_id`'s addresses (a job put its book back, or the key cap dropped it). */
+  void PhoneForgetsAddressOf(const std::string& relay_peer_id);
   /** Takes `relay_peer_id` off the phone's rendezvous surface and seeds, or puts it back (a relay list change). */
   void SetOnSurface(const std::string& relay_peer_id, bool on_surface);
 

@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <unordered_set>
 
 namespace pp::mesh {
@@ -241,5 +242,22 @@ TEST(PunchLogicTest, PublishingAWinnerProvesNoAddress) {
   EXPECT_TRUE(failed.front().proved_addresses_tried.empty()) << failed.front().proved_addresses_tried.front();
 }
 
+// A punch books its own peer alone (docs/PEER_REACH.md § 4.2b): a winner that names another peer (an introducer's
+// result can name any) books neither that peer's key nor the address under the punch's peer.
+TEST(PunchLogicTest, AWinnerNamingAnotherPeerBooksNothing) {
+  auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto& h = **created;
+  const std::string other = "QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N";
+  const std::string named_other = *pp::amp::FormatAdpMultiaddr(h.addr_b, other);
+  const std::optional<std::string> before = h.runtime_a->PreferredMultiaddr(h.peer_id_b);
+
+  PublishPunchWinnerAddrs(*h.runtime_a, h.peer_id_b, named_other);
+  EXPECT_FALSE(h.runtime_a->GetLinkSnapshot(other).has_endpoint);
+  EXPECT_EQ(h.runtime_a->PreferredMultiaddr(h.peer_id_b), before);
+
+  PublishPunchWinnerAddrs(*h.runtime_a, "", named_other);
+  EXPECT_FALSE(h.runtime_a->GetLinkSnapshot(other).has_endpoint) << "no punch peer: nothing";
+}
 } // namespace
 } // namespace pp::mesh

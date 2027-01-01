@@ -81,6 +81,12 @@ void ParkHarness::PhoneKnowsAddressOf(const std::string& relay_peer_id) {
   }
 }
 
+void ParkHarness::PhoneForgetsAddressOf(const std::string& relay_peer_id) {
+  if (pp::amp::AmpStack* amp = MeshHostInternal::Amp(*phone_)) {
+    amp->Runtime().UnregisterEndpoint(relay_peer_id);
+  }
+}
+
 void ParkHarness::SetOnSurface(const std::string& relay_peer_id, const bool on_surface) {
   for (Relay& relay : relays_) {
     if (relay.peer_id == relay_peer_id) {
