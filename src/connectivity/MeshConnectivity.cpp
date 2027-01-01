@@ -19,6 +19,8 @@
 #include "mesh/shared/LogKey.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cassert>
 #include <utility>
 #include <chrono>
@@ -97,6 +99,29 @@ bool HeldRecordNamesTried(MeshHost* m, const std::string& peer, const PeerReachF
            return std::any_of(facts.dial_tried.begin(), facts.dial_tried.end(),
                               [&](const PeerReachFacts::Tried& t) { return SameEndpoint(t.address, named); });
          });
+}
+
+/**
+ * A peer's listen address in a LAN range no peer is dialled at: link-local 169.254.0.0/16 and the virtual bridge
+ * network 192.168.122.0/24. Judged by the address as parsed: an IPv4 address carried in IPv6 (::ffff:a.b.c.d) is
+ * judged as that IPv4 address.
+ */
+bool IsUndialableLanListenAddress(const std::string& ma) {
+  const auto parsed = pp::amp::ParseAdpMultiaddr(ma);
+  if (!parsed || parsed->IsHostname()) {
+    return false;
+  }
+  const auto& a = parsed->endpoint.addr;
+  std::size_t at = 0;
+  if (parsed->endpoint.family == pp::adp::IpEndpoint::Family::V6) {
+    const bool mapped =
+        std::all_of(a.begin(), a.begin() + 10, [](uint8_t b) { return b == 0; }) && a[10] == 0xff && a[11] == 0xff;
+    if (!mapped) {
+      return false;
+    }
+    at = 12;
+  }
+  return (a[at] == 169 && a[at + 1] == 254) || (a[at] == 192 && a[at + 1] == 168 && a[at + 2] == 122);
 }
 
 } // namespace
@@ -824,7 +849,7 @@ std::string MeshConnectivity::RegisterPeerListenMultiaddrsOnLane(const std::stri
     if (dialable.size() >= kMaxDialAddressesPerKey) {
       continue;
     }
-    if (IsLikelyUndialableLanIpv4(IpHostFromMultiaddrPrefix(ma))) {
+    if (IsUndialableLanListenAddress(ma)) {
       ++skipped_undialable;
       continue;
     }

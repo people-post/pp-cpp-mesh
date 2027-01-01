@@ -60,6 +60,34 @@ TEST(MeshConnectivityTest, EmptyInputsRegisterNothing) {
   EXPECT_TRUE(connectivity.PeerListenBook()->empty());
 }
 
+// The undialable LAN ranges (link-local 169.254.0.0/16, 192.168.122.0/24) are judged by the address as parsed: every
+// spelling, and an IPv4 address carried in IPv6 (::ffff:a.b.c.d), is not dialled.
+TEST(MeshConnectivityTest, AnUndialableLanAddressIsNotDialledInAnySpelling) {
+  const auto ma6 = [](const std::string& host) { return "/ip6/" + host + "/udp/4001/adp/2/p2p/" + kPeer; };
+  for (const std::string host : {"::ffff:192.168.122.5", "::ffff:169.254.1.1", "::FFFF:169.254.1.1",
+                                 "0:0:0:0:0:ffff:192.168.122.5", "::ffff:c0a8:7a05", "::ffff:a9fe:101"}) {
+    MeshConnectivity connectivity;
+    std::string peer_id = "unset";
+    connectivity.RegisterPeerListenMultiaddrs("account:bob", {ma6(host)},
+                                              [&peer_id](const std::string& id) { peer_id = id; });
+    EXPECT_TRUE(peer_id.empty()) << host << ": none was dialable";
+  }
+  for (const std::string& ma : {ma6("::ffff:203.0.113.7"), ma6("::ffff:192.168.121.5"), ma6("2001:db8::ffff:a9fe:101"),
+                                Ma("192.168.121.5", 4001), Ma("169.253.1.1", 4001), Ma("10.0.122.1", 4001)}) {
+    MeshConnectivity connectivity;
+    std::string peer_id;
+    connectivity.RegisterPeerListenMultiaddrs("account:bob", {ma}, [&peer_id](const std::string& id) { peer_id = id; });
+    EXPECT_EQ(peer_id, kPeer) << ma << ": dialable";
+  }
+  for (const std::string host : {"169.254.075.55", "192.168.122.001"}) {
+    MeshConnectivity connectivity;
+    std::string peer_id = "unset";
+    connectivity.RegisterPeerListenMultiaddrs("account:bob", {Ma(host, 4001)},
+                                              [&peer_id](const std::string& id) { peer_id = id; });
+    EXPECT_TRUE(peer_id.empty()) << host << ": none was dialable";
+  }
+}
+
 // A key's entry keeps the newest kMaxListenAddressesPerKey addresses it was told, oldest first; an address said again
 // moves to the newest end.
 TEST(MeshConnectivityTest, TheListenBookKeepsAKeysNewestAddresses) {
