@@ -1009,4 +1009,121 @@ TEST(AmpPunchCoordinatorTest, PublishPunchWinnerAddrsUpsertsPeerIdEndpoint) {
   EXPECT_EQ(*harness->runtime_a->PreferredMultiaddr(harness->peer_id_b), harness->ma_b);
 }
 
+namespace {
+
+/** A linked to B under the key "b", at B's own address. */
+bool LinkAToB(pp::mesh::test::AmpMeshHarness& harness) {
+  if (!harness.runtime_a->RegisterEndpoint("b", harness.ma_b)) {
+    return false;
+  }
+  bool up = false;
+  harness.runtime_a->EnsureAssociation("b", [&](pp::amp::LinkRoe r) { up = static_cast<bool>(r); });
+  harness.PumpUntil([&] { return up; });
+  return up && harness.runtime_a->IsConnectedToPeerId(harness.peer_id_b);
+}
+
+} // namespace
+
+// A landed burst that names no address (its link came up at none given) publishes none: the book for the peer stays
+// as it was, and the result names none.
+TEST(AmpPunchCoordinatorTest, ALandedBurstNamingNoAddressPublishesNone) {
+  auto created = pp::mesh::test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto harness = std::move(*created);
+  ASSERT_TRUE(LinkAToB(*harness));
+  const std::string nobody = "/ip4/192.0.2.1/udp/1/adp/2/p2p/" + harness->peer_id_b;
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint(harness->peer_id_b, nobody)));
+  PunchBurstResult burst;
+  burst.ok = true;
+  PublishIfPunchConnected(*harness->runtime_a, harness->peer_id_b, burst);
+  EXPECT_TRUE(burst.ok);
+  EXPECT_EQ(burst.dialed, "") << "none named";
+  EXPECT_EQ(harness->runtime_a->GetLinkSnapshot(harness->peer_id_b).multiaddr, nobody) << "the book as it was";
+}
+
+// A failed burst while a direct link to the peer stands counts as landed and names no address: the last one it
+// dialled is not where the link stands.
+TEST(AmpPunchCoordinatorTest, AFailedBurstBesideADirectLinkLandsNamingNoAddress) {
+  auto created = pp::mesh::test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto harness = std::move(*created);
+  ASSERT_TRUE(LinkAToB(*harness));
+  const std::string nobody = "/ip4/192.0.2.1/udp/1/adp/2/p2p/" + harness->peer_id_b;
+  PunchBurstResult burst;
+  burst.ok = false;
+  burst.dialed = nobody;
+  burst.error = "dial timed out";
+  PublishIfPunchConnected(*harness->runtime_a, harness->peer_id_b, burst);
+  EXPECT_TRUE(burst.ok) << "the direct link stands";
+  EXPECT_EQ(burst.dialed, "");
+  EXPECT_FALSE(harness->runtime_a->GetLinkSnapshot(harness->peer_id_b).has_endpoint) << "nothing booked for B";
+}
+
+// A landed burst that names no address, with no PeerId given, publishes none and books nothing: no address of it
+// names the peer, and no other peer's link stands for it.
+TEST(AmpPunchCoordinatorTest, ALandedBurstNamingNoAddressAndNoPeerPublishesNone) {
+  auto created = pp::mesh::test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto harness = std::move(*created);
+  ASSERT_TRUE(LinkAToB(*harness));
+  const std::string nobody = "/ip4/192.0.2.1/udp/1/adp/2/p2p/" + harness->peer_id_b;
+  ASSERT_TRUE(static_cast<bool>(harness->runtime_a->RegisterEndpoint(harness->peer_id_b, nobody)));
+  const auto before = harness->runtime_a->PreferredMultiaddr(harness->peer_id_b);
+  PunchBurstResult burst;
+  burst.ok = true;
+  PublishIfPunchConnected(*harness->runtime_a, "", burst);
+  EXPECT_TRUE(burst.ok);
+  EXPECT_EQ(burst.dialed, "") << "none named";
+  EXPECT_EQ(harness->runtime_a->PreferredMultiaddr(harness->peer_id_b), before) << "the book as it was";
+  EXPECT_EQ(harness->runtime_a->GetLinkSnapshot(harness->peer_id_b).multiaddr, nobody);
+  EXPECT_FALSE(harness->runtime_a->GetLinkSnapshot("").has_endpoint) << "nothing booked under no key";
+}
+
+// A failed burst with no PeerId given reads the peer from the last address it dialled: beside that peer's direct link
+// it lands naming none.
+TEST(AmpPunchCoordinatorTest, AFailedBurstWithNoPeerGivenReadsThePeerFromItsAddress) {
+  auto created = pp::mesh::test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto harness = std::move(*created);
+  ASSERT_TRUE(LinkAToB(*harness));
+  PunchBurstResult burst;
+  burst.ok = false;
+  burst.dialed = "/ip4/192.0.2.1/udp/1/adp/2/p2p/" + harness->peer_id_b;
+  burst.error = "dial timed out";
+  PublishIfPunchConnected(*harness->runtime_a, "", burst);
+  EXPECT_TRUE(burst.ok) << "B's direct link stands";
+  EXPECT_EQ(burst.dialed, "");
+  EXPECT_EQ(burst.error, "");
+  EXPECT_FALSE(harness->runtime_a->GetLinkSnapshot(harness->peer_id_b).has_endpoint) << "nothing booked for B";
+}
+
+// A signaling burst at a peer already linked at none of the given addresses lands naming none, and its job puts the
+// book back: A's book for B is as it was (docs/PEER_REACH.md § 4.2b).
+TEST(AmpPunchCoordinatorTest, ASignalingBurstLandedElsewherePutsTheBookBack) {
+  PunchExpiryStageFixture f;
+  ASSERT_TRUE(PunchExpiryStageFixture::Create(&f));
+  auto& harness = *f.harness;
+  ASSERT_TRUE(static_cast<bool>(harness.runtime_a->RegisterEndpoint("b", harness.ma_b)));
+  bool up = false;
+  harness.runtime_a->EnsureAssociation("b", [&](pp::amp::LinkRoe r) { up = static_cast<bool>(r); });
+  harness.PumpUntil([&] { return up; }, 2000);
+  ASSERT_TRUE(up);
+  AmpPunchCoordinator punch_a(*harness.runtime_a);
+  punch_a.Start();
+  const std::shared_ptr<JobBookings> a_bookings = JobBookings::Of(*harness.runtime_a);
+  ASSERT_FALSE(harness.runtime_a->GetLinkSnapshot(harness.peer_id_b).has_endpoint) << "A had no key for B";
+  std::optional<AmpPunchCoordinator::PunchRoe> landed;
+  punch_a.TrySignalingPunchBurstAsync(
+      {f.blackhole_b}, [&](const AmpPunchCoordinator::PunchRoe& r) { landed = r; }, 500);
+  harness.PumpUntil([&] { return landed.has_value(); }, 4000);
+  ASSERT_TRUE(landed.has_value());
+  ASSERT_TRUE(*landed) << landed->error().message;
+  EXPECT_TRUE((*landed)->ok);
+  EXPECT_EQ((*landed)->winner_multiaddr, "") << "none named";
+  harness.PumpUntil([&] { return a_bookings->JobsOn(harness.peer_id_b) == 0; }, 200);
+  EXPECT_EQ(a_bookings->JobsOn(harness.peer_id_b), 0U);
+  EXPECT_FALSE(harness.runtime_a->GetLinkSnapshot(harness.peer_id_b).has_endpoint) << "the book as it was";
+  punch_a.Stop();
+}
+
 } // namespace pp::mesh
