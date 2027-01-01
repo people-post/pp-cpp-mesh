@@ -7,6 +7,7 @@
 
 #include "mesh/dht/AmpDhtProtocol.h"
 #include "mesh/dht/DhtRecordCodec.h"
+#include "mesh/dht/DhtRecordAhead.h"
 
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/L3/ChannelSession.h"
@@ -24,6 +25,7 @@
 
 #include <ctime>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -715,6 +717,17 @@ TEST(DhtSelfSeqTest, TheSeqIsTheWallTimeOrOneAboveTheLast) {
   EXPECT_EQ(DhtClient::NextSelfSeq(1, 0), 2);
   EXPECT_EQ(DhtClient::NextSelfSeq(7, -1), 8) << "a clock below 0";
   EXPECT_EQ(DhtClient::NextSelfSeq(kWall, -kWall), kWall + 1);
+}
+
+// docs/DHT.md § 4.5: the seq is never more than five minutes ahead of the host's own clock, which a store would refuse.
+TEST(DhtSelfSeqTest, AfterTheClockSteppedBackMoreThanFiveMinutesTheSeqIsTheWallTime) {
+  constexpr int64_t kWall = int64_t{1'800'000'000} * 1000;
+  constexpr int64_t kAheadMs = kDhtRecordAheadSeconds * 1000;
+  EXPECT_EQ(DhtClient::NextSelfSeq(kWall + kAheadMs - 1, kWall), kWall + kAheadMs) << "at the bound: one above the last";
+  EXPECT_EQ(DhtClient::NextSelfSeq(kWall + kAheadMs, kWall), kWall) << "past the bound: the wall time";
+  EXPECT_EQ(DhtClient::NextSelfSeq(kWall + 10 * 60 * 1000, kWall), kWall) << "stepped back ten minutes";
+  EXPECT_EQ(DhtClient::NextSelfSeq(std::numeric_limits<int64_t>::max() - 1, kWall), kWall);
+  EXPECT_EQ(DhtClient::NextSelfSeq(std::numeric_limits<int64_t>::max(), kWall), kWall) << "no overflow";
 }
 
 TEST(DhtPublishBackoffTest, ARefusedPublishWaitsLongerEachTimeUpToTheRepublish) {
