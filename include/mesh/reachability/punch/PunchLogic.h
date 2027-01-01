@@ -35,8 +35,8 @@ std::optional<PunchResult> DecodePunchResult(const common::Object& root);
 std::vector<std::string> SanitizePunchAddrs(const std::vector<std::string>& addrs, size_t max_addrs = 8);
 
 /**
- * The candidates worth dialing: SanitizePunchAddrs minus addresses no peer can be reached at (IsUsableAdpListen:
- * unspecified, loopback, link-local, in any spelling). For burst / endpoint lists only; a self-report may still carry
+ * The candidates worth dialing: SanitizePunchAddrs minus addresses no peer can be reached at (IsUsableAdpListen in
+ * mesh/reachability/AmpObservedAddrs.h states the rule). For burst / endpoint lists only; a self-report may still carry
  * a wildcard host, since the introducer leads the sync list with the address it observes.
  */
 std::vector<std::string> DialablePunchAddrs(const std::vector<std::string>& addrs, size_t max_addrs = 8);
