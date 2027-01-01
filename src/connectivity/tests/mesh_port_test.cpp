@@ -3881,6 +3881,65 @@ bool ForgetPeersOwn(BesideTheReach& net) {
          !net.a.connectivity.Dial()->IsDialableByOwnAddress(net.peer);
 }
 
+// The record a lookup registered last, dialled by the reach at its one address and failed there (C answers as itself),
+// then the peer's own addresses gone from the dial book before the lookup after the miss runs: the book holding none
+// of them does not make that record a way again. Every way it names was tried since the reach began, so the lookup
+// looks past it and walks (docs/DHT.md § 4.4): the failed address is not registered, nor dialled, again.
+TEST_F(MeshPortTest, AfterAMissTheRecordALookupRegisteredAndTheReachTriedIsLookedPastOnceTheBookHoldsNoneOfThePeers) {
+  BesideTheReach net;
+  ASSERT_TRUE(net.Start());
+  AmpDhtProtocol* dht = MeshHostInternal::AmpDht(net.a.host);
+  ASSERT_NE(dht, nullptr);
+  ASSERT_TRUE(StoreOwnRecord(net.b, net.s, 1000, 60, {net.answered_by_c}));
+  auto found = std::make_shared<std::promise<bool>>();
+  net.a.connectivity.LookUpPeer(net.peer, [found](bool known) { found->set_value(known); });
+  auto known = found->get_future();
+  ASSERT_EQ(known.wait_for(10s), std::future_status::ready);
+  ASSERT_TRUE(known.get());
+  ASSERT_TRUE(net.RegisteredAt(net.answered_by_c)) << "the lookup registered the record";
+
+  // The reach dials it there and fails.
+  auto failed = std::make_shared<std::promise<pp::amp::LinkRoe>>();
+  auto dial = failed->get_future();
+  pp::mesh::test::EnsureAssociation(net.a.host, net.peer,
+                                    [failed](pp::amp::LinkRoe r) { failed->set_value(std::move(r)); });
+  ASSERT_EQ(dial.wait_for(12s), std::future_status::ready);
+  ASSERT_FALSE(dial.get());
+  const auto tried_there = [&net]() {
+    std::vector<int64_t> at;
+    for (const PeerReachFacts::Tried& t : net.a.connectivity.ReachFacts(net.peer).dial_tried) {
+      if (t.address == net.answered_by_c) {
+        at.push_back(t.at_ms);
+      }
+    }
+    return at;
+  };
+  std::vector<int64_t> tried;
+  for (int i = 0; i < 100 && (tried = tried_there()).empty(); ++i) {
+    std::this_thread::sleep_for(10ms);
+  }
+  ASSERT_EQ(tried.size(), 1U) << "tried at the record's address, and failed";
+  const int64_t reach_started = tried.front(); // the reach began at that dial at the latest
+
+  // B's own addresses leave the dial book before the lookup after the miss runs.
+  ASSERT_TRUE(ForgetPeersOwn(net));
+  ASSERT_EQ(dht->LocalRecord(net.peer).value_or(PeerRoutingRecord{}).seq, 1000);
+
+  const DhtOpsStats before = dht->Stats();
+  auto answers = std::make_shared<FoundAnswers>();
+  net.a.connectivity.LookUpPeerAfterMiss(
+      net.peer, MeshConnectivity::ReachTried{reach_started, {}},
+      [answers](MeshConnectivity::PeerLookUp found) { answers->Fn()(std::move(found)); });
+  const auto looked = answers->Wait(10s);
+  ASSERT_TRUE(looked.has_value());
+  EXPECT_FALSE(looked->known) << "looked past: its one way was tried";
+  EXPECT_TRUE(looked->nothing_newer);
+  EXPECT_EQ(dht->Stats().after_miss_lookups, before.after_miss_lookups + 1) << "it walked";
+  EXPECT_FALSE(net.a.connectivity.Dial()->IsDialableByOwnAddress(net.peer)) << "not registered again";
+  std::this_thread::sleep_for(500ms);
+  EXPECT_EQ(tried_there(), tried) << "nor dialled again";
+}
+
 // A record a lookup registered, the peer's own addresses forgotten since, then the peer booked alone at an address
 // where nothing answers: an open's lookup beside the reach takes that record as a way again (none of it is in the dial
 // book) and reaches B where it says, in one reach, well before the booked dial's silence (8 s) ends.

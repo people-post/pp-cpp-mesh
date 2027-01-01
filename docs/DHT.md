@@ -407,7 +407,9 @@ dial book lets its keys used least go first, those with no proved address before
 can be held with nothing booked. The reach's own dials say so (one was due and no key was booked, or its dial was
 answered `EndpointNotRegistered`); so does the book when the lookup runs and holds none of the peer's own addresses (a
 peer booked alone, whose reach dialled only the booked address; v16.38.0). It is registered again as any other record
-held. That
+held. A record the reach dialled and failed at is still looked past when every way it names was tried since the reach
+began (below), whatever the book holds when the lookup runs; one naming a way the reach did not try is registered again
+and dialled, its untried ways with it. That
 answer also ends a dial that had started and was waiting on its host name's address when the key left the book: it
 reads the same, at the cost of one more registration and dial of the held record in that open. Amp tells no link event
 for a dial it refuses so, so no lookup starts beside the reach for it (PEER_REACH.md § 4.2a).
