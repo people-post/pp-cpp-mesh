@@ -225,6 +225,35 @@ TEST(DialBookBehindTest, ALinkAtAnotherPortOrNotYetConnectedKeepsNothing) {
   EXPECT_FALSE(bench.links.Holds(kPeer, At("203.0.113.7")));
 }
 
+// An IPv6 link stands at its own address only (all sixteen bytes, and the family); a carrier link stands at none.
+TEST(DialBookBehindTest, AnIpv6LinkStandsAtItsOwnAddressOnlyAndACarrierLinkAtNone) {
+  Bench bench;
+  auto same_prefix = bench.Book(At("2001:db8::5"));
+  ASSERT_TRUE(same_prefix);
+  bench.links.LinkAt(kPeer, At("2001:db8::6")); // the same /32
+  same_prefix->End();
+  EXPECT_FALSE(bench.links.Holds(kPeer, At("2001:db8::5")));
+
+  auto other_family = bench.Book(At("2001:db8::7"));
+  ASSERT_TRUE(other_family);
+  bench.links.LinkAt(kPeer, At("32.1.13.184")); // its four bytes are 2001:0db8's
+  other_family->End();
+  EXPECT_FALSE(bench.links.Holds(kPeer, At("2001:db8::7")));
+
+  auto own = bench.Book(At("2001:db8::8"));
+  ASSERT_TRUE(own);
+  bench.links.LinkAt(kPeer, At("2001:db8::8"));
+  own->End();
+  EXPECT_TRUE(bench.links.Holds(kPeer, At("2001:db8::8")));
+
+  auto carried = bench.Book(At("203.0.113.9"));
+  ASSERT_TRUE(carried);
+  bench.links.LinkAt(kPeer, At("203.0.113.9"));
+  bench.links.links[kPeer].path_kind = pp::amp::LinkPathKind::Carrier;
+  carried->End();
+  EXPECT_FALSE(bench.links.Holds(kPeer, At("203.0.113.9")));
+}
+
 // Registered since: the address is the registrant's, and the booking's end leaves it.
 TEST(DialBookBehindTest, AnAddressRegisteredMeanwhileStays) {
   Bench bench;
@@ -263,6 +292,20 @@ TEST(DialBookBehindTest, ABookingEndsWhenItsHandleGoesNotWhenItMoves) {
   EXPECT_EQ(bench.links.removes, 1);
   bench.Fire(); // its time runs out after: nothing more
   EXPECT_EQ(bench.links.removes, 1);
+}
+
+// A booking move-assigned over a handle holding an open one ends the open one.
+TEST(DialBookBehindTest, ABookingMovedOverAnOpenOneEndsTheOpenOne) {
+  Bench bench;
+  auto held = bench.Book(At("203.0.113.5"));
+  auto next = bench.Book(At("203.0.113.6"));
+  ASSERT_TRUE(held && next);
+  *held = std::move(*next);
+  EXPECT_FALSE(bench.links.Holds(kPeer, At("203.0.113.5")));
+  EXPECT_TRUE(bench.links.Holds(kPeer, At("203.0.113.6")));
+  held->End();
+  EXPECT_FALSE(bench.links.Holds(kPeer, At("203.0.113.6")));
+  EXPECT_EQ(bench.links.removes, 2);
 }
 
 // ---- `most` ----
@@ -395,6 +438,21 @@ TEST(DialBookBehindTest, ABookingAmpsBookRefusedHoldsNothingAndCountsUntilItsEnd
   EXPECT_EQ(bench.links.removes, 0) << "nothing is taken back";
   bench.links.refuse = false;
   EXPECT_TRUE(bench.Book(At("203.0.113.20")));
+
+  // Its time running out ends a refused booking too.
+  bench.links.refuse = true;
+  std::vector<DialBooking> timed;
+  for (int i = 0; i < 4; ++i) {
+    auto booking = bench.Book(At("203.0.113." + std::to_string(30 + i), 4001, kOther), 30s, kOther);
+    ASSERT_TRUE(booking) << i;
+    timed.push_back(std::move(*booking));
+  }
+  EXPECT_FALSE(bench.Book(At("203.0.113.40", 4001, kOther), 30s, kOther));
+  const int removes = bench.links.removes;
+  bench.Fire();
+  EXPECT_EQ(bench.links.removes, removes) << "nothing is taken back";
+  bench.links.refuse = false;
+  EXPECT_TRUE(bench.Book(At("203.0.113.40", 4001, kOther), 30s, kOther)) << "the places came back";
 }
 
 // ---- an end with no links, or other links ----
@@ -454,6 +512,26 @@ TEST(DialBookBehindTest, ABookingOpenAcrossOtherLinksTakesNothingFromThemAndGive
   EXPECT_TRUE(other.Holds(kPeer, At("203.0.113.10")));
   EXPECT_TRUE(bench.Book(At("203.0.113.20")));
   EXPECT_EQ(other.appends, 1);
+}
+
+// Links set to another object, then the time runs out: nothing is taken from either, and the places come back.
+TEST(DialBookBehindTest, ATimeRunOutAcrossOtherLinksTakesNothingFromEitherAndGivesItsPlaceBack) {
+  Bench bench;
+  std::vector<DialBooking> open;
+  for (int i = 0; i < 4; ++i) {
+    auto booking = bench.Book(At("203.0.113." + std::to_string(10 + i)));
+    ASSERT_TRUE(booking) << i;
+    open.push_back(std::move(*booking));
+  }
+  BookLinks other;
+  bench.registry->SetAmpLinks(&other);
+  ASSERT_TRUE(other.RegisterEndpoint(kPeer, At("203.0.113.10")));
+  bench.Fire();
+  EXPECT_EQ(other.removes, 0);
+  EXPECT_EQ(bench.links.removes, 0);
+  EXPECT_TRUE(bench.links.Holds(kPeer, At("203.0.113.10")));
+  EXPECT_TRUE(other.Holds(kPeer, At("203.0.113.10")));
+  EXPECT_TRUE(bench.Book(At("203.0.113.20"))) << "the places came back";
 }
 
 // ---- a reset with the transport running ----
