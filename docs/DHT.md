@@ -1057,10 +1057,11 @@ port's side below is the next minor):
 `AfterMiss` asks a helper only when the peer's known addresses and relays did not answer, so a helper learns fewer
 targets. A peer the port has nothing to try for (no address, no relay named) is a miss at once, so `AfterMiss` looks
 it up then. An open looks a peer up at most twice: before the reach (`Early`; beside it for a peer booked alone,
-PEER_REACH.md § 4.2c) and after a miss. The one before is answered by a record held, if there is one; so is the one
-beside the reach to a peer booked alone, the record a lookup registered last included (none of it is in the dial book).
-The one after a miss looks past it (§ 4.4), and inside 60 s of the last such walk for that peer answers
-`nothing_newer` with no walk. A refused one (below) does not count.
+PEER_REACH.md § 4.2c) and after a miss. The one before is answered by a record held, if there is one; so is every one
+after a miss toward a peer with none of its own addresses in the dial book (a peer booked alone), beside the reach or
+at its end, the record a lookup registered last included (§ 4.4). Otherwise the one after a miss looks past it (§ 4.4),
+and inside 60 s of the last such walk for that peer answers `nothing_newer` with no walk. A refused one (below) does
+not count.
 
 **After a miss, one more helper may learn the target.** A helper that found the target for this asker answers from
 memory for 60 s (§ 8.2); a lookup after a miss passes over what it answers at or below the record held, and asks the
