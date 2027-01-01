@@ -23,6 +23,8 @@ public:
   Roe<void> RegisterEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) override;
   Roe<void> RegisterUnprovenEndpoints(const std::string& peer_key, const std::vector<std::string>& multiaddrs) override;
   Roe<void> RegisterUnprovenEndpoint(const std::string& peer_key, const std::string& multiaddr) override;
+  Roe<bool> AppendEndpoint(const std::string& peer_key, const std::string& multiaddr) override;
+  bool RemoveEndpoint(const std::string& peer_key, const std::string& multiaddr) override;
   void EnsureAssociation(const std::string& peer_key, LinkCb on_complete) override;
   void OpenChannel(const std::string& peer_key, const std::string& protocol_id, pp::amp::ChannelPolicy policy,
                    ChannelCb on_complete) override;

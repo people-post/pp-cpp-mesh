@@ -91,6 +91,16 @@ public:
     return RegisterEndpoint(peer_key, multiaddr);
   }
 
+  /**
+   * On the io lane: Amp's AppendEndpoint (v10.2), the address behind the key's candidates, unproven; true when added,
+   * false when the key holds it already. Default (fakes): refused.
+   */
+  virtual Roe<bool> AppendEndpoint(const std::string& /*peer_key*/, const std::string& /*multiaddr*/) {
+    return Error("amp dial book: no append");
+  }
+  /** On the io lane: Amp's RemoveEndpoint (v10.2), an appended address taken back. Default (fakes): nothing taken. */
+  virtual bool RemoveEndpoint(const std::string& /*peer_key*/, const std::string& /*multiaddr*/) { return false; }
+
   virtual void EnsureAssociation(const std::string& peer_key, LinkCb on_complete) = 0;
   virtual void OpenChannel(const std::string& peer_key, const std::string& protocol_id, pp::amp::ChannelPolicy policy,
                            ChannelCb on_complete) = 0;

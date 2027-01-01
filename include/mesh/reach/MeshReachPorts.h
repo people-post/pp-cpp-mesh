@@ -10,6 +10,8 @@
 #include "common/CodedFailure.h"
 #include "common/Error.h"
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -21,9 +23,45 @@ namespace pp::mesh {
 // Reach ports shared by every media client (calls, broadcast): which mesh keys are dialable /
 // connected, and circuit / punch reach to a peer or hop. Feature-neutral.
 
+/**
+ * An address booked behind a peer's dial candidates (IDialRegistry::BookBehind, v16.36). The booking ends once: at End,
+ * when the handle goes, or when its time is up, whichever comes first. Move-only; a default one holds no booking.
+ */
+class DialBooking {
+public:
+  DialBooking() = default;
+  explicit DialBooking(std::function<void()> end) : end_(std::move(end)) {}
+  DialBooking(DialBooking&& other) noexcept : end_(std::exchange(other.end_, nullptr)) {}
+  DialBooking& operator=(DialBooking&& other) noexcept {
+    if (this != &other) {
+      End();
+      end_ = std::exchange(other.end_, nullptr);
+    }
+    return *this;
+  }
+  DialBooking(const DialBooking&) = delete;
+  DialBooking& operator=(const DialBooking&) = delete;
+  ~DialBooking() { End(); }
+
+  /** End the booking now; a second End, or one after the booking's time ran out, does nothing. Any thread. */
+  void End() {
+    if (auto end = std::exchange(end_, nullptr)) {
+      end();
+    }
+  }
+
+private:
+  std::function<void()> end_;
+};
+
 /** Dial registry surface for hop RegisterEndpoint / IsDialable. */
 class IDialRegistry {
 public:
+  /** BookBehind's bounds: the longest a booking lasts, and how many are open at once on a registry and for one peer. */
+  static constexpr std::chrono::milliseconds kBookBehindMost{60000};
+  static constexpr std::size_t kBookBehindOpen = 64;
+  static constexpr std::size_t kBookBehindPerPeer = 4;
+
   virtual ~IDialRegistry() = default;
 
   virtual Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) = 0;
@@ -101,6 +139,37 @@ public:
   /** Close the live link for peer_key so the next dial uses fresh candidates (stale
    *  "connected" link after the peer changed network). Default no-op for fakes. */
   virtual void DropLink(const std::string& /*peer_key*/) {}
+  /**
+   * Book `multiaddr` behind `peer_id`'s dial candidates, on another peer's word (v16.36; docs/PEER_REACH.md § 4.2c).
+   * The address is put last, unproven: the address dialled first, a dial under way and the key's backoff stay as they
+   * are. A peer the book does not hold is booked at this address alone.
+   *
+   * The booking ends at DialBooking::End, when the handle goes, or `most` after booking, whichever comes first.
+   * At its end the address stays where the peer's direct link stands at it (the link's remote address, an IPv4-mapped
+   * one read as IPv4, is this address); otherwise it is taken back, when this booking is what added it. An address
+   * registered or proved meanwhile, or taken among the peer's own addresses, stays: it is not this booking's
+   * alone. Taking back a peer's only address lets the peer go from the dial book with its backoff, so a peer booked
+   * again right after a failed dial to its last booking is dialled at once: this call's own bounds (kBookBehindOpen at
+   * once, kBookBehindPerPeer for one peer, each at most kBookBehindMost) are what limit how often another peer's word
+   * makes this host dial an address.
+   *
+   * Refused: an address that is not an ADP address with an IP (a hostname is refused), or that does not name
+   * `peer_id` (an empty one included); an address not usable from here, by the punch paths' rule (IsUsableAdpListen,
+   * on the address as parsed, in any spelling: the unspecified address, loopback 127.0.0.0/8 and ::1, link-local
+   * 169.254.0.0/16 and fe80::/10, 192.168.122.0/24; an IPv4-mapped address read as its IPv4 one); `most` of 0 or less
+   * (a longer one is held to kBookBehindMost); a registry with kBookBehindOpen bookings open, or kBookBehindPerPeer for
+   * this peer.
+   *
+   * The booking is returned before Amp's dial book takes the address, on the io lane: refused there (the peer's
+   * candidates full, a new peer in a full book), it holds nothing and counts until its end. An end stops the counting
+   * whatever the links; only the taking back needs the links it was made on. A reset of the registry with the
+   * transport running ends the open bookings, as above; a booking open at the mesh's stop is not taken back. Any
+   * thread. Default: refused.
+   */
+  virtual Roe<DialBooking> BookBehind(const std::string& /*peer_id*/, const std::string& /*multiaddr*/,
+                                      std::chrono::milliseconds /*most*/) {
+    return Error("dial registry: no booking behind");
+  }
   virtual void ClearPeerCircuitHop(const std::string& peer_key) = 0;
   /** True when a nested circuit carrier hop (realtime protocol) is installed for the peer. */
   virtual bool HasPeerCircuitHop(const std::string& peer_key) const {
