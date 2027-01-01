@@ -144,20 +144,21 @@ public:
    * The address is put last, unproven: the address dialled first, a dial under way and the key's backoff stay as they
    * are. A peer the book does not hold is booked at this address alone.
    *
-   * The booking ends at DialBooking::End, when the handle goes, or `most` after it was booked, whichever comes first.
+   * The booking ends at DialBooking::End, when the handle goes, or `most` after booking, whichever comes first.
    * At its end the address stays where the peer's direct link stands at it (the link's remote address, an IPv4-mapped
    * one read as IPv4, is this address); otherwise it is taken back, when this booking is what added it. An address
-   * registered or proved meanwhile, or taken among the peer's own addresses, stays: it is no longer only this
-   * booking's. Taking back a peer's only address lets the peer go from the dial book with its backoff, so a peer booked
+   * registered or proved meanwhile, or taken among the peer's own addresses, stays: it is not this booking's
+   * alone. Taking back a peer's only address lets the peer go from the dial book with its backoff, so a peer booked
    * again right after a failed dial to its last booking is dialled at once: this call's own bounds (kBookBehindOpen at
    * once, kBookBehindPerPeer for one peer, each at most kBookBehindMost) are what limit how often another peer's word
    * makes this host dial an address.
    *
-   * Refused: an empty `peer_id`; an address that is not an ADP address with an IP (a hostname is refused), or that
-   * names another PeerId; an address not usable from here, by the punch paths' rule (IsUsableAdpListen: the unspecified
-   * address, 127.0.0.1, ::1, link-local, 192.168.122.0/24); `most` of 0 or less (a longer one is held
-   * to kBookBehindMost); a registry with kBookBehindOpen bookings open, or kBookBehindPerPeer for this peer. A booking
-   * still open when the registry goes (a rewire, the mesh's stop) is not taken back. Any thread. Default: refused.
+   * Refused: an address that is not an ADP address with an IP (a hostname is refused), or that does not name
+   * `peer_id` (an empty one included); an address not usable from here, by the punch paths' rule (IsUsableAdpListen:
+   * the unspecified address, 127.0.0.1, ::1, link-local, 192.168.122.0/24; an IPv4-mapped address read as its IPv4
+   * one); `most` of 0 or less (a longer one is held to kBookBehindMost); a registry with kBookBehindOpen bookings open,
+   * or kBookBehindPerPeer for this peer. A booking open when the registry goes (a reset, the mesh's stop) is
+   * not taken back. Any thread. Default: refused.
    */
   virtual Roe<DialBooking> BookBehind(const std::string& /*peer_id*/, const std::string& /*multiaddr*/,
                                       std::chrono::milliseconds /*most*/) {

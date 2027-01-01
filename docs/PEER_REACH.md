@@ -369,6 +369,35 @@ rows (`AmpPunchCoordinatorTest.ATargetBooksTheInitiatorAloneAndPutsItsBookBack`,
 `…ASignalingBurstBooksItsFirstPeerAlone…`, `PunchLogicTest.AWinnerNamingAnotherPeerBooksNothing`, the DHT's in
 DHT.md § 8.2).
 
+### 4.2c An address on another peer's word, behind (v16.36.0)
+
+A host told where a peer may be by another peer (a message naming an address) books it with
+`IDialRegistry::BookBehind(peer_id, multiaddr, most)`, which returns a `DialBooking`:
+
+- **Behind, unproven.** The address goes last in the peer's candidates (Amp's `AppendEndpoint`, v10.2): the address
+  dialled first, a dial under way and the peer's backoff stay as they are. A peer the dial book does not hold is booked
+  at this address alone.
+- **For a while.** The booking ends once: at `DialBooking::End`, when the handle goes, or `most` after booking
+  (held to 60 s, `IDialRegistry::kBookBehindMost`), whichever comes first. At its end the address stays where the
+  peer's direct link stands at it: a connected link, not over a carrier, whose remote address (an IPv4-mapped one read
+  as IPv4) is the booked IP and port. Otherwise the address is taken back (Amp's `RemoveEndpoint`), and only when this
+  booking added it: a booking that found the address held takes nothing back.
+- **What others did meanwhile stays.** An address registered or proved meanwhile, or taken among the peer's own
+  addresses, is no booking's alone, and its end leaves it.
+- **Refused.** An address that does not name the peer, a hostname, and an address not usable from here by the punch
+  paths' rule (`IsUsableAdpListen`: the unspecified address, 127.0.0.1, ::1, link-local, 192.168.122.0/24; an
+  IPv4-mapped address read as its IPv4 one); `most` of 0 or less.
+- **How many.** 64 bookings open at once on a registry (`kBookBehindOpen`) and 4 for one peer (`kBookBehindPerPeer`);
+  one more is refused until one ends. A booking holds its place until it ends.
+- **The backoff.** Taking back a peer's only address lets the peer go from the dial book with its backoff, so a peer
+  booked again right after a failed dial to its last booking is dialled at once. These bounds (64, 4, 60 s) are what
+  limit how often another peer's word makes this host dial an address.
+- **The registry goes first.** A booking open when its registry goes (a reset, the mesh's stop) is left in the
+  dial book; its end and its time running out do nothing.
+
+Bench: `DialBookBehindTest.*`, `MeshPortTest.ABookingBehindGoesAfterWhatTheKeyHoldsAndItsEndTakesItBack`,
+`MeshPortTest.APeerBookedAgainRightAfterItsBookingsDialFailedIsDialledAtOnce`.
+
 ### 4.3 Retry
 
 A Down peer is not dialed for a job before `retry_at`: 5 min, doubling to 30 min; after a refusal

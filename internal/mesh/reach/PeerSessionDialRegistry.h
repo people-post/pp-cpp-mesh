@@ -326,7 +326,7 @@ private:
   };
 
   /**
-   * The bookings open. Their handles and timers hold it weakly: once the registry went, a booking still open is left as
+   * The bookings open. Their handles and timers hold it weakly: once the registry goes, a booking open is left as
    * it is, and its end and its time running out do nothing.
    */
   struct Behind {
