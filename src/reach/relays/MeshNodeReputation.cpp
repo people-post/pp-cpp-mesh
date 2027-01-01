@@ -54,7 +54,7 @@ void MeshNodeReputation::Load() {
   // Each row as a run of ours could have written it, by this run's clock: times from none, a strike no later than now,
   // a demotion no longer than the longest from now, a count of strikes from none to kMostStrikes; and of a book's
   // rows, the kMaxEntries struck latest, as a run keeps them.
-  const int64_t now = NowMs();
+  const int64_t now = std::max<int64_t>(NowMs(), 0); // a clock before 1970 reads as 1970, so each range holds
   auto read = [now](const Object* object, Book& book) {
     if (!object) {
       return;
