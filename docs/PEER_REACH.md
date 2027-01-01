@@ -369,7 +369,7 @@ rows (`AmpPunchCoordinatorTest.ATargetBooksTheInitiatorAloneAndPutsItsBookBack`,
 `…ASignalingBurstBooksItsFirstPeerAlone…`, `PunchLogicTest.AWinnerNamingAnotherPeerBooksNothing`, the DHT's in
 DHT.md § 8.2).
 
-### 4.2c An address on another peer's word, behind (v16.36.0)
+### 4.2c An address on another peer's word, behind (v16.36.0; v16.37.0)
 
 A host told where a peer may be by another peer (a message naming an address) books it with
 `IDialRegistry::BookBehind(peer_id, multiaddr, most)`, which returns a `DialBooking`:
@@ -378,10 +378,26 @@ A host told where a peer may be by another peer (a message naming an address) bo
   dialled first, a dial under way and the peer's backoff stay as they are. A peer the dial book does not hold is booked
   at this address alone.
 - **For a while.** The booking ends once: at `DialBooking::End`, when the handle goes, or `most` after booking
-  (held to 60 s, `IDialRegistry::kBookBehindMost`), whichever comes first. At its end the address stays where the
-  peer's direct link stands at it: a connected link, not over a carrier, whose remote address (an IPv4-mapped one read
-  as IPv4) is the booked IP and port. Otherwise the address is taken back (Amp's `RemoveEndpoint`), and only when this
-  booking added it: a booking that found the address held takes nothing back.
+  (held to 60 s, `IDialRegistry::kBookBehindMost`), whichever comes first. At the end of a booking that added its
+  address, in this order:
+  - another booking of the same peer and address, on the same links, made before that end and still open, takes it
+    over: the address goes at that booking's end, by these same steps. A booking made after the end does not;
+  - the address is kept as the peer's own (Amp's `KeepEndpoint`, v10.3) where the peer's direct link stands at it: a
+    connected link, not over a carrier, whose remote address (an IPv4-mapped one read as IPv4) is the booked IP and
+    port;
+  - otherwise it is taken back (Amp's `RemoveEndpoint`).
+
+  A booking that found the address held takes nothing back.
+- **Not the peer's own (v16.37.0).** A dial tries a booked address (`PreferredMultiaddr`, `IsDialable`), and nothing
+  else takes it as an address of the peer's: a booking changes nothing about how this host finds, registers or keeps
+  an address of its own. `IDialRegistry::HeldMultiaddr` and `IsDialableByOwnAddress`, `MeshPort::HeldMultiaddr` and
+  `MeshPeerLinkSnapshot::has_own_endpoint` pass over it (Amp's `HeldMultiaddr` and `has_own_endpoint`, v10.3; a
+  registration is the key's own at once, before the book has it). So a peer booked alone is looked up as one with no
+  address (`LookUpPeer`, an open's early lookup), the DHT pings and asks it where its entry or a hint names it, a hop
+  booked alone is not taken as reachable, a relay's bridge target held only booked is the bridge's to forget, the
+  reachability probe registers its configured seed, and neither a job's put-back (§ 4.2b), the LAN address kept beside
+  a record (§ 4.4), the rendezvous surface's hops nor an alias copied onto a PeerId (`PreferDialKey`) make a booked
+  address the peer's own.
 - **What others did meanwhile stays.** An address registered or proved meanwhile, or taken among the peer's own
   addresses, is no booking's alone, and its end leaves it.
 - **Refused.** An address that does not name the peer, a hostname, and an address not usable from here by the punch
@@ -402,7 +418,11 @@ A host told where a peer may be by another peer (a message naming an address) bo
 
 Bench: `DialBookBehindTest.*`, `MeshPortTest.ABookingBehindGoesAfterWhatTheKeyHoldsAndItsEndTakesItBack`,
 `MeshPortTest.APeerBookedAgainRightAfterItsBookingsDialFailedIsDialledAtOnce`,
-`MeshPortTest.AResetOfTheDialRegistryTakesBackWhatItsBookingsAdded`.
+`MeshPortTest.AResetOfTheDialRegistryTakesBackWhatItsBookingsAdded`, `MeshPortTest.APeerBookedAlone*`,
+`MeshPortTest.LookUpPeerWalksForAPeerBookedAlone`, `MeshPortTest.AnOpenTowardAPeerBookedAloneLooksItUpFirst`,
+`MeshPortTest.ARecordNamingNoLanAddressKeepsNoLanAddressBookedBehind`,
+`AmpLinkCallsOffLaneTest.ARegistrationOfAKeyBookedAloneIsItsOwnAtOnce`, and the rows named `…BookedAlone…` /
+`…BookedBehind…` of the DHT, circuit, job, probe and reach benches.
 
 ### 4.3 Retry
 
@@ -431,16 +451,16 @@ its link up. Amp arms no backoff and reports no `DialFailed` for an aborted dial
 the cut: it is no failure of the peer's. The log line is `dial cut: a newer record names other addresses peer=<id>`.
 
 **A record that names no address on this host's LAN keeps the one the peer is dialled at.** A publisher leaves its LAN
-addresses out of its record beside a public one (DHT.md § 4.5), so such a record says nothing of them. When a DHT
-record names no address on this host's LAN (a private IPv4 address on one of its /24s, as the dial ranking reads it)
-and the address the peer is dialled at (its `PreferredMultiaddr`) is on this host's LAN now, that address stays in the
-list beside the record's: ranked first, as a same-LAN address always is, within Amp's 16 a key. A private address off
-this host's LAN is not kept: there it can be another host. The cut still goes by what the record itself names, so a
-dial under way to the kept address is cut, and the fresh dial tries it first for Amp's attempt time for an address with
-others after it (`dial_attempt_timeout`, 800 ms), then walks on to the record's. A peer still on this host's LAN is
-reached there, at the cost of one restarted handshake. The price for a peer that has left this host's LAN: each dial to
-it spends one such short attempt at the old address, until a dial elsewhere wins and becomes the address it is dialled
-at; the next record's registration then drops the old one.
+addresses out of its record beside a public one (DHT.md § 4.5), so such a record says nothing of them. When a DHT record
+names no address on this host's LAN (a private IPv4 address on one of its /24s, as the dial ranking reads it) and the
+address the peer is dialled at, as its own (its `HeldMultiaddr`: never one booked behind, § 4.2c), is on this host's LAN
+now, that address stays in the list beside the record's: ranked first, as a same-LAN address always is, within Amp's 16
+a key. A private address off this host's LAN is not kept: there it can be another host. The cut still goes by what the
+record itself names, so a dial under way to the kept address is cut, and the fresh dial tries it first for Amp's attempt
+time for an address with others after it (`dial_attempt_timeout`, 800 ms), then walks on to the record's. A peer still
+on this host's LAN is reached there, at the cost of one restarted handshake. The price for a peer that has left this
+host's LAN: each dial to it spends one such short attempt at the old address, until a dial elsewhere wins and becomes
+the address it is dialled at; the next record's registration then drops the old one.
 
 ## 5. Choosing seeds for a job
 
