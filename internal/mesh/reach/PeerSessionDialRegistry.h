@@ -130,6 +130,11 @@ public:
     return false;
   }
 
+  bool IsDialableByOwnAddress(const std::string& peer_key) const override {
+    return amp_links_ &&
+           (amp_links_->PublishedLinkSnapshot(peer_key).has_own_endpoint || amp_links_->PublishedIsConnected(peer_key));
+  }
+
   bool IsConnected(const std::string& peer_key) const override {
     return amp_links_ && amp_links_->PublishedIsConnected(peer_key);
   }
@@ -183,6 +188,10 @@ public:
       }
     }
     return std::nullopt;
+  }
+
+  std::optional<std::string> HeldMultiaddr(const std::string& peer_key) const override {
+    return amp_links_ ? amp_links_->PublishedHeldMultiaddr(peer_key) : std::nullopt;
   }
 
   void ClearDialBackoff(const std::string& peer_key) override {
@@ -264,7 +273,8 @@ public:
         return;
       }
       const Roe<bool> added = booked->links->AppendEndpoint(booked->peer_id, booked->multiaddr);
-      booked->added = added && *added;
+      booked->added = added && *added; // PassOn takes only an appended booking: none has passed this one anything yet
+      booked->appended = true;
       post_after(most, [weak, booked]() {
         if (const auto behind = weak.lock()) {
           behind->End(booked);
@@ -287,7 +297,7 @@ public:
       }
       auto take_back = [weak, booked]() {
         if (const auto held = weak.lock(); held && held->IsCurrent(*booked)) {
-          TakeBack(*booked);
+          TakeBack(held.get(), *booked);
         }
       };
       if (post) {
@@ -318,10 +328,12 @@ public:
     if (links == nullptr || ending.empty()) {
       return;
     }
-    auto take_back = [links, ending = std::move(ending)]() {
+    // A booking made since is open: what these added passes on to it as at any end.
+    auto take_back = [weak = std::weak_ptr<Behind>(behind_), links, ending = std::move(ending)]() {
+      const auto behind = weak.lock();
       for (const auto& booked : ending) {
         if (booked->links == links) {
-          TakeBack(*booked);
+          TakeBack(behind.get(), *booked);
         }
       }
     };
@@ -344,13 +356,19 @@ public:
   }
 
 private:
-  /** One address booked behind (BookBehind). `added` is the lane's; `ended` is under Behind::mu. */
+  /**
+   * One address booked behind (BookBehind). `added` and `appended` are the lane's; `ended` is under Behind::mu once
+   * booked.
+   */
   struct Booked {
     std::string peer_id;
     std::string multiaddr;
     pp::adp::IpEndpoint at;
     IChatPeerLinks* links = nullptr;
+    /** The address is this booking's to take back (its append added it, or an ended booking passed it on). */
     bool added = false;
+    /** Its append has run on the lane. */
+    bool appended = false;
     bool ended = false;
   };
 
@@ -395,15 +413,49 @@ private:
           return;
         }
       }
-      TakeBack(*booked);
+      TakeBack(this, *booked);
+    }
+
+    /**
+     * On the io lane, at the end of a booking that added its address: another open booking of the same peer and
+     * address, on the same links, whose append has run on the lane, takes over taking it back at its own end. The
+     * lane's order decides, not the order of the calls: a booking whose append has not run yet appends the address
+     * again itself, after it is taken back. True: one took it over.
+     */
+    bool PassOn(const Booked& booked) {
+      std::lock_guard lock(mu);
+      for (const auto& other : open) {
+        if (other->appended && other->links == booked.links && other->peer_id == booked.peer_id &&
+            SameAt(other->at, booked.at)) {
+          other->added = true;
+          return true;
+        }
+      }
+      return false;
     }
   };
 
-  /** On the io lane, after a booking's end: what it added goes unless the peer's direct link stands at it. */
-  static void TakeBack(const Booked& booked) {
-    if (booked.added && !StandsAt(booked.links->SnapshotByPeerId(booked.peer_id), booked)) {
-      (void)booked.links->RemoveEndpoint(booked.peer_id, booked.multiaddr);
+  /**
+   * On the io lane, after a booking's end, when it added its address: another open booking of it takes it over
+   * (Behind::PassOn; `behind`: the bookings, none once the registry went); else the address is kept as the peer's own
+   * where the peer's direct link stands at it, and taken back where it does not.
+   */
+  static void TakeBack(Behind* behind, const Booked& booked) {
+    if (!booked.added || (behind != nullptr && behind->PassOn(booked))) {
+      return;
     }
+    if (StandsAt(booked.links->SnapshotByPeerId(booked.peer_id), booked)) {
+      (void)booked.links->KeepEndpoint(booked.peer_id, booked.multiaddr);
+      return;
+    }
+    (void)booked.links->RemoveEndpoint(booked.peer_id, booked.multiaddr);
+  }
+
+  /** The same IP address and port (both as Unmapped gives them). */
+  static bool SameAt(const pp::adp::IpEndpoint& a, const pp::adp::IpEndpoint& b) {
+    const std::size_t bytes = a.family == pp::adp::IpEndpoint::Family::V4 ? 4 : 16;
+    return a.family == b.family && a.port == b.port &&
+           std::equal(a.addr.begin(), a.addr.begin() + bytes, b.addr.begin());
   }
 
   /** An IPv4-mapped IPv6 address as its IPv4 one; the scope is not compared. */
@@ -426,10 +478,7 @@ private:
         link.path_kind == pp::amp::LinkPathKind::Carrier || !link.remote) {
       return false;
     }
-    const pp::adp::IpEndpoint remote = Unmapped(*link.remote);
-    const std::size_t bytes = remote.family == pp::adp::IpEndpoint::Family::V4 ? 4 : 16;
-    return remote.family == booked.at.family && remote.port == booked.at.port &&
-           std::equal(remote.addr.begin(), remote.addr.begin() + bytes, booked.at.addr.begin());
+    return SameAt(Unmapped(*link.remote), booked.at);
   }
 
   void PostAmpIo(std::function<void()> task) {

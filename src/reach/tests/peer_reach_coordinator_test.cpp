@@ -33,14 +33,29 @@ public:
   Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) override {
     std::lock_guard lock(mu);
     endpoints[peer_key] = multiaddr;
+    booked.erase(peer_key);
     return {};
   }
   Roe<void> RegisterUnprovenEndpoints(const std::string& peer_key,
                                       const std::vector<std::string>& multiaddrs) override {
     std::lock_guard lock(mu);
     endpoints[peer_key] = multiaddrs.front();
+    booked.erase(peer_key);
     unproven.insert(peer_key);
     return {};
+  }
+  /** Keys whose endpoint is booked behind (BookBehind): a dial tries it; it is not the key's own. */
+  std::set<std::string> booked;
+  bool IsDialableByOwnAddress(const std::string& peer_key) const override {
+    std::lock_guard lock(mu);
+    return endpoints.count(peer_key) > 0 && booked.count(peer_key) == 0;
+  }
+  std::optional<std::string> HeldMultiaddr(const std::string& peer_key) const override {
+    std::lock_guard lock(mu);
+    if (auto it = endpoints.find(peer_key); it != endpoints.end() && booked.count(peer_key) == 0) {
+      return it->second;
+    }
+    return std::nullopt;
   }
   /** Keys registered unproved (another's word, or a copy of what the book held). */
   std::set<std::string> unproven;
@@ -1008,6 +1023,26 @@ TEST_F(PeerReachCoordinatorTest, PreferDialKeyPrefersDialablePeerId) {
   EXPECT_EQ(reach_->PreferDialKey("account:peer", kPeer), kPeer);
   std::lock_guard lock(dial_->mu);
   EXPECT_EQ(dial_->endpoints[kPeer], kPrivateMa) << "a dialable PeerId keeps its own endpoint";
+}
+
+// A PeerId booked alone has no address of its own: the alias's is copied onto it, as onto one with none.
+TEST_F(PeerReachCoordinatorTest, PreferDialKeyCopiesAliasEndpointOntoAPeerIdBookedAlone) {
+  dial_->endpoints[kPeer] = kPrivateMa;
+  dial_->booked.insert(kPeer);
+  dial_->endpoints["account:peer"] = kPublicMa;
+  EXPECT_EQ(reach_->PreferDialKey("account:peer", kPeer), kPeer);
+  std::lock_guard lock(dial_->mu);
+  EXPECT_EQ(dial_->endpoints[kPeer], kPublicMa);
+  EXPECT_EQ(dial_->unproven.count(kPeer), 1u);
+}
+
+// An alias booked alone has no address of its own to copy: the PeerId gets none from it.
+TEST_F(PeerReachCoordinatorTest, PreferDialKeyCopiesNothingFromAnAliasBookedAlone) {
+  dial_->endpoints["account:peer"] = kPublicMa;
+  dial_->booked.insert("account:peer");
+  (void)reach_->PreferDialKey("account:peer", kPeer);
+  std::lock_guard lock(dial_->mu);
+  EXPECT_EQ(dial_->endpoints.count(kPeer), 0u) << "a booked address is not the alias's to give";
 }
 
 TEST_F(PeerReachCoordinatorTest, PreferDialKeyUsesPeerIdWhenNeitherDialable) {

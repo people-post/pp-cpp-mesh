@@ -89,7 +89,7 @@ CodedRoe<std::pair<std::string, std::string>, CircuitRefusal> NormalizeAmpCircui
     if (peer_id.empty()) {
       return RefusalFailure::Of(CircuitRefusal::BadRequest, "circuit target multiaddr missing peer id");
     }
-    const bool known = runtime.GetLinkSnapshot(peer_id).has_endpoint;
+    const bool known = runtime.GetLinkSnapshot(peer_id).has_own_endpoint;
     // The requester's word for where the target is: unproven (docs/PEER_REACH.md § 4.2a).
     if (auto registered = runtime.RegisterEndpoint(peer_id, target.target_multiaddr, pp::amp::AddressProof::Unproven);
         !registered) {

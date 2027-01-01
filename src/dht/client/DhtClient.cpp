@@ -333,7 +333,7 @@ void DhtClient::PingContact(const DhtContact& contact) {
       return;
     }
   }
-  if (!runtime_.GetLinkSnapshot(contact.peer_id).has_endpoint) {
+  if (!runtime_.GetLinkSnapshot(contact.peer_id).has_own_endpoint) {
     options.on_link = runtime_.ConnectedLinkFor(contact.peer_id);
     if (!options.on_link) {
       registered = runtime_.RegisterEndpoint(contact.peer_id, contact.multiaddr, kNotProved).isOk();
@@ -422,7 +422,7 @@ void DhtClient::PingCandidate(const DhtCandidate& candidate) {
     return;
   }
   // A hint's address, by the walk's rule for one: dialled when none is known for the peer, never in place of one.
-  const bool registered = !runtime_.GetLinkSnapshot(peer_id).has_endpoint;
+  const bool registered = !runtime_.GetLinkSnapshot(peer_id).has_own_endpoint;
   if (registered) {
     (void)runtime_.RegisterEndpoint(peer_id, candidate.multiaddr, kNotProved);
   }
@@ -1802,7 +1802,7 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
   if (note_table && !candidate.hint_addr.empty()) {
     if (const std::optional<DhtReachMark> mark = MarkOf(peer_key); mark && !HoldsAt(*mark, candidate.hint_addr)) {
       std::vector<std::string> put_back;
-      if (std::optional<std::string> before = runtime_.PreferredMultiaddr(peer_key)) {
+      if (std::optional<std::string> before = runtime_.HeldMultiaddr(peer_key)) {
         put_back.push_back(std::move(*before));
       }
       for (const std::string& at : mark->failed_at) {
@@ -1820,8 +1820,8 @@ void DhtClient::AskForPeer(const DhtLookupCandidate& candidate, const std::strin
     const pp::amp::PeerLinkSnapshot link = runtime_.GetLinkSnapshot(peer_key);
     // None known for the peer; or asked again after a failure (it may have moved): the hint's address is dialled
     // first. A hint is not signed, so it never stays in place of the address the peer was known at.
-    if (!link.has_endpoint || (candidate.after_failure && link.phase != pp::amp::PeerLinkPhase::Connected &&
-                               link.multiaddr != candidate.hint_addr)) {
+    if (!link.has_own_endpoint || (candidate.after_failure && link.phase != pp::amp::PeerLinkPhase::Connected &&
+                                   link.multiaddr != candidate.hint_addr)) {
       book(std::nullopt);
     }
   }

@@ -714,6 +714,33 @@ TEST_F(AmpCircuitHopReachPolicyTest, HopEnsureFallsThroughToCircuitAfterPunchWin
   EXPECT_TRUE(recording_->IsConnectedRelayed(harness_->peer_id_b));
 }
 
+// A hop booked alone (an address booked behind, v16.37) has no address of its own: the hop is not taken as reachable
+// by it, before the punch or after it, and the reach nests a link through the circuit.
+TEST_F(AmpCircuitHopReachPolicyTest, AHopBookedAloneIsReachedThroughTheCircuit) {
+  WarmAnswererAndOfferer("relay");
+  pp::adp::IpEndpoint dead = harness_->addr_b;
+  dead.port = static_cast<uint16_t>(dead.port + 1);
+  ASSERT_TRUE(
+      harness_->runtime_a->AppendEndpoint(harness_->peer_id_b, *pp::amp::FormatAdpMultiaddr(dead, harness_->peer_id_b))
+          .valueOr(false));
+  ASSERT_TRUE(recording_->GetLinkSnapshot(harness_->peer_id_b).has_endpoint);
+  ASSERT_FALSE(recording_->GetLinkSnapshot(harness_->peer_id_b).has_own_endpoint);
+
+  auto punch_calls = std::make_shared<int>(0);
+  auto reach = MakeReach(*recording_, Relays({"relay"}),
+                         [punch_calls](const std::string&, PeerReachRole, PunchIntroducerWalk::Done on_done) {
+                           ++(*punch_calls);
+                           on_done(PunchIntroducerWalk::Failure::Of(PunchIntroducerWalk::Err::NoPath, "no punch"));
+                         });
+  ReachWait ensure_wait;
+  reach->TryEnsureHopReachableAsync(harness_->peer_id_b, ensure_wait.Fn());
+  ensure_wait.PumpUntilDone(*harness_);
+  ASSERT_TRUE(ensure_wait.Ok()) << ensure_wait.Message();
+  EXPECT_EQ(*punch_calls, 1) << "not taken as reachable before the punch";
+  EXPECT_TRUE(hops_->Find(harness_->peer_id_b, pp::amp::kAmpCircuitCarrierProtocolId).has_value())
+      << "nor after it: nested through the circuit";
+}
+
 // The punch after a circuit miss goes toward the peer as its reach says (CircuitReachHints::role): a Peer by
 // default, a ThirdParty when the reach is for one.
 TEST_F(AmpCircuitHopReachPolicyTest, ThePunchAfterACircuitMissIsForWhomTheReachSays) {

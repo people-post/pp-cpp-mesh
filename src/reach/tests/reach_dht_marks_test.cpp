@@ -63,6 +63,8 @@ struct Node {
   bool silent = false;
   /** Every record is answered, whoever is asked for. */
   bool any_records = false;
+  /** A ping is answered as a participant; false: as a host that takes no part in the DHT. */
+  bool participant = true;
   std::vector<std::shared_ptr<pp::amp::ChannelSession>> sessions;
 };
 
@@ -152,7 +154,7 @@ public:
             common::Object answer;
             answer.set("req_id", request->getString("req_id").value_or(""));
             answer.set("version", int64_t{kDhtWireVersion});
-            answer.set("participant", true);
+            answer.set("participant", node.participant);
             const std::string op = request->getString("op").value_or("");
             if (op == "ping") {
               answer.set("op", "pong");
@@ -531,6 +533,177 @@ TEST(ReachDhtMarksTest, AMovedPeerHeldDownAtItsOldAddressIsAskedWhereAHintNamesI
   EXPECT_EQ(x->find_peer_asks, 1u) << "asked at E2";
   EXPECT_EQ(net.record.Facts(x->peer_id, 0).state, PeerReachState::Live);
   EXPECT_EQ(net.table->Find(x->peer_id)->multiaddr, e2) << "its answer moves the entry (NoteHeard)";
+}
+
+// A peer the dial book holds only an address booked behind for (appended, v16.37) has no address of its own: a hint's
+// address is dialled first, as for a peer with none, and the booked one is not.
+TEST(ReachDhtMarksTest, APeerBookedAloneIsAskedWhereAHintNamesIt) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  Node* x = net.AddServer(20);
+  net.MakeA({q});
+  const std::string booked = pp::amp::FormatAdpMultiaddr(OutsideAddress(21), x->peer_id).valueOr(""); // nobody
+  ASSERT_TRUE(net.a->runtime->AppendEndpoint(x->peer_id, booked).valueOr(false));
+  q->names = {{x->peer_id, x->ma}};
+  (void)net.Walk(MarksNet::Nobody(1));
+  EXPECT_GT(x->find_peer_asks, 0u) << "asked at the hint's address";
+  EXPECT_EQ(net.FailedDials(x->peer_id), 0u) << "not dialled at the booked address";
+}
+
+// A held-down peer asked elsewhere gets back what the book held as its own, and never an address booked behind: X,
+// held down at E and booked alone at B, is asked at E2 (nobody there); its book is put back at E, not B.
+TEST(ReachDhtMarksTest, AHeldDownPeerAskedElsewhereGetsNoBookedAddressBack) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  Node* x = net.AddNode(OutsideAddress(20));
+  x->io->SetDropRate(1.0);
+  net.MakeA({q});
+  const std::string e = x->ma;
+  const std::string e2 = pp::amp::FormatAdpMultiaddr(OutsideAddress(21), x->peer_id).valueOr("");
+  const std::string b = pp::amp::FormatAdpMultiaddr(OutsideAddress(22), x->peer_id).valueOr("");
+  ASSERT_TRUE(net.a->runtime->AppendEndpoint(x->peer_id, b).valueOr(false));
+  net.Mark(x->peer_id, e);
+  q->names = {{x->peer_id, e2}};
+  (void)net.Walk(MarksNet::Nobody(1));
+  ASSERT_EQ(net.client->OutboundStats().reach_held_asked_elsewhere, 1u) << "asked at E2";
+  EXPECT_EQ(net.a->runtime->HeldMultiaddr(x->peer_id), e) << "put back: E, where it is held down";
+}
+
+// A full bucket's oldest entry the dial book holds only an address booked behind for: the ping registers the entry's
+// own address, unproven, and asks it there, not at the booked one; it answers and stays.
+TEST(ReachDhtMarksTest, AFullBucketsOldestBookedAloneIsPingedAtItsEntrysAddress) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  net.MakeA({q}, /*k=*/1);
+  std::map<int, Node*> by_bucket;
+  Node* oldest = nullptr;
+  Node* newcomer = nullptr;
+  for (uint8_t i = 0; i < 40 && !newcomer; ++i) {
+    Node* node = net.AddServer(static_cast<uint8_t>(30 + i));
+    const int bucket = DhtBucketIndex(net.table->SelfKey(), *DhtKeyOfPeerId(node->peer_id));
+    if (const auto it = by_bucket.find(bucket); it != by_bucket.end()) {
+      oldest = it->second;
+      newcomer = node;
+    } else {
+      by_bucket[bucket] = node;
+    }
+  }
+  ASSERT_NE(newcomer, nullptr);
+  ASSERT_NE(net.client->NoteHeard(oldest->peer_id, oldest->ma), DhtRoutingTable::Heard::Rejected);
+  const std::string booked = pp::amp::FormatAdpMultiaddr(OutsideAddress(200), oldest->peer_id).valueOr(""); // nobody
+  ASSERT_TRUE(net.a->runtime->AppendEndpoint(oldest->peer_id, booked).valueOr(false));
+  net.clock->Advance(DhtClient::kQuietBeforePingMs + 1000);
+  EXPECT_EQ(net.client->NoteHeard(newcomer->peer_id, newcomer->ma), DhtRoutingTable::Heard::Pending);
+  net.PumpUntil([] { return false; }, 1000);
+  EXPECT_EQ(net.FailedDials(oldest->peer_id), 0u) << "not dialled at the booked address";
+  EXPECT_TRUE(net.table->Contains(oldest->peer_id)) << "it answered: it stays";
+  EXPECT_FALSE(net.table->Contains(newcomer->peer_id));
+}
+
+// A candidate the dial book holds only an address booked behind for is pinged at the address its hint named, as one
+// with none: it answers, and moves into the table.
+TEST(ReachDhtMarksTest, ACandidateBookedAloneIsPingedAtItsHintsAddress) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  Node* x = net.AddServer(20);
+  net.MakeA({q});
+  const std::string booked = pp::amp::FormatAdpMultiaddr(OutsideAddress(21), x->peer_id).valueOr(""); // nobody
+  ASSERT_TRUE(net.a->runtime->AppendEndpoint(x->peer_id, booked).valueOr(false));
+  ASSERT_EQ(net.table->NoteCandidate(x->peer_id, x->ma, q->peer_id, net.Now()), DhtRoutingTable::Noted::Added);
+  net.client->PingCandidatesIfDue();
+  net.PumpUntil([&] { return net.table->Contains(x->peer_id); }, 1000);
+  EXPECT_TRUE(net.table->Contains(x->peer_id)) << "pinged at the hint's address: it answered";
+  EXPECT_EQ(net.FailedDials(x->peer_id), 0u);
+}
+
+// A peer booked alone, asked at a hint's address where nobody answers: the walk's undo forgets what it registered and
+// leaves the booked address, dialled next (Amp v10.4; docs/PEER_REACH.md § 4.2c).
+TEST(ReachDhtMarksTest, AnAskAtADeadHintLeavesTheBookedAddress) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  Node* x = net.AddServer(20);
+  net.MakeA({q});
+  const std::string booked = pp::amp::FormatAdpMultiaddr(OutsideAddress(21), x->peer_id).valueOr(""); // nobody
+  const std::string dead = pp::amp::FormatAdpMultiaddr(OutsideAddress(23), x->peer_id).valueOr("");   // nobody
+  ASSERT_TRUE(net.a->runtime->AppendEndpoint(x->peer_id, booked).valueOr(false));
+  q->names = {{x->peer_id, dead}};
+  (void)net.Walk(MarksNet::Nobody(1));
+  net.PumpUntil([] { return false; }, 2000);
+  EXPECT_EQ(net.a->runtime->PreferredMultiaddr(x->peer_id).value_or("<none>"), booked);
+  EXPECT_TRUE(net.a->runtime->RemoveEndpoint(x->peer_id, booked)) << "still its booking's to take back";
+}
+
+// A candidate booked alone, pinged at a hint's address where nobody answers: the ping's undo leaves the booked address.
+TEST(ReachDhtMarksTest, ACandidatePingedAtADeadHintLeavesTheBookedAddress) {
+  MarksNet net;
+  Node* q = net.AddServer(2);
+  Node* x = net.AddServer(20);
+  net.MakeA({q});
+  const std::string booked = pp::amp::FormatAdpMultiaddr(OutsideAddress(21), x->peer_id).valueOr(""); // nobody
+  const std::string dead = pp::amp::FormatAdpMultiaddr(OutsideAddress(23), x->peer_id).valueOr("");   // nobody
+  ASSERT_TRUE(net.a->runtime->AppendEndpoint(x->peer_id, booked).valueOr(false));
+  ASSERT_EQ(net.table->NoteCandidate(x->peer_id, dead, q->peer_id, net.Now()), DhtRoutingTable::Noted::Added);
+  net.client->PingCandidatesIfDue();
+  net.PumpUntil([] { return false; }, 5000);
+  EXPECT_FALSE(net.table->Contains(x->peer_id)) << "nobody answered there";
+  EXPECT_EQ(net.a->runtime->PreferredMultiaddr(x->peer_id).value_or("<none>"), booked);
+  EXPECT_TRUE(net.a->runtime->RemoveEndpoint(x->peer_id, booked)) << "still its booking's to take back";
+}
+
+// A candidate whose hint names the very address booked for it, pinged where nobody answers: the ping registers the
+// address and its undo forgets it, and the booking holds it through both, booked before the ping or while it is out
+// (Amp v10.4; docs/PEER_REACH.md § 4.2c).
+TEST(ReachDhtMarksTest, ACandidatePingedAtItsBookedAddressWhereNobodyAnswersLeavesTheBooking) {
+  for (const bool booked_first : {true, false}) {
+    MarksNet net;
+    Node* q = net.AddServer(2);
+    Node* x = net.AddServer(20);
+    net.MakeA({q});
+    const std::string booked = pp::amp::FormatAdpMultiaddr(OutsideAddress(21), x->peer_id).valueOr(""); // nobody
+    if (booked_first) {
+      ASSERT_TRUE(net.a->runtime->AppendEndpoint(x->peer_id, booked).valueOr(false));
+    }
+    ASSERT_EQ(net.table->NoteCandidate(x->peer_id, booked, q->peer_id, net.Now()), DhtRoutingTable::Noted::Added);
+    net.client->PingCandidatesIfDue();
+    if (!booked_first) {
+      ASSERT_EQ(net.a->runtime->HeldMultiaddr(x->peer_id).value_or("<none>"), booked) << "the ping registered it";
+      ASSERT_TRUE(net.a->runtime->AppendEndpoint(x->peer_id, booked).valueOr(false)) << "held where it stands";
+    }
+    net.PumpUntil([] { return false; }, 5000);
+    EXPECT_FALSE(net.table->Contains(x->peer_id)) << booked_first << ": nobody answered there";
+    EXPECT_EQ(net.a->runtime->PreferredMultiaddr(x->peer_id).value_or("<none>"), booked) << booked_first;
+    EXPECT_EQ(net.a->runtime->HeldMultiaddr(x->peer_id), std::nullopt) << booked_first << ": the ping's went";
+    EXPECT_TRUE(net.a->runtime->RemoveEndpoint(x->peer_id, booked)) << booked_first << ": its booking's to end";
+    EXPECT_EQ(net.a->runtime->PreferredMultiaddr(x->peer_id), std::nullopt) << booked_first;
+  }
+}
+
+// The same where the peer answers at its booked address but takes no part in the DHT, so the table does not take it
+// in: the ping's undo forgets what it registered, and the booking holds the address.
+TEST(ReachDhtMarksTest, ACandidateThatAnswersAtItsBookedAddressButIsNotTakenInLeavesTheBooking) {
+  for (const bool booked_first : {true, false}) {
+    MarksNet net;
+    Node* q = net.AddServer(2);
+    Node* x = net.AddServer(20);
+    x->participant = false;
+    net.MakeA({q});
+    const std::string booked = x->ma;
+    if (booked_first) {
+      ASSERT_TRUE(net.a->runtime->AppendEndpoint(x->peer_id, booked).valueOr(false));
+    }
+    ASSERT_EQ(net.table->NoteCandidate(x->peer_id, booked, q->peer_id, net.Now()), DhtRoutingTable::Noted::Added);
+    net.client->PingCandidatesIfDue();
+    if (!booked_first) {
+      ASSERT_EQ(net.a->runtime->HeldMultiaddr(x->peer_id).value_or("<none>"), booked) << "the ping registered it";
+      ASSERT_TRUE(net.a->runtime->AppendEndpoint(x->peer_id, booked).valueOr(false)) << "held where it stands";
+    }
+    net.PumpUntil([] { return false; }, 2000);
+    EXPECT_FALSE(net.table->Contains(x->peer_id)) << booked_first << ": no part in the DHT";
+    EXPECT_EQ(net.FailedDials(x->peer_id), 0u) << booked_first << ": it answered";
+    EXPECT_EQ(net.a->runtime->PreferredMultiaddr(x->peer_id).value_or("<none>"), booked) << booked_first;
+    EXPECT_EQ(net.a->runtime->HeldMultiaddr(x->peer_id), std::nullopt) << booked_first << ": the ping's went";
+    EXPECT_TRUE(net.a->runtime->RemoveEndpoint(x->peer_id, booked)) << booked_first << ": its booking's to end";
+  }
 }
 
 // The same for a record A holds: a signed record naming the held-down entry elsewhere seeds it there.

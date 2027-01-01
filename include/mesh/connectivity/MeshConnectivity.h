@@ -18,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -351,6 +352,12 @@ public:
    */
   void HoldLookUpsAfterMissForTest(std::function<void(std::function<void()> go)> hold);
   /**
+   * Tests: this host's LAN IPv4 addresses, as the registration of a peer's listen addresses reads them (the LAN
+   * address kept beside a record, docs/PEER_REACH.md § 4.4), in place of its interfaces'; none (nullopt) reads the
+   * interfaces again. Any thread.
+   */
+  void SetLanIpv4HostsForTest(std::optional<std::vector<std::string>> hosts);
+  /**
    * Remember the relays `peer_id` names (a directory row's endpoint, a node's link: mesh-types RelayNames.h), kept as
    * NamedRelays keeps them; none forgets them. A mesh port's open to the peer tries them after the peer's addresses,
    * and before a DHT lookup (home-reach HR005). A DHT lookup registers what the peer's record names itself. Any thread.
@@ -526,6 +533,7 @@ private:
   ICircuitHopReach* test_circuit_reach_ = nullptr;
   mutable std::mutex test_hold_mu_;
   std::function<void(std::function<void()> go)> test_after_miss_hold_; // test_hold_mu_
+  std::optional<std::vector<std::string>> test_lan_ipv4_hosts_;        // test_hold_mu_
   /** Shared with the link listener, which lives as long as the Amp stack it was added to. */
   std::shared_ptr<PeerReachRecord> reach_record_ = std::make_shared<PeerReachRecord>();
   /** WatchDialMiss's watchers by peer; the reach record's listener holds it too (it outlives this). */

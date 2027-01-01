@@ -113,6 +113,50 @@ TEST(AmpLinkCallsOffLaneTest, ARegistrationIsRefusedAtOnceOrInTheBookAfterATurn)
   EXPECT_TRUE(links.GetLinkSnapshot(harness.peer_id_b).has_endpoint);
 }
 
+// A key booked alone (an appended address, v16.37) has no address of its own; a registration of it is read as the key's
+// own at once, before the book has it, and from the book after the turn. Through the disclosure gate, a peer outside
+// the audience has none either way.
+TEST(AmpLinkCallsOffLaneTest, ARegistrationOfAKeyBookedAloneIsItsOwnAtOnce) {
+  auto created = test::ChatHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto& harness = **created;
+  Links& links = harness.chat_a();
+  AddressDisclosureGate gate;
+  AddressDisclosurePolicy contacts_only;
+  contacts_only.audience = DirectAudience::Contacts;
+  gate.Publish(contacts_only);
+  DisclosureGatedPeerLinks gated(links, gate);
+  const std::string& peer = harness.peer_id_b;
+  const std::string booked = "/ip4/203.0.113.16/udp/9/adp/2/p2p/" + peer;
+  harness.runtime_a->PublishLinkState();
+  ASSERT_TRUE(links.AppendEndpoint(peer, booked).valueOr(false));
+  harness.runtime_a->PublishLinkState();
+  harness.PumpBoth();
+  ASSERT_TRUE(links.PublishedLinkSnapshot(peer).has_endpoint);
+  EXPECT_FALSE(links.PublishedLinkSnapshot(peer).has_own_endpoint) << "booked alone";
+  EXPECT_FALSE(links.GetLinkSnapshot(peer).has_own_endpoint);
+  EXPECT_EQ(links.PublishedHeldMultiaddr(peer), std::nullopt);
+  EXPECT_EQ(links.PublishedPreferredMultiaddr(peer), booked);
+
+  ASSERT_TRUE(static_cast<bool>(links.RegisterEndpoint(peer, harness.ma_b)));
+  EXPECT_FALSE(harness.runtime_a->HeldMultiaddr(peer).has_value()) << "posted: not in the book yet";
+  EXPECT_TRUE(links.PublishedLinkSnapshot(peer).has_own_endpoint) << "at once";
+  EXPECT_TRUE(links.GetLinkSnapshot(peer).has_own_endpoint);
+  EXPECT_EQ(links.PublishedHeldMultiaddr(peer), harness.ma_b);
+  EXPECT_FALSE(gated.PublishedLinkSnapshot(peer).has_own_endpoint) << "outside the audience";
+  EXPECT_FALSE(gated.GetLinkSnapshot(peer).has_own_endpoint);
+
+  harness.PumpBoth();
+  harness.runtime_a->PublishLinkState();
+  harness.PumpBoth();
+  EXPECT_EQ(harness.runtime_a->HeldMultiaddr(peer), harness.ma_b) << "in the book";
+  EXPECT_EQ(links.HeldMultiaddr(peer), harness.ma_b);
+  EXPECT_EQ(gated.HeldMultiaddr(peer), harness.ma_b);
+  EXPECT_EQ(gated.PublishedHeldMultiaddr(peer), harness.ma_b);
+  EXPECT_TRUE(links.PublishedLinkSnapshot(peer).has_own_endpoint);
+  EXPECT_TRUE(links.GetLinkSnapshot(peer).has_own_endpoint);
+}
+
 TEST(AmpLinkCallsOffLaneTest, OnTheLaneTheyRunAtOnce) {
   auto created = test::ChatHarness::Create();
   ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;

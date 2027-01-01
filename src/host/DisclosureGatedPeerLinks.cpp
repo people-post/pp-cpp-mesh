@@ -18,6 +18,10 @@ std::optional<std::string> DisclosureGatedPeerLinks::PreferredMultiaddr(const st
   return inner_.PreferredMultiaddr(peer_id);
 }
 
+std::optional<std::string> DisclosureGatedPeerLinks::HeldMultiaddr(const std::string& peer_id) const {
+  return inner_.HeldMultiaddr(peer_id);
+}
+
 Roe<void> DisclosureGatedPeerLinks::RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) {
   return inner_.RegisterEndpoint(peer_key, multiaddr); // booking an address discloses nothing
 }
@@ -43,6 +47,10 @@ Roe<bool> DisclosureGatedPeerLinks::AppendEndpoint(const std::string& peer_key, 
 
 bool DisclosureGatedPeerLinks::RemoveEndpoint(const std::string& peer_key, const std::string& multiaddr) {
   return inner_.RemoveEndpoint(peer_key, multiaddr);
+}
+
+bool DisclosureGatedPeerLinks::KeepEndpoint(const std::string& peer_key, const std::string& multiaddr) {
+  return inner_.KeepEndpoint(peer_key, multiaddr);
 }
 
 void DisclosureGatedPeerLinks::EnsureAssociation(const std::string& peer_key, LinkCb on_complete) {
@@ -96,6 +104,7 @@ MeshPeerLinkSnapshot DisclosureGatedPeerLinks::GetLinkSnapshot(const std::string
   MeshPeerLinkSnapshot snap = inner_.GetLinkSnapshot(peer_key);
   if (!MayDial(peer_key)) {
     snap.has_endpoint = false; // there is an address, but not one we may dial
+    snap.has_own_endpoint = false;
   }
   return snap;
 }
@@ -105,6 +114,7 @@ MeshPeerLinkSnapshot DisclosureGatedPeerLinks::PublishedLinkSnapshot(const std::
   // MayDial, from the published state: neither read waits for the lane.
   if (!gate_.AllowsDirect(peer_key) && !inner_.PublishedIsConnected(peer_key)) {
     snap.has_endpoint = false; // there is an address, but not one we may dial
+    snap.has_own_endpoint = false;
   }
   return snap;
 }
@@ -115,6 +125,10 @@ bool DisclosureGatedPeerLinks::PublishedIsConnected(const std::string& peer_key)
 
 std::optional<std::string> DisclosureGatedPeerLinks::PublishedPreferredMultiaddr(const std::string& peer_id) const {
   return inner_.PublishedPreferredMultiaddr(peer_id); // as PreferredMultiaddr: booking an address discloses nothing
+}
+
+std::optional<std::string> DisclosureGatedPeerLinks::PublishedHeldMultiaddr(const std::string& peer_id) const {
+  return inner_.PublishedHeldMultiaddr(peer_id);
 }
 
 bool DisclosureGatedPeerLinks::PublishedIsConnectedRelayed(const std::string& peer_id) const {

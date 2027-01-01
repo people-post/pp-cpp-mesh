@@ -63,7 +63,18 @@ public:
 
   virtual ~IChatPeerLinks() = default;
 
+  /**
+   * The address a dial of `peer_id` tries now, which may be one booked behind on another peer's word (AppendEndpoint):
+   * HeldMultiaddr for an address the key holds as its own.
+   */
   virtual std::optional<std::string> PreferredMultiaddr(const std::string& peer_id) const = 0;
+  /**
+   * Amp's HeldMultiaddr (v10.3): PreferredMultiaddr's answer over the addresses each key holds as its own, an address
+   * there by AppendEndpoint alone passed over. Default (fakes, which append nothing): PreferredMultiaddr.
+   */
+  virtual std::optional<std::string> HeldMultiaddr(const std::string& peer_id) const {
+    return PreferredMultiaddr(peer_id);
+  }
   virtual Roe<void> RegisterEndpoint(const std::string& peer_key, const std::string& multiaddr) = 0;
   /**
    * Replace dial candidates for `peer_key` (best-first). Amp's dial book probes with
@@ -100,6 +111,8 @@ public:
   }
   /** On the io lane: Amp's RemoveEndpoint (v10.2), an appended address taken back. Default (fakes): nothing taken. */
   virtual bool RemoveEndpoint(const std::string& /*peer_key*/, const std::string& /*multiaddr*/) { return false; }
+  /** On the io lane: Amp's KeepEndpoint (v10.3), an appended address kept as the key's own. Default: nothing kept. */
+  virtual bool KeepEndpoint(const std::string& /*peer_key*/, const std::string& /*multiaddr*/) { return false; }
 
   virtual void EnsureAssociation(const std::string& peer_key, LinkCb on_complete) = 0;
   virtual void OpenChannel(const std::string& peer_key, const std::string& protocol_id, pp::amp::ChannelPolicy policy,
@@ -177,6 +190,10 @@ public:
   /** PreferredMultiaddr and IsConnectedRelayed, published as above. */
   virtual std::optional<std::string> PublishedPreferredMultiaddr(const std::string& peer_id) const {
     return PreferredMultiaddr(peer_id);
+  }
+  /** HeldMultiaddr, published as above. */
+  virtual std::optional<std::string> PublishedHeldMultiaddr(const std::string& peer_id) const {
+    return HeldMultiaddr(peer_id);
   }
   virtual bool PublishedIsConnectedRelayed(const std::string& peer_id) const { return IsConnectedRelayed(peer_id); }
   /**

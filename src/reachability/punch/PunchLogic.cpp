@@ -242,7 +242,7 @@ void PublishPunchWinnerAddrs(pp::amp::AmpRuntime& runtime, const std::string& kn
   // Upserted under the PeerId: soft migration IsDialable reads endpoints_ by PeerId key.
   (void)runtime.RegisterEndpoint(known_peer_id, winner_multiaddr, pp::amp::AddressProof::Unproven);
   // If the authenticated link already sits under PeerId (A026), mirror its preferred addr too.
-  if (auto preferred = runtime.PreferredMultiaddr(known_peer_id)) {
+  if (auto preferred = runtime.HeldMultiaddr(known_peer_id)) {
     (void)runtime.RegisterEndpoint(known_peer_id, *preferred, pp::amp::AddressProof::Unproven);
   }
 }

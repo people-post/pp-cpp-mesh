@@ -34,6 +34,12 @@ struct MeshPeerLinkSnapshot {
   bool has_endpoint = false;
   bool carrier_backed = false;
   std::string multiaddr;
+  /**
+   * The key's own dial-book record holds an address that is not there by a booking alone (Amp's
+   * PeerLinkSnapshot::has_own_endpoint, v16.37; IDialRegistry::BookBehind). False by default, the safe side: a reader
+   * that finds none finds or registers an address again, and never skips doing so.
+   */
+  bool has_own_endpoint = false;
 };
 
 MeshPeerLinkSnapshot ToMeshPeerLinkSnapshot(const pp::amp::PeerLinkSnapshot& snap);
