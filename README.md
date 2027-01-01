@@ -115,10 +115,12 @@ punch, reachability) and the chat port are the mesh's own since v12 (`internal/`
     never a direct one. Both answer a `MeshPortChannel`: the channel and the link's kind (`PeerLinkKind`: direct,
     punched, relayed).
   - **A peer with no address** (v11.3): an open and `Warm` look it up in the DHT first and register what its record
-    holds — the prefetch a product did before an invite — as `MeshHopPolicy::dht_lookup` says (`Early`, the default;
-    `AfterMiss`: only after a reach to it missed; `Off`; docs/DHT.md § 8.4). A lookup refused at the DHT's cap is not
-    looked at, never a miss of the peer. `MeshConnectivity::LookUpPeer(peer_id, done)` is the same step for a caller with no port; `done` is told
-    once — false when no address was learned, also when the wiring is invalidated or the mesh stops first (v11.4.1).
+    holds — the prefetch a product did before an invite; an open toward a peer booked alone dials its booked address at
+    once and looks it up beside the reach (v16.38.0, docs/PEER_REACH.md § 4.2c) — as `MeshHopPolicy::dht_lookup` says
+    (`Early`, the default; `AfterMiss`: only after a reach to it missed; `Off`; docs/DHT.md § 8.4). A lookup refused at
+    the DHT's cap is not looked at, never a miss of the peer. `MeshConnectivity::LookUpPeer(peer_id, done)` is the same
+    step for a caller with no port; `done` is told once — false when no address was learned, also when the wiring is
+    invalidated or the mesh stops first (v11.4.1).
 - **v12**: `RegisterEndpoints(peer_key, multiaddrs)` (best first); `PublishLinkState()` — Amp
   publishes its link state, so link-state reads off the io lane (a port's, the guest's) never wait for its turn; kept
   across Stop and Start; `FindPeerRecord(peer_id, done)` — a DHT lookup that hands back the record (`PeerRecordRoe`),

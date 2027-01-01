@@ -57,7 +57,10 @@ using MeshPortOpenCb = std::function<void(MeshPortOpenRoe)>;
  * Before reaching a peer it has no address for, an open (and Warm) looks the peer up in the DHT and registers what
  * its record holds (`MeshConnectivity::LookUpPeerFound`), as the host's policy says (`MeshHopPolicy::dht_lookup`,
  * docs/DHT.md § 8.4): `Early` before the reach and after a miss, `AfterMiss` only after a miss (a peer with nothing to
- * try is one at once), `Off` never; one lookup an open. A lookup the DHT refuses here (its lookups in flight at their
+ * try is one at once), `Off` never; one lookup an open. An open toward a peer booked alone
+ * (`IDialRegistry::BookBehind`, no address of its own) dials the booked address at once and looks the peer up beside
+ * its reach instead (v16.38.0, docs/PEER_REACH.md § 4.2c); Warm, with no reach to look beside, looks it up first as any
+ * peer with no address of its own. A lookup the DHT refuses here (its lookups in flight at their
  * cap, `ConcurrencyLimit`) is not looked at, never a miss of the peer: it does not count as the open's lookup, nothing
  * is kept against the peer, and the next reach asks again. Under `MeshHopPolicy::helper_as_carrier` Lower, the reach
  * after the open's own lookup walks the helper that found the peer after the other relays of its band
