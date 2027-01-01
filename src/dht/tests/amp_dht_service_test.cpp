@@ -524,6 +524,81 @@ TEST(AmpDhtProtocolTest, AnAnsweringHintTheTableDoesNotTakeLeavesTheDialBook) {
   node_r.Stop();
 }
 
+// The host's own walk for its target, a peer that does not take part (it answers, the table does not take it) and
+// whose record names another of its addresses than the one it is asked at: the address it answered at stays, as the
+// walk's target's (docs/DHT.md § 4.2).
+TEST(AmpDhtProtocolTest, AnAnsweringTargetStaysWhereItAnsweredThoughItsRecordNamesElsewhere) {
+  auto created = pp::mesh::test::AmpMeshTripleHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto h = std::move(*created);
+  ASSERT_TRUE(static_cast<bool>(h->runtime_a->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_b->RegisterEndpoint(h->peer_id_r, h->ma_r)));
+  auto elsewhere = pp::amp::FormatAdpMultiaddr(pp::adp::IpEndpoint::V4(10, 0, 0, 9, 2999), h->peer_id_b);
+  ASSERT_TRUE(static_cast<bool>(elsewhere));
+
+  AmpDhtProtocol node_a(*h->runtime_a);
+  AmpDhtProtocol node_r(*h->runtime_r);
+  // B steps by the harness's time, so its next publish falls due as that time goes.
+  AmpDhtProtocol node_b(*h->runtime_b, {}, DhtClocks{.steady_ms = [clock = h->clock] { return clock->NowMs(); }});
+  const auto config = [](const std::string& peer_id, const std::string& ma, const pp::amp::MshIdentity& id,
+                         std::vector<std::string> query_peers) {
+    AmpDhtProtocolConfig cfg;
+    cfg.local_peer_id = peer_id;
+    cfg.listen_multiaddrs = {ma};
+    cfg.device_signing_secret = id.ml_dsa_secret_key;
+    cfg.device_signing_public = id.ml_dsa_public_key;
+    cfg.query_peer_keys = std::move(query_peers);
+    cfg.participate = true;
+    return cfg;
+  };
+  node_r.Configure(config(h->peer_id_r, h->ma_r, h->relay, {}));
+  node_r.Start();
+  AmpDhtProtocolConfig cfg_b = config(h->peer_id_b, h->ma_b, h->bob, {h->peer_id_r});
+  node_b.Configure(cfg_b);
+  node_b.Start();
+  h->PumpUntil([&]() { return node_r.RoutingTable().Contains(h->peer_id_b); }, 4000);
+  ASSERT_TRUE(node_r.RoutingTable().Contains(h->peer_id_b));
+  // It says it is elsewhere now: its next record names only that address.
+  cfg_b.listen_multiaddrs = {*elsewhere};
+  node_b.Configure(cfg_b);
+  const auto r_holds_elsewhere = [&]() {
+    const std::optional<PeerRoutingRecord> held = node_r.LocalRecord(h->peer_id_b);
+    return held && held->multiaddrs == std::vector<std::string>{*elsewhere};
+  };
+  for (int i = 0; i < 20 && !r_holds_elsewhere(); ++i) {
+    h->runtime_b->IoExecutor()->RunAndWait([&] { node_b.Tick(); }); // its step, on its io lane
+    h->PumpUntil(r_holds_elsewhere, 500);
+  }
+  ASSERT_EQ(node_r.LocalRecord(h->peer_id_b).value_or(PeerRoutingRecord{}).multiaddrs,
+            std::vector<std::string>{*elsewhere});
+  cfg_b.participate = false; // still answers a walk, as one not taking part
+  node_b.Configure(cfg_b);
+  node_a.Configure(config(h->peer_id_a, h->ma_a, h->alice, {h->peer_id_r}));
+  node_a.Start();
+  h->PumpUntil([&]() { return false; }, 1000);
+
+  const auto find = [&](bool after_miss) {
+    SettledWait<DhtFindPeerResult, AmpDhtProtocol::Failure> wait;
+    auto settle = [&wait](AmpDhtProtocol::FindPeerRoe result) { wait.Finish(std::move(result)); };
+    after_miss ? node_a.FindPeerAfterMiss(h->peer_id_b, settle) : node_a.FindPeer(h->peer_id_b, settle);
+    h->PumpUntil([&]() { return wait.IsSettled(); }, 4000);
+    return wait.IsSettled();
+  };
+  ASSERT_TRUE(find(/*after_miss=*/false));
+  const uint64_t asked_before = node_b.Stats().inbound_find_peer;
+  ASSERT_TRUE(find(/*after_miss=*/true));
+  ASSERT_GT(node_b.Stats().inbound_find_peer, asked_before) << "B was asked for itself";
+  ASSERT_EQ(node_a.LocalRecord(h->peer_id_b).value_or(PeerRoutingRecord{}).multiaddrs,
+            std::vector<std::string>{*elsewhere})
+      << "the record A holds does not name where B answered";
+  ASSERT_FALSE(node_a.RoutingTable().FindKnown(h->peer_id_b).has_value()) << "not taking part: not in the table";
+  EXPECT_EQ(h->runtime_a->PreferredMultiaddr(h->peer_id_b).value_or(""), h->ma_b) << "the target's address stays";
+
+  node_a.Stop();
+  node_b.Stop();
+  node_r.Stop();
+}
+
 // A peer the host's own walk asked at a hint's address that does not serve the DHT (any more): the dial there linked,
 // the ask is refused. The address the link stands on stays in the dial book (docs/DHT.md § 4.2).
 TEST(AmpDhtProtocolTest, AHintWhoseDialLinkedStaysThoughTheAskFailed) {
