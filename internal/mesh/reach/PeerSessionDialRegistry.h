@@ -227,27 +227,30 @@ public:
 
   Roe<DialBooking> BookBehind(const std::string& peer_id, const std::string& multiaddr,
                               std::chrono::milliseconds most) override {
-    if (peer_id.empty()) {
-      return Error("dial registry: book behind: no peer");
-    }
     if (most <= std::chrono::milliseconds::zero()) {
       return Error("dial registry: book behind: a time of 0 or less");
     }
-    const auto parsed = pp::amp::ParseAdpMultiaddr(multiaddr);
-    if (!parsed || parsed->IsHostname()) {
-      return Error("dial registry: book behind: not an ADP address with an IP");
-    }
-    if (parsed->peer_id != peer_id) {
-      return Error("dial registry: book behind: the address names another peer");
-    }
+    // A hostname, and what no peer is reached at from here, are not usable (the punch paths' rule).
     if (!IsUsableAdpListen(multiaddr)) {
       return Error("dial registry: book behind: the address is not usable from here");
+    }
+    const auto parsed = pp::amp::ParseAdpMultiaddr(multiaddr);
+    if (!parsed || parsed->peer_id.empty() || parsed->peer_id != peer_id) {
+      return Error("dial registry: book behind: the address does not name the peer");
+    }
+    // An IPv4-mapped address is read as its IPv4 one, by the same rule.
+    const pp::adp::IpEndpoint at = Unmapped(parsed->endpoint);
+    if (at.family != parsed->endpoint.family) {
+      const auto as_ipv4 = pp::amp::FormatAdpMultiaddr(at, peer_id);
+      if (!as_ipv4 || !IsUsableAdpListen(*as_ipv4)) {
+        return Error("dial registry: book behind: the address is not usable from here");
+      }
     }
     if (!amp_links_ || !post_after_) {
       return Error("dial registry not available");
     }
     most = std::min(most, kBookBehindMost);
-    auto booked = std::make_shared<Booked>(Booked{peer_id, multiaddr, Unmapped(parsed->endpoint), amp_links_});
+    auto booked = std::make_shared<Booked>(Booked{peer_id, multiaddr, at, amp_links_});
     {
       std::lock_guard lock(behind_->mu);
       if (behind_->open >= kBookBehindOpen) {
