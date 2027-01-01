@@ -273,7 +273,7 @@ public:
         return;
       }
       const Roe<bool> added = booked->links->AppendEndpoint(booked->peer_id, booked->multiaddr);
-      booked->added = booked->added || (added && *added); // another booking's end may have passed it on already
+      booked->added = added && *added; // PassOn takes only an appended booking: none has passed this one anything yet
       booked->appended = true;
       post_after(most, [weak, booked]() {
         if (const auto behind = weak.lock()) {

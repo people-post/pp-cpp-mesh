@@ -136,7 +136,8 @@ public:
     snap.has_own_endpoint = HeldMultiaddr(peer_key).has_value();
     return snap;
   }
-  bool IsConnected(const std::string&) const override { return false; }
+  std::set<std::string> connected;
+  bool IsConnected(const std::string& peer_key) const override { return connected.count(peer_key) > 0; }
   bool IsReachable(const std::string&) const override { return false; }
   void MarkWarm(const std::string&) override {}
   void WhenChannelOpen(const std::string&, uint32_t, int64_t, std::function<void(bool ok)> done) override {
@@ -219,6 +220,39 @@ TEST(DialBookBehindTest, ABookingEndedWhileAnotherOfItsAddressIsOpenLeavesItToTh
   second->End();
   EXPECT_FALSE(bench.links.Holds(kPeer, At("203.0.113.5"))) << "taken back at the second's end";
   EXPECT_EQ(bench.links.removes, 1);
+}
+
+// Two peers booked at one IP and port, each address naming its own peer: each address goes at its own booking's end,
+// never passed on to the other peer's booking.
+TEST(DialBookBehindTest, TwoPeersBookedAtOneIpAndPortEachTakeTheirOwnBack) {
+  Bench bench;
+  auto mine = bench.Book(At("203.0.113.5"));
+  auto theirs = bench.Book(At("203.0.113.5", 4001, kOther), 30s, kOther);
+  ASSERT_TRUE(mine && theirs);
+  mine->End();
+  EXPECT_FALSE(bench.links.Holds(kPeer, At("203.0.113.5"))) << "taken back at its own end";
+  EXPECT_TRUE(bench.links.Holds(kOther, At("203.0.113.5", 4001, kOther)));
+  theirs->End();
+  EXPECT_FALSE(bench.links.Holds(kOther, At("203.0.113.5", 4001, kOther)));
+  EXPECT_EQ(bench.links.removes, 2);
+}
+
+// A booking on new links (SetAmpLinks with no EndBookings) and one of the same address open on the old: the new one's
+// end takes its address back from the new links, never passing it to the booking on the old ones.
+TEST(DialBookBehindTest, ABookingOnNewLinksTakesItsAddressBackThoughOneOnTheOldIsOpen) {
+  Bench bench;
+  auto old_one = bench.Book(At("203.0.113.5"));
+  ASSERT_TRUE(old_one);
+  BookLinks other;
+  bench.registry->SetAmpLinks(&other);
+  auto new_one = bench.Book(At("203.0.113.5"));
+  ASSERT_TRUE(new_one);
+  ASSERT_TRUE(other.Holds(kPeer, At("203.0.113.5")));
+  new_one->End();
+  EXPECT_FALSE(other.Holds(kPeer, At("203.0.113.5"))) << "taken back from the new links at its own end";
+  EXPECT_EQ(other.removes, 1);
+  old_one->End();
+  EXPECT_EQ(bench.links.removes, 0) << "the old links are no longer the registry's";
 }
 
 /** A registry whose io lane is in the test's hand: each task waits in `lane` until the test runs it. */
@@ -325,6 +359,10 @@ TEST(DialBookBehindTest, TheRegistrysReadsOfTheKeysOwnAddressPassOverABookedOne)
   EXPECT_TRUE(bench.registry->IsDialable(kPeer));
   EXPECT_EQ(bench.registry->HeldMultiaddr(kPeer), std::nullopt);
   EXPECT_FALSE(bench.registry->IsDialableByOwnAddress(kPeer));
+  bench.links.connected.insert(kPeer);
+  EXPECT_TRUE(bench.registry->IsDialableByOwnAddress(kPeer)) << "connected: yes";
+  EXPECT_EQ(bench.registry->HeldMultiaddr(kPeer), std::nullopt);
+  bench.links.connected.erase(kPeer);
   ASSERT_TRUE(bench.links.RegisterEndpoint(kPeer, At("203.0.113.9")));
   EXPECT_EQ(bench.registry->HeldMultiaddr(kPeer), std::optional<std::string>(At("203.0.113.9")));
   EXPECT_TRUE(bench.registry->IsDialableByOwnAddress(kPeer));

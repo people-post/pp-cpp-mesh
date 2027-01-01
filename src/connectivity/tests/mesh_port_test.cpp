@@ -3102,6 +3102,26 @@ TEST_F(MeshPortTest, ARecordNamingNoLanAddressKeepsTheLanAddressThePeerIsDialled
   EXPECT_EQ(net.a.connectivity.Dial()->PreferredMultiaddr(net.peer), on_lan);
 }
 
+// The same keep through the test seam, on every host: this host's LAN named as 10.255.254.1, B registered at
+// 10.255.254.2 (nobody there), and B's record naming its loopback address alone; the LAN address stays, first.
+TEST_F(MeshPortTest, ARecordNamingNoLanAddressKeepsTheLanAddressTheSeamNames) {
+  BesideTheReach net;
+  ASSERT_TRUE(net.Start());
+  net.a.connectivity.SetLanIpv4HostsForTest(std::vector<std::string>{"10.255.254.1"});
+  const std::string on_lan = AtHost("10.255.254.2", net.b.LoopbackMultiaddr());
+  ASSERT_TRUE(net.a.connectivity.Dial()->RegisterEndpoints(net.peer, {on_lan}));
+  ASSERT_TRUE(net.RegisteredAt(on_lan));
+  ASSERT_TRUE(StoreOwnRecord(net.b, net.s, 1000, 60, {net.b.LoopbackMultiaddr()}));
+  auto answers = std::make_shared<FoundAnswers>();
+  net.a.connectivity.LookUpPeerAfterMiss(
+      net.peer, [answers](MeshConnectivity::PeerLookUp found) { answers->Fn()(std::move(found)); });
+  const auto found = answers->Wait(10s);
+  ASSERT_TRUE(found.has_value());
+  ASSERT_TRUE(found->known) << "registered";
+  EXPECT_EQ(net.a.connectivity.Dial()->PreferredMultiaddr(net.peer), on_lan) << "kept, and first";
+  EXPECT_EQ(net.a.connectivity.Dial()->HeldMultiaddr(net.peer), on_lan);
+}
+
 // A private address off this host's LAN is not kept beside a record that names no LAN address: there it can be another
 // host (docs/PEER_REACH.md § 4.4). B is dialled at one, and its record's address takes its place.
 TEST_F(MeshPortTest, ARecordNamingNoLanAddressKeepsNoPrivateAddressOffTheLan) {
