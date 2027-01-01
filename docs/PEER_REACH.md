@@ -388,15 +388,20 @@ A host told where a peer may be by another peer (a message naming an address) bo
   paths' rule (`IsUsableAdpListen`: the unspecified address, 127.0.0.1, ::1, link-local, 192.168.122.0/24; an
   IPv4-mapped address read as its IPv4 one); `most` of 0 or less.
 - **How many.** 64 bookings open at once on a registry (`kBookBehindOpen`) and 4 for one peer (`kBookBehindPerPeer`);
-  one more is refused until one ends. A booking holds its place until it ends.
+  one more is refused until one ends. A booking holds its place until it ends, and its end gives the place back
+  whatever the links: only the taking back needs the links it was made on.
+- **Amp's book refuses.** The booking is returned before Amp's dial book takes the address, on the io lane. Refused
+  there (the peer's 16 candidates full, a new peer in a full book), it holds nothing and counts until its end.
 - **The backoff.** Taking back a peer's only address lets the peer go from the dial book with its backoff, so a peer
   booked again right after a failed dial to its last booking is dialled at once. These bounds (64, 4, 60 s) are what
   limit how often another peer's word makes this host dial an address.
-- **The registry goes first.** A booking open when its registry goes (a reset, the mesh's stop) is left in the
-  dial book; its end and its time running out do nothing.
+- **A reset.** `MeshConnectivity::ResetDialRegistry`, with the transport running, ends the open bookings while the
+  links are set: what each added is taken back as at any end. At the mesh's stop the dial book goes with the
+  transport; a booking open then is not taken back, and its end and its time running out do nothing.
 
 Bench: `DialBookBehindTest.*`, `MeshPortTest.ABookingBehindGoesAfterWhatTheKeyHoldsAndItsEndTakesItBack`,
-`MeshPortTest.APeerBookedAgainRightAfterItsBookingsDialFailedIsDialledAtOnce`.
+`MeshPortTest.APeerBookedAgainRightAfterItsBookingsDialFailedIsDialledAtOnce`,
+`MeshPortTest.AResetOfTheDialRegistryTakesBackWhatItsBookingsAdded`.
 
 ### 4.3 Retry
 

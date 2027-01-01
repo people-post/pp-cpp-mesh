@@ -157,8 +157,13 @@ public:
    * `peer_id` (an empty one included); an address not usable from here, by the punch paths' rule (IsUsableAdpListen:
    * the unspecified address, 127.0.0.1, ::1, link-local, 192.168.122.0/24; an IPv4-mapped address read as its IPv4
    * one); `most` of 0 or less (a longer one is held to kBookBehindMost); a registry with kBookBehindOpen bookings open,
-   * or kBookBehindPerPeer for this peer. A booking open when the registry goes (a reset, the mesh's stop) is
-   * not taken back. Any thread. Default: refused.
+   * or kBookBehindPerPeer for this peer.
+   *
+   * The booking is returned before Amp's dial book takes the address, on the io lane: refused there (the peer's
+   * candidates full, a new peer in a full book), it holds nothing and counts until its end. An end stops the counting
+   * whatever the links; only the taking back needs the links it was made on. A reset of the registry with the
+   * transport running ends the open bookings, as above; a booking open at the mesh's stop is not taken back. Any
+   * thread. Default: refused.
    */
   virtual Roe<DialBooking> BookBehind(const std::string& /*peer_id*/, const std::string& /*multiaddr*/,
                                       std::chrono::milliseconds /*most*/) {

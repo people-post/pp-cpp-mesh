@@ -209,7 +209,10 @@ public:
    * most for the lane's turn (unpublished link state), so the caller must not hold the lane: never call it from there.
    */
   void InvalidateAsyncOps();
-  /** Dial registry (capability refresh); Wire makes a new one. */
+  /**
+   * Dial registry (capability refresh); Wire makes a new one. Its open bookings (IDialRegistry::BookBehind) end first,
+   * while the links are set: what each added is taken back unless the peer's direct link stands at it.
+   */
   void ResetDialRegistry();
   /** After the mesh stopped: dial registry and circuit reach (they referenced its links / tunnel). */
   void ResetAfterMeshStop();
