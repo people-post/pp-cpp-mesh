@@ -7,7 +7,12 @@
 
 namespace pp::mesh {
 
-/** True when `ma` is a parseable ADP multiaddr with a dialable host (not wildcard/loopback/link-local). */
+/**
+ * True when `ma` is a parseable ADP multiaddr with an IP address a peer can be reached at. Refused: a hostname; the
+ * unspecified address (0.0.0.0, ::); loopback (127.0.0.0/8, ::1); link-local (169.254.0.0/16, fe80::/10); the
+ * virtual bridge network 192.168.122.0/24. Judged by the address as parsed, so every spelling of one address is
+ * judged alike, and an IPv4 address carried in IPv6 (::ffff:a.b.c.d) is judged as that IPv4 address.
+ */
 bool IsUsableAdpListen(const std::string& ma);
 
 /** Observed Amp ADP listen candidates used for ch0 advertise and punch. */

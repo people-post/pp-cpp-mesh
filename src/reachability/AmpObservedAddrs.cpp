@@ -3,6 +3,8 @@
 #include "amp/link/AdpMultiaddr.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <unordered_set>
 
 namespace pp::mesh {
@@ -18,21 +20,41 @@ void AppendUnique(std::vector<std::string>& out, std::unordered_set<std::string>
 } // namespace
 
 bool IsUsableAdpListen(const std::string& ma) {
-  if (ma.empty() || !pp::amp::ParseAdpMultiaddr(ma)) {
+  if (ma.empty()) {
     return false;
   }
-  const std::string host = IpHostFromMultiaddrPrefix(ma);
-  if (host.empty() || host == "0.0.0.0" || host == "::" || host == "127.0.0.1" || host == "::1") {
+  const auto parsed = pp::amp::ParseAdpMultiaddr(ma);
+  if (!parsed || parsed->IsHostname()) {
     return false;
   }
-  // Link-local / APIPA / virbr dogfood nets — never publish or dial.
-  if (IsLikelyUndialableLanIpv4(host)) {
-    return false;
+  // Judged by the address the parser reads, so every spelling of one address is judged alike.
+  const auto& a = parsed->endpoint.addr;
+  const bool v6 = parsed->endpoint.family == pp::adp::IpEndpoint::Family::V6;
+  const bool mapped =
+      v6 && std::all_of(a.begin(), a.begin() + 10, [](uint8_t b) { return b == 0; }) && a[10] == 0xff && a[11] == 0xff;
+  if (v6 && !mapped) {
+    const bool zero_to_15 = std::all_of(a.begin(), a.begin() + 15, [](uint8_t b) { return b == 0; });
+    if (zero_to_15 && (a[15] == 0 || a[15] == 1)) {
+      return false; // :: and ::1
+    }
+    return !(a[0] == 0xfe && (a[1] & 0xc0) == 0x80); // fe80::/10
   }
-  if (host.rfind("fe80:", 0) == 0 || host.rfind("FE80:", 0) == 0) {
-    return false;
+  // IPv4, or IPv4 carried in IPv6 (::ffff:a.b.c.d) read as that IPv4 address.
+  const std::size_t at = mapped ? 12 : 0;
+  const uint8_t b0 = a[at];
+  const uint8_t b1 = a[at + 1];
+  const uint8_t b2 = a[at + 2];
+  const uint8_t b3 = a[at + 3];
+  if (b0 == 0 && b1 == 0 && b2 == 0 && b3 == 0) {
+    return false; // 0.0.0.0
   }
-  return true;
+  if (b0 == 127) {
+    return false; // 127.0.0.0/8
+  }
+  if (b0 == 169 && b1 == 254) {
+    return false; // link-local 169.254.0.0/16
+  }
+  return !(b0 == 192 && b1 == 168 && b2 == 122); // the virtual bridge network 192.168.122.0/24
 }
 
 namespace {
