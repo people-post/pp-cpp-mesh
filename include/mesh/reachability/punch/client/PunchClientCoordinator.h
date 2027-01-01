@@ -55,6 +55,7 @@ public:
   /**
    * H012 / L3.25d: burst-dial peer candidates without an Amp introducer Session.
    * Caller exchanged addrs + window over call-control (`call_punch_*`).
+   * `on_done` runs once, on the lane or before this returns; a call that Stop overtakes may drop it uncalled.
    */
   void TrySignalingPunchBurstAsync(const std::vector<std::string>& peer_addrs, std::function<void(PunchRoe)> on_done,
                                    int window_ms = 2000);

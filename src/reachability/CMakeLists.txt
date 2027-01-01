@@ -11,6 +11,7 @@ set(_sources
   punch/PunchLogic.cpp
   punch/PunchBurst.cpp
   punch/PunchLinkOps.cpp
+  punch/PunchTargetAdmission.cpp
   punch/serve/PunchServer.cpp
   punch/client/PunchClientCoordinator.cpp
   MobileEphemeralListenGate.cpp)

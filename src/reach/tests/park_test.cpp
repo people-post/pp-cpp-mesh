@@ -1,4 +1,6 @@
 #include "mesh/testing/park_harness.h"
+#include "amp/link/AmpStack.h"
+#include "mesh/host/MeshHostInternal.h"
 #include "mesh/types/ServiceLoad.h"
 
 #include <gtest/gtest.h>
@@ -350,5 +352,47 @@ TEST(ParkTest, AReconnectReParksOnlyAHostThatWantsParking) {
   }
 }
 
+// The walk is staggered: a seed's address the surface booked when the walk started can be gone from the dial book
+// by the time the walk reaches it (a job put its book back). The walk books it again right before it dials it.
+TEST(ParkTest, TheWalkBooksASeedAgainBeforeItDialsIt) {
+  auto bench = MakeBench();
+  ASSERT_NE(bench, nullptr);
+  auto live = bench->AddRelay(RelayKind::Answers);
+  auto gone = bench->AddRelay(RelayKind::Unreachable);
+  ASSERT_TRUE(live && gone);
+  bench->SetLastGoodRelays({*gone}); // dialled first: the live one waits behind it by the stagger
+
+  bench->Park().ReserveOnBootstrapSeeds();
+  bench->RunUntil([] { return false; }, 300);
+  ASSERT_FALSE(bench->ParkedOn(*live));
+  bench->PhoneForgetsAddressOf(*live);
+  EXPECT_TRUE(bench->RunUntil([&] { return bench->ParkedOn(*live); }, 10'000));
+}
+
+// A park redials a seed that refused its first dial; the seed's address may have left the dial book while that dial
+// was out, so the redial books it again first.
+TEST(ParkTest, ARedialBooksTheSeedAgain) {
+  auto bench = MakeBench();
+  ASSERT_NE(bench, nullptr);
+  auto seed = bench->AddRelay(RelayKind::Answers);
+  ASSERT_TRUE(seed);
+  MeshHost* relay = bench->RelayHost(*seed);
+  ASSERT_NE(relay, nullptr);
+  int asked = 0;
+  MeshHostInternal::Amp(*relay)->Runtime().SetInboundAdmission([&] {
+    if (asked++ > 0) {
+      return true;
+    }
+    bench->PhoneForgetsAddressOf(*seed); // while the first dial is out
+    return false;                        // busy for a moment: a refusal, which a park redials
+  });
+
+  std::optional<bool> parked;
+  bench->Park().EnsureBootstrapSeedParkedAsync([&](bool ok) { parked = ok; }, 12'000);
+  ASSERT_TRUE(bench->RunUntil([&] { return parked.has_value(); }, 15'000));
+  EXPECT_TRUE(*parked);
+  EXPECT_GE(asked, 2) << "no redial reached the seed";
+  EXPECT_TRUE(bench->RunUntil([&] { return bench->ParkedOn(*seed); }, 3000));
+}
 } // namespace
 } // namespace pp::mesh

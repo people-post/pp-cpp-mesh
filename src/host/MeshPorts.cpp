@@ -479,7 +479,8 @@ private:
   /**
    * A registration answered and posted, not yet in the book: a read right after it (the send that follows) sees its
    * endpoint, and what it then posts runs after the registration. Kept until a read finds the endpoint itself, or for
-   * kPendingFor at most.
+   * kPendingFor at most. So an entry can outlive a registration the book refused, or an unregister that landed after
+   * it: for up to kPendingFor a read sees an endpoint the book does not hold, and the dial it decides finds none.
    */
   struct PendingEndpoint {
     std::string multiaddr;
