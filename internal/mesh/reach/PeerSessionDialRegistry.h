@@ -6,12 +6,19 @@
 #include "mesh/l4/circuit/client/AmpCircuitHopRegistry.h"
 #include "mesh/reach/DialCut.h"
 #include "mesh/reach/MeshReachPorts.h"
+#include "mesh/reachability/AmpObservedAddrs.h"
+
+#include "amp/link/AdpMultiaddr.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -21,14 +28,24 @@ namespace pp::mesh {
 class PeerSessionDialRegistry final : public IDialRegistry {
 public:
   PeerSessionDialRegistry() = default;
+  PeerSessionDialRegistry(const PeerSessionDialRegistry&) = delete;
+  PeerSessionDialRegistry& operator=(const PeerSessionDialRegistry&) = delete;
 
-  void SetAmpLinks(IChatPeerLinks* amp_links) { amp_links_ = amp_links; }
+  void SetAmpLinks(IChatPeerLinks* amp_links) {
+    amp_links_ = amp_links;
+    std::lock_guard lock(behind_->mu);
+    behind_->links = amp_links;
+  }
   void SetAmpCircuitHops(AmpCircuitHopRegistry* hops) { amp_hops_ = hops; }
   /** The host's audience, read on each ask (AllowsDirect); none: every peer may be reached directly. */
   void SetAllowsDirect(std::function<bool(const std::string&)> allows) { allows_direct_ = std::move(allows); }
   bool AllowsDirect(const std::string& peer_key) const override { return !allows_direct_ || allows_direct_(peer_key); }
   /** AmpRuntime::PostToIo — mutations must run on the Amp IO strand (MeshPump). */
-  void SetPostIo(std::function<void(std::function<void()>)> post_io) { post_io_ = std::move(post_io); }
+  void SetPostIo(std::function<void(std::function<void()>)> post_io) {
+    post_io_ = post_io;
+    std::lock_guard lock(behind_->mu);
+    behind_->post_io = std::move(post_io);
+  }
   /** AmpRuntime::PostAfter — a booking's time (BookBehind) runs out on the Amp clock, on the io lane. */
   void SetPostAfter(std::function<void(std::chrono::milliseconds, std::function<void()>)> post_after) {
     post_after_ = std::move(post_after);
@@ -208,6 +225,81 @@ public:
     });
   }
 
+  Roe<DialBooking> BookBehind(const std::string& peer_id, const std::string& multiaddr,
+                              std::chrono::milliseconds most) override {
+    if (peer_id.empty()) {
+      return Error("dial registry: book behind: no peer");
+    }
+    if (most <= std::chrono::milliseconds::zero()) {
+      return Error("dial registry: book behind: a time of 0 or less");
+    }
+    const auto parsed = pp::amp::ParseAdpMultiaddr(multiaddr);
+    if (!parsed || parsed->IsHostname()) {
+      return Error("dial registry: book behind: not an ADP address with an IP");
+    }
+    if (parsed->peer_id != peer_id) {
+      return Error("dial registry: book behind: the address names another peer");
+    }
+    if (!IsUsableAdpListen(multiaddr)) {
+      return Error("dial registry: book behind: the address is not usable from here");
+    }
+    if (!amp_links_ || !post_after_) {
+      return Error("dial registry not available");
+    }
+    most = std::min(most, kBookBehindMost);
+    auto booked = std::make_shared<Booked>(Booked{peer_id, multiaddr, Unmapped(parsed->endpoint), amp_links_});
+    {
+      std::lock_guard lock(behind_->mu);
+      if (behind_->open >= kBookBehindOpen) {
+        return Error("dial registry: book behind: too many bookings open");
+      }
+      std::size_t& of_peer = behind_->of_peer[peer_id];
+      if (of_peer >= kBookBehindPerPeer) {
+        return Error("dial registry: book behind: too many bookings open for the peer");
+      }
+      ++of_peer;
+      ++behind_->open;
+    }
+    const std::weak_ptr<Behind> weak = behind_;
+    PostAmpIo([weak, booked, most, post_after = post_after_]() {
+      const auto behind = weak.lock();
+      if (!behind || !behind->Serves(*booked)) {
+        return;
+      }
+      const Roe<bool> added = booked->links->AppendEndpoint(booked->peer_id, booked->multiaddr);
+      booked->added = added && *added;
+      post_after(most, [weak, booked]() {
+        if (const auto behind = weak.lock()) {
+          behind->End(booked);
+        }
+      });
+    });
+    return DialBooking([weak, booked]() {
+      const auto behind = weak.lock();
+      if (!behind) {
+        return;
+      }
+      std::function<void(std::function<void()>)> post;
+      {
+        std::lock_guard lock(behind->mu);
+        if (!behind->links) {
+          return;
+        }
+        post = behind->post_io;
+      }
+      auto end = [weak, booked]() {
+        if (const auto held = weak.lock()) {
+          held->End(booked);
+        }
+      };
+      if (post) {
+        post(std::move(end));
+      } else {
+        end();
+      }
+    });
+  }
+
   void ClearPeerCircuitHop(const std::string& peer_key) override {
     if (amp_hops_) {
       amp_hops_->Clear(peer_key, pp::amp::kAmpCircuitCarrierProtocolId);
@@ -220,6 +312,80 @@ public:
   }
 
 private:
+  /** One address booked behind (BookBehind). `added` is the lane's; `ended` is under Behind::mu. */
+  struct Booked {
+    std::string peer_id;
+    std::string multiaddr;
+    pp::adp::IpEndpoint at;
+    IChatPeerLinks* links = nullptr;
+    bool added = false;
+    bool ended = false;
+  };
+
+  /**
+   * The bookings open. Their handles and timers hold it weakly: once the registry went, a booking still open is left as
+   * it is, and its end and its time running out do nothing.
+   */
+  struct Behind {
+    std::mutex mu;
+    IChatPeerLinks* links = nullptr;
+    std::function<void(std::function<void()>)> post_io;
+    std::size_t open = 0;
+    std::unordered_map<std::string, std::size_t> of_peer;
+
+    bool Serves(const Booked& booked) {
+      std::lock_guard lock(mu);
+      return links != nullptr && links == booked.links && !booked.ended;
+    }
+
+    /** On the io lane, once a booking: it stops counting; what it added goes unless the link stands at it. */
+    void End(const std::shared_ptr<Booked>& booked) {
+      {
+        std::lock_guard lock(mu);
+        if (booked->ended) {
+          return;
+        }
+        booked->ended = true;
+        --open;
+        if (auto it = of_peer.find(booked->peer_id); it != of_peer.end() && --it->second == 0) {
+          of_peer.erase(it);
+        }
+        if (links == nullptr || links != booked->links) {
+          return;
+        }
+      }
+      if (booked->added && !StandsAt(booked->links->SnapshotByPeerId(booked->peer_id), *booked)) {
+        (void)booked->links->RemoveEndpoint(booked->peer_id, booked->multiaddr);
+      }
+    }
+  };
+
+  /** An IPv4-mapped IPv6 address as its IPv4 one; the scope is not compared. */
+  static pp::adp::IpEndpoint Unmapped(const pp::adp::IpEndpoint& endpoint) {
+    const auto& a = endpoint.addr;
+    const bool mapped = endpoint.family == pp::adp::IpEndpoint::Family::V6 &&
+                        std::all_of(a.begin(), a.begin() + 10, [](uint8_t b) { return b == 0; }) && a[10] == 0xff &&
+                        a[11] == 0xff;
+    if (mapped) {
+      return pp::adp::IpEndpoint::V4(a[12], a[13], a[14], a[15], endpoint.port);
+    }
+    pp::adp::IpEndpoint out = endpoint;
+    out.scope_id = 0;
+    return out;
+  }
+
+  /** The peer's direct link, connected, at the booked address (IP and port). */
+  static bool StandsAt(const pp::amp::LinkSnapshotEx& link, const Booked& booked) {
+    if (link.peer_id != booked.peer_id || link.base.phase != pp::amp::PeerLinkPhase::Connected ||
+        link.path_kind == pp::amp::LinkPathKind::Carrier || !link.remote) {
+      return false;
+    }
+    const pp::adp::IpEndpoint remote = Unmapped(*link.remote);
+    const std::size_t bytes = remote.family == pp::adp::IpEndpoint::Family::V4 ? 4 : 16;
+    return remote.family == booked.at.family && remote.port == booked.at.port &&
+           std::equal(remote.addr.begin(), remote.addr.begin() + bytes, booked.at.addr.begin());
+  }
+
   void PostAmpIo(std::function<void()> task) {
     if (!task) {
       return;
@@ -236,6 +402,7 @@ private:
   AmpCircuitHopRegistry* amp_hops_ = nullptr;
   std::function<void(std::function<void()>)> post_io_;
   std::function<void(std::chrono::milliseconds, std::function<void()>)> post_after_;
+  std::shared_ptr<Behind> behind_ = std::make_shared<Behind>();
 };
 
 } // namespace pp::mesh
