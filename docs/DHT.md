@@ -409,7 +409,9 @@ answered `EndpointNotRegistered`); so does the book when the lookup runs and hol
 peer booked alone, whose reach dialled only the booked address; v16.38.0). It is registered again as any other record
 held. A record the reach dialled and failed at is still looked past when every way it names was tried since the reach
 began (below), whatever the book holds when the lookup runs; one naming a way the reach did not try is registered again
-and dialled, its untried ways with it. That
+and dialled, its untried ways with it. A dial this host ended by its own timeout at an address not proved for the peer
+is not among the tried, so a record naming only such an address is registered and dialled once more when the peer's own
+addresses left the book before the lookup (as when the book let the key go; one lookup an open). That
 answer also ends a dial that had started and was waiting on its host name's address when the key left the book: it
 reads the same, at the cost of one more registration and dial of the held record in that open. Amp tells no link event
 for a dial it refuses so, so no lookup starts beside the reach for it (PEER_REACH.md § 4.2a).
