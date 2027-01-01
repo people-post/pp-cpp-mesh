@@ -50,6 +50,38 @@ TEST(ReachabilityEngineProbeTest, ItUsesTheLinkToTheSeedThatIsAlreadyUp) {
   seed.Stop();
 }
 
+// A seed the dial book holds only an address booked behind for (appended, v16.37) has no address of its own: the probe
+// registers the configured one and dials the seed there.
+TEST(ReachabilityEngineProbeTest, ASeedBookedAloneIsDialledAtItsConfiguredAddress) {
+  auto created = pp::mesh::test::AmpMeshHarness::Create();
+  ASSERT_TRUE(static_cast<bool>(created)) << created.error().message;
+  auto h = std::move(*created);
+  pp::adp::IpEndpoint dead = h->addr_b;
+  dead.port = static_cast<uint16_t>(dead.port + 1);
+  ASSERT_TRUE(
+      h->runtime_a->AppendEndpoint(h->peer_id_b, *pp::amp::FormatAdpMultiaddr(dead, h->peer_id_b)).valueOr(false));
+
+  DialBackServer seed(*h->runtime_b, h->ProbeNodesOnB());
+  DialBackClient dial_back(*h->runtime_a);
+  seed.Start();
+  dial_back.Start();
+  ReachabilityEngine engine;
+  AmpReachabilityProbeDeps deps;
+  deps.links = h->runtime_a;
+  deps.dial_back = &dial_back;
+  deps.amp_listen_multiaddr = h->ma_a;
+  deps.local_peer_id = h->peer_id_a;
+  deps.bootstrap_peers = {h->ma_b};
+  engine.StartProbe(deps);
+  h->PumpUntil([&] { return !engine.IsProbing(); }, 20000);
+  ASSERT_FALSE(engine.IsProbing());
+  EXPECT_TRUE(engine.Snapshot().signals.seed_dial_ok) << engine.Snapshot().signals.seed_dial_error;
+  EXPECT_EQ(h->runtime_a->HeldMultiaddr(h->peer_id_b), h->ma_b) << "registered as the seed's own";
+
+  dial_back.Stop();
+  seed.Stop();
+}
+
 // projects/home-reach HR001–HR003: not reached at its own address, the host maps on its router and asks again for the
 // mapped address; a mapping nobody outside can reach (a private external address) ends unreachable, saying why.
 TEST(ReachabilityEngineProbeTest, ItClimbsToTheMappedRungAndSaysWhyNot) {

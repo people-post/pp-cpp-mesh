@@ -186,6 +186,30 @@ TEST_F(CircuitRelayServerClientTest, RelayForgetsATargetEndpointItRegisteredForO
   EXPECT_FALSE(harness_->runtime_r->GetLinkSnapshot(harness_->peer_id_b).has_endpoint);
 }
 
+// A target the relay holds only an address booked behind for (appended, v16.37) is not known to it: the bridge's
+// registration of the target is the bridge's own, and goes when the tunnel ends.
+TEST_F(CircuitRelayServerClientTest, RelayForgetsATargetItHeldOnlyBookedBehind) {
+  ArmTargetReader();
+  harness_->runtime_r->UnregisterEndpoint(harness_->peer_id_b);
+  pp::adp::IpEndpoint dead = harness_->addr_b;
+  dead.port = static_cast<uint16_t>(dead.port + 1);
+  ASSERT_TRUE(
+      harness_->runtime_r->AppendEndpoint(harness_->peer_id_b, *pp::amp::FormatAdpMultiaddr(dead, harness_->peer_id_b))
+          .valueOr(false));
+  CircuitBridgeTarget target;
+  target.target_multiaddr = harness_->ma_b;
+  target.target_peer_id = harness_->peer_id_b;
+  target.target_protocol = kAmpBridgeTargetProtocol;
+  BridgeWait wait;
+  ASSERT_TRUE(client_->StartBridge("relay", target, {}, {}, wait.Fn(), 8000));
+  wait.PumpUntilDone(*harness_);
+  ASSERT_TRUE(wait.result && wait.result->session);
+  EXPECT_TRUE(harness_->runtime_r->GetLinkSnapshot(harness_->peer_id_b).has_own_endpoint);
+  wait.result->session->Close();
+  harness_->PumpUntil([this] { return !harness_->runtime_r->GetLinkSnapshot(harness_->peer_id_b).has_endpoint; });
+  EXPECT_FALSE(harness_->runtime_r->GetLinkSnapshot(harness_->peer_id_b).has_endpoint) << "forgotten with the tunnel";
+}
+
 TEST_F(CircuitRelayServerClientTest, BridgeForwardsReversePayload) {
   ArmTargetReader();
 
