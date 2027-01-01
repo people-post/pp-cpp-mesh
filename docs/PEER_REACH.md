@@ -400,10 +400,11 @@ A host told where a peer may be by another peer (a message naming an address) bo
   booked alone is not taken as reachable, a relay's bridge target held only booked is registered and forgotten by the
   bridge as a target it does not hold (the booked address stays, below), the reachability probe registers its
   configured seed, and neither a job's put-back (§ 4.2b), the LAN address kept beside a record (§ 4.4), the rendezvous
-  surface's hops nor an alias copied onto a PeerId (`PreferDialKey`) make a booked address the peer's own. An open toward a peer booked alone (`MeshDhtLookup::Early`, the default) waits for that
-  lookup before its reach dials the booked address, as toward a peer with no address; with the DHT off it does not
-  look. So a booking can make this host look the peer up; an open makes no lookup for a peer the direct-connections
-  audience holds (`MeshPort::HeldByAudience`), booked or not.
+  surface's hops nor an alias copied onto a PeerId (`PreferDialKey`) make a booked address the peer's own. An open
+  toward a peer booked alone (`MeshDhtLookup::Early`, the default) waits for that lookup before its reach dials the
+  booked address, as toward a peer with no address; with the DHT off it does not look. So a booking can make this
+  host look the peer up; an open makes no lookup for a peer the direct-connections audience holds
+  (`MeshPort::HeldByAudience`), booked or not.
 - **It leaves only by its own end (Amp v10.4).** A booked address leaves the dial book only by its booking's end
   (`RemoveEndpoint`), by the dial book letting the peer go when full, or by the book's stop: what is registered or
   forgotten for the peer meanwhile goes ahead of it or around it. A single registration (`RegisterEndpoint`) puts its
