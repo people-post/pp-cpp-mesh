@@ -203,6 +203,17 @@ TEST(DialBookBehindTest, ALinkAtTheIpv4MappedFormStandsAtTheIpv4Address) {
   EXPECT_TRUE(bench.links.Holds(kPeer, At("203.0.113.5")));
 }
 
+// Only ::ffff:a.b.c.d is an IPv4 address carried in IPv6: a global IPv6 address with ffff at bytes 10-11 and the booked
+// IPv4 address in its last four bytes stands at none.
+TEST(DialBookBehindTest, ALinkAtAGlobalIpv6AddressEndingInTheIpv4OneStandsAtNone) {
+  Bench bench;
+  auto booking = bench.Book(At("203.0.113.5"));
+  ASSERT_TRUE(booking);
+  bench.links.LinkAt(kPeer, At("2001:db8::ffff:cb00:7105")); // cb00:7105 is 203.0.113.5
+  booking->End();
+  EXPECT_FALSE(bench.links.Holds(kPeer, At("203.0.113.5")));
+}
+
 TEST(DialBookBehindTest, ALinkAtAnotherPortOrNotYetConnectedKeepsNothing) {
   Bench bench;
   auto other_port = bench.Book(At("203.0.113.5"));
