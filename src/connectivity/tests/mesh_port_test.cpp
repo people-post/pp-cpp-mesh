@@ -1064,7 +1064,10 @@ void PostJustBeforeTheDialRegistryGoes(const std::function<void(MeshConnectivity
     lets_go(a.connectivity);
     a.connectivity.Wire();
   }
-  a.host.RunOnLane([] {});
+  // The lane runs its posts in order: once this one ran, so did every post above.
+  const auto ran = std::make_shared<std::promise<void>>();
+  a.host.IoLane()->Post([ran] { ran->set_value(); });
+  ASSERT_EQ(ran->get_future().wait_for(10s), std::future_status::ready);
   IDialRegistry* dial = a.connectivity.Dial();
   ASSERT_NE(dial, nullptr);
   for (int i = 0; i < kRounds; ++i) {

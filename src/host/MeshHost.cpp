@@ -998,7 +998,8 @@ void MeshHost::StopAmp() {
     }
     blocked_listener_amp_ = nullptr; // its listener went with it
   }
-  // After the runtime: work its lane held for the links (the dial registry's posts) went with it unrun.
+  // After the driver is joined (StopOwnedThreads: no turn runs from then on) and the runtime is gone (its stop drops
+  // its queue): work the lane held for the links (the dial registry's posts) went with it unrun.
   chat_links_.reset();
   amp_clock_.reset();
   SetAmpListenMultiaddr({});
