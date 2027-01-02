@@ -264,7 +264,7 @@ void DhtFoundRecords::PruneExpiredLocked(const int64_t now) {
   }
 }
 
-size_t DhtRecordsHeld(const DhtRecordStore& stored, const DhtFoundRecords& found) {
+DhtHeldCounts DhtRecordsHeld(const DhtRecordStore& stored, const DhtFoundRecords& found) {
   // The store is read once: each PeerId counted twice is one of that read's, so the count is never below the found
   // records, whatever either part takes or lets go between the reads.
   std::unordered_set<std::string> stored_ids;
@@ -276,7 +276,7 @@ size_t DhtRecordsHeld(const DhtRecordStore& stored, const DhtFoundRecords& found
   for (const std::string& peer_id : found.PeerIds(DhtFoundRecords::kSelf)) {
     held_twice += stored_ids.count(peer_id);
   }
-  return stored_ids.size() + found_records - held_twice;
+  return DhtHeldCounts{stored_ids.size() + found_records - held_twice, found_records};
 }
 
 } // namespace pp::mesh

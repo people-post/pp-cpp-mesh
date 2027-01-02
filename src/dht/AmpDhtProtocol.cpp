@@ -167,8 +167,9 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   DhtOpsStats stats;
   stats.started = IsStarted();
   stats.participate = config_.participate;
-  stats.found_records = found_.Size();
-  stats.cached_records = DhtRecordsHeld(store_, found_);
+  const DhtHeldCounts held = DhtRecordsHeld(store_, found_); // both from one reading
+  stats.found_records = held.found;
+  stats.cached_records = held.held;
   stats.routing_contacts = table_.Size();
   stats.routing_candidates = table_.CandidateCount();
   DhtServer::Stats inbound;

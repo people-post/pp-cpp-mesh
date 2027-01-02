@@ -34,7 +34,9 @@ TEST(DhtHeldRecordsTest, APeerIdHeldInBothPartsCountsOnce) {
   ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, Record("12D3KooWBoth", 2, 3600, now_ms)));
   ASSERT_TRUE(stored.Put(Record("12D3KooWStored", 1, 3600, now_ms)));
   ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, Record("12D3KooWFound", 1, 3600, now_ms)));
-  EXPECT_EQ(DhtRecordsHeld(stored, found), 3U);
+  const DhtHeldCounts counts = DhtRecordsHeld(stored, found);
+  EXPECT_EQ(counts.held, 3U);
+  EXPECT_EQ(counts.found, 2U);
 }
 
 // The stored copy of a PeerId expires while the count reads the store (its clock moves past the copy's lifetime
@@ -54,7 +56,9 @@ TEST(DhtHeldRecordsTest, AStoredCopyThatExpiresAsTheStoreIsReadLeavesTheFoundOne
   ASSERT_TRUE(stored.Put(Record("12D3KooWBoth", 1, 60, kStartMs)));
   ASSERT_TRUE(found.Put(DhtFoundRecords::kSelf, Record("12D3KooWBoth", 2, 3600, kStartMs)));
   step = true;
-  EXPECT_EQ(DhtRecordsHeld(stored, found), 1U);
+  const DhtHeldCounts counts = DhtRecordsHeld(stored, found);
+  EXPECT_EQ(counts.held, 1U);
+  EXPECT_EQ(counts.found, 1U);
 }
 
 // A lookup's record for the host lands while the count reads the found part (between two of its reads), and the stored
@@ -83,7 +87,9 @@ TEST(DhtHeldRecordsTest, ARecordFoundAsTheCountReadsNeverMakesItWrap) {
   ASSERT_TRUE(stored.Put(Record("12D3KooWBoth", 1, 60, kStartMs)));
   step = true;
   land = true;
-  EXPECT_LE(DhtRecordsHeld(stored, found), 1U);
+  const DhtHeldCounts counts = DhtRecordsHeld(stored, found);
+  EXPECT_LE(counts.held, 1U);
+  EXPECT_GE(counts.held, counts.found);
 }
 
 } // namespace
