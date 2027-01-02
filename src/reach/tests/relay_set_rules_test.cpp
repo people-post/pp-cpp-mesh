@@ -2,6 +2,7 @@
 #include "mesh/reach/relays/RelaySetRules.h"
 
 #include "mesh/reach/relays/CircuitHopParts.h"
+#include "mesh/testing/scratch_path.h"
 
 #include <gtest/gtest.h>
 
@@ -10,6 +11,7 @@
 #include <limits>
 #include <iterator>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace pp::mesh {
@@ -141,10 +143,7 @@ TEST(RelaySetRulesTest, TheAuditDemotesTheContradictedNodeAndItsOperator) {
 
 // Rule 8: a demotion lasts, doubles with strikes up to a cap, is not re-struck while it lasts, and persists.
 TEST(MeshNodeReputationTest, DemotionsLastDoubleAndSurviveARestart) {
-  const auto* info = ::testing::UnitTest::GetInstance();
-  const std::string path =
-      (std::filesystem::temp_directory_path() / ("pp_mesh_reputation_" + std::to_string(info->random_seed()) + ".json"))
-          .string();
+  const std::string path = test::ScratchPath("pp_mesh_reputation", ".json").string();
   std::filesystem::remove(path);
   const int64_t t0 = 1'000'000;
   {
@@ -175,13 +174,20 @@ TEST(MeshNodeReputationTest, DemotionsLastDoubleAndSurviveARestart) {
   EXPECT_FALSE(capped.IsDemoted("QmC", "", now)) << "never longer than the cap";
 }
 
+/** Removes its path when it goes: declared before what reads or writes the file, it goes after it, and the file too.
+ * The remove takes an error code, so a file it cannot remove ends no process. */
+struct RemovedAtEnd {
+  std::string path;
+  ~RemovedAtEnd() {
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+  }
+};
+
 /** A reputation file, as another run (or anything else) left it: one node row. */
 std::string WriteReputationFile(const std::string& name, const int64_t demoted_until_ms, const int64_t last_strike_ms,
                                 const int64_t strikes) {
-  const std::string path = (std::filesystem::temp_directory_path() /
-                            ("pp_mesh_reputation_" + name + "_" +
-                             std::to_string(::testing::UnitTest::GetInstance()->random_seed()) + ".json"))
-                               .string();
+  const std::string path = test::ScratchPath("pp_mesh_reputation_" + name, ".json").string();
   std::ofstream(path) << "{\"schema_version\":1,\"nodes\":{\"QmF\":{\"demoted_until_ms\":" << demoted_until_ms
                       << ",\"last_strike_ms\":" << last_strike_ms << ",\"strikes\":" << strikes
                       << "}},\"operators\":{}}";
@@ -203,10 +209,10 @@ TEST(MeshNodeReputationTest, AFileDemotionReadsAsAtMostTheLongestFromNow) {
 TEST(MeshNodeReputationTest, AFileStrikeTimeAheadReadsAsNow) {
   const int64_t now = MeshNodeReputation::NowMs();
   const std::string path = WriteReputationFile("last", 0, now + 365 * MeshNodeReputation::kDayMs, 3);
+  const RemovedAtEnd removed{path};
   MeshNodeReputation read;
   read.SetPersistPath(path);
   read.Load();
-  std::filesystem::remove(path);
   read.NoteContradiction("QmF", "", now + MeshNodeReputation::kForgetAfterMs + MeshNodeReputation::kDayMs);
   EXPECT_EQ(read.Strikes("QmF"), 1) << "the strikes before were forgotten";
 }
@@ -214,10 +220,10 @@ TEST(MeshNodeReputationTest, AFileStrikeTimeAheadReadsAsNow) {
 TEST(MeshNodeReputationTest, AFileStrikeCountBelowNoneReadsAsNone) {
   const int64_t now = MeshNodeReputation::NowMs();
   const std::string path = WriteReputationFile("strikes", 0, now - MeshNodeReputation::kDayMs, -5);
+  const RemovedAtEnd removed{path};
   MeshNodeReputation read;
   read.SetPersistPath(path);
   read.Load();
-  std::filesystem::remove(path);
   EXPECT_EQ(read.Strikes("QmF"), 0);
   read.NoteContradiction("QmF", "", now);
   EXPECT_EQ(read.Strikes("QmF"), 1);
@@ -246,10 +252,7 @@ TEST(MeshNodeReputationTest, AFileTimeBelowNoneReadsAsNone) {
 TEST(MeshNodeReputationTest, AFileOfMoreRowsThanABookHoldsReadsTheLatestStruck) {
   const int64_t now = MeshNodeReputation::NowMs();
   const size_t rows = MeshNodeReputation::kMaxEntries + 10;
-  const std::string path =
-      (std::filesystem::temp_directory_path() /
-       ("pp_mesh_reputation_rows_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()) + ".json"))
-          .string();
+  const std::string path = test::ScratchPath("pp_mesh_reputation_rows", ".json").string();
   {
     std::ofstream out(path);
     out << "{\"schema_version\":1,\"nodes\":{";
@@ -273,10 +276,10 @@ TEST(MeshNodeReputationTest, AFileOfMoreRowsThanABookHoldsReadsTheLatestStruck) 
 TEST(MeshNodeReputationTest, AFileStrikeCountPastAnIntReadsAsManyStrikes) {
   const int64_t now = MeshNodeReputation::NowMs();
   const std::string path = WriteReputationFile("many", 0, now - MeshNodeReputation::kDayMs, (int64_t{1} << 31) + 5);
+  const RemovedAtEnd removed{path};
   MeshNodeReputation read;
   read.SetPersistPath(path);
   read.Load();
-  std::filesystem::remove(path);
   EXPECT_GT(read.Strikes("QmF"), 8);
   read.NoteContradiction("QmF", "", now);
   EXPECT_TRUE(read.IsDemoted("QmF", "", now + MeshNodeReputation::kMaxDemotionMs - 1));
