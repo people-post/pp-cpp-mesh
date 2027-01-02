@@ -1000,6 +1000,14 @@ port's side below is the next minor):
   and not counted, since nothing reached it; the list is the consumer's, so a lookup looks at most 8 places down its
   order, asked or skipped (`kHelpersLookedAtPerLookup`). The status's `asks` counts the asks that left this host, one
   let go at the budget included.
+- **An address for each helper.** A helper is asked only when this host holds an address for it, even while a link to it
+  is up (one nested over a carrier, say): with none the ask ends here (`EndpointNotRegistered`) and the helper is
+  skipped as one with no address known. So an ask goes only to a host this host could dial itself: "a DHT ask dials its
+  peer at a direct address" (§ 2). The consumer's list gives each helper's address, so it costs nothing there. A helper
+  reached only over a carrier needs more than this rule: its address kept all the same, and a relay that already holds a
+  link to it, since a circuit that names its target by PeerId alone opens only on a link the relay holds to the target,
+  and otherwise the relay answers `TargetNotReserved` after its wait for one (at most 6 s,
+  `kCircuitServeDialFarLegWaitMs`).
 - **The lookups in flight**: a helped lookup holds one of the `max_concurrent_lookups` (4, § 4.8) as any lookup does,
   for up to its 24 s. While helped lookups hold all of them, another `FindPeer` fails `ConcurrencyLimit` at once, and
   the look for a query peer's own record (§ 4.2) waits for its next turn, 15 s on; that refusal is no miss, so it
@@ -1034,9 +1042,10 @@ port's side below is the next minor):
     - A `NotFound` moves that target's next lookup one further in its order, so one wrong helper does not hide a
       target from it for good, but at most 2 places (`kHelpersAskedPerLookup` − 1), then back to its first: most
       helped lookups are of a peer that is simply not there, and each such miss is honest, so the move must not carry
-      the target round the whole list. A wrong helper then hides it for one lookup in three. The move is kept 30 min
-      from the last miss (`kHelperShiftMs`), for at most 1024 targets (`kHelperShiftTargets`, the oldest going first);
-      then the target's order is as before.
+      the target round the whole list. A wrong helper then hides it for one lookup in three (measured, one helper of
+      three answering every lookup `NotFound` at once: 69.5 % of lookups toward records found, against 74.8 % under
+      `InTurn`; § 8.8). The move is kept 30 min from the last miss (`kHelperShiftMs`), for at most 1024 targets
+      (`kHelperShiftTargets`, the oldest going first); then the target's order is as before.
     - What it costs: by misses alone a target is learned by its first three helpers, however often it is looked up. A
       helper that fails passes the lookup on as above, which tells the next one the target too and can add to that.
 - **A helped `NotFound`** is one helper's word, and the asker cannot check it. It enters the asker's negative cache
@@ -1239,10 +1248,109 @@ table counts a link idle only 1 s after it was let go, so a newcomer does not ta
 queued. On it the same lab lost no answer and dropped no asker's link in any of its 12 settings. Test:
 `DhtHelpServerTest.AnAnswerAfterAQuietWaitReachesTheAskerWhenItMustBeSentAgain`.
 
-The strangers' pool is the next number to measure. In step 1 most askers are strangers to the helper they ask (a
-helper knows few of the hosts that list it), so that pool, not the known askers' share, decides whether looking up
-only through helpers works: how many helped lookups a helper answers in a minute at a busy hour, and how often an
-asker meets `rate_limited` at every helper it may ask.
+**Second number: hosts that look up only through helpers** (`DhtHelpedLookupLab`, run by hand). 150 hosts take part,
+each on its own /24 with an 80 ms round trip. Three of them are helpers; askers set `lookup` to `Helped` and list the
+three. The helpers run the serving-node preset, as a node runs (`MakeMeshLinkConfig(MeshRole::ServingNode)` at v16.38.2:
+16384 links, 128 handshakes pending), at the starting help limits and Amp's dial cap of 6, so 4 yielding dials. Askers
+and the other hosts have a desktop's settings. Each cell is 5 seeds; an asker looks up once a minute (each 30 s in the
+bad helper's case) toward a live host's record or toward a PeerId with none. The bars, set before the runs:
+
+- known askers keep the record bar under any flood of strangers (T1);
+- a flood from one network leaves honest strangers of other networks within 1 % (T2);
+- the honest mix (40 askers, 5 % of lookups with no record) meets the record bar pooled.
+
+"Pooled" counts records found and lookups with no record answered `NotFound` together: a lookup toward a PeerId with
+no record has no record to find, and `NotFound` is its honest answer.
+
+The honest mix, 40 askers, over each order, warm and cold, and none, a quarter and half of the hosts gone:
+
+| Lookups with no record | Records found | Pooled | Pooled, none gone |
+|------------------------|---------------|--------|-------------------|
+| 5 % | 100 % in every cell | 99.7–100 % | 100 % |
+| 25 % | 100 % in every cell | 93.3–99.7 % | 97.7–99.7 % |
+
+Every miss is a lookup with no record whose helper did not walk: every ask of its walk met the dial cap here. The
+worst asker looks up only PeerIds with no record (none gone, warm, `InTurn`):
+
+| Askers | 5 | 10 | 20 | 30 | 40 |
+|--------|---|----|----|----|----|
+| Answered `NotFound` | 97.8 % | 94.6 % | 82.7 % | 68.1 % | 56.1 % |
+
+At this preset the link table never binds: a helper holds at most 215 of its 16384 links in any cell, and of the asks
+refused here 86–100 % meet the yielding dial cap, the rest the pace to one network (§ 6), none the table. At a dial
+cap of 12 or 24 (the yielding headroom kept at 2), 20 and 40 such askers are answered `NotFound` every time, p95 3.2 s.
+Whether a serving node runs more dials is not decided: this lab does not measure what 10 or 22 handshakes at once
+cost a node.
+
+The flood: 40 known askers and 10 honest strangers, each looking up a record once a minute, beside strangers that look
+up only PeerIds with no record at the asker limit (one each 10 s), from many networks or all from one /24. Records
+found by the honest strangers:
+
+| Flooders | 10 | 20 | 40 | 80 |
+|----------|----|----|----|----|
+| from one /24, with `network_per_minute` (§ 8.3) | 100 % | 100 % | 100 % | 100 % |
+| from one /24, the in-flight limit alone | 100 % | 100 % | 100 % | 96 % |
+| from many networks | 100 % | 99–100 % | 87–88 % | 78–83 % |
+
+The in-flight limit alone is `network_per_minute` at 90, the strangers' minute (`LAB_NETWORK_PER_MINUTE=90`). Known
+askers find every lookup but one: at 40 flooders from many networks with `network_per_minute` set, 395 of 396. T1 is
+met, and T2 is met with the network's minute limit set: with the in-flight limit alone, at 80 from one /24 the network's
+walks take the strangers' minute and the misses are `rate_limited` by the strangers' pool. A flood from many networks is
+a limit of step 1: it meets the strangers' pool (90 walks a minute, 6 in flight), which every honest stranger shares,
+and honest strangers' misses pass 1 % between 20 and 40 flooders whatever the dial cap (85 % found at 80 with a dial cap
+of 12 or 24). What bounds it is that pool; the step that prices help answers it.
+
+Askers behind one carrier: one stranger on its own /24 looks up records directly and relays N strangers, whose only
+links to the helpers are nested over circuits through it, beside the flood case's known askers and honest strangers.
+A helper counts each of them under the carrier's network (`NetworkOfLink`, sampled each 500 ms), apart from 0–4
+samples a cell taken as a carried link goes, under the unknown network (§ 8.3). Looking up records once a minute, the
+nested askers find 100 % at N = 10, 20, 40 and 80 (one miss in 197 at 20), p95 1.4 s at most, the carrier its own
+100 %, everyone else 100 %. Looking up only PeerIds with no record at the asker limit, they are refused by the network
+limit (3303–3455 refusals a run at 80) and nobody else misses; the carrier finds its own 100 %, 9 of 10 at 80 with the
+network's minute limit, since it shares its network with them. Beside that cell: the carrier's relay refuses more of
+their circuits in the lab than in real time (16 new targets a minute per dialer), since its minute runs on the real
+clock and the lab's virtual minutes outrun it.
+
+One helper of three bad, 40 askers each looking up a record each 30 s, warm:
+
+| The bad helper | Found | p95 |
+|----------------|-------|-----|
+| gone (its dial unanswered) | 100 % | up to 8.6 s |
+| answers each walk `unfinished` at the deadline | 100 % | 17.5 s |
+| answers at once with no record and `walked: true` | 69.5 % (`ByTarget`), 74.8 % (`InTurn`) | 1 s |
+
+A helper that answers a false `NotFound` is a limit of step 1: a `NotFound` with `walked: true` ends the lookup
+(§ 8.4), and the asker cannot tell it from an honest one. What bounds it is the consumer's own choice of helpers (D6),
+and under `ByTarget` the move after a miss, which keeps such a helper to one lookup in three for a target.
+
+**Tried and not taken.** The cells at Amp's defaults (48 links) measure a helper at a device's table, which no step-1
+helper runs: the table binds there (36–53 % of the asks refused here at 20 and 40 askers), the honest mix pools
+95.5–100 % at 5 % with no record and 77.2–91.8 % at 25 %, and known askers keep the record bar up to 20 flooders and
+find 62–89 % at 80. At that size:
+
+- A table of 96 or 192 links: 192 meets T1 in every cell, 96 up to 40 flooders. It is the host's setting, not taken
+  as a fix.
+- A helped walk's links let go 1 s after its last ask (a stand-in in the lab; neither Amp nor the DHT has the setting):
+  worse in 10 of 12 cells, since every redial meets the pace and the dial cap.
+
+A helped walk asking its peers refused here again within its deadline (each 250 ms, up to α a turn), as built
+beside asking again, all lookups with no record, none gone, warm, at 48 links:
+
+| Askers | Build | Answered `NotFound` | p95 | Timeouts | `rate_limited` | Answered at the deadline |
+|--------|-------|---------------------|-----|----------|----------------|--------------------------|
+| 5 a minute | as built | 89–100 % | 4.2–9.1 s | 0 | 0 | 0 |
+| 5 a minute | asking again | 100 % | 4.0–11.5 s | 0 | 0 | 0 |
+| 10 a minute | as built | 79–100 % | 6.3–6.9 s | 0 | 0 | 0 |
+| 10 a minute | asking again | 87–100 % | 6.1–24 s | 0–2 | 0 | 0–12 |
+| 20 a minute | as built | 49–79 % | 6.3–7.2 s | 0 | 0 | 0 |
+| 20 a minute | asking again | 16–75 % | 24 s | 8–20 | 0–3 | 44–119 |
+| 40 a minute | as built | 12–18 % | 5.6–6.7 s | 0 | 0–1 | 0 |
+| 40 a minute | asking again | 4–13 % | 24 s | 28–32 | 26–34 | 180–202 |
+
+Asking again turns a walk that did not walk, after which the asker goes to the next helper at once, into one that
+holds its slot for the whole 8 s. The dial room is the same 4 yielding dials, so at 20 walks a minute and more the peers
+refused here get no room within the deadline either: helpers answer at it, askers ask again, meet `rate_limited`, and
+end on their own 24 s. The limit that binds is the helper's dial room, not the rule that skips an ask refused here.
 
 ### 8.9 Left for later
 
