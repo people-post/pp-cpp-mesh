@@ -4,7 +4,7 @@
 // lookup at a time, toward live hosts' records and toward PeerIds with no record; each no-record target is looked up
 // again 20 s after its first answer, within the minute a miss is kept. Each run prints one LAB line. Not part of the
 // suite (DISABLED_):
-//   pp_mesh_dht_test --gtest_also_run_disabled_tests --gtest_filter='DhtHelpedLookupLab.*'
+//   pp_mesh_host_test --gtest_also_run_disabled_tests --gtest_filter='DhtHelpedLookupLab.*'
 // LAB_SEEDS (comma-separated choice seeds, default 1,2,3,4,5) and the case's other LAB_ variables narrow its loops. The
 // hosts' PeerIds come from fresh ML-DSA keys in each run, so a seed fixes the choices (hosts gone, targets, the order of
 // lookups), not the PeerIds.
@@ -14,7 +14,7 @@
 #include "amp/link/LinkEvents.h"
 #include "common/ValueJson.h"
 #include "crypto/Types.h"
-#include "dht_lab_network.h"
+#include "mesh/testing/dht_lab_network.h"
 #include "mesh/dht/DhtNetwork.h"
 #include "mesh/dht/DhtRecordCodec.h"
 #include "mesh/l4/circuit/client/CircuitClientCoordinator.h"

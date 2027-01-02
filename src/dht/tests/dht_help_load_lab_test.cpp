@@ -7,7 +7,7 @@
 #include "amp/L3/ChannelSession.h"
 #include "amp/link/LinkEvents.h"
 #include "common/ValueJson.h"
-#include "dht_lab_network.h"
+#include "mesh/testing/dht_lab_network.h"
 
 #include <gtest/gtest.h>
 #include <sodium.h>
