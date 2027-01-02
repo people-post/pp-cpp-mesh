@@ -14,7 +14,10 @@
 #include "common/ValueJson.h"
 #include "crypto/Types.h"
 #include "dht_lab_network.h"
+#include "mesh/dht/DhtNetwork.h"
 #include "mesh/dht/DhtRecordCodec.h"
+#include "mesh/l4/circuit/client/CircuitClientCoordinator.h"
+#include "mesh/l4/circuit/serve/CircuitRelayServer.h"
 
 #include <gtest/gtest.h>
 #include <sodium.h>
@@ -94,6 +97,13 @@ struct LookupLabSetup {
   /** The helpers' max_concurrent_dials (0: their preset's; Amp's yielding headroom of 2 stays). */
   size_t helper_dial_cap = 0;
   /**
+   * Beside the rest: a stranger on its own /24 that looks up records directly, one each `every_ms`, and relays this
+   * many strangers, whose only links to the helpers are nested over carriers it opens on its own links to them. They
+   * look up records as it does, or with `nested_flood` only PeerIds with no record, one each `flood_every_ms`.
+   */
+  size_t nested = 0;
+  bool nested_flood = false;
+  /**
    * A helper's yielding link to a host is dropped 1 s after the last helped ask opened on it: the lab's stand-in for
    * a helped walk's links let go at its answer (neither Amp nor the DHT has a setting for it).
    */
@@ -140,6 +150,12 @@ struct LookupAsker {
   bool shared_network = false;
   bool known = false;
   bool flooder = false;
+  /** The stranger that carries the `nested` ones, and those. */
+  bool carrier = false;
+  bool nested = false;
+  std::unique_ptr<CircuitClientCoordinator> circuits;
+  /** Helpers whose nested link is being made. */
+  std::set<std::string> bridging;
   bool busy = false;
   bool preparing = false;
   int64_t next_ms = 0;
@@ -357,9 +373,50 @@ void RunLookupLab(const LookupLabSetup& given) {
     helpers.back() = {scripted.node.peer_id, scripted.node.ma};
   }
 
-  std::vector<LookupAsker> askers(setup.askers + setup.flooders);
+  const size_t direct_askers = setup.askers + setup.flooders + (setup.nested > 0 ? 1 : 0);
+  std::vector<LookupAsker> askers(direct_askers + setup.nested);
   for (size_t a = 0; a < askers.size(); ++a) {
     LookupAsker& asker = askers[a];
+    asker.carrier = setup.nested > 0 && a == setup.askers + setup.flooders;
+    asker.nested = a >= direct_askers;
+    if (asker.carrier || asker.nested) {
+      asker.flooder = asker.nested && setup.nested_flood;
+      const size_t n = a - (setup.askers + setup.flooders);
+      const pp::adp::IpEndpoint at = asker.carrier ? pp::adp::IpEndpoint::V4(10, 50, 0, 1, 1000)
+                                                   : pp::adp::IpEndpoint::V4(10, static_cast<uint8_t>(60 + n / 250),
+                                                                             static_cast<uint8_t>(n % 250), 1, 1000);
+      ASSERT_TRUE(net.MakeNode(asker.node, at));
+      AmpDhtProtocolConfig cfg = LabNetwork::BaseConfig(asker.node, nullptr);
+      cfg.participate = false;
+      cfg.lookup = DhtLookupMode::Helped;
+      cfg.helper_order = setup.order;
+      cfg.helper_order_secret.resize(32);
+      for (auto& b : cfg.helper_order_secret) {
+        b = static_cast<uint8_t>(rng());
+      }
+      for (size_t h = 0; h < helpers.size(); ++h) {
+        const auto& [peer_id, ma] = helpers[h];
+        // A nested asker's direct dials to a helper go unanswered (an address where nothing is, as a network that
+        // lets nothing through): its asks go on the link nested over its carrier, as Amp's rule picks it.
+        const std::string at = asker.carrier
+                                   ? ma
+                                   : pp::amp::FormatAdpMultiaddr(
+                                         pp::adp::IpEndpoint::V4(10, 99, 0, static_cast<uint8_t>(1 + h), 1000), peer_id)
+                                         .valueOr("");
+        ASSERT_TRUE(static_cast<bool>(asker.node.Runtime().RegisterEndpoint(peer_id, at)));
+        cfg.helpers.push_back(peer_id);
+      }
+      if (asker.nested) {
+        ASSERT_TRUE(static_cast<bool>(asker.node.Runtime().RegisterEndpoint("carrier", askers[a - n].node.ma)));
+        asker.node.Runtime().EnableNestedCarrierAccept(true);
+        asker.circuits = std::make_unique<CircuitClientCoordinator>(asker.node.Runtime());
+        asker.circuits->Start();
+      }
+      net.StartDht(asker.node, cfg);
+      const int64_t every = asker.flooder ? setup.flood_every_ms : setup.every_ms;
+      asker.next_ms = net.clock->NowMs() + static_cast<int64_t>(rng() % static_cast<uint32_t>(every));
+      continue;
+    }
     asker.flooder = a >= setup.askers;
     asker.known = !asker.flooder && a < setup.known;
     asker.shared_network = !asker.flooder && a < setup.one_network;
@@ -400,6 +457,55 @@ void RunLookupLab(const LookupLabSetup& given) {
       }
     });
   }
+
+  // The carrier relays its nested askers' circuits to the helpers, over its own links to them.
+  std::unique_ptr<CircuitRelayServer> relay;
+  if (setup.nested > 0) {
+    relay = std::make_unique<CircuitRelayServer>(askers[setup.askers + setup.flooders].node.Runtime());
+    relay->Start();
+    relay->SetServeInbound(true);
+    for (size_t h = 1; h <= kHelpers; ++h) {
+      net.nodes[h].Runtime().EnableNestedCarrierAccept(true);
+    }
+  }
+  // A nested asker's link to a helper: a circuit through its carrier, and a link nested over it.
+  size_t bridges = 0;
+  size_t bridges_failed = 0;
+  // Each 500 ms sample of a nested asker's links at a helper: counted under its carrier's network, or elsewhere.
+  struct {
+    size_t under_carrier = 0, elsewhere = 0;
+  } nested_seen;
+  const std::string carrier_network =
+      setup.nested > 0 ? NetworkOfAddress(askers[setup.askers + setup.flooders].node.ma) : std::string();
+  const auto bridge = [&bridges, &bridges_failed](LookupAsker& asker, const std::string& helper_id) {
+    if (!asker.bridging.insert(helper_id).second) {
+      return;
+    }
+    ++bridges;
+    asker.node.Runtime().EnsureAssociation("carrier", [](pp::amp::LinkRoe) {});
+    CircuitBridgeTarget target;
+    // By PeerId alone, which the carrier resolves: its minute of new targets named by address runs on the real clock,
+    // which the lab's virtual minutes outrun.
+    target.target_peer_id = helper_id;
+    target.target_protocol = pp::amp::kAmpCircuitCarrierProtocolId;
+    LookupAsker* who = &asker;
+    (void)asker.circuits->StartBridge(
+        "carrier", target, {}, {}, [who, helper_id, &bridges_failed](CircuitClientCoordinator::BridgeRoe done) {
+          if (!done || !done->session) {
+            if (std::getenv("LAB_DEBUG")) {
+              std::fprintf(stderr, "LAB bridge refused: %s\n", done ? "no session" : done.error().message.c_str());
+            }
+            ++bridges_failed;
+            who->bridging.erase(helper_id);
+            return;
+          }
+          who->node.Runtime().EstablishNestedOverCarrier(helper_id, done->session, true,
+                                                         [who, helper_id, &bridges_failed](pp::amp::LinkRoe nested) {
+                                                           bridges_failed += nested ? 0 : 1;
+                                                           who->bridging.erase(helper_id);
+                                                         });
+        });
+  };
 
   std::vector<DhtOpsStats> before;
   std::vector<pp::amp::PeerLinkCapStats> caps_before;
@@ -445,7 +551,9 @@ void RunLookupLab(const LookupLabSetup& given) {
   Outcomes known_record;
   Outcomes stranger_record;
   Outcomes flood;
-  const bool mixed = setup.known > 0 || setup.flooders > 0;
+  Outcomes carrier_out;
+  Outcomes nested_out;
+  const bool mixed = setup.known > 0 || setup.flooders > 0 || setup.nested > 0;
   Repeats repeats;
 
   const auto finish = [&](LookupAsker& asker, const AmpDhtProtocol::FindPeerRoe& result) {
@@ -471,13 +579,15 @@ void RunLookupLab(const LookupLabSetup& given) {
       return;
     }
     Outcomes* by_kind = !mixed                     ? nullptr
+                        : asker.nested             ? &nested_out
+                        : asker.carrier            ? &carrier_out
                         : asker.flooder            ? &flood
                         : !asker.target_has_record ? nullptr
                         : asker.known              ? &known_record
                                                    : &stranger_record;
-    for (Outcomes* o : {asker.flooder             ? nullptr
-                        : asker.target_has_record ? &with_record
-                                                  : &no_record,
+    for (Outcomes* o : {asker.flooder || asker.nested || asker.carrier ? nullptr
+                        : asker.target_has_record                      ? &with_record
+                                                                       : &no_record,
                         setup.one_network > 0 ? (asker.shared_network ? &shared_net : &own_net) : nullptr, by_kind}) {
       if (!o) {
         continue;
@@ -540,7 +650,7 @@ void RunLookupLab(const LookupLabSetup& given) {
         bool ready = true;
         for (const auto& [peer_id, ma] : helpers) {
           const bool up = asker.node.Runtime().ConnectedLinkFor(peer_id).has_value();
-          ready = ready && (setup.cold ? !up : up);
+          ready = ready && (setup.cold && !asker.nested ? !up : up);
         }
         if (ready || now >= asker.prepare_until_ms) {
           begin_lookup(asker);
@@ -583,6 +693,12 @@ void RunLookupLab(const LookupLabSetup& given) {
         if (asker.is_repeat) {
           continue;
         }
+        if (asker.nested) { // its links stay up: made again when one went
+          if (!asker.node.Runtime().ConnectedLinkFor(peer_id).has_value()) {
+            bridge(asker, peer_id);
+          }
+          continue;
+        }
         if (setup.cold) {
           (void)asker.node.Runtime().RequestDropLink(peer_id);
         } else {
@@ -615,8 +731,14 @@ void RunLookupLab(const LookupLabSetup& given) {
         Fill fill;
         fill.total = rt.CountLinks();
         for (LookupAsker& asker : askers) {
-          if (!rt.LinksOfPeer(asker.node.peer_id).empty()) {
+          const std::vector<pp::amp::LinkSnapshotEx> links = rt.LinksOfPeer(asker.node.peer_id);
+          if (!links.empty()) {
             ++(asker.flooder ? fill.flooders : fill.askers);
+          }
+          if (asker.nested) { // the network the helper counts it under: its carrier's
+            for (const pp::amp::LinkSnapshotEx& link : links) {
+              ++(NetworkOfLink(link) == carrier_network ? nested_seen.under_carrier : nested_seen.elsewhere);
+            }
           }
         }
         for (size_t i = 0; i < net.nodes.size(); ++i) {
@@ -726,8 +848,22 @@ void RunLookupLab(const LookupLabSetup& given) {
         Describe("known", known_record).c_str(), Describe("strangers", stranger_record).c_str(),
         Describe("flood", flood).c_str());
   }
+  if (setup.nested > 0) {
+    std::printf(" | nested=%zu nested_flood=%d bridges=%zu failed=%zu seen{under_carrier=%zu elsewhere=%zu} | %s | %s",
+                setup.nested, setup.nested_flood ? 1 : 0, bridges, bridges_failed, nested_seen.under_carrier,
+                nested_seen.elsewhere, Describe("carrier", carrier_out).c_str(),
+                Describe("nested", nested_out).c_str());
+  }
   std::printf("\n");
   std::fflush(stdout);
+  for (LookupAsker& asker : askers) {
+    if (asker.circuits) {
+      asker.circuits->Stop();
+    }
+  }
+  if (relay) {
+    relay->Stop();
+  }
   net.Stop();
 }
 
@@ -811,6 +947,26 @@ TEST(DhtHelpedLookupLab, DISABLED_AFloodOfLookupsWithNoRecord) {
                           .drop_walk_links = drop != 0});
           }
         }
+      }
+    }
+  }
+}
+
+// L3 (§ 8.8): one stranger that asks directly and relays others, whose links to the helpers are nested over carriers on
+// its own: they and it are one network at a helper, whatever their PeerIds. Beside the flood case's 40 known askers and
+// 10 honest strangers; the nested ones look up records once a minute as they do, or only PeerIds with no record at the
+// per-asker limit. LAB_SEEDS, LAB_NESTED, LAB_NESTED_FLOOD (0, 1) narrow the loops.
+TEST(DhtHelpedLookupLab, DISABLED_AskersBehindOneCarrier) {
+  ASSERT_GE(sodium_init(), 0);
+  for (const double seed : Values("LAB_SEEDS", {1, 2, 3, 4, 5})) {
+    for (const double nested : Values("LAB_NESTED", {0, 10, 20, 40, 80})) {
+      for (const double flood : Values("LAB_NESTED_FLOOD", {0, 1})) {
+        RunLookupLab({.askers = 50,
+                      .every_ms = 60'000,
+                      .seed = static_cast<uint32_t>(seed),
+                      .known = 40,
+                      .nested = static_cast<size_t>(nested),
+                      .nested_flood = flood != 0});
       }
     }
   }
