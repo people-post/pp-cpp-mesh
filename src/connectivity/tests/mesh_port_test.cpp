@@ -4143,7 +4143,8 @@ TEST_F(MeshPortTest, AReachToAPeerBookedAloneLooksItUpAtItsEndAndReachesTheRecor
 // Two opens toward a peer booked alone, one after the other within a minute, the peer's own addresses and link
 // forgotten between them: each reaches B at its record's address, the second as the first, though a lookup after a
 // miss of the same peer within the minute may not walk again. Each makes its one lookup beside the reach: an open
-// that found B's own address registered again would make none.
+// that found B's own address registered again would make none. The row reads where each open's link stands, not how
+// long the open took: that rests on Amp's dial budgets and on how soon B's lane answers.
 TEST_F(MeshPortTest, TwoOpensTowardAPeerBookedAloneEachReachTheRecord) {
   BesideTheReach net;
   ASSERT_TRUE(net.Start());
@@ -4160,12 +4161,11 @@ TEST_F(MeshPortTest, TwoOpensTowardAPeerBookedAloneEachReachTheRecord) {
   for (int open = 0; open < 2; ++open) {
     const uint64_t reaches = net.port->ReachesStartedForTest();
     const int looked = lookups->load();
-    const auto started = std::chrono::steady_clock::now();
     const auto opened = OpenAndWait(*net.port, net.peer, 30s);
-    const auto took = std::chrono::steady_clock::now() - started;
     ASSERT_TRUE(opened.has_value()) << open;
     ASSERT_TRUE(*opened) << open << ": " << opened->error().message;
-    EXPECT_LT(took, 4s) << open << ": reached at the record's address";
+    EXPECT_EQ(net.a.connectivity.Dial()->HeldMultiaddr(net.peer), net.b.LoopbackMultiaddr())
+        << open << ": reached at the record's address";
     EXPECT_EQ(net.port->ReachesStartedForTest(), reaches + 1) << open << ": one reach";
     EXPECT_EQ(lookups->load(), looked + 1) << open << ": one lookup, beside the reach";
     auto session = opened->value().channel.session;
