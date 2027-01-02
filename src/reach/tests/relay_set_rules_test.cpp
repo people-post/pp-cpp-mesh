@@ -173,6 +173,12 @@ TEST(MeshNodeReputationTest, DemotionsLastDoubleAndSurviveARestart) {
   EXPECT_FALSE(capped.IsDemoted("QmC", "", now)) << "never longer than the cap";
 }
 
+/** Removes its path when it goes: declared before what reads or writes the file, it goes after it, and the file too. */
+struct RemovedAtEnd {
+  std::string path;
+  ~RemovedAtEnd() { std::filesystem::remove(path); }
+};
+
 /** A reputation file, as another run (or anything else) left it: one node row. */
 std::string WriteReputationFile(const std::string& name, const int64_t demoted_until_ms, const int64_t last_strike_ms,
                                 const int64_t strikes) {
@@ -198,10 +204,10 @@ TEST(MeshNodeReputationTest, AFileDemotionReadsAsAtMostTheLongestFromNow) {
 TEST(MeshNodeReputationTest, AFileStrikeTimeAheadReadsAsNow) {
   const int64_t now = MeshNodeReputation::NowMs();
   const std::string path = WriteReputationFile("last", 0, now + 365 * MeshNodeReputation::kDayMs, 3);
+  const RemovedAtEnd removed{path};
   MeshNodeReputation read;
   read.SetPersistPath(path);
   read.Load();
-  std::filesystem::remove(path);
   read.NoteContradiction("QmF", "", now + MeshNodeReputation::kForgetAfterMs + MeshNodeReputation::kDayMs);
   EXPECT_EQ(read.Strikes("QmF"), 1) << "the strikes before were forgotten";
 }
@@ -209,10 +215,10 @@ TEST(MeshNodeReputationTest, AFileStrikeTimeAheadReadsAsNow) {
 TEST(MeshNodeReputationTest, AFileStrikeCountBelowNoneReadsAsNone) {
   const int64_t now = MeshNodeReputation::NowMs();
   const std::string path = WriteReputationFile("strikes", 0, now - MeshNodeReputation::kDayMs, -5);
+  const RemovedAtEnd removed{path};
   MeshNodeReputation read;
   read.SetPersistPath(path);
   read.Load();
-  std::filesystem::remove(path);
   EXPECT_EQ(read.Strikes("QmF"), 0);
   read.NoteContradiction("QmF", "", now);
   EXPECT_EQ(read.Strikes("QmF"), 1);
@@ -265,10 +271,10 @@ TEST(MeshNodeReputationTest, AFileOfMoreRowsThanABookHoldsReadsTheLatestStruck) 
 TEST(MeshNodeReputationTest, AFileStrikeCountPastAnIntReadsAsManyStrikes) {
   const int64_t now = MeshNodeReputation::NowMs();
   const std::string path = WriteReputationFile("many", 0, now - MeshNodeReputation::kDayMs, (int64_t{1} << 31) + 5);
+  const RemovedAtEnd removed{path};
   MeshNodeReputation read;
   read.SetPersistPath(path);
   read.Load();
-  std::filesystem::remove(path);
   EXPECT_GT(read.Strikes("QmF"), 8);
   read.NoteContradiction("QmF", "", now);
   EXPECT_TRUE(read.IsDemoted("QmF", "", now + MeshNodeReputation::kMaxDemotionMs - 1));
