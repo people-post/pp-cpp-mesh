@@ -161,7 +161,10 @@ private:
   std::shared_ptr<pp::SerialExecutor> lane_;
   /** The router mapping (one RouterPortMapper behind a mutex): shared with its blocking step. */
   std::shared_ptr<Mapping> mapping_;
-  /** Posted steps: the destructor drops them and waits for one running. */
+  /**
+   * Posted steps: the destructor drops them and waits for one running, and is their end (Lifetime::CloseAndWait): no
+   * step bound from then on runs, one that a step running then posts included.
+   */
   pp::Lifetime self_;
 };
 

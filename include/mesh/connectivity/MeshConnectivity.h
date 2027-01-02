@@ -137,7 +137,9 @@ struct MeshLocalView {
  *
  * The owner sequences rewires: dependents holding `Dial()` / `CircuitReach()` must be detached
  * before `Wire`, `ResetDialRegistry`, `ResetAfterMeshStop` or teardown replace them. The ports it
- * makes (`Port`) are detached by those edges themselves (and by `InvalidateAsyncOps`).
+ * makes (`Port`) are detached by those edges themselves (and by `InvalidateAsyncOps`). The owner runs
+ * `ResetAfterMeshStop` (once the mesh stopped) or `Clear` before the object goes; the destructor runs `Clear` for an
+ * owner that did not, after ending everything it posted.
  *
  * Threading (docs/THREADING.md): its state lives on the wired mesh's io lane
  * (`MeshHost::IoLane`), next to the Amp state it drives; unwired, on the caller of an edge.
@@ -560,7 +562,10 @@ private:
   PendingDones<std::function<void(Roe<void>)>> punches_;                // an error: the mesh stopped
   PendingDones<std::function<void(const std::string&)>> registrations_; // "": nothing dialable registered
   PendingDones<CircuitReachDone> reaches_;                              // Unavailable: the mesh stopped
-  /** Everything Post()ed: the destructor drops what is queued and waits for one running. */
+  /**
+   * Everything Post()ed: the destructor drops what is queued and waits for one running, and is its end
+   * (Lifetime::CloseAndWait): nothing posted from then on runs, what a task running then posts included.
+   */
   pp::Lifetime self_;
 };
 
