@@ -579,7 +579,7 @@ Roe<void> MeshHost::StartAmpFromConfig(const MeshHostConfig& config) {
     device_policy_runtime_ = &amp_->Runtime();
     device_policy_runtime_->SetTrafficPolicy(DecideDeviceTrafficPolicy(device_conditions_));
   }
-  chat_links_ = NewAmpChatPeerLinks(amp_->Runtime());
+  chat_links_ = NewAmpChatPeerLinks(amp_->Runtime()); // the earlier links went after the earlier runtime (Start's Stop)
   ApplyAmpAdvertisement(config);
   circuit_capacity_ = config.capacity; // for its circuit relay's server, built with the hosting (MB006)
   EnsureAmpL4Coordinators();
@@ -998,6 +998,7 @@ void MeshHost::StopAmp() {
     }
     blocked_listener_amp_ = nullptr; // its listener went with it
   }
+  // After the runtime: work its lane held for the links (the dial registry's posts) went with it unrun.
   chat_links_.reset();
   amp_clock_.reset();
   SetAmpListenMultiaddr({});
@@ -1021,7 +1022,7 @@ Roe<void> MeshHost::AttachAmpStack(std::unique_ptr<pp::amp::AmpStack> stack, std
   if (!listen_multiaddr.empty()) {
     amp_->Runtime().SetLocalListenMultiaddrs({listen_multiaddr});
   }
-  chat_links_ = NewAmpChatPeerLinks(amp_->Runtime());
+  chat_links_ = NewAmpChatPeerLinks(amp_->Runtime()); // the earlier links went after the earlier runtime (StopAmp)
   EnsureAmpL4Coordinators();
   // Tests / AttachAmpStack: start outbound-capable L4 without inbound hosting unless configured.
   // Keep the caller-supplied listen multiaddr — LAN refresh would replace MemoryDatagramIo

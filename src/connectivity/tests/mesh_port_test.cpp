@@ -991,6 +991,120 @@ TEST_F(MeshPortTest, TheStopWaitsForAReadInFlight) {
   CheckTheEdgeWaitsForAReadInFlight(a, b, [&a] { a.connectivity.InvalidateAsyncOps(); });
 }
 
+/** The dial registry's answers to EnsureAssociation, counted; held by each callback, so a late one finds it. */
+struct DialAnswers {
+  std::mutex mu;
+  std::condition_variable cv;
+  int count = 0;
+
+  DialCb Counting(const std::shared_ptr<DialAnswers>& self) {
+    return [self](DialRoe) {
+      std::lock_guard lock(self->mu);
+      ++self->count;
+      self->cv.notify_all();
+    };
+  }
+  bool WaitFor(const int n) {
+    std::unique_lock lock(mu);
+    return cv.wait_for(lock, 10s, [&] { return count >= n; });
+  }
+};
+
+/** Kinds of call that post to the Amp io, one each (PostOneOf). */
+constexpr int kDialPostKinds = 7;
+
+/**
+ * The registry's posting call of kind `kind` for round `n`: a registration is for "key-<n>", the rest are for peers
+ * with no address ("none-<n>").
+ */
+void PostOneOf(IDialRegistry& dial, const int kind, const std::string& n, const std::string& at,
+               const std::shared_ptr<DialAnswers>& answers) {
+  switch (kind) {
+    case 0:
+      ASSERT_TRUE(dial.RegisterEndpoints("key-" + n, {at}));
+      break;
+    case 1:
+      ASSERT_TRUE(dial.RegisterEndpoint("key-" + n, at));
+      break;
+    case 2:
+      dial.ClearDialBackoff("none-" + n);
+      break;
+    case 3:
+      dial.CutDialNotNamed("none-" + n, {at});
+      break;
+    case 4:
+      dial.AbortInflightDial("none-" + n);
+      break;
+    case 5:
+      dial.DropLink("none-" + n);
+      break;
+    default:
+      dial.EnsureAssociation("none-" + n, PeerReachRole::ThirdParty, answers->Counting(answers));
+      break;
+  }
+}
+
+/**
+ * What the dial registry posts runs on the Amp io, after the call that made it: `lets_go` lets the registry go while
+ * the transport runs, just after one such call, in rounds (each followed by a rewire, which makes the next), each kind
+ * of call in turn. Each runs as asked: the registrations are in the dial book after, read through the registry made
+ * last, and each dial is answered.
+ */
+void PostJustBeforeTheDialRegistryGoes(const std::function<void(MeshConnectivity&)>& lets_go) {
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  constexpr int kRounds = 30 * kDialPostKinds;
+  const auto answers = std::make_shared<DialAnswers>();
+  for (int i = 0; i < kRounds; ++i) {
+    IDialRegistry* dial = a.connectivity.Dial();
+    ASSERT_NE(dial, nullptr) << i;
+    PostOneOf(*dial, i % kDialPostKinds, std::to_string(i), b.LoopbackMultiaddr(), answers);
+    lets_go(a.connectivity);
+    a.connectivity.Wire();
+  }
+  a.host.RunOnLane([] {});
+  IDialRegistry* dial = a.connectivity.Dial();
+  ASSERT_NE(dial, nullptr);
+  for (int i = 0; i < kRounds; ++i) {
+    if (i % kDialPostKinds < 2) {
+      EXPECT_TRUE(dial->IsDialable("key-" + std::to_string(i))) << i;
+    }
+  }
+  EXPECT_TRUE(answers->WaitFor(kRounds / kDialPostKinds)) << answers->count;
+}
+
+// A capability refresh: the registry is reset while the transport runs.
+TEST_F(MeshPortTest, WhatTheDialRegistryPostsJustBeforeAResetRunsAsAsked) {
+  PostJustBeforeTheDialRegistryGoes([](MeshConnectivity& m) { m.ResetDialRegistry(); });
+}
+
+// An owner's teardown while wired.
+TEST_F(MeshPortTest, WhatTheDialRegistryPostsJustBeforeAClearRunsAsAsked) {
+  PostJustBeforeTheDialRegistryGoes([](MeshConnectivity& m) { m.Clear(); });
+}
+
+/**
+ * A node's way down (Node::Stop: the mesh stops, then ResetAfterMeshStop and Clear) just after each kind of posting
+ * call, five times each: what the runtime runs before it goes acts on links the host has not freed (it frees them
+ * after it), what it has not run goes with it, and each dial asked then is answered.
+ */
+TEST_F(MeshPortTest, WhatTheDialRegistryPostsJustBeforeTheMeshStopsRunsOrGoesWithTheRuntime) {
+  Node b;
+  ASSERT_TRUE(b.Start());
+  const auto answers = std::make_shared<DialAnswers>();
+  for (int i = 0; i < 5 * kDialPostKinds; ++i) {
+    Node a;
+    ASSERT_TRUE(a.Start()) << i;
+    IDialRegistry* dial = a.connectivity.Dial();
+    ASSERT_NE(dial, nullptr) << i;
+    PostOneOf(*dial, i % kDialPostKinds, std::to_string(i), b.LoopbackMultiaddr(), answers);
+    a.Stop();
+  }
+  EXPECT_TRUE(answers->WaitFor(5)) << answers->count;
+}
+
 // An owner's teardown (Clear) detaches the ports inside its own edge, on the lane: it waits for their reads after that
 // edge, off the lane, where the read can still take the lane's turn.
 TEST_F(MeshPortTest, AClearWaitsForAReadInFlightOffTheLane) {
