@@ -477,16 +477,18 @@ void RunLookupLab(const LookupLabSetup& given) {
   } nested_seen;
   const std::string carrier_network =
       setup.nested > 0 ? NetworkOfAddress(askers[setup.askers + setup.flooders].node.ma) : std::string();
-  const auto bridge = [&bridges, &bridges_failed](LookupAsker& asker, const std::string& helper_id) {
+  const auto bridge = [&bridges, &bridges_failed](LookupAsker& asker, const std::string& helper_id,
+                                                  const std::string& helper_ma) {
     if (!asker.bridging.insert(helper_id).second) {
       return;
     }
     ++bridges;
     asker.node.Runtime().EnsureAssociation("carrier", [](pp::amp::LinkRoe) {});
     CircuitBridgeTarget target;
-    // By PeerId alone, which the carrier resolves: its minute of new targets named by address runs on the real clock,
-    // which the lab's virtual minutes outrun.
+    // Named by address: the carrier's minute of new targets (16 a dialer) runs on the real clock, which the lab's
+    // virtual minutes outrun, so it refuses more here than it would (only the nested flood meets it).
     target.target_peer_id = helper_id;
+    target.target_multiaddr = helper_ma;
     target.target_protocol = pp::amp::kAmpCircuitCarrierProtocolId;
     LookupAsker* who = &asker;
     (void)asker.circuits->StartBridge(
@@ -695,7 +697,7 @@ void RunLookupLab(const LookupLabSetup& given) {
         }
         if (asker.nested) { // its links stay up: made again when one went
           if (!asker.node.Runtime().ConnectedLinkFor(peer_id).has_value()) {
-            bridge(asker, peer_id);
+            bridge(asker, peer_id, ma);
           }
           continue;
         }
