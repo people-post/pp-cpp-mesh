@@ -2594,7 +2594,9 @@ TEST_F(MeshPortTest, AMissAtAnAddressAnotherIdentityAnswersStartsTheLookupBeside
 // A newer signed record registered while a direct dial to an address it does not name is under way cuts that dial,
 // and a fresh one starts where the record says (docs/PEER_REACH.md § 4.4): the dial's caller hears it was aborted, the
 // peer is reached, and the reach record takes nothing from the cut. An older record cuts nothing: the dial runs on,
-// and goes on to the registered list once its address fails. B stores its records at S by hand.
+// and goes on to the registered list once its address fails. Each reads by how the attempt at the silent address
+// ends: a cut's as Displaced (the fresh dial takes its place), one the dial ran on past as HandshakeTimeout. B stores
+// its records at S by hand.
 TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneDoesNot) {
   Node s;
   Node a;
@@ -2610,6 +2612,39 @@ TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneD
   const std::string silent = "/ip4/127.0.0.1/udp/9/adp/2/p2p/" + peer; // answers nothing: a dial runs its budget
   AmpDhtProtocol* dht = MeshHostInternal::AmpDht(a.host);
   ASSERT_NE(dht, nullptr);
+  struct Ends {
+    std::mutex mu;
+    std::vector<pp::amp::LinkDropReason> list;
+  };
+  auto ends = std::make_shared<Ends>(); // the listener lives as long as A's Amp stack
+  a.host.RunOnLane([&a, ends, peer]() {
+    (void)MeshHostInternal::Amp(a.host)->Runtime().AddLinkEventListener([ends, peer](const pp::amp::LinkEvent& e) {
+      if (e.kind == pp::amp::LinkEvent::Kind::Dropped && e.dial_key == peer && !e.was_connected && e.remote &&
+          e.remote->port == 9) {
+        std::lock_guard lock(ends->mu);
+        ends->list.push_back(e.reason);
+      }
+    });
+  });
+  const auto ended = [ends]() {
+    std::lock_guard lock(ends->mu);
+    return ends->list.size();
+  };
+  // How the attempts at the silent address after the first `from` ended, once one has (or `within` has passed).
+  const auto ends_after = [ends](const size_t from, const std::chrono::milliseconds within) {
+    const auto until = std::chrono::steady_clock::now() + within;
+    for (;;) {
+      {
+        std::lock_guard lock(ends->mu);
+        if (ends->list.size() > from || std::chrono::steady_clock::now() >= until) {
+          return std::vector<pp::amp::LinkDropReason>(ends->list.begin() + std::min(from, ends->list.size()),
+                                                      ends->list.end());
+        }
+      }
+      std::this_thread::sleep_for(10ms);
+    }
+  };
+  const std::vector<pp::amp::LinkDropReason> ran_out{pp::amp::LinkDropReason::HandshakeTimeout};
   const auto dial = [&a, &peer]() {
     auto result = std::make_shared<std::promise<pp::amp::LinkRoe>>();
     pp::mesh::test::EnsureAssociation(a.host, peer, [result](pp::amp::LinkRoe r) { result->set_value(std::move(r)); });
@@ -2650,6 +2685,7 @@ TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneD
   // registered before it: it is newer, and cuts the dial.
   ASSERT_TRUE(a.connectivity.Dial()->RegisterEndpoints(peer, {silent}));
   ASSERT_TRUE(registered_at(silent));
+  const size_t before_cut = ended();
   auto cut = dial();
   std::this_thread::sleep_for(200ms); // the dial is under way
   ASSERT_EQ(cut.wait_for(0ms), std::future_status::timeout);
@@ -2661,6 +2697,9 @@ TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneD
   const pp::amp::LinkRoe aborted = cut.get();
   ASSERT_FALSE(aborted);
   EXPECT_EQ(aborted.error().message, "amp link: dial aborted");
+  const auto cut_ends = ends_after(before_cut, 3s);
+  ASSERT_FALSE(cut_ends.empty());
+  EXPECT_EQ(cut_ends.front(), pp::amp::LinkDropReason::Displaced) << "the cut's fresh dial ends the attempt there";
   EXPECT_TRUE(connected(3s)) << "the fresh dial reaches B where the record says";
   EXPECT_NE(a.connectivity.ReachFacts(peer).state, PeerReachState::Down) << "the cut is no failure of B's";
 
@@ -2674,6 +2713,7 @@ TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneD
   ASSERT_TRUE(registered->known);
   ASSERT_TRUE(registered_at(silent));
   ASSERT_TRUE(WaitNothingHeld(*dht, peer));
+  const size_t before_older = ended();
   auto runs_on = dial();
   std::this_thread::sleep_for(200ms);
   ASSERT_EQ(runs_on.wait_for(0ms), std::future_status::timeout);
@@ -2683,11 +2723,11 @@ TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneD
   const auto older = after_miss();
   ASSERT_TRUE(older.has_value());
   ASSERT_TRUE(older->known);
-  EXPECT_EQ(runs_on.wait_for(1s), std::future_status::timeout) << "the dial to the silent address runs on";
   ASSERT_EQ(runs_on.wait_for(15s), std::future_status::ready);
   const pp::amp::LinkRoe went_on = runs_on.get();
   EXPECT_TRUE(went_on) << "past the silent address, the same dial reaches B at the list registered meanwhile: "
                        << (went_on ? std::string() : went_on.error().message);
+  EXPECT_EQ(ends_after(before_older, 3s), ran_out) << "the older record cuts nothing: its attempt ran its budget";
 
   // A record held that no lookup registered cuts as a found one does: A dials another silent address, and seq 3000,
   // naming the first, comes to be held and is registered after a miss (newer than 2000).
@@ -2709,10 +2749,13 @@ TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneD
   ASSERT_FALSE(held_aborted);
   EXPECT_EQ(held_aborted.error().message, "amp link: dial aborted");
   ASSERT_TRUE(registered_at(silent));
+  const size_t before_abort = ended();
   pp::mesh::test::AbortInflightDial(a.host, peer); // the fresh dial the cut started, to the silent address
+  ASSERT_FALSE(ends_after(before_abort, 3s).empty()) << "its attempt at the silent address ended";
 
   // Then 3000 issued again at B's own address: the same seq, not newer, so it cuts nothing either.
   ASSERT_TRUE(WaitNothingHeld(*dht, peer));
+  const size_t before_same = ended();
   auto same_seq = dial();
   std::this_thread::sleep_for(200ms);
   ASSERT_EQ(same_seq.wait_for(0ms), std::future_status::timeout);
@@ -2721,9 +2764,83 @@ TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneD
   const auto again = after_miss();
   ASSERT_TRUE(again.has_value());
   ASSERT_TRUE(again->known) << "issued at another time: another record, registered";
-  EXPECT_EQ(same_seq.wait_for(1s), std::future_status::timeout) << "the same seq cuts nothing";
   ASSERT_EQ(same_seq.wait_for(15s), std::future_status::ready);
-  EXPECT_TRUE(same_seq.get());
+  const pp::amp::LinkRoe same_went_on = same_seq.get();
+  EXPECT_TRUE(same_went_on) << (same_went_on ? std::string() : same_went_on.error().message);
+  EXPECT_EQ(ends_after(before_same, 3s), ran_out) << "the same seq cuts nothing: its attempt ran its budget";
+}
+
+// A list registered while a dial is out that names the address under way after another: the dial goes on to the
+// other, untried, reaches B there, and A's reach record holds no mark from it: nothing taken, nothing unanswered, no
+// failed dial. The facts are read once the record has heard the silent attempt's end and B's link.
+TEST_F(MeshPortTest, AListRegisteredMidDialWithTheAddressUnderWayLastIsReachedWithNoReachMark) {
+  struct Told {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool silent_ended = false; // the attempt at the silent address: a Dropped of a link that never connected
+    bool dial_ended = false;   // B's Connected, or the dial's DialFailed
+  };
+  auto told = std::make_shared<Told>(); // the listener lives as long as A's Amp stack
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  const std::string peer = b.host.LocalPeerId();
+  const std::string silent = "/ip4/127.0.0.1/udp/9/adp/2/p2p/" + peer; // answers nothing
+  // Added after the reach record's own listener, on the same lane: an event this one hears, the record has been told.
+  a.host.RunOnLane([&a, told, peer]() {
+    (void)MeshHostInternal::Amp(a.host)->Runtime().AddLinkEventListener([told, peer](const pp::amp::LinkEvent& e) {
+      std::lock_guard lock(told->mu);
+      if (e.kind == pp::amp::LinkEvent::Kind::Dropped && e.dial_key == peer && !e.was_connected && e.remote &&
+          e.remote->port == 9) {
+        told->silent_ended = true;
+      } else if ((e.kind == pp::amp::LinkEvent::Kind::Connected && e.peer_id == peer) ||
+                 (e.kind == pp::amp::LinkEvent::Kind::DialFailed && e.dial_key == peer)) {
+        told->dial_ended = true;
+      }
+      told->cv.notify_all();
+    });
+  });
+  const auto registered_at = [&a, &peer](const std::string& multiaddr) {
+    const auto until = std::chrono::steady_clock::now() + 5s;
+    while (a.connectivity.Dial()->PreferredMultiaddr(peer) != multiaddr && std::chrono::steady_clock::now() < until) {
+      std::this_thread::sleep_for(10ms);
+    }
+    return a.connectivity.Dial()->PreferredMultiaddr(peer) == multiaddr;
+  };
+  ASSERT_TRUE(a.connectivity.Dial()->RegisterEndpoints(peer, {silent}));
+  ASSERT_TRUE(registered_at(silent));
+  const PeerReachRecordStats before = a.connectivity.ReachRecord().Stats();
+  auto result = std::make_shared<std::promise<pp::amp::LinkRoe>>();
+  auto dial = result->get_future();
+  pp::mesh::test::EnsureAssociation(a.host, peer, [result](pp::amp::LinkRoe r) { result->set_value(std::move(r)); });
+  std::this_thread::sleep_for(200ms); // the dial is under way, at the silent address
+  ASSERT_EQ(dial.wait_for(0ms), std::future_status::timeout);
+  ASSERT_TRUE(a.connectivity.Dial()->RegisterEndpoints(peer, {b.LoopbackMultiaddr(), silent}));
+  ASSERT_EQ(dial.wait_for(15s), std::future_status::ready);
+  const pp::amp::LinkRoe reached = dial.get();
+  EXPECT_TRUE(reached) << (reached ? std::string() : reached.error().message);
+  {
+    std::unique_lock lock(told->mu);
+    ASSERT_TRUE(told->cv.wait_for(lock, 5s, [&told] { return told->silent_ended && told->dial_ended; }))
+        << "the silent attempt's end and the dial's, told";
+  }
+  auto marker = std::make_shared<std::promise<void>>();
+  auto lane_ran = marker->get_future();
+  a.host.IoLane()->Post([marker] { marker->set_value(); }); // behind both events' listeners
+  ASSERT_EQ(lane_ran.wait_for(5s), std::future_status::ready);
+
+  const PeerReachFacts facts = a.connectivity.ReachFacts(peer);
+  EXPECT_NE(facts.state, PeerReachState::Down);
+  EXPECT_EQ(facts.fails_in_row, 0);
+  EXPECT_TRUE(facts.failed_at.empty());
+  EXPECT_EQ(facts.unanswered_at_ms, 0) << "nothing unanswered";
+  EXPECT_TRUE(facts.dial_failed_at.empty()) << "no failed dial";
+  EXPECT_TRUE(facts.dial_tried.empty()) << "B was reached: a connect clears what the dials tried";
+  const PeerReachRecordStats after = a.connectivity.ReachRecord().Stats();
+  EXPECT_EQ(after.failures_taken, before.failures_taken);
+  EXPECT_EQ(after.failures_not_taken_unproven, before.failures_not_taken_unproven);
+  EXPECT_EQ(after.failures_not_taken_nobody_heard, before.failures_not_taken_nobody_heard);
 }
 
 // A failed dial the reach record takes starts the open's lookup after a miss at once, beside the reach (docs/DHT.md
