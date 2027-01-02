@@ -1,8 +1,9 @@
 // Labs run by hand (docs/DHT.md § 8.7 item 5, § 8.8): hosts that look up only through helpers. 150 hosts take part,
-// each on its own /24 with an 80 ms round trip, three of them helpers at the starting limits; a share of the others
-// gone. Askers that do not take part look up only through the three (`Helped`), one lookup at a time, toward live
-// hosts' records and toward PeerIds with no record; each no-record target is looked up again 20 s after its first
-// answer, within the minute a miss is kept. Each run prints one LAB line. Not part of the suite (DISABLED_):
+// each on its own /24 with an 80 ms round trip, three of them helpers at the starting limits on the serving-node
+// preset; a share of the others gone. Askers that do not take part look up only through the three (`Helped`), one
+// lookup at a time, toward live hosts' records and toward PeerIds with no record; each no-record target is looked up
+// again 20 s after its first answer, within the minute a miss is kept. Each run prints one LAB line. Not part of the
+// suite (DISABLED_):
 //   pp_mesh_dht_test --gtest_also_run_disabled_tests --gtest_filter='DhtHelpedLookupLab.*'
 // LAB_SEEDS (comma-separated choice seeds, default 1,2,3,4,5) and the case's other LAB_ variables narrow its loops. The
 // hosts' PeerIds come from fresh ML-DSA keys in each run, so a seed fixes the choices (hosts gone, targets, the order of
@@ -75,7 +76,7 @@ struct LookupLabSetup {
   bool cold = false;
   BadHelper bad = BadHelper::None;
   size_t askers = 40;
-  /** Each asker starts a lookup this often (one at a time: a lookup still running delays the next). */
+  /** Each asker starts a lookup this often (one at a time: a lookup in flight delays the next). */
   int64_t every_ms = 30'000;
   /** The first this many askers share one /24; the others each have their own. */
   size_t one_network = 0;
@@ -486,7 +487,7 @@ void RunLookupLab(const LookupLabSetup& given) {
     asker.node.Runtime().EnsureAssociation("carrier", [](pp::amp::LinkRoe) {});
     CircuitBridgeTarget target;
     // Named by address: the carrier's minute of new targets (16 a dialer) runs on the real clock, which the lab's
-    // virtual minutes outrun, so it refuses more here than it would (only the nested flood meets it).
+    // virtual minutes outrun, so it refuses more here than in real time (only the nested flood meets it).
     target.target_peer_id = helper_id;
     target.target_multiaddr = helper_ma;
     target.target_protocol = pp::amp::kAmpCircuitCarrierProtocolId;
@@ -788,7 +789,7 @@ void RunLookupLab(const LookupLabSetup& given) {
       }
     }
   }
-  // Lookups still running at the end are let go: not counted.
+  // Lookups in flight at the end are let go: not counted.
 
   std::ostringstream helper_line;
   for (size_t h = 1; h <= kHelpers; ++h) {
