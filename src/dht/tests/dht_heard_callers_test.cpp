@@ -3,10 +3,11 @@
 // by nothing in the library (docs/DHT.md § 4.2 Diversity). This reads the library's sources, outside tests and fuzz
 // targets, and fails on a call to any of them.
 
+#include "mesh/testing/scratch_path.h"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -246,10 +247,7 @@ TEST(DhtHeardCallersTest, NothingInTheLibraryHearsAPeerAtAnAddressItsCallerState
 // A checkout with CRLF line endings (Windows) is read as the same code: a server built with the link form, a link-form
 // call and an address-only call, each with a line break inside its arguments.
 TEST(DhtHeardCallersTest, ACrlfCheckoutReadsAsTheSameCode) {
-  // Built by appending: GCC 12 warns falsely (-Wrestrict) on a literal + a temporary std::string.
-  std::string name = "dht_heard_callers_crlf_";
-  name += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-  const fs::path dir = fs::temp_directory_path() / name;
+  const fs::path dir = pp::mesh::test::ScratchPath("dht_heard_callers_crlf");
   fs::create_directories(dir);
   const fs::path file = dir / "Snippet.cpp";
   {

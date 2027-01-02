@@ -1,4 +1,5 @@
 #include "mesh/reach/relays/LastGoodRelayStore.h"
+#include "mesh/testing/scratch_path.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -15,9 +16,7 @@ using Relays = std::vector<std::string>;
 class LastGoodRelayStoreTest : public ::testing::Test {
 protected:
   void SetUp() override {
-    data_dir_ = std::filesystem::temp_directory_path() /
-                ("pp_mesh_last_good_relays_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()) + "_" +
-                 std::to_string(reinterpret_cast<uintptr_t>(this)));
+    data_dir_ = test::ScratchPath("pp_mesh_last_good_relays");
     std::filesystem::remove_all(data_dir_);
     std::filesystem::create_directories(data_dir_);
   }

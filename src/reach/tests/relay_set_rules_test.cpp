@@ -2,6 +2,7 @@
 #include "mesh/reach/relays/RelaySetRules.h"
 
 #include "mesh/reach/relays/CircuitHopParts.h"
+#include "mesh/testing/scratch_path.h"
 
 #include <gtest/gtest.h>
 
@@ -141,10 +142,7 @@ TEST(RelaySetRulesTest, TheAuditDemotesTheContradictedNodeAndItsOperator) {
 
 // Rule 8: a demotion lasts, doubles with strikes up to a cap, is not re-struck while it lasts, and persists.
 TEST(MeshNodeReputationTest, DemotionsLastDoubleAndSurviveARestart) {
-  const auto* info = ::testing::UnitTest::GetInstance();
-  const std::string path =
-      (std::filesystem::temp_directory_path() / ("pp_mesh_reputation_" + std::to_string(info->random_seed()) + ".json"))
-          .string();
+  const std::string path = test::ScratchPath("pp_mesh_reputation", ".json").string();
   std::filesystem::remove(path);
   const int64_t t0 = 1'000'000;
   {
@@ -178,10 +176,7 @@ TEST(MeshNodeReputationTest, DemotionsLastDoubleAndSurviveARestart) {
 /** A reputation file, as another run (or anything else) left it: one node row. */
 std::string WriteReputationFile(const std::string& name, const int64_t demoted_until_ms, const int64_t last_strike_ms,
                                 const int64_t strikes) {
-  const std::string path = (std::filesystem::temp_directory_path() /
-                            ("pp_mesh_reputation_" + name + "_" +
-                             std::to_string(::testing::UnitTest::GetInstance()->random_seed()) + ".json"))
-                               .string();
+  const std::string path = test::ScratchPath("pp_mesh_reputation_" + name, ".json").string();
   std::ofstream(path) << "{\"schema_version\":1,\"nodes\":{\"QmF\":{\"demoted_until_ms\":" << demoted_until_ms
                       << ",\"last_strike_ms\":" << last_strike_ms << ",\"strikes\":" << strikes
                       << "}},\"operators\":{}}";
@@ -246,10 +241,7 @@ TEST(MeshNodeReputationTest, AFileTimeBelowNoneReadsAsNone) {
 TEST(MeshNodeReputationTest, AFileOfMoreRowsThanABookHoldsReadsTheLatestStruck) {
   const int64_t now = MeshNodeReputation::NowMs();
   const size_t rows = MeshNodeReputation::kMaxEntries + 10;
-  const std::string path =
-      (std::filesystem::temp_directory_path() /
-       ("pp_mesh_reputation_rows_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()) + ".json"))
-          .string();
+  const std::string path = test::ScratchPath("pp_mesh_reputation_rows", ".json").string();
   {
     std::ofstream out(path);
     out << "{\"schema_version\":1,\"nodes\":{";

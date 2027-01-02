@@ -1,5 +1,6 @@
 #include "mesh/reach/relays/LastGoodRelayStore.h"
 #include "mesh/reach/relays/MeshNodeReputation.h"
+#include "mesh/testing/scratch_path.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -24,9 +25,7 @@ std::string ReadAll(const std::filesystem::path& path) {
 class RelayFilesCompatTest : public ::testing::Test {
 protected:
   void SetUp() override {
-    dir_ = std::filesystem::temp_directory_path() /
-           ("pp_mesh_relay_files_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()) + "_" +
-            std::to_string(reinterpret_cast<uintptr_t>(this)));
+    dir_ = test::ScratchPath("pp_mesh_relay_files");
     std::filesystem::remove_all(dir_);
     std::filesystem::create_directories(dir_);
   }

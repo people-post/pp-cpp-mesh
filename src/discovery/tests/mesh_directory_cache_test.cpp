@@ -4,6 +4,7 @@
 #include "mesh/types/DirectoryTypes.h"
 #include "common/ValueJson.h"
 #include "common/AtomicFileWrite.h"
+#include "mesh/testing/scratch_path.h"
 
 #include <gtest/gtest.h>
 
@@ -129,10 +130,7 @@ TEST(MeshDirectoryCacheTest, AResultArrivingAfterDestructionIsDropped) {
 }
 
 TEST(MeshDirectoryCacheTest, PersistAndLoadLastGood) {
-  const auto* info = ::testing::UnitTest::GetInstance();
-  const std::string path =
-      (std::filesystem::temp_directory_path() / ("pp_mesh_dir_cache_" + std::to_string(info->random_seed()) + ".json"))
-          .string();
+  const std::string path = test::ScratchPath("pp_mesh_dir_cache", ".json").string();
   std::filesystem::remove(path);
 
   common::Object root;
@@ -171,10 +169,7 @@ TEST(MeshDirectoryCacheTest, ARowsRelaysReachItsNodeAndPersist) {
   ASSERT_EQ(nodes.size(), 1u);
   EXPECT_EQ(nodes[0].relays, (std::vector<std::string>{relay}));
 
-  const auto* info = ::testing::UnitTest::GetInstance();
-  const std::string path = (std::filesystem::temp_directory_path() /
-                            ("pp_mesh_dir_cache_relays_" + std::to_string(info->random_seed()) + ".json"))
-                               .string();
+  const std::string path = test::ScratchPath("pp_mesh_dir_cache_relays", ".json").string();
   std::filesystem::remove(path);
   auto blocking = std::make_shared<QueueExecutor>();
   MeshDirectoryCache saved([nodes]() -> Roe<std::vector<MeshDirectoryNode>> { return nodes; }, blocking);
@@ -193,10 +188,7 @@ TEST(MeshDirectoryCacheTest, ARowsRelaysReachItsNodeAndPersist) {
 // 10.2.0: the list is saved with its source, and a list saved from another source is not loaded; a file without a
 // source (saved before) is loaded as before.
 TEST(MeshDirectoryCacheTest, AListSavedFromAnotherSourceIsNotLoaded) {
-  const auto* info = ::testing::UnitTest::GetInstance();
-  const std::string path = (std::filesystem::temp_directory_path() /
-                            ("pp_mesh_dir_cache_source_" + std::to_string(info->random_seed()) + ".json"))
-                               .string();
+  const std::string path = test::ScratchPath("pp_mesh_dir_cache_source", ".json").string();
   std::filesystem::remove(path);
   {
     MeshDirectoryCache cache(
@@ -244,10 +236,7 @@ TEST(MeshDirectoryCacheTest, AListSavedFromAnotherSourceIsNotLoaded) {
 
 // The file saved before the release-1 cutover (schema_version 1) is ignored, and rewritten at the next good refresh.
 TEST(MeshDirectoryCacheTest, AFileOfAnotherSchemaIsIgnoredAndRewritten) {
-  const auto* info = ::testing::UnitTest::GetInstance();
-  const std::string path =
-      (std::filesystem::temp_directory_path() / ("pp_mesh_dir_schema_" + std::to_string(info->random_seed()) + ".json"))
-          .string();
+  const std::string path = test::ScratchPath("pp_mesh_dir_schema", ".json").string();
   std::filesystem::remove(path);
   common::Object root;
   root.set("schema_version", int64_t{1});
@@ -309,10 +298,7 @@ TEST(MeshDirectoryCacheTest, NodesOfAnotherWireVersionAreDroppedAndClaimsPersist
   EXPECT_EQ(from_hits[0].node_version, "4.1.0");
   EXPECT_EQ(from_hits[0].features, hit.features);
 
-  const auto* info = ::testing::UnitTest::GetInstance();
-  const std::string path =
-      (std::filesystem::temp_directory_path() / ("pp_mesh_dir_wire_" + std::to_string(info->random_seed()) + ".json"))
-          .string();
+  const std::string path = test::ScratchPath("pp_mesh_dir_wire", ".json").string();
   std::filesystem::remove(path);
   const int other = pp::adp::kWireVersion + 1;
   {
