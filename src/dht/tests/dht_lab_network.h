@@ -10,6 +10,7 @@
 #include "crypto/PeerId.h"
 #include "mesh/dht/AmpDhtProtocol.h"
 #include "mesh/dht/DhtTypes.h"
+#include "mesh/host/AmpLinkConfig.h"
 #include "mesh/testing/delayed_datagram_io.h"
 #include "mesh/testing/mesh_harness_support.h"
 
@@ -28,6 +29,8 @@ struct LabTune {
   int64_t dial_timeout_ms = 0;
   /** Its max_links. */
   size_t max_links = 0;
+  /** Its link settings are the serving-node preset's (MakeMeshLinkConfig(ServingNode)), as a node runs; else a desktop's. */
+  bool serving = false;
 };
 
 struct LabNode {
@@ -65,6 +68,9 @@ struct LabNetwork {
     auto io = std::make_shared<test::DelayedDatagramIo>(std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr), clock,
                                                         kHalfRttMs);
     auto stack = test::MakeHarnessStack(io, clock, node.identity, *peer_id, [tune](pp::amp::PeerLinkConfig& c) {
+      if (tune.serving) {
+        c = MakeMeshLinkConfig(MeshRole::ServingNode);
+      }
       if (tune.dial_cap > 0) {
         c.max_concurrent_dials = tune.dial_cap;
       }

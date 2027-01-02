@@ -85,8 +85,14 @@ struct LookupLabSetup {
   int64_t flood_every_ms = 10'000;
   /** The flooders share one /24; else each has its own. */
   bool flood_one_network = false;
-  /** The helpers' max_links (0: Amp's). */
+  /** The helpers' link settings are the serving-node preset's, as a node runs (else a desktop's), and so are every
+   * other host's taking part with `hosts_serving`; askers keep a desktop's. */
+  bool helpers_serving = true;
+  bool hosts_serving = false;
+  /** The helpers' max_links (0: their preset's). */
   size_t helper_max_links = 0;
+  /** The helpers' max_concurrent_dials (0: their preset's; Amp's yielding headroom of 2 stays). */
+  size_t helper_dial_cap = 0;
   /**
    * A helper's yielding link to a host is dropped 1 s after the last helped ask opened on it: the lab's stand-in for
    * a helped walk's links let go at its answer (neither Amp nor the DHT has a setting for it).
@@ -264,14 +270,27 @@ struct ScriptedHelper {
   }
 };
 
-/** One run; prints its LAB line. */
-void RunLookupLab(const LookupLabSetup& setup) {
+std::vector<double> Values(const char* name, const std::vector<double>& defaults);
+
+/**
+ * One run; prints its LAB line. LAB_HELPERS_SERVING and LAB_HOSTS_SERVING (0, 1), when set, choose the presets, and
+ * LAB_DIAL_CAP the helpers' dial cap.
+ */
+void RunLookupLab(const LookupLabSetup& given) {
+  LookupLabSetup setup = given;
+  setup.helpers_serving = Values("LAB_HELPERS_SERVING", {setup.helpers_serving ? 1.0 : 0.0}).front() != 0;
+  setup.hosts_serving = Values("LAB_HOSTS_SERVING", {setup.hosts_serving ? 1.0 : 0.0}).front() != 0;
+  setup.helper_dial_cap =
+      static_cast<size_t>(Values("LAB_DIAL_CAP", {static_cast<double>(setup.helper_dial_cap)}).front());
   constexpr size_t kHosts = 150;
   constexpr size_t kHelpers = 3;
   LabNetwork net;
   net.nodes.resize(kHosts);
   for (size_t i = 0; i < kHosts; ++i) {
-    const lab::LabTune tune{.max_links = i >= 1 && i <= kHelpers ? setup.helper_max_links : 0};
+    const bool helper = i >= 1 && i <= kHelpers;
+    const lab::LabTune tune{.dial_cap = helper ? setup.helper_dial_cap : 0,
+                            .max_links = helper ? setup.helper_max_links : 0,
+                            .serving = helper ? setup.helpers_serving : setup.hosts_serving};
     ASSERT_TRUE(net.MakeNode(
         net.nodes[i],
         pp::adp::IpEndpoint::V4(10, static_cast<uint8_t>(100 + i / 100), static_cast<uint8_t>(i % 100), 10, 1000),
@@ -391,7 +410,9 @@ void RunLookupLab(const LookupLabSetup& setup) {
     size_t peak_links = 0;
   };
   std::vector<Yielded> yielded(kHelpers);
-  const size_t kMaxLinks = setup.helper_max_links > 0 ? setup.helper_max_links : pp::amp::PeerLinkConfig{}.max_links;
+  const size_t kMaxLinks = setup.helper_max_links > 0 ? setup.helper_max_links
+                           : setup.helpers_serving    ? MakeMeshLinkConfig(MeshRole::ServingNode).max_links
+                                                      : MakeMeshLinkConfig(MeshRole::Desktop).max_links;
   // What fills a helper's table, by kind, sampled each 500 ms: the peak sample and the sum for the mean.
   struct Fill {
     size_t total = 0, askers = 0, flooders = 0, walk_links = 0, host_links = 0, rest = 0;
@@ -683,13 +704,16 @@ void RunLookupLab(const LookupLabSetup& setup) {
     helper_line << " scripted{asks=" << scripted.asks << "}";
   }
   std::printf(
-      "LAB seed=%u gone=%.0f%% order=%s no_record=%.0f%% %s bad=%s askers=%zu every=%llds one_network=%zu | "
+      "LAB seed=%u gone=%.0f%% order=%s no_record=%.0f%% %s bad=%s askers=%zu every=%llds one_network=%zu "
+      "helpers=%s hosts=%s helper_max_links=%zu helper_dial_cap=%zu | "
       "%s | %s | repeats{after_miss=%zu asked=%zu not_found=%zu after_other=%zu asked=%zu} |%s",
       setup.seed, setup.gone * 100, setup.order == DhtHelperOrder::InTurn ? "InTurn" : "ByTarget",
       setup.no_record * 100, setup.cold ? "cold" : "warm", BadHelperName(setup.bad), setup.askers,
-      static_cast<long long>(setup.every_ms / 1000), setup.one_network, Describe("record", with_record).c_str(),
-      Describe("no_record", no_record).c_str(), repeats.after_miss, repeats.after_miss_asked,
-      repeats.after_miss_not_found, repeats.after_other, repeats.after_other_asked, helper_line.str().c_str());
+      static_cast<long long>(setup.every_ms / 1000), setup.one_network, setup.helpers_serving ? "serving" : "desktop",
+      setup.hosts_serving ? "serving" : "desktop", kMaxLinks, setup.helper_dial_cap,
+      Describe("record", with_record).c_str(), Describe("no_record", no_record).c_str(), repeats.after_miss,
+      repeats.after_miss_asked, repeats.after_miss_not_found, repeats.after_other, repeats.after_other_asked,
+      helper_line.str().c_str());
   if (setup.one_network > 0) {
     std::printf(" | %s | %s", Describe("shared_net", shared_net).c_str(), Describe("own_net", own_net).c_str());
   }
