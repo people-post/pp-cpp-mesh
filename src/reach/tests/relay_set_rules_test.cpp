@@ -11,6 +11,7 @@
 #include <limits>
 #include <iterator>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace pp::mesh {
@@ -173,10 +174,14 @@ TEST(MeshNodeReputationTest, DemotionsLastDoubleAndSurviveARestart) {
   EXPECT_FALSE(capped.IsDemoted("QmC", "", now)) << "never longer than the cap";
 }
 
-/** Removes its path when it goes: declared before what reads or writes the file, it goes after it, and the file too. */
+/** Removes its path when it goes: declared before what reads or writes the file, it goes after it, and the file too.
+ * The remove takes an error code, so a file it cannot remove ends no process. */
 struct RemovedAtEnd {
   std::string path;
-  ~RemovedAtEnd() { std::filesystem::remove(path); }
+  ~RemovedAtEnd() {
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+  }
 };
 
 /** A reputation file, as another run (or anything else) left it: one node row. */
