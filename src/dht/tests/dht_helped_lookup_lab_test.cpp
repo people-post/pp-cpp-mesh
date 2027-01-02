@@ -50,14 +50,14 @@ enum class BadHelper {
 
 const char* BadHelperName(const BadHelper bad) {
   switch (bad) {
-  case BadHelper::None:
-    return "none";
-  case BadHelper::Gone:
-    return "gone";
-  case BadHelper::UnfinishedAtDeadline:
-    return "unfinished";
-  case BadHelper::FalseNotFound:
-    return "false_not_found";
+    case BadHelper::None:
+      return "none";
+    case BadHelper::Gone:
+      return "gone";
+    case BadHelper::UnfinishedAtDeadline:
+      return "unfinished";
+    case BadHelper::FalseNotFound:
+      return "false_not_found";
   }
   return "?";
 }
@@ -101,6 +101,8 @@ struct Outcomes {
    */
   size_t limited_everywhere = 0;
   std::vector<int64_t> ms;
+  /** For each ask again after `unfinished`: how long it waited, to the next helper's ask or the lookup's end. */
+  std::vector<int64_t> again_wait_ms;
 };
 
 struct Repeats {
@@ -129,8 +131,9 @@ struct LookupAsker {
   bool repeat_target_missed = false;
   int64_t repeat_at_ms = 0;
   std::set<std::string> looked_up;
-  /** The helpers this lookup opened a DHT channel to, in order. */
+  /** The helpers this lookup opened a DHT channel to, in order, and when. */
   std::vector<std::string> asked;
+  std::vector<int64_t> asked_ms;
 };
 
 int64_t Percentile(std::vector<int64_t> values, const double p) {
@@ -144,11 +147,13 @@ int64_t Percentile(std::vector<int64_t> values, const double p) {
 
 std::string Describe(const char* what, const Outcomes& o) {
   std::ostringstream out;
-  out << what << ": n=" << o.lookups << " found=" << o.found << " not_found=" << o.not_found
-      << " timeout=" << o.timeout << " nobody=" << o.nobody_answered << " no_helpers=" << o.no_helpers
-      << " rate_limited=" << o.rate_limited << " other=" << o.other << " second_helper=" << o.second_helper << " asked_again=" << o.asked_again
+  out << what << ": n=" << o.lookups << " found=" << o.found << " not_found=" << o.not_found << " timeout=" << o.timeout
+      << " nobody=" << o.nobody_answered << " no_helpers=" << o.no_helpers << " rate_limited=" << o.rate_limited
+      << " other=" << o.other << " second_helper=" << o.second_helper << " asked_again=" << o.asked_again
       << " limited_everywhere=" << o.limited_everywhere << " ms_p50=" << Percentile(o.ms, 0.5)
-      << " ms_p95=" << Percentile(o.ms, 0.95) << " ms_max=" << Percentile(o.ms, 1.0);
+      << " ms_p95=" << Percentile(o.ms, 0.95) << " ms_max=" << Percentile(o.ms, 1.0)
+      << " again_wait{n=" << o.again_wait_ms.size() << " p50=" << Percentile(o.again_wait_ms, 0.5)
+      << " p95=" << Percentile(o.again_wait_ms, 0.95) << " max=" << Percentile(o.again_wait_ms, 1.0) << "}";
   for (const auto& [why, n] : o.others) {
     out << " [" << why << "]=" << n;
   }
@@ -197,32 +202,33 @@ struct ScriptedHelper {
 
   void Serve() {
     pp::amp::AmpRuntime& rt = node.Runtime();
-    rt.SetProtocolHandler(kDhtProtocolId, [this, &rt](pp::amp::LinkHandle, const std::string& remote_peer_id,
-                                                      const uint32_t channel_id) {
-      auto entry = std::make_shared<Held>();
-      pp::amp::ChannelPolicy policy =
-          pp::amp::InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy(std::chrono::milliseconds(kHelpedAskTimeoutMs)));
-      policy.keepalive = pp::amp::KeepaliveTier::Warm;
-      std::weak_ptr<Held> weak = entry;
-      entry->session = rt.BindChannel(remote_peer_id, channel_id, policy, [this, weak](Roe<std::vector<uint8_t>> frame) {
-        const auto e = weak.lock();
-        if (!frame || !e) {
-          return false;
-        }
-        const auto request = common::TryParseObject(std::string(frame->begin(), frame->end()));
-        if (!request) {
-          return false;
-        }
-        ++asks;
-        const bool unfinished = bad == BadHelper::UnfinishedAtDeadline;
-        e->answer = ScriptedAnswer(*request, unfinished);
-        e->due_ms = net->clock->NowMs() + (unfinished ? kHelpWalkDeadlineMs : 0);
-        return true;
-      });
-      if (entry->session) {
-        held.push_back(entry);
-      }
-    });
+    rt.SetProtocolHandler(
+        kDhtProtocolId, [this, &rt](pp::amp::LinkHandle, const std::string& remote_peer_id, const uint32_t channel_id) {
+          auto entry = std::make_shared<Held>();
+          pp::amp::ChannelPolicy policy = pp::amp::InboundReplyPolicy(
+              pp::amp::ControlJsonChannelPolicy(std::chrono::milliseconds(kHelpedAskTimeoutMs)));
+          policy.keepalive = pp::amp::KeepaliveTier::Warm;
+          std::weak_ptr<Held> weak = entry;
+          entry->session =
+              rt.BindChannel(remote_peer_id, channel_id, policy, [this, weak](Roe<std::vector<uint8_t>> frame) {
+                const auto e = weak.lock();
+                if (!frame || !e) {
+                  return false;
+                }
+                const auto request = common::TryParseObject(std::string(frame->begin(), frame->end()));
+                if (!request) {
+                  return false;
+                }
+                ++asks;
+                const bool unfinished = bad == BadHelper::UnfinishedAtDeadline;
+                e->answer = ScriptedAnswer(*request, unfinished);
+                e->due_ms = net->clock->NowMs() + (unfinished ? kHelpWalkDeadlineMs : 0);
+                return true;
+              });
+          if (entry->session) {
+            held.push_back(entry);
+          }
+        });
   }
 
   /** Sends each answer that is due. */
@@ -332,9 +338,10 @@ void RunLookupLab(const LookupLabSetup& setup) {
   }
   for (LookupAsker& asker : askers) {
     net.others.push_back(&asker.node);
-    asker.node.Runtime().AddChannelOpenListener([&asker](const pp::amp::ChannelOpenEvent& event) {
+    asker.node.Runtime().AddChannelOpenListener([&asker, &net](const pp::amp::ChannelOpenEvent& event) {
       if (asker.busy && event.outbound && event.protocol_id == kDhtProtocolId) {
         asker.asked.push_back(event.peer_id);
+        asker.asked_ms.push_back(net.clock->NowMs());
       }
     });
   }
@@ -396,6 +403,12 @@ void RunLookupLab(const LookupLabSetup& setup) {
       std::set<std::string> distinct(asker.asked.begin(), asker.asked.end());
       o->second_helper += distinct.size() > 1 ? 1 : 0;
       o->asked_again += distinct.size() < asker.asked.size() ? 1 : 0;
+      for (size_t j = 1; j < asker.asked.size(); ++j) {
+        if (asker.asked[j] == asker.asked[j - 1]) {
+          const int64_t until = j + 1 < asker.asked_ms.size() ? asker.asked_ms[j + 1] : net.clock->NowMs();
+          o->again_wait_ms.push_back(until - asker.asked_ms[j]);
+        }
+      }
       o->limited_everywhere += (limited || code == DhtClient::Err::NoHelpers) ? 1 : 0;
       o->ms.push_back(took);
     }
@@ -410,6 +423,7 @@ void RunLookupLab(const LookupLabSetup& setup) {
     asker.preparing = false;
     asker.busy = true;
     asker.asked.clear();
+    asker.asked_ms.clear();
     asker.started_ms = net.clock->NowMs();
     asker.node.dht->FindPeer(asker.target,
                              [&finish, &asker](AmpDhtProtocol::FindPeerRoe result) { finish(asker, result); });
@@ -508,14 +522,14 @@ void RunLookupLab(const LookupLabSetup& setup) {
   if (scripted.net) {
     helper_line << " scripted{asks=" << scripted.asks << "}";
   }
-  std::printf("LAB seed=%u gone=%.0f%% order=%s no_record=%.0f%% %s bad=%s askers=%zu every=%llds one_network=%zu | "
-              "%s | %s | repeats{after_miss=%zu asked=%zu not_found=%zu after_other=%zu asked=%zu} |%s",
-              setup.seed, setup.gone * 100, setup.order == DhtHelperOrder::InTurn ? "InTurn" : "ByTarget",
-              setup.no_record * 100, setup.cold ? "cold" : "warm", BadHelperName(setup.bad), setup.askers,
-              static_cast<long long>(setup.every_ms / 1000), setup.one_network,
-              Describe("record", with_record).c_str(), Describe("no_record", no_record).c_str(), repeats.after_miss,
-              repeats.after_miss_asked, repeats.after_miss_not_found, repeats.after_other, repeats.after_other_asked,
-              helper_line.str().c_str());
+  std::printf(
+      "LAB seed=%u gone=%.0f%% order=%s no_record=%.0f%% %s bad=%s askers=%zu every=%llds one_network=%zu | "
+      "%s | %s | repeats{after_miss=%zu asked=%zu not_found=%zu after_other=%zu asked=%zu} |%s",
+      setup.seed, setup.gone * 100, setup.order == DhtHelperOrder::InTurn ? "InTurn" : "ByTarget",
+      setup.no_record * 100, setup.cold ? "cold" : "warm", BadHelperName(setup.bad), setup.askers,
+      static_cast<long long>(setup.every_ms / 1000), setup.one_network, Describe("record", with_record).c_str(),
+      Describe("no_record", no_record).c_str(), repeats.after_miss, repeats.after_miss_asked,
+      repeats.after_miss_not_found, repeats.after_other, repeats.after_other_asked, helper_line.str().c_str());
   if (setup.one_network > 0) {
     std::printf(" | %s | %s", Describe("shared_net", shared_net).c_str(), Describe("own_net", own_net).c_str());
   }
@@ -558,6 +572,25 @@ TEST(DhtHelpedLookupLab, DISABLED_HostsThatLookUpOnlyThroughHelpers) {
                           .every_ms = static_cast<int64_t>(Values("LAB_EVERY_S", {30}).front() * 1000),
                           .seed = static_cast<uint32_t>(seed)});
           }
+        }
+      }
+    }
+  }
+}
+
+// The worst helper (§ 8.8): the third of the three gone (its dial unanswered), answering each walk ask only at the
+// walk's deadline (`unfinished`), or answering at once with no record and `walked: true`; toward records that exist,
+// warm, under each order. LAB_BAD (1 gone, 2 unfinished, 3 false NotFound), LAB_ORDER, LAB_GONE narrow the loops.
+TEST(DhtHelpedLookupLab, DISABLED_OneOfTheHelpersIsBad) {
+  ASSERT_GE(sodium_init(), 0);
+  for (const double seed : Values("LAB_SEEDS", {1, 2, 3, 4, 5})) {
+    for (const double bad : Values("LAB_BAD", {1, 2, 3})) {
+      for (const double order : Values("LAB_ORDER", {0, 1})) {
+        for (const double gone : Values("LAB_GONE", {0.0})) {
+          RunLookupLab({.gone = gone,
+                        .order = order == 0 ? DhtHelperOrder::InTurn : DhtHelperOrder::ByTarget,
+                        .bad = static_cast<BadHelper>(static_cast<int>(bad)),
+                        .seed = static_cast<uint32_t>(seed)});
         }
       }
     }
