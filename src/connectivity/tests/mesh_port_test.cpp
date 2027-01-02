@@ -4143,8 +4143,10 @@ TEST_F(MeshPortTest, AReachToAPeerBookedAloneLooksItUpAtItsEndAndReachesTheRecor
 // Two opens toward a peer booked alone, one after the other within a minute, the peer's own addresses and link
 // forgotten between them: each reaches B at its record's address, the second as the first, though a lookup after a
 // miss of the same peer within the minute may not walk again. Each makes its one lookup beside the reach: an open
-// that found B's own address registered again would make none. The row reads where each open's link stands, not how
-// long the open took: that rests on Amp's dial budgets and on how soon B's lane answers.
+// that found B's own address registered again would make none. Each lookup runs while the dial to the booked address
+// is out (none of that open's attempts there has ended), so the record is reached beside the reach. The row reads that
+// and where each open's link stands, not how long the open took: that rests on Amp's dial budgets and on how soon B's
+// lane answers.
 TEST_F(MeshPortTest, TwoOpensTowardAPeerBookedAloneEachReachTheRecord) {
   BesideTheReach net;
   ASSERT_TRUE(net.Start());
@@ -4153,21 +4155,52 @@ TEST_F(MeshPortTest, TwoOpensTowardAPeerBookedAloneEachReachTheRecord) {
   auto booked = net.a.connectivity.Dial()->BookBehind(net.peer, booked_at, 60s);
   ASSERT_TRUE(booked) << booked.error().message;
   ASSERT_TRUE(net.RegisteredAt(booked_at));
-  auto lookups = std::make_shared<std::atomic<int>>(0);
-  net.a.connectivity.HoldLookUpsAfterMissForTest([lookups](const std::function<void()>& go) {
-    ++*lookups;
+  struct Seen {
+    std::mutex mu;
+    size_t booked_ended = 0;                // attempts at the booked address that ended
+    std::vector<size_t> ended_at_each_look; // booked_ended as each lookup ran
+  };
+  auto seen = std::make_shared<Seen>();
+  // The listener outlives this row's test body (one per stack): it writes through shared state only.
+  (void)MeshHostInternal::Amp(net.a.host)
+      ->Runtime()
+      .AddLinkEventListener(
+          [seen, at = pp::adp::IpEndpoint::V4(203, 0, 113, 21, 9), peer = net.peer](const pp::amp::LinkEvent& e) {
+            if ((e.peer_id == peer || e.dial_key == peer) && e.kind == pp::amp::LinkEvent::Kind::Dropped && e.remote &&
+                *e.remote == at) {
+              std::lock_guard lock(seen->mu);
+              ++seen->booked_ended;
+            }
+          });
+  net.a.connectivity.HoldLookUpsAfterMissForTest([seen](const std::function<void()>& go) {
+    {
+      std::lock_guard lock(seen->mu);
+      seen->ended_at_each_look.push_back(seen->booked_ended);
+    }
     go();
   });
   for (int open = 0; open < 2; ++open) {
     const uint64_t reaches = net.port->ReachesStartedForTest();
-    const int looked = lookups->load();
+    size_t looked = 0;
+    size_t ended_before = 0;
+    {
+      std::lock_guard lock(seen->mu);
+      looked = seen->ended_at_each_look.size();
+      ended_before = seen->booked_ended;
+    }
     const auto opened = OpenAndWait(*net.port, net.peer, 30s);
     ASSERT_TRUE(opened.has_value()) << open;
     ASSERT_TRUE(*opened) << open << ": " << opened->error().message;
     EXPECT_EQ(net.a.connectivity.Dial()->HeldMultiaddr(net.peer), net.b.LoopbackMultiaddr())
         << open << ": reached at the record's address";
     EXPECT_EQ(net.port->ReachesStartedForTest(), reaches + 1) << open << ": one reach";
-    EXPECT_EQ(lookups->load(), looked + 1) << open << ": one lookup, beside the reach";
+    {
+      std::lock_guard lock(seen->mu);
+      ASSERT_EQ(seen->ended_at_each_look.size(), looked + 1) << open << ": one lookup";
+      EXPECT_EQ(seen->ended_at_each_look.back(), ended_before)
+          << open << ": the lookup ran while the dial to the booked address was out";
+      EXPECT_GT(seen->booked_ended, ended_before) << open << ": the booked address was dialled";
+    }
     auto session = opened->value().channel.session;
     net.a.host.RunOnLane([&session]() { session.reset(); });
     ASSERT_TRUE(ForgetPeersOwn(net)) << open;
