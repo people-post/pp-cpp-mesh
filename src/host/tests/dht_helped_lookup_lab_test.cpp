@@ -417,12 +417,12 @@ void RunLookupLab(const LookupLabSetup& given) {
         const auto& [peer_id, ma] = helpers[h];
         // A nested asker's direct dials to a helper go unanswered (an address where nothing is, as a network that
         // lets nothing through): its asks go on the link nested over its carrier, as Amp's rule picks it.
-        const std::string at = asker.carrier
-                                   ? ma
-                                   : pp::amp::FormatAdpMultiaddr(
-                                         pp::adp::IpEndpoint::V4(10, 99, 0, static_cast<uint8_t>(1 + h), 1000), peer_id)
-                                         .valueOr("");
-        ASSERT_TRUE(static_cast<bool>(asker.node.Runtime().RegisterEndpoint(peer_id, at)));
+        const std::string helper_at =
+            asker.carrier ? ma
+                          : pp::amp::FormatAdpMultiaddr(
+                                pp::adp::IpEndpoint::V4(10, 99, 0, static_cast<uint8_t>(1 + h), 1000), peer_id)
+                                .valueOr("");
+        ASSERT_TRUE(static_cast<bool>(asker.node.Runtime().RegisterEndpoint(peer_id, helper_at)));
         cfg.helpers.push_back(peer_id);
       }
       if (asker.nested) {
