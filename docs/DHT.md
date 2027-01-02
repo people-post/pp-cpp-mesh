@@ -940,7 +940,7 @@ helper.
 |-------|----------------|---------|
 | per helper | 8 walks in flight, 120 a minute | `rate_limited` |
 | strangers (askers `help_priority` calls `Stranger`), together | 6 of the 8 in flight, 90 of the 120 a minute: known askers always have at least 2 in flight and 30 a minute | `rate_limited` |
-| per asker's network, strangers only | half the strangers' pool in flight (3 of 6) | `rate_limited` |
+| per asker's network, strangers only | half the strangers' pool: 3 of the 6 in flight, 45 of the 90 a minute | `rate_limited` |
 | per asker (PeerId) | 1 walk in flight, 6 a minute | `rate_limited`, `retry_after_ms` until the asker's next slot |
 
 The limits are keyed by the asker's PeerId and network, whatever kind of host it is: an asker that also takes part
@@ -952,7 +952,8 @@ address of its own there: its network is that of the far side of the direct link
 (`LinkSnapshotEx::carrier_remote`, followed down through carriers on carrier links, Amp v9.18.0). Never a PeerId: any
 peer with a link to the helper may open carriers on it and nest askers of any PeerId, and those askers, with its own
 direct asks, are one network. So strangers behind one relay share half the strangers' pool, and so do strangers behind
-one carrier's NAT on one /24. That is meant: many strangers from one place is what the limit is for. When the link under
+one carrier's NAT on one /24: at the starting values, 3 walks in flight and 45 begun a minute at a helper, all of them
+together. That is meant: many strangers from one place is what the limit is for. When the link under
 a carrier is gone, the asker's network is not known; every such stranger shares one network, under the same limit, never
 none. Known askers are not held to it, so the devices of one household behind one relay or one NAT do not share it; each
 is still held to its own 1 in flight.

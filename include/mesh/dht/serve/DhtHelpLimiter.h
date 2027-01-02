@@ -14,8 +14,8 @@ namespace pp::mesh {
 
 /**
  * The help limits (docs/DHT.md § 8.3): whether a walk for an asker may start now, and a slot for it until it ends.
- * Per helper (walks in flight, begun a minute); strangers together, a share of that; strangers from one network, in
- * flight, a share of the strangers'; and per asker. A refusal says which limit, and how long until every limit that
+ * Per helper (walks in flight, begun a minute); strangers together, a share of that; strangers from one network, a
+ * share of the strangers'; and per asker. A refusal says which limit, and how long until every limit that
  * refused it has room (`retry_after_ms`, at least 1 ms): a walk in flight ends by its deadline at the latest. Only
  * admitted walks leave an entry, so what it keeps is bounded by the limits. Thread-safe; steady time is the clock it is
  * handed.
@@ -69,6 +69,10 @@ private:
     size_t in_flight = 0;
     std::deque<int64_t> begun; // in the last minute
   };
+  struct Network { // strangers'
+    size_t in_flight = 0;
+    std::deque<int64_t> begun; // in the last minute
+  };
 
   static constexpr int64_t kMinuteMs = 60 * 1000;
   static void PruneLocked(std::deque<int64_t>& begun, int64_t now_ms);
@@ -87,7 +91,7 @@ private:
   std::deque<int64_t> strangers_begun_; // strangers', in the last minute
   size_t strangers_in_flight_ = 0;
   std::unordered_map<std::string, Asker> askers_;
-  std::unordered_map<std::string, size_t> networks_in_flight_; // strangers'
+  std::unordered_map<std::string, Network> networks_;
   size_t admits_since_sweep_ = 0;
 };
 
