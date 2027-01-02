@@ -140,7 +140,7 @@ MeshConnectivity::MeshConnectivity() {
 }
 
 MeshConnectivity::~MeshConnectivity() {
-  self_.InvalidateAndWait(); // no posted task runs against an object being destroyed
+  self_.CloseAndWait(); // no posted task runs against an object being destroyed, nor one posted as it goes
   Clear();
 }
 

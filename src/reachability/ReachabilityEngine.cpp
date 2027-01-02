@@ -178,7 +178,7 @@ void ReachabilityEngine::SetRelayPark(RelayParkSignals park) {
 }
 
 ReachabilityEngine::~ReachabilityEngine() {
-  self_.InvalidateAndWait();
+  self_.CloseAndWait();
 }
 
 void ReachabilityEngine::PostStep(std::function<void()> step) {

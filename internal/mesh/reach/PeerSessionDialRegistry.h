@@ -23,7 +23,11 @@
 
 namespace pp::mesh {
 
-/** Amp-only dial registry (IChatPeerLinks + AmpCircuitHopRegistry). */
+/**
+ * Amp-only dial registry (IChatPeerLinks + AmpCircuitHopRegistry). What it posts to the io lane holds what it acts on
+ * (the links, the audience), not the registry: it runs as asked though the registry goes first (ResetDialRegistry,
+ * Clear). The host frees the links only after the runtime whose lane runs it, which drops what it has not run.
+ */
 class PeerSessionDialRegistry final : public IDialRegistry {
 public:
   PeerSessionDialRegistry() = default;
@@ -38,7 +42,7 @@ public:
   void SetAmpCircuitHops(AmpCircuitHopRegistry* hops) { amp_hops_ = hops; }
   /** The host's audience, read on each ask (AllowsDirect); none: every peer may be reached directly. */
   void SetAllowsDirect(std::function<bool(const std::string&)> allows) { allows_direct_ = std::move(allows); }
-  bool AllowsDirect(const std::string& peer_key) const override { return !allows_direct_ || allows_direct_(peer_key); }
+  bool AllowsDirect(const std::string& peer_key) const override { return Allows(allows_direct_, peer_key); }
   /** AmpRuntime::PostToIo — mutations must run on the Amp IO strand (MeshPump). */
   void SetPostIo(std::function<void(std::function<void()>)> post_io) {
     post_io_ = post_io;
@@ -57,13 +61,10 @@ public:
     if (!IsAdpMultiaddr(multiaddr)) {
       return Error("dial registry not available");
     }
-    auto run = [this, peer_key, multiaddr]() {
-      if (!amp_links_) {
-        return;
-      }
-      (void)amp_links_->RegisterEndpoint(peer_key, multiaddr);
+    auto run = [links = amp_links_, peer_key, multiaddr]() {
+      (void)links->RegisterEndpoint(peer_key, multiaddr);
       if (auto peer_id = PeerIdFromAdpMultiaddr(multiaddr); peer_id && *peer_id != peer_key) {
-        (void)amp_links_->RegisterEndpoint(*peer_id, multiaddr);
+        (void)links->RegisterEndpoint(*peer_id, multiaddr);
       }
     };
     PostAmpIo(std::move(run));
@@ -95,13 +96,10 @@ private:
     if (adp.empty()) {
       return Error("dial registry not available");
     }
-    auto run = [this, peer_key, adp, proof]() {
-      if (!amp_links_) {
-        return;
-      }
-      const auto put = [this, &adp, proof](const std::string& key) {
-        (void)(proof == pp::amp::AddressProof::Unproven ? amp_links_->RegisterUnprovenEndpoints(key, adp)
-                                                        : amp_links_->RegisterEndpoints(key, adp));
+    auto run = [links = amp_links_, peer_key, adp, proof]() {
+      const auto put = [links, &adp, proof](const std::string& key) {
+        (void)(proof == pp::amp::AddressProof::Unproven ? links->RegisterUnprovenEndpoints(key, adp)
+                                                        : links->RegisterEndpoints(key, adp));
       };
       put(peer_key);
       if (auto peer_id = PeerIdFromAdpMultiaddr(adp.front()); peer_id && *peer_id != peer_key) {
@@ -161,14 +159,14 @@ public:
   }
 
   void EnsureAssociation(const std::string& peer_key, const PeerReachRole role, DialCb on_done) override {
-    auto run = [this, peer_key, role, on_done = std::move(on_done)]() mutable {
-      if (!amp_links_) {
+    auto run = [links = amp_links_, allows = allows_direct_, peer_key, role, on_done = std::move(on_done)]() mutable {
+      if (!links) {
         if (on_done) {
           on_done(DialFailure::Of(DialErr::Generic, "dial registry not available"));
         }
         return;
       }
-      if (role == PeerReachRole::Peer && !AllowsDirect(peer_key)) {
+      if (role == PeerReachRole::Peer && !Allows(allows, peer_key)) {
         if (on_done) {
           on_done(DialFailure::Of(DialErr::OutsideAudience,
                                   "dial registry: the peer is outside the direct-connections audience"));
@@ -176,7 +174,7 @@ public:
         return;
       }
       // An adapter: the link's codes, as they are.
-      amp_links_->EnsureAssociation(peer_key, on_done ? std::move(on_done) : DialCb([](DialRoe) {}));
+      links->EnsureAssociation(peer_key, on_done ? std::move(on_done) : DialCb([](DialRoe) {}));
     };
     PostAmpIo(std::move(run));
   }
@@ -195,40 +193,40 @@ public:
   }
 
   void ClearDialBackoff(const std::string& peer_key) override {
-    PostAmpIo([this, peer_key]() {
-      if (amp_links_) {
-        amp_links_->ClearDialBackoff(peer_key);
+    PostAmpIo([links = amp_links_, peer_key]() {
+      if (links) {
+        links->ClearDialBackoff(peer_key);
       }
     });
   }
 
   void AbortInflightDial(const std::string& peer_key) override {
-    PostAmpIo([this, peer_key]() {
-      if (amp_links_) {
-        amp_links_->AbortInflightDial(peer_key);
+    PostAmpIo([links = amp_links_, peer_key]() {
+      if (links) {
+        links->AbortInflightDial(peer_key);
       }
     });
   }
 
   void CutDialNotNamed(const std::string& peer_key, const std::vector<std::string>& multiaddrs) override {
     // Posted as the registration was: it runs after it, on the io lane, under the same keys (Register's).
-    PostAmpIo([this, peer_key, multiaddrs]() {
-      if (!amp_links_) {
+    PostAmpIo([links = amp_links_, peer_key, multiaddrs]() {
+      if (!links) {
         return;
       }
-      (void)mesh::CutDialNotNamed(*amp_links_, peer_key, multiaddrs);
+      (void)mesh::CutDialNotNamed(*links, peer_key, multiaddrs);
       const auto first = std::find_if(multiaddrs.begin(), multiaddrs.end(), IsAdpMultiaddr);
       if (auto peer_id = first == multiaddrs.end() ? std::nullopt : PeerIdFromAdpMultiaddr(*first);
           peer_id && *peer_id != peer_key) {
-        (void)mesh::CutDialNotNamed(*amp_links_, *peer_id, multiaddrs);
+        (void)mesh::CutDialNotNamed(*links, *peer_id, multiaddrs);
       }
     });
   }
 
   void DropLink(const std::string& peer_key) override {
-    PostAmpIo([this, peer_key]() {
-      if (amp_links_) {
-        amp_links_->DropLink(peer_key);
+    PostAmpIo([links = amp_links_, peer_key]() {
+      if (links) {
+        links->DropLink(peer_key);
       }
     });
   }
@@ -479,6 +477,11 @@ private:
       return false;
     }
     return SameAt(Unmapped(*link.remote), booked.at);
+  }
+
+  /** The host's audience as `allows` reads it (AllowsDirect); none: every peer. */
+  static bool Allows(const std::function<bool(const std::string&)>& allows, const std::string& peer_key) {
+    return !allows || allows(peer_key);
   }
 
   void PostAmpIo(std::function<void()> task) {
