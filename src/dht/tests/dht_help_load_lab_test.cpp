@@ -3,20 +3,11 @@
 // helper's Amp settings it prints what share of the helped walks' asks the helper refused itself and how the walks
 // ended. Not part of the suite (DISABLED_; about 5 minutes):
 //   pp_mesh_dht_test --gtest_also_run_disabled_tests --gtest_filter='DhtHelpLoadLab.*'
-#include "amp/L1/Clock.h"
-#include "amp/L1/MemoryDatagramIo.h"
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/L3/ChannelSession.h"
-#include "amp/link/AdpMultiaddr.h"
-#include "amp/link/AmpStack.h"
 #include "amp/link/LinkEvents.h"
 #include "common/ValueJson.h"
-#include "crypto/MlDsa.h"
-#include "crypto/PeerId.h"
-#include "mesh/dht/AmpDhtProtocol.h"
-#include "mesh/dht/DhtTypes.h"
-#include "mesh/testing/delayed_datagram_io.h"
-#include "mesh/testing/mesh_harness_support.h"
+#include "mesh/testing/dht_lab_network.h"
 
 #include <gtest/gtest.h>
 #include <sodium.h>
@@ -35,22 +26,8 @@ namespace {
 
 constexpr size_t kStartingInFlight = DhtHelpLimits{}.in_flight;
 
-/** The helper's Amp settings for a run (0: Amp's). */
-struct LabTune {
-  /** The helper's max_concurrent_dials and dial_timeout. */
-  size_t dial_cap = 0;
-  int64_t dial_timeout_ms = 0;
-};
-
-struct LabNode {
-  std::unique_ptr<pp::amp::AmpStack> stack;
-  std::unique_ptr<AmpDhtProtocol> dht;
-  pp::amp::MshIdentity identity;
-  std::string peer_id;
-  std::string ma;
-  bool gone = false;
-  pp::amp::AmpRuntime& Runtime() { return stack->Runtime(); }
-};
+using lab::LabNode;
+using lab::LabTune;
 
 /** One asker keeping one walk ask in flight at a time. */
 struct LabAsker {
@@ -71,93 +48,16 @@ struct Ended {
   size_t refused = 0;      // no answer: the link to the helper dropped, or anything else
 };
 
-struct Lab {
-  static constexpr int64_t kStepMs = 5;
-  static constexpr int64_t kHalfRttMs = 40;
-  std::shared_ptr<pp::adp::VirtualClock> clock = std::make_shared<pp::adp::VirtualClock>(1'000'000);
-  std::shared_ptr<pp::adp::MemoryDatagramHub> hub = pp::adp::MemoryDatagramIo::MakeHub();
-  std::vector<LabNode> nodes;
+struct Lab : lab::LabNetwork {
   std::vector<LabAsker> askers;
 
-  bool MakeNode(LabNode& node, const pp::adp::IpEndpoint addr, const LabTune tune = {}) {
-    auto keys = crypto::MlDsa::GenerateKeyPair();
-    if (!keys) {
-      return false;
-    }
-    node.identity.ml_dsa_secret_key = std::move(keys->secret_key);
-    node.identity.ml_dsa_public_key = std::move(keys->public_key);
-    auto peer_id = crypto::PeerIdFromMlDsaPublicKey(node.identity.ml_dsa_public_key);
-    if (!peer_id) {
-      return false;
-    }
-    auto io = std::make_shared<test::DelayedDatagramIo>(std::make_shared<pp::adp::MemoryDatagramIo>(hub, addr), clock,
-                                                        kHalfRttMs);
-    auto stack = test::MakeHarnessStack(io, clock, node.identity, *peer_id, [tune](pp::amp::PeerLinkConfig& c) {
-      if (tune.dial_cap > 0) {
-        c.max_concurrent_dials = tune.dial_cap;
-      }
-      if (tune.dial_timeout_ms > 0) {
-        c.dial_timeout = std::chrono::milliseconds(tune.dial_timeout_ms);
-      }
-    });
-    auto ma = pp::amp::FormatAdpMultiaddr(addr, *peer_id);
-    if (!stack || !ma) {
-      return false;
-    }
-    node.stack = std::move(*stack);
-    node.peer_id = *peer_id;
-    node.ma = *ma;
-    node.Runtime().SetAcceptInbound(true);
-    node.Runtime().Start();
-    return true;
-  }
-
   void StartDht(LabNode& node, const LabNode* seed, const bool help, const DhtHelpLimits limits = {}) {
-    node.dht = std::make_unique<AmpDhtProtocol>(node.Runtime(), AmpDhtProtocol::WorkerPost{},
-                                                DhtClocks{.steady_ms = [c = clock] { return c->NowMs(); }});
-    AmpDhtProtocolConfig cfg;
-    cfg.local_peer_id = node.peer_id;
-    cfg.listen_multiaddrs = {node.ma};
-    cfg.device_signing_secret = node.identity.ml_dsa_secret_key;
-    cfg.device_signing_public = node.identity.ml_dsa_public_key;
-    if (seed) {
-      (void)node.Runtime().RegisterEndpoint(seed->peer_id, seed->ma);
-      cfg.query_peer_keys = {seed->peer_id};
-    }
+    AmpDhtProtocolConfig cfg = BaseConfig(node, seed);
     cfg.participate = true;
     cfg.help = help;
     cfg.help_limits = limits;
     cfg.help_priority = [](const std::string&) { return DhtHelpPriority::Known; };
-    node.dht->Configure(cfg);
-    node.dht->Start();
-  }
-
-  void Pump() {
-    clock->Advance(kStepMs);
-    for (LabNode& node : nodes) {
-      if (!node.gone) {
-        node.Runtime().Pump();
-        node.Runtime().Tick();
-      }
-    }
-    for (LabAsker& asker : askers) {
-      asker.node.Runtime().Pump();
-      asker.node.Runtime().Tick();
-    }
-  }
-
-  void PumpUntil(const std::function<bool()>& done, const size_t rounds) {
-    for (size_t i = 0; i < rounds && !done(); ++i) {
-      Pump();
-    }
-  }
-
-  void Stop() {
-    for (LabNode& node : nodes) {
-      if (node.dht) {
-        node.dht->Stop();
-      }
-    }
+    LabNetwork::StartDht(node, cfg);
   }
 };
 
@@ -221,6 +121,9 @@ void RunLab(const double gone_share, const size_t in_flight, const LabTune tune,
     ASSERT_TRUE(
         lab.MakeNode(lab.askers[a].node, pp::adp::IpEndpoint::V4(10, static_cast<uint8_t>(10 + a), 0, 1, 1000)));
     ASSERT_TRUE(static_cast<bool>(lab.askers[a].node.Runtime().RegisterEndpoint(helper.peer_id, helper.ma)));
+  }
+  for (LabAsker& asker : lab.askers) {
+    lab.others.push_back(&asker.node);
   }
   // An asker's link to the helper that drops while its ask waits, as either end saw it, with Amp's reason.
   std::map<std::string, size_t> drops;
