@@ -17,6 +17,7 @@ DhtHelpLimits HeldWithin(DhtHelpLimits limits) {
   limits.strangers_in_flight = std::min(limits.strangers_in_flight, limits.in_flight);
   limits.strangers_per_minute = std::min(limits.strangers_per_minute, limits.per_minute);
   limits.network_in_flight = std::min(limits.network_in_flight, limits.strangers_in_flight);
+  limits.network_per_minute = std::min(limits.network_per_minute, limits.strangers_per_minute);
   limits.asker_in_flight = std::min(std::max<size_t>(limits.asker_in_flight, 1), limits.in_flight);
   limits.asker_per_minute = std::min(std::max<size_t>(limits.asker_per_minute, 1), limits.per_minute);
   return limits;
@@ -105,9 +106,14 @@ DhtHelpLimiter::Admission DhtHelpLimiter::Admit(const Ask& ask) {
     check(Limit::Strangers, strangers_in_flight_, limits_.strangers_in_flight,
           UntilOneEndsLocked(now, [](const Walk& w) { return w.stranger; }), &strangers_begun_,
           limits_.strangers_per_minute);
-    const auto net_it = networks_in_flight_.find(network);
-    check(Limit::Network, net_it == networks_in_flight_.end() ? 0 : net_it->second, limits_.network_in_flight,
-          UntilOneEndsLocked(now, [&](const Walk& w) { return w.stranger && w.network == network; }), nullptr, 0);
+    const auto net_it = networks_.find(network);
+    if (net_it != networks_.end()) {
+      PruneLocked(net_it->second.begun, now);
+    }
+    static const std::deque<int64_t> kNoneBegun;
+    check(Limit::Network, net_it == networks_.end() ? 0 : net_it->second.in_flight, limits_.network_in_flight,
+          UntilOneEndsLocked(now, [&](const Walk& w) { return w.stranger && w.network == network; }),
+          net_it == networks_.end() ? &kNoneBegun : &net_it->second.begun, limits_.network_per_minute);
   }
   if (refused) {
     out.retry_after_ms = std::max<int64_t>(out.retry_after_ms, 1);
@@ -124,7 +130,9 @@ DhtHelpLimiter::Admission DhtHelpLimiter::Admit(const Ask& ask) {
   if (stranger) {
     ++strangers_in_flight_;
     strangers_begun_.push_back(now);
-    ++networks_in_flight_[network];
+    Network& net = networks_[network];
+    ++net.in_flight;
+    net.begun.push_back(now);
   }
   if (++admits_since_sweep_ >= 64) {
     admits_since_sweep_ = 0;
@@ -148,20 +156,22 @@ void DhtHelpLimiter::Release(const uint64_t slot) {
     if (strangers_in_flight_ > 0) {
       --strangers_in_flight_;
     }
-    if (const auto net = networks_in_flight_.find(walk.network); net != networks_in_flight_.end()) {
-      if (--net->second == 0) {
-        networks_in_flight_.erase(net);
-      }
+    if (const auto net = networks_.find(walk.network); net != networks_.end() && net->second.in_flight > 0) {
+      --net->second.in_flight;
     }
   }
   SweepLocked(clocks_.SteadyMs());
 }
 
 void DhtHelpLimiter::SweepLocked(const int64_t now_ms) {
-  // Askers with nothing in flight and nothing begun in the last minute keep no entry.
+  // Askers and networks with nothing in flight and nothing begun in the last minute keep no entry.
   for (auto it = askers_.begin(); it != askers_.end();) {
     PruneLocked(it->second.begun, now_ms);
     it = it->second.in_flight == 0 && it->second.begun.empty() ? askers_.erase(it) : std::next(it);
+  }
+  for (auto it = networks_.begin(); it != networks_.end();) {
+    PruneLocked(it->second.begun, now_ms);
+    it = it->second.in_flight == 0 && it->second.begun.empty() ? networks_.erase(it) : std::next(it);
   }
 }
 
@@ -172,7 +182,7 @@ void DhtHelpLimiter::Clear() {
   strangers_begun_.clear();
   strangers_in_flight_ = 0;
   askers_.clear();
-  networks_in_flight_.clear();
+  networks_.clear();
 }
 
 size_t DhtHelpLimiter::InFlight() const {
@@ -182,7 +192,7 @@ size_t DhtHelpLimiter::InFlight() const {
 
 size_t DhtHelpLimiter::Tracked() const {
   std::lock_guard lock(mutex_);
-  return askers_.size() + networks_in_flight_.size();
+  return askers_.size() + networks_.size();
 }
 
 } // namespace pp::mesh

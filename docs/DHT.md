@@ -940,7 +940,7 @@ helper.
 |-------|----------------|---------|
 | per helper | 8 walks in flight, 120 a minute | `rate_limited` |
 | strangers (askers `help_priority` calls `Stranger`), together | 6 of the 8 in flight, 90 of the 120 a minute: known askers always have at least 2 in flight and 30 a minute | `rate_limited` |
-| per asker's network, strangers only | half the strangers' pool in flight (3 of 6) | `rate_limited` |
+| per asker's network, strangers only | half the strangers' pool: 3 of the 6 in flight, 45 of the 90 a minute | `rate_limited` |
 | per asker (PeerId) | 1 walk in flight, 6 a minute | `rate_limited`, `retry_after_ms` until the asker's next slot |
 
 The limits are keyed by the asker's PeerId and network, whatever kind of host it is: an asker that also takes part
