@@ -4144,9 +4144,10 @@ TEST_F(MeshPortTest, AReachToAPeerBookedAloneLooksItUpAtItsEndAndReachesTheRecor
 // forgotten between them: each reaches B at its record's address, the second as the first, though a lookup after a
 // miss of the same peer within the minute may not walk again. Each makes its one lookup beside the reach: an open
 // that found B's own address registered again would make none. Each lookup runs while the dial to the booked address
-// is out (none of that open's attempts there has ended), so the record is reached beside the reach. The row reads that
-// and where each open's link stands, not how long the open took: that rests on Amp's dial budgets and on how soon B's
-// lane answers.
+// is out (none of that open's attempts there has ended), so the record is reached beside the reach. In the second open
+// the record is not newer, so nothing is cut: registering it puts its address first, and the booked attempt ends on
+// Amp's short per-candidate budget. The row reads the lookup's order and where each open's link stands, not how long
+// the open took: that rests on Amp's dial budgets and on how soon B's lane answers.
 TEST_F(MeshPortTest, TwoOpensTowardAPeerBookedAloneEachReachTheRecord) {
   BesideTheReach net;
   ASSERT_TRUE(net.Start());
