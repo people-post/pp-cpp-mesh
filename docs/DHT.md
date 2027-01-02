@@ -952,7 +952,8 @@ address of its own there: its network is that of the far side of the direct link
 (`LinkSnapshotEx::carrier_remote`, followed down through carriers on carrier links, Amp v9.18.0). Never a PeerId: any
 peer with a link to the helper may open carriers on it and nest askers of any PeerId, and those askers, with its own
 direct asks, are one network. So strangers behind one relay share half the strangers' pool, and so do strangers behind
-one carrier's NAT on one /24. That is meant: many strangers from one place is what the limit is for. When the link under
+one carrier's NAT on one /24: at the starting values, 3 walks in flight and 45 begun a minute at a helper, all of them
+together. That is meant: many strangers from one place is what the limit is for. When the link under
 a carrier is gone, the asker's network is not known; every such stranger shares one network, under the same limit, never
 none. Known askers are not held to it, so the devices of one household behind one relay or one NAT do not share it; each
 is still held to its own 1 in flight.
