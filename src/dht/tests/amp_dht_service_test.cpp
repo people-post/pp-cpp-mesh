@@ -786,6 +786,27 @@ TEST(AmpDhtProtocolTest, ARecordAHostFoundForItselfIsNotServedToOthers) {
   EXPECT_EQ(node_a.Stats().found_records, 1u);
   EXPECT_EQ(node_a.Stats().cached_records, 1u) << "one PeerId, held in both parts";
 
+  // B's record STOREd at A by B: stored only, so A holds two PeerIds and found one.
+  PeerRoutingRecord bobs;
+  bobs.peer_id = h->peer_id_b;
+  bobs.seq = 1;
+  bobs.ttl_seconds = 3600;
+  bobs.issued_at = static_cast<int64_t>(std::time(nullptr));
+  bobs.multiaddrs = {h->ma_b};
+  auto signed_bobs = SignPeerRoutingRecord(bobs, h->bob.ml_dsa_secret_key);
+  ASSERT_TRUE(static_cast<bool>(signed_bobs)) << signed_bobs.error().message;
+  signed_bobs->public_key_b64 = PeerRoutingPublicKeyB64(h->bob.ml_dsa_public_key).valueOr("");
+  store.set("req_id", "s2");
+  store.set("record", PeerRoutingRecordToObject(*signed_bobs));
+  ASSERT_TRUE(static_cast<bool>(h->runtime_b->RegisterEndpoint(h->peer_id_a, h->ma_a)));
+  const test::RawJsonReplies stored_bobs = test::RawJsonExchange(*h->runtime_b, [&h] { h->PumpAll(); }, h->peer_id_a,
+                                                                 kDhtProtocolId, {common::DumpJson(store)});
+  ASSERT_EQ(stored_bobs.frames.size(), 1u);
+  const auto bobs_answer = common::TryParseObject(stored_bobs.frames.front());
+  ASSERT_TRUE(bobs_answer && bobs_answer->getIf<bool>("ok").value_or(false)) << stored_bobs.frames.front();
+  EXPECT_EQ(node_a.Stats().found_records, 1u) << "B's record is stored, not found";
+  EXPECT_EQ(node_a.Stats().cached_records, 2u) << "R's in both parts once, and B's";
+
   node_b.Stop();
   node_a.Stop();
   node_r.Stop();

@@ -1,9 +1,11 @@
 #include "mesh/dht/DhtRecordStore.h"
 
+#include "mesh/dht/DhtHeldRecords.h"
 #include "mesh/dht/DhtRecordAhead.h"
 #include "mesh/dht/DhtRecordCodec.h"
 
 #include <limits>
+#include <unordered_set>
 
 namespace pp::mesh {
 
@@ -260,6 +262,21 @@ void DhtFoundRecords::PruneExpiredLocked(const int64_t now) {
       ++it;
     }
   }
+}
+
+DhtHeldCounts DhtRecordsHeld(const DhtRecordStore& stored, const DhtFoundRecords& found) {
+  // The store is read once: each PeerId counted twice is one of that read's, so the count is never below the found
+  // records, whatever either part takes or lets go between the reads.
+  std::unordered_set<std::string> stored_ids;
+  for (const PeerRoutingRecord& record : stored.Snapshot()) {
+    stored_ids.insert(record.peer_id);
+  }
+  const size_t found_records = found.Size();
+  size_t held_twice = 0; // found for the host and also in the store: one record to the host
+  for (const std::string& peer_id : found.PeerIds(DhtFoundRecords::kSelf)) {
+    held_twice += stored_ids.count(peer_id);
+  }
+  return DhtHeldCounts{stored_ids.size() + found_records - held_twice, found_records};
 }
 
 } // namespace pp::mesh
