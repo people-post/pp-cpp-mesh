@@ -1087,8 +1087,10 @@ TEST_F(MeshPortTest, WhatTheDialRegistryPostsJustBeforeAClearRunsAsAsked) {
 
 /**
  * A node's way down (Node::Stop: the mesh stops, then ResetAfterMeshStop and Clear) just after each kind of posting
- * call, five times each: what the runtime runs before it goes acts on links the host has not freed (it frees them
- * after it), what it has not run goes with it, and each dial asked then is answered.
+ * call, five times each. What the runtime runs before it goes acts on links the host has not freed (it frees them after
+ * it); what its queue holds at its stop goes with it unrun (Amp's stop drops the queue), a dial among them unanswered.
+ * Whether the pump took its turn before the stop is timing, so the row counts no answers: it shows nothing acting on
+ * links that went.
  */
 TEST_F(MeshPortTest, WhatTheDialRegistryPostsJustBeforeTheMeshStopsRunsOrGoesWithTheRuntime) {
   Node b;
@@ -1102,7 +1104,6 @@ TEST_F(MeshPortTest, WhatTheDialRegistryPostsJustBeforeTheMeshStopsRunsOrGoesWit
     PostOneOf(*dial, i % kDialPostKinds, std::to_string(i), b.LoopbackMultiaddr(), answers);
     a.Stop();
   }
-  EXPECT_TRUE(answers->WaitFor(5)) << answers->count;
 }
 
 // An owner's teardown (Clear) detaches the ports inside its own edge, on the lane: it waits for their reads after that
