@@ -1,6 +1,7 @@
 #include "mesh/dht/AmpDhtProtocol.h"
 
 #include "common/ValueJson.h"
+#include "mesh/dht/DhtHeldRecords.h"
 
 #include <unordered_map>
 
@@ -167,11 +168,7 @@ DhtOpsStats AmpDhtProtocol::Stats() const {
   stats.started = IsStarted();
   stats.participate = config_.participate;
   stats.found_records = found_.Size();
-  size_t held_twice = 0; // found for the host and also in the store: one record to the host, as `records` lists it
-  for (const std::string& peer_id : found_.PeerIds(DhtFoundRecords::kSelf)) {
-    held_twice += store_.Contains(peer_id) ? 1 : 0;
-  }
-  stats.cached_records = store_.Size() + stats.found_records - held_twice;
+  stats.cached_records = DhtRecordsHeld(store_, found_);
   stats.routing_contacts = table_.Size();
   stats.routing_candidates = table_.CandidateCount();
   DhtServer::Stats inbound;

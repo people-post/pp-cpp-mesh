@@ -1,5 +1,6 @@
 #include "mesh/dht/DhtRecordStore.h"
 
+#include "mesh/dht/DhtHeldRecords.h"
 #include "mesh/dht/DhtRecordAhead.h"
 #include "mesh/dht/DhtRecordCodec.h"
 
@@ -260,6 +261,15 @@ void DhtFoundRecords::PruneExpiredLocked(const int64_t now) {
       ++it;
     }
   }
+}
+
+size_t DhtRecordsHeld(const DhtRecordStore& stored, const DhtFoundRecords& found) {
+  const size_t found_records = found.Size();
+  size_t held_twice = 0; // found for the host and also in the store: one record to the host
+  for (const std::string& peer_id : found.PeerIds(DhtFoundRecords::kSelf)) {
+    held_twice += stored.Contains(peer_id) ? 1 : 0;
+  }
+  return stored.Size() + found_records - held_twice;
 }
 
 } // namespace pp::mesh
