@@ -999,13 +999,14 @@ port's side below is the next minor):
   and not counted, since nothing reached it; the list is the consumer's, so a lookup looks at most 8 places down its
   order, asked or skipped (`kHelpersLookedAtPerLookup`). The status's `asks` counts the asks that left this host, one
   let go at the budget included.
-- **An address for each helper.** A helper is asked only when this host holds an address for it, even while a link to
-  it is up (one nested over a carrier, say): with none the ask ends here (`EndpointNotRegistered`) and the helper is
-  skipped as one with no address known. So an ask goes only to a host this host could dial itself, as every DHT ask
-  does (§ 2); the consumer's list gives each helper's address, so it costs nothing there. A helper reached only over a
-  carrier needs more than this rule: its address kept all the same, and a relay that already holds a link to it, since
-  a circuit that names its target by PeerId alone opens only on a link the relay holds to the target, and otherwise
-  the relay answers `TargetNotReserved` after its wait for one (at most 6 s, `kCircuitServeDialFarLegWaitMs`).
+- **An address for each helper.** A helper is asked only when this host holds an address for it, even while a link to it
+  is up (one nested over a carrier, say): with none the ask ends here (`EndpointNotRegistered`) and the helper is
+  skipped as one with no address known. So an ask goes only to a host this host could dial itself: "a DHT ask dials its
+  peer at a direct address" (§ 2). The consumer's list gives each helper's address, so it costs nothing there. A helper
+  reached only over a carrier needs more than this rule: its address kept all the same, and a relay that already holds a
+  link to it, since a circuit that names its target by PeerId alone opens only on a link the relay holds to the target,
+  and otherwise the relay answers `TargetNotReserved` after its wait for one (at most 6 s,
+  `kCircuitServeDialFarLegWaitMs`).
 - **The lookups in flight**: a helped lookup holds one of the `max_concurrent_lookups` (4, § 4.8) as any lookup does,
   for up to its 24 s. While helped lookups hold all of them, another `FindPeer` fails `ConcurrencyLimit` at once, and
   the look for a query peer's own record (§ 4.2) waits for its next turn, 15 s on; that refusal is no miss, so it
@@ -1290,12 +1291,12 @@ found by the honest strangers:
 | from one /24, the in-flight limit alone | 100 % | 100 % | 100 % | 94 % |
 | from many networks | 100 % | 99–100 % | 87–88 % | 78–83 % |
 
-Known askers find 100 % in every cell (one miss in 396 at 40 from many networks). T1 is met, and T2 is met with the
-network's minute limit: without it, at 80 from one /24 the network's walks take the strangers' minute and the misses
-are `rate_limited` by the strangers' pool. A flood from many networks is a limit of step 1: it meets the strangers'
-pool (90 walks a minute, 6 in flight), which every honest stranger shares, and honest strangers pass 1 % between 20
-and 40 flooders whatever the dial cap (85 % at 80 with a dial cap of 12 or 24). What bounds it is that pool; the step
-that prices help answers it.
+Known askers find every lookup but one: at 40 flooders from many networks with `network_per_minute` set, 395 of 396. T1
+is met, and T2 is met with the network's minute limit set: with the in-flight limit alone, at 80 from one /24 the
+network's walks take the strangers' minute and the misses are `rate_limited` by the strangers' pool. A flood from many
+networks is a limit of step 1: it meets the strangers' pool (90 walks a minute, 6 in flight), which every honest
+stranger shares, and honest strangers' misses pass 1 % between 20 and 40 flooders whatever the dial cap (85 % found at
+80 with a dial cap of 12 or 24). What bounds it is that pool; the step that prices help answers it.
 
 Askers behind one carrier: one stranger on its own /24 looks up records directly and relays N strangers, whose only
 links to the helpers are nested over circuits through it, beside the flood case's known askers and honest strangers.
