@@ -2770,6 +2770,52 @@ TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneD
   EXPECT_EQ(ends_after(before_same, 3s), ran_out) << "the same seq cuts nothing: its attempt ran its budget";
 }
 
+// A list registered while a dial is out that names the address under way after another: the dial goes on to the
+// other, untried, reaches B there, and A's reach record holds no mark from it: nothing taken, nothing unanswered, no
+// failed dial.
+TEST_F(MeshPortTest, AListRegisteredMidDialWithTheAddressUnderWayLastIsReachedWithNoReachMark) {
+  Node a;
+  Node b;
+  ASSERT_TRUE(a.Start());
+  ASSERT_TRUE(b.Start());
+  const std::string peer = b.host.LocalPeerId();
+  const std::string silent = "/ip4/127.0.0.1/udp/9/adp/2/p2p/" + peer; // answers nothing
+  const auto registered_at = [&a, &peer](const std::string& multiaddr) {
+    const auto until = std::chrono::steady_clock::now() + 5s;
+    while (a.connectivity.Dial()->PreferredMultiaddr(peer) != multiaddr && std::chrono::steady_clock::now() < until) {
+      std::this_thread::sleep_for(10ms);
+    }
+    return a.connectivity.Dial()->PreferredMultiaddr(peer) == multiaddr;
+  };
+  ASSERT_TRUE(a.connectivity.Dial()->RegisterEndpoints(peer, {silent}));
+  ASSERT_TRUE(registered_at(silent));
+  const PeerReachRecordStats before = a.connectivity.ReachRecord().Stats();
+  auto result = std::make_shared<std::promise<pp::amp::LinkRoe>>();
+  auto dial = result->get_future();
+  pp::mesh::test::EnsureAssociation(a.host, peer, [result](pp::amp::LinkRoe r) { result->set_value(std::move(r)); });
+  std::this_thread::sleep_for(200ms); // the dial is under way, at the silent address
+  ASSERT_EQ(dial.wait_for(0ms), std::future_status::timeout);
+  ASSERT_TRUE(a.connectivity.Dial()->RegisterEndpoints(peer, {b.LoopbackMultiaddr(), silent}));
+  ASSERT_EQ(dial.wait_for(15s), std::future_status::ready);
+  const pp::amp::LinkRoe reached = dial.get();
+  EXPECT_TRUE(reached) << (reached ? std::string() : reached.error().message);
+  for (int i = 0; i < 100 && !a.connectivity.Dial()->IsConnected(peer); ++i) {
+    std::this_thread::sleep_for(10ms); // a dial that missed: its DialFailed reaches the reach record meanwhile
+  }
+
+  const PeerReachFacts facts = a.connectivity.ReachFacts(peer);
+  EXPECT_NE(facts.state, PeerReachState::Down);
+  EXPECT_EQ(facts.fails_in_row, 0);
+  EXPECT_TRUE(facts.failed_at.empty());
+  EXPECT_EQ(facts.unanswered_at_ms, 0) << "nothing unanswered";
+  EXPECT_TRUE(facts.dial_failed_at.empty()) << "no failed dial";
+  EXPECT_TRUE(facts.dial_tried.empty()) << "B was reached: a connect clears what the dials tried";
+  const PeerReachRecordStats after = a.connectivity.ReachRecord().Stats();
+  EXPECT_EQ(after.failures_taken, before.failures_taken);
+  EXPECT_EQ(after.failures_not_taken_unproven, before.failures_not_taken_unproven);
+  EXPECT_EQ(after.failures_not_taken_nobody_heard, before.failures_not_taken_nobody_heard);
+}
+
 // A failed dial the reach record takes starts the open's lookup after a miss at once, beside the reach (docs/DHT.md
 // § 4.4): B's proved address now answers as another host (C), the record takes that, the lookup finds B's record at its
 // own address, and the reach's next dial goes there, long before the reach's own budget is spent. A miss at unproven
