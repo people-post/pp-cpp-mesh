@@ -2772,14 +2772,35 @@ TEST_F(MeshPortTest, ANewerRecordCutsADialToAnAddressItDoesNotNameAndAnOlderOneD
 
 // A list registered while a dial is out that names the address under way after another: the dial goes on to the
 // other, untried, reaches B there, and A's reach record holds no mark from it: nothing taken, nothing unanswered, no
-// failed dial.
+// failed dial. The facts are read once the record has heard the silent attempt's end and B's link.
 TEST_F(MeshPortTest, AListRegisteredMidDialWithTheAddressUnderWayLastIsReachedWithNoReachMark) {
+  struct Told {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool silent_ended = false; // the attempt at the silent address: a Dropped of a link that never connected
+    bool dial_ended = false;   // B's Connected, or the dial's DialFailed
+  };
+  auto told = std::make_shared<Told>(); // the listener lives as long as A's Amp stack
   Node a;
   Node b;
   ASSERT_TRUE(a.Start());
   ASSERT_TRUE(b.Start());
   const std::string peer = b.host.LocalPeerId();
   const std::string silent = "/ip4/127.0.0.1/udp/9/adp/2/p2p/" + peer; // answers nothing
+  // Added after the reach record's own listener, on the same lane: an event this one hears, the record has been told.
+  a.host.RunOnLane([&a, told, peer]() {
+    (void)MeshHostInternal::Amp(a.host)->Runtime().AddLinkEventListener([told, peer](const pp::amp::LinkEvent& e) {
+      std::lock_guard lock(told->mu);
+      if (e.kind == pp::amp::LinkEvent::Kind::Dropped && e.dial_key == peer && !e.was_connected && e.remote &&
+          e.remote->port == 9) {
+        told->silent_ended = true;
+      } else if ((e.kind == pp::amp::LinkEvent::Kind::Connected && e.peer_id == peer) ||
+                 (e.kind == pp::amp::LinkEvent::Kind::DialFailed && e.dial_key == peer)) {
+        told->dial_ended = true;
+      }
+      told->cv.notify_all();
+    });
+  });
   const auto registered_at = [&a, &peer](const std::string& multiaddr) {
     const auto until = std::chrono::steady_clock::now() + 5s;
     while (a.connectivity.Dial()->PreferredMultiaddr(peer) != multiaddr && std::chrono::steady_clock::now() < until) {
@@ -2799,9 +2820,15 @@ TEST_F(MeshPortTest, AListRegisteredMidDialWithTheAddressUnderWayLastIsReachedWi
   ASSERT_EQ(dial.wait_for(15s), std::future_status::ready);
   const pp::amp::LinkRoe reached = dial.get();
   EXPECT_TRUE(reached) << (reached ? std::string() : reached.error().message);
-  for (int i = 0; i < 100 && !a.connectivity.Dial()->IsConnected(peer); ++i) {
-    std::this_thread::sleep_for(10ms); // a dial that missed: its DialFailed reaches the reach record meanwhile
+  {
+    std::unique_lock lock(told->mu);
+    ASSERT_TRUE(told->cv.wait_for(lock, 5s, [&told] { return told->silent_ended && told->dial_ended; }))
+        << "the silent attempt's end and the dial's, told";
   }
+  auto marker = std::make_shared<std::promise<void>>();
+  auto lane_ran = marker->get_future();
+  a.host.IoLane()->Post([marker] { marker->set_value(); }); // behind both events' listeners
+  ASSERT_EQ(lane_ran.wait_for(5s), std::future_status::ready);
 
   const PeerReachFacts facts = a.connectivity.ReachFacts(peer);
   EXPECT_NE(facts.state, PeerReachState::Down);
