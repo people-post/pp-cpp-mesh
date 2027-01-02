@@ -1,0 +1,568 @@
+// Labs run by hand (docs/DHT.md § 8.7 item 5, § 8.8): hosts that look up only through helpers. 150 hosts take part,
+// each on its own /24 with an 80 ms round trip, three of them helpers at the starting limits; a share of the others
+// gone. Askers that do not take part look up only through the three (`Helped`), one lookup at a time, toward live
+// hosts' records and toward PeerIds with no record; each no-record target is looked up again 20 s after its first
+// answer, within the minute a miss is kept. Each run prints one LAB line. Not part of the suite (DISABLED_):
+//   pp_mesh_dht_test --gtest_also_run_disabled_tests --gtest_filter='DhtHelpedLookupLab.*'
+// LAB_SEEDS (comma-separated choice seeds, default 1,2,3,4,5) and the case's other LAB_ variables narrow its loops. The
+// hosts' PeerIds come from fresh ML-DSA keys in each run, so a seed fixes the choices (hosts gone, targets, the order of
+// lookups), not the PeerIds.
+#include "amp/L3/ChannelPolicy.h"
+#include "amp/L3/ChannelSession.h"
+#include "amp/link/InboundReply.h"
+#include "amp/link/LinkEvents.h"
+#include "common/ValueJson.h"
+#include "crypto/Types.h"
+#include "dht_lab_network.h"
+#include "mesh/dht/DhtRecordCodec.h"
+
+#include <gtest/gtest.h>
+#include <sodium.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <optional>
+#include <random>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace pp::mesh {
+namespace {
+
+using lab::LabNetwork;
+using lab::LabNode;
+
+/** The third helper, when it is not sound (§ 8.8 the worst helper). */
+enum class BadHelper {
+  None,
+  /** Gone: its dial unanswered. */
+  Gone,
+  /** Takes each walk ask and answers only at the walk's deadline, `unfinished`. */
+  UnfinishedAtDeadline,
+  /** Answers each walk ask at once with no record and `walked: true`, the record existing or not. */
+  FalseNotFound,
+};
+
+const char* BadHelperName(const BadHelper bad) {
+  switch (bad) {
+  case BadHelper::None:
+    return "none";
+  case BadHelper::Gone:
+    return "gone";
+  case BadHelper::UnfinishedAtDeadline:
+    return "unfinished";
+  case BadHelper::FalseNotFound:
+    return "false_not_found";
+  }
+  return "?";
+}
+
+struct LookupLabSetup {
+  /** The share of the hosts taking part, helpers apart, gone. */
+  double gone = 0;
+  DhtHelperOrder order = DhtHelperOrder::InTurn;
+  /** The share of first lookups toward a PeerId with no record. */
+  double no_record = 0;
+  /** Each asker's links to the helpers are dropped before each of its lookups (an app just started); else held up. */
+  bool cold = false;
+  BadHelper bad = BadHelper::None;
+  size_t askers = 40;
+  /** Each asker starts a lookup this often (one at a time: a lookup still running delays the next). */
+  int64_t every_ms = 30'000;
+  /** The first this many askers share one /24; the others each have their own. */
+  size_t one_network = 0;
+  int64_t run_ms = 120'000;
+  uint32_t seed = 1;
+};
+
+struct Outcomes {
+  size_t lookups = 0;
+  size_t found = 0;
+  size_t not_found = 0;
+  size_t timeout = 0;
+  size_t nobody_answered = 0;
+  size_t no_helpers = 0;
+  /** Ended on a helper's `rate_limited` (ProtocolError, "rate_limited"). */
+  size_t rate_limited = 0;
+  size_t other = 0;
+  /** The others, by error code and message. */
+  std::map<std::string, size_t> others;
+  /** Lookups that asked more than one helper, and that asked one helper twice (the ask again after `unfinished`). */
+  size_t second_helper = 0;
+  size_t asked_again = 0;
+  /**
+   * Lookups that met `rate_limited` at every helper they could ask: ended on a `rate_limited` answer, or `NoHelpers`
+   * (every helper held, here only after its `rate_limited`).
+   */
+  size_t limited_everywhere = 0;
+  std::vector<int64_t> ms;
+};
+
+struct Repeats {
+  /** Repeats within 60 s of a first lookup that ended NotFound, and those that sent an ask anyway (a fault). */
+  size_t after_miss = 0;
+  size_t after_miss_asked = 0;
+  size_t after_miss_not_found = 0;
+  /** Repeats after a first lookup that ended otherwise (Timeout, NobodyAnswered, …): nothing kept, so they ask. */
+  size_t after_other = 0;
+  size_t after_other_asked = 0;
+};
+
+struct LookupAsker {
+  LabNode node;
+  bool shared_network = false;
+  bool busy = false;
+  bool preparing = false;
+  int64_t next_ms = 0;
+  int64_t started_ms = 0;
+  int64_t prepare_until_ms = 0;
+  std::string target;
+  bool target_has_record = false;
+  bool is_repeat = false;
+  bool repeat_after_miss = false;
+  std::optional<std::string> repeat_target;
+  bool repeat_target_missed = false;
+  int64_t repeat_at_ms = 0;
+  std::set<std::string> looked_up;
+  /** The helpers this lookup opened a DHT channel to, in order. */
+  std::vector<std::string> asked;
+};
+
+int64_t Percentile(std::vector<int64_t> values, const double p) {
+  if (values.empty()) {
+    return -1;
+  }
+  std::sort(values.begin(), values.end());
+  const size_t i = std::min(values.size() - 1, static_cast<size_t>(p * static_cast<double>(values.size() - 1) + 0.5));
+  return values[i];
+}
+
+std::string Describe(const char* what, const Outcomes& o) {
+  std::ostringstream out;
+  out << what << ": n=" << o.lookups << " found=" << o.found << " not_found=" << o.not_found
+      << " timeout=" << o.timeout << " nobody=" << o.nobody_answered << " no_helpers=" << o.no_helpers
+      << " rate_limited=" << o.rate_limited << " other=" << o.other << " second_helper=" << o.second_helper << " asked_again=" << o.asked_again
+      << " limited_everywhere=" << o.limited_everywhere << " ms_p50=" << Percentile(o.ms, 0.5)
+      << " ms_p95=" << Percentile(o.ms, 0.95) << " ms_max=" << Percentile(o.ms, 1.0);
+  for (const auto& [why, n] : o.others) {
+    out << " [" << why << "]=" << n;
+  }
+  return out.str();
+}
+
+/** A PeerId nobody publishes: one derived from random bytes of an ML-DSA public key's size. */
+std::string PeerIdWithNoRecord(std::mt19937& rng) {
+  crypto::ByteVector bytes(1952);
+  for (auto& b : bytes) {
+    b = static_cast<uint8_t>(rng());
+  }
+  return crypto::PeerIdFromMlDsaPublicKey(bytes).valueOr("");
+}
+
+/** A scripted helper's answer to one walk ask (§ 8.1's fields). */
+std::string ScriptedAnswer(const common::Object& request, const bool unfinished) {
+  common::Object answer;
+  answer.set("op", "find_peer_result");
+  answer.set("req_id", request.getString("req_id").value_or(""));
+  answer.set("version", int64_t{kDhtWireVersion});
+  answer.set("peer_id", request.getString("peer_id").value_or(""));
+  answer.set("records", common::makeArray({}));
+  answer.set("closer_peers", DhtCloserPeersToArray({}));
+  answer.set("participant", true);
+  answer.set("helps", true);
+  answer.set("walked", !unfinished);
+  if (unfinished) {
+    answer.set("unfinished", true);
+  }
+  return common::DumpJson(answer);
+}
+
+/** A host that answers walk asks as `bad` says, on the DHT's channel, and takes part in nothing. */
+struct ScriptedHelper {
+  LabNetwork* net = nullptr;
+  LabNode node;
+  BadHelper bad = BadHelper::None;
+  struct Held {
+    std::shared_ptr<pp::amp::ChannelSession> session;
+    std::string answer;
+    int64_t due_ms = 0;
+  };
+  std::vector<std::shared_ptr<Held>> held;
+  size_t asks = 0;
+
+  void Serve() {
+    pp::amp::AmpRuntime& rt = node.Runtime();
+    rt.SetProtocolHandler(kDhtProtocolId, [this, &rt](pp::amp::LinkHandle, const std::string& remote_peer_id,
+                                                      const uint32_t channel_id) {
+      auto entry = std::make_shared<Held>();
+      pp::amp::ChannelPolicy policy =
+          pp::amp::InboundReplyPolicy(pp::amp::ControlJsonChannelPolicy(std::chrono::milliseconds(kHelpedAskTimeoutMs)));
+      policy.keepalive = pp::amp::KeepaliveTier::Warm;
+      std::weak_ptr<Held> weak = entry;
+      entry->session = rt.BindChannel(remote_peer_id, channel_id, policy, [this, weak](Roe<std::vector<uint8_t>> frame) {
+        const auto e = weak.lock();
+        if (!frame || !e) {
+          return false;
+        }
+        const auto request = common::TryParseObject(std::string(frame->begin(), frame->end()));
+        if (!request) {
+          return false;
+        }
+        ++asks;
+        const bool unfinished = bad == BadHelper::UnfinishedAtDeadline;
+        e->answer = ScriptedAnswer(*request, unfinished);
+        e->due_ms = net->clock->NowMs() + (unfinished ? kHelpWalkDeadlineMs : 0);
+        return true;
+      });
+      if (entry->session) {
+        held.push_back(entry);
+      }
+    });
+  }
+
+  /** Sends each answer that is due. */
+  void Step() {
+    const int64_t now = net->clock->NowMs();
+    for (auto it = held.begin(); it != held.end();) {
+      Held& e = **it;
+      if (!e.answer.empty() && now >= e.due_ms) {
+        (void)e.session->Send(std::vector<uint8_t>(e.answer.begin(), e.answer.end()));
+        it = held.erase(it);
+      } else if (!e.session || e.session->IsClosed()) {
+        it = held.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+};
+
+/** One run; prints its LAB line. */
+void RunLookupLab(const LookupLabSetup& setup) {
+  constexpr size_t kHosts = 150;
+  constexpr size_t kHelpers = 3;
+  LabNetwork net;
+  net.nodes.resize(kHosts);
+  for (size_t i = 0; i < kHosts; ++i) {
+    ASSERT_TRUE(net.MakeNode(net.nodes[i], pp::adp::IpEndpoint::V4(10, static_cast<uint8_t>(100 + i / 100),
+                                                                   static_cast<uint8_t>(i % 100), 10, 1000)));
+  }
+  // Hosts 1..3 help; every asker is a stranger to them (no help_priority), as most askers are in step 1.
+  const auto start = [&net](LabNode& node, const LabNode* seed, const bool help) {
+    AmpDhtProtocolConfig cfg = LabNetwork::BaseConfig(node, seed);
+    cfg.participate = true;
+    cfg.help = help;
+    net.StartDht(node, cfg);
+  };
+  start(net.nodes[0], nullptr, false);
+  for (size_t i = 1; i < kHosts; ++i) {
+    start(net.nodes[i], &net.nodes[0], i <= kHelpers);
+    net.PumpUntil([] { return false; }, 40); // started one by one, as hosts join
+  }
+  net.PumpUntil([&] { return net.nodes[1].dht->RoutingTable().Size() >= 40; }, 6000);
+  for (size_t i = 0; i < 2000; ++i) { // publishes and refreshes settle
+    net.Pump();
+  }
+
+  std::mt19937 rng(setup.seed);
+  std::vector<size_t> others;
+  for (size_t i = kHelpers + 1; i < kHosts; ++i) {
+    others.push_back(i);
+  }
+  others.push_back(0);
+  std::shuffle(others.begin(), others.end(), rng);
+  const size_t gone = static_cast<size_t>(setup.gone * static_cast<double>(others.size()));
+  for (size_t i = 0; i < gone; ++i) {
+    net.nodes[others[i]].gone = true;
+  }
+  std::vector<std::string> live;
+  for (size_t i = gone; i < others.size(); ++i) {
+    live.push_back(net.nodes[others[i]].peer_id);
+  }
+  // The helpers start cold: links from building the table go, so their walks dial.
+  for (size_t i = 0; i < 1500; ++i) {
+    net.Pump();
+  }
+
+  // The third helper: a sound host, gone, or a scripted one in its place.
+  std::vector<std::pair<std::string, std::string>> helpers; // PeerId, multiaddr
+  for (size_t h = 1; h <= kHelpers; ++h) {
+    helpers.emplace_back(net.nodes[h].peer_id, net.nodes[h].ma);
+  }
+  ScriptedHelper scripted;
+  if (setup.bad == BadHelper::Gone) {
+    net.nodes[kHelpers].gone = true;
+  } else if (setup.bad != BadHelper::None) {
+    scripted.net = &net;
+    scripted.bad = setup.bad;
+    ASSERT_TRUE(net.MakeNode(scripted.node, pp::adp::IpEndpoint::V4(10, 90, 0, 1, 1000)));
+    scripted.Serve();
+    net.others.push_back(&scripted.node);
+    helpers.back() = {scripted.node.peer_id, scripted.node.ma};
+  }
+
+  std::vector<LookupAsker> askers(setup.askers);
+  for (size_t a = 0; a < askers.size(); ++a) {
+    LookupAsker& asker = askers[a];
+    asker.shared_network = a < setup.one_network;
+    const pp::adp::IpEndpoint addr =
+        asker.shared_network
+            ? pp::adp::IpEndpoint::V4(10, 30, 0, static_cast<uint8_t>(1 + a), 1000)
+            : pp::adp::IpEndpoint::V4(10, static_cast<uint8_t>(20 + a / 250), static_cast<uint8_t>(a % 250), 1, 1000);
+    ASSERT_TRUE(net.MakeNode(asker.node, addr));
+    AmpDhtProtocolConfig cfg = LabNetwork::BaseConfig(asker.node, nullptr);
+    cfg.participate = false;
+    cfg.lookup = DhtLookupMode::Helped;
+    cfg.helper_order = setup.order;
+    cfg.helper_order_secret.resize(32);
+    for (auto& b : cfg.helper_order_secret) {
+      b = static_cast<uint8_t>(rng());
+    }
+    for (const auto& [peer_id, ma] : helpers) {
+      ASSERT_TRUE(static_cast<bool>(asker.node.Runtime().RegisterEndpoint(peer_id, ma)));
+      cfg.helpers.push_back(peer_id);
+    }
+    net.StartDht(asker.node, cfg);
+    asker.next_ms = net.clock->NowMs() + static_cast<int64_t>(rng() % static_cast<uint32_t>(setup.every_ms));
+  }
+  for (LookupAsker& asker : askers) {
+    net.others.push_back(&asker.node);
+    asker.node.Runtime().AddChannelOpenListener([&asker](const pp::amp::ChannelOpenEvent& event) {
+      if (asker.busy && event.outbound && event.protocol_id == kDhtProtocolId) {
+        asker.asked.push_back(event.peer_id);
+      }
+    });
+  }
+
+  std::vector<DhtOpsStats> before;
+  for (size_t h = 1; h <= kHelpers; ++h) {
+    before.push_back(net.nodes[h].dht->Stats());
+  }
+  Outcomes with_record;
+  Outcomes no_record;
+  Outcomes shared_net;
+  Outcomes own_net;
+  Repeats repeats;
+
+  const auto finish = [&](LookupAsker& asker, const AmpDhtProtocol::FindPeerRoe& result) {
+    if (!asker.busy) {
+      return;
+    }
+    asker.busy = false;
+    const int64_t took = net.clock->NowMs() - asker.started_ms;
+    const bool asked = !asker.asked.empty();
+    const bool found = result && result->record.peer_id == asker.target;
+    const auto code = result ? DhtClient::Err::Ok : result.error().GetCode();
+    const bool limited = !result && code == DhtClient::Err::ProtocolError &&
+                         result.error().message.find("rate_limited") != std::string::npos;
+    if (asker.is_repeat) {
+      if (asker.repeat_after_miss) {
+        ++repeats.after_miss;
+        repeats.after_miss_asked += asked ? 1 : 0;
+        repeats.after_miss_not_found += code == DhtClient::Err::NotFound ? 1 : 0;
+      } else {
+        ++repeats.after_other;
+        repeats.after_other_asked += asked ? 1 : 0;
+      }
+      return;
+    }
+    for (Outcomes* o : {asker.target_has_record ? &with_record : &no_record,
+                        setup.one_network > 0 ? (asker.shared_network ? &shared_net : &own_net) : nullptr}) {
+      if (!o) {
+        continue;
+      }
+      ++o->lookups;
+      if (found) {
+        ++o->found;
+      } else if (code == DhtClient::Err::NotFound) {
+        ++o->not_found;
+      } else if (code == DhtClient::Err::Timeout) {
+        ++o->timeout;
+      } else if (code == DhtClient::Err::NobodyAnswered) {
+        ++o->nobody_answered;
+      } else if (code == DhtClient::Err::NoHelpers) {
+        ++o->no_helpers;
+      } else if (limited) {
+        ++o->rate_limited;
+      } else {
+        ++o->other;
+        ++o->others[std::to_string(static_cast<int>(code)) + ":" + result.error().message];
+      }
+      std::set<std::string> distinct(asker.asked.begin(), asker.asked.end());
+      o->second_helper += distinct.size() > 1 ? 1 : 0;
+      o->asked_again += distinct.size() < asker.asked.size() ? 1 : 0;
+      o->limited_everywhere += (limited || code == DhtClient::Err::NoHelpers) ? 1 : 0;
+      o->ms.push_back(took);
+    }
+    if (!asker.target_has_record) { // its repeat, within the minute a miss is kept
+      asker.repeat_target = asker.target;
+      asker.repeat_target_missed = code == DhtClient::Err::NotFound;
+      asker.repeat_at_ms = net.clock->NowMs() + 20'000;
+    }
+  };
+
+  const auto begin_lookup = [&](LookupAsker& asker) {
+    asker.preparing = false;
+    asker.busy = true;
+    asker.asked.clear();
+    asker.started_ms = net.clock->NowMs();
+    asker.node.dht->FindPeer(asker.target,
+                             [&finish, &asker](AmpDhtProtocol::FindPeerRoe result) { finish(asker, result); });
+  };
+
+  const int64_t start_ms = net.clock->NowMs();
+  const int64_t end_ms = start_ms + setup.run_ms;
+  while (net.clock->NowMs() < end_ms) {
+    const int64_t now = net.clock->NowMs();
+    for (LookupAsker& asker : askers) {
+      if (asker.busy) {
+        continue;
+      }
+      if (asker.preparing) {
+        bool ready = true;
+        for (const auto& [peer_id, ma] : helpers) {
+          const bool up = asker.node.Runtime().ConnectedLinkFor(peer_id).has_value();
+          ready = ready && (setup.cold ? !up : up);
+        }
+        if (ready || now >= asker.prepare_until_ms) {
+          begin_lookup(asker);
+        }
+        continue;
+      }
+      if (asker.repeat_target && now >= asker.repeat_at_ms) {
+        asker.target = *asker.repeat_target;
+        asker.target_has_record = false;
+        asker.is_repeat = true;
+        asker.repeat_after_miss = asker.repeat_target_missed;
+        asker.repeat_target.reset();
+      } else if (now >= asker.next_ms) {
+        asker.next_ms = now + setup.every_ms;
+        asker.is_repeat = false;
+        const bool with = std::uniform_real_distribution<double>(0, 1)(rng) >= setup.no_record;
+        asker.target_has_record = with;
+        if (with) {
+          std::vector<std::string> fresh;
+          for (const std::string& id : live) {
+            if (!asker.looked_up.count(id)) {
+              fresh.push_back(id);
+            }
+          }
+          if (fresh.empty()) {
+            continue;
+          }
+          asker.target = fresh[rng() % fresh.size()];
+        } else {
+          asker.target = PeerIdWithNoRecord(rng);
+        }
+        asker.looked_up.insert(asker.target);
+      } else {
+        continue;
+      }
+      // A repeat keeps the links as they are; a first lookup finds them as `cold` says.
+      asker.preparing = true;
+      asker.prepare_until_ms = now + 5'000;
+      for (const auto& [peer_id, ma] : helpers) {
+        if (asker.is_repeat) {
+          continue;
+        }
+        if (setup.cold) {
+          (void)asker.node.Runtime().RequestDropLink(peer_id);
+        } else {
+          asker.node.Runtime().EnsureAssociation(peer_id, [](pp::amp::LinkRoe) {});
+        }
+      }
+      if (asker.is_repeat) {
+        begin_lookup(asker);
+      }
+    }
+    if (scripted.net) {
+      scripted.Step();
+    }
+    net.Pump();
+  }
+  // Lookups still running at the end are let go: not counted.
+
+  std::ostringstream helper_line;
+  for (size_t h = 1; h <= kHelpers; ++h) {
+    const DhtOpsStats s = net.nodes[h].dht->Stats();
+    const DhtOpsStats& b = before[h - 1];
+    const double minutes = static_cast<double>(setup.run_ms) / 60'000.0;
+    helper_line << " h" << h << "{walks/min="
+                << static_cast<double>((s.help_walks_strangers - b.help_walks_strangers) +
+                                       (s.help_walks_known - b.help_walks_known)) /
+                       minutes
+                << " held/min=" << static_cast<double>(s.help_answered_held - b.help_answered_held) / minutes
+                << " refused{helper=" << s.help_refused_helper - b.help_refused_helper
+                << " strangers=" << s.help_refused_strangers - b.help_refused_strangers
+                << " network=" << s.help_refused_network - b.help_refused_network
+                << " asker=" << s.help_refused_asker - b.help_refused_asker
+                << "} deadline=" << s.help_deadline_answers - b.help_deadline_answers
+                << " asks_refused_here=" << s.help_asks_refused_here - b.help_asks_refused_here << "/"
+                << s.help_asks - b.help_asks << "}";
+  }
+  if (scripted.net) {
+    helper_line << " scripted{asks=" << scripted.asks << "}";
+  }
+  std::printf("LAB seed=%u gone=%.0f%% order=%s no_record=%.0f%% %s bad=%s askers=%zu every=%llds one_network=%zu | "
+              "%s | %s | repeats{after_miss=%zu asked=%zu not_found=%zu after_other=%zu asked=%zu} |%s",
+              setup.seed, setup.gone * 100, setup.order == DhtHelperOrder::InTurn ? "InTurn" : "ByTarget",
+              setup.no_record * 100, setup.cold ? "cold" : "warm", BadHelperName(setup.bad), setup.askers,
+              static_cast<long long>(setup.every_ms / 1000), setup.one_network,
+              Describe("record", with_record).c_str(), Describe("no_record", no_record).c_str(), repeats.after_miss,
+              repeats.after_miss_asked, repeats.after_miss_not_found, repeats.after_other, repeats.after_other_asked,
+              helper_line.str().c_str());
+  if (setup.one_network > 0) {
+    std::printf(" | %s | %s", Describe("shared_net", shared_net).c_str(), Describe("own_net", own_net).c_str());
+  }
+  std::printf("\n");
+  std::fflush(stdout);
+  net.Stop();
+}
+
+/** The comma-separated numbers in the environment variable `name`, or `defaults` when it is unset. */
+std::vector<double> Values(const char* name, const std::vector<double>& defaults) {
+  const char* env = std::getenv(name);
+  if (!env) {
+    return defaults;
+  }
+  std::vector<double> values;
+  std::stringstream in(env);
+  std::string item;
+  while (std::getline(in, item, ',')) {
+    values.push_back(std::stod(item));
+  }
+  return values;
+}
+
+// L1: helper-only hosts, warm and cold, under each order, at none / a quarter / half gone, with none, half and all of
+// the first lookups toward PeerIds with no record. 40 askers, one lookup each 30 s.
+TEST(DhtHelpedLookupLab, DISABLED_HostsThatLookUpOnlyThroughHelpers) {
+  ASSERT_GE(sodium_init(), 0);
+  // LAB_SEEDS, LAB_NO_RECORD, LAB_ORDER (0 InTurn, 1 ByTarget), LAB_COLD (0, 1), LAB_GONE narrow the loops; LAB_ASKERS
+  // and LAB_EVERY_S set the load.
+  for (const double seed : Values("LAB_SEEDS", {1, 2, 3, 4, 5})) {
+    for (const double no_record : Values("LAB_NO_RECORD", {0.0, 0.5, 1.0})) {
+      for (const double order : Values("LAB_ORDER", {0, 1})) {
+        for (const double cold : Values("LAB_COLD", {0, 1})) {
+          for (const double gone : Values("LAB_GONE", {0.0, 0.25, 0.5})) {
+            RunLookupLab({.gone = gone,
+                          .order = order == 0 ? DhtHelperOrder::InTurn : DhtHelperOrder::ByTarget,
+                          .no_record = no_record,
+                          .cold = cold != 0,
+                          .askers = static_cast<size_t>(Values("LAB_ASKERS", {40}).front()),
+                          .every_ms = static_cast<int64_t>(Values("LAB_EVERY_S", {30}).front() * 1000),
+                          .seed = static_cast<uint32_t>(seed)});
+          }
+        }
+      }
+    }
+  }
+}
+
+} // namespace
+} // namespace pp::mesh
