@@ -78,6 +78,13 @@ struct LookupLabSetup {
   size_t one_network = 0;
   int64_t run_ms = 120'000;
   uint32_t seed = 1;
+  /** Of the `askers`, the first this many the helpers know (help_priority Known); the rest are strangers. */
+  size_t known = 0;
+  /** Beside the `askers`: strangers that look up only PeerIds with no record, one each `flood_every_ms`. */
+  size_t flooders = 0;
+  int64_t flood_every_ms = 10'000;
+  /** The flooders share one /24; else each has its own. */
+  bool flood_one_network = false;
 };
 
 struct Outcomes {
@@ -118,6 +125,8 @@ struct Repeats {
 struct LookupAsker {
   LabNode node;
   bool shared_network = false;
+  bool known = false;
+  bool flooder = false;
   bool busy = false;
   bool preparing = false;
   int64_t next_ms = 0;
@@ -258,11 +267,18 @@ void RunLookupLab(const LookupLabSetup& setup) {
     ASSERT_TRUE(net.MakeNode(net.nodes[i], pp::adp::IpEndpoint::V4(10, static_cast<uint8_t>(100 + i / 100),
                                                                    static_cast<uint8_t>(i % 100), 10, 1000)));
   }
-  // Hosts 1..3 help; every asker is a stranger to them (no help_priority), as most askers are in step 1.
-  const auto start = [&net](LabNode& node, const LabNode* seed, const bool help) {
+  // Hosts 1..3 help; every asker is a stranger to them (no help_priority), as most askers are in step 1, unless
+  // `known` names some: those the helpers know.
+  auto known_ids = std::make_shared<std::set<std::string>>();
+  const auto start = [&net, &setup, known_ids](LabNode& node, const LabNode* seed, const bool help) {
     AmpDhtProtocolConfig cfg = LabNetwork::BaseConfig(node, seed);
     cfg.participate = true;
     cfg.help = help;
+    if (help && setup.known > 0) {
+      cfg.help_priority = [known_ids](const std::string& asker) {
+        return known_ids->count(asker) ? DhtHelpPriority::Known : DhtHelpPriority::Stranger;
+      };
+    }
     net.StartDht(node, cfg);
   };
   start(net.nodes[0], nullptr, false);
@@ -312,15 +328,24 @@ void RunLookupLab(const LookupLabSetup& setup) {
     helpers.back() = {scripted.node.peer_id, scripted.node.ma};
   }
 
-  std::vector<LookupAsker> askers(setup.askers);
+  std::vector<LookupAsker> askers(setup.askers + setup.flooders);
   for (size_t a = 0; a < askers.size(); ++a) {
     LookupAsker& asker = askers[a];
-    asker.shared_network = a < setup.one_network;
+    asker.flooder = a >= setup.askers;
+    asker.known = !asker.flooder && a < setup.known;
+    asker.shared_network = !asker.flooder && a < setup.one_network;
+    const size_t f = a - setup.askers; // a flooder's index
     const pp::adp::IpEndpoint addr =
-        asker.shared_network
+        asker.flooder ? (setup.flood_one_network ? pp::adp::IpEndpoint::V4(10, 31, 0, static_cast<uint8_t>(1 + f), 1000)
+                                                 : pp::adp::IpEndpoint::V4(10, static_cast<uint8_t>(40 + f / 250),
+                                                                           static_cast<uint8_t>(f % 250), 1, 1000))
+        : asker.shared_network
             ? pp::adp::IpEndpoint::V4(10, 30, 0, static_cast<uint8_t>(1 + a), 1000)
             : pp::adp::IpEndpoint::V4(10, static_cast<uint8_t>(20 + a / 250), static_cast<uint8_t>(a % 250), 1, 1000);
     ASSERT_TRUE(net.MakeNode(asker.node, addr));
+    if (asker.known) {
+      known_ids->insert(asker.node.peer_id);
+    }
     AmpDhtProtocolConfig cfg = LabNetwork::BaseConfig(asker.node, nullptr);
     cfg.participate = false;
     cfg.lookup = DhtLookupMode::Helped;
@@ -334,7 +359,8 @@ void RunLookupLab(const LookupLabSetup& setup) {
       cfg.helpers.push_back(peer_id);
     }
     net.StartDht(asker.node, cfg);
-    asker.next_ms = net.clock->NowMs() + static_cast<int64_t>(rng() % static_cast<uint32_t>(setup.every_ms));
+    const int64_t every = asker.flooder ? setup.flood_every_ms : setup.every_ms;
+    asker.next_ms = net.clock->NowMs() + static_cast<int64_t>(rng() % static_cast<uint32_t>(every));
   }
   for (LookupAsker& asker : askers) {
     net.others.push_back(&asker.node);
@@ -347,13 +373,28 @@ void RunLookupLab(const LookupLabSetup& setup) {
   }
 
   std::vector<DhtOpsStats> before;
+  std::vector<pp::amp::PeerLinkCapStats> caps_before;
+  struct Yielded {
+    uint64_t seen = 0;
+    uint64_t dial_cap = 0;
+    uint64_t table = 0;
+    size_t peak_links = 0;
+  };
+  std::vector<Yielded> yielded(kHelpers);
+  const size_t kMaxLinks = pp::amp::PeerLinkConfig{}.max_links; // the lab's helpers keep Amp's table size
   for (size_t h = 1; h <= kHelpers; ++h) {
     before.push_back(net.nodes[h].dht->Stats());
+    caps_before.push_back(net.nodes[h].Runtime().CapStats());
+    yielded[h - 1].seen = caps_before.back().yielding_dials_refused;
   }
   Outcomes with_record;
   Outcomes no_record;
   Outcomes shared_net;
   Outcomes own_net;
+  Outcomes known_record;
+  Outcomes stranger_record;
+  Outcomes flood;
+  const bool mixed = setup.known > 0 || setup.flooders > 0;
   Repeats repeats;
 
   const auto finish = [&](LookupAsker& asker, const AmpDhtProtocol::FindPeerRoe& result) {
@@ -378,8 +419,15 @@ void RunLookupLab(const LookupLabSetup& setup) {
       }
       return;
     }
-    for (Outcomes* o : {asker.target_has_record ? &with_record : &no_record,
-                        setup.one_network > 0 ? (asker.shared_network ? &shared_net : &own_net) : nullptr}) {
+    Outcomes* by_kind = !mixed                     ? nullptr
+                        : asker.flooder            ? &flood
+                        : !asker.target_has_record ? nullptr
+                        : asker.known              ? &known_record
+                                                   : &stranger_record;
+    for (Outcomes* o : {asker.flooder             ? nullptr
+                        : asker.target_has_record ? &with_record
+                                                  : &no_record,
+                        setup.one_network > 0 ? (asker.shared_network ? &shared_net : &own_net) : nullptr, by_kind}) {
       if (!o) {
         continue;
       }
@@ -412,7 +460,7 @@ void RunLookupLab(const LookupLabSetup& setup) {
       o->limited_everywhere += (limited || code == DhtClient::Err::NoHelpers) ? 1 : 0;
       o->ms.push_back(took);
     }
-    if (!asker.target_has_record) { // its repeat, within the minute a miss is kept
+    if (!asker.target_has_record && !asker.flooder) { // its repeat, within the minute a miss is kept
       asker.repeat_target = asker.target;
       asker.repeat_target_missed = code == DhtClient::Err::NotFound;
       asker.repeat_at_ms = net.clock->NowMs() + 20'000;
@@ -455,9 +503,9 @@ void RunLookupLab(const LookupLabSetup& setup) {
         asker.repeat_after_miss = asker.repeat_target_missed;
         asker.repeat_target.reset();
       } else if (now >= asker.next_ms) {
-        asker.next_ms = now + setup.every_ms;
+        asker.next_ms = now + (asker.flooder ? setup.flood_every_ms : setup.every_ms);
         asker.is_repeat = false;
-        const bool with = std::uniform_real_distribution<double>(0, 1)(rng) >= setup.no_record;
+        const bool with = !asker.flooder && std::uniform_real_distribution<double>(0, 1)(rng) >= setup.no_record;
         asker.target_has_record = with;
         if (with) {
           std::vector<std::string> fresh;
@@ -498,6 +546,16 @@ void RunLookupLab(const LookupLabSetup& setup) {
       scripted.Step();
     }
     net.Pump();
+    // Yielding dials refused, by what bound: the link table (its headroom gone) or else the dial cap's headroom.
+    for (size_t h = 1; h <= kHelpers; ++h) {
+      pp::amp::AmpRuntime& rt = net.nodes[h].Runtime();
+      const uint64_t refused = rt.CapStats().yielding_dials_refused;
+      const uint64_t fresh = refused - yielded[h - 1].seen;
+      yielded[h - 1].seen = refused;
+      const bool table_bound = rt.CountLinks() + pp::amp::kYieldingLinkHeadroom >= kMaxLinks;
+      (table_bound ? yielded[h - 1].table : yielded[h - 1].dial_cap) += fresh;
+      yielded[h - 1].peak_links = std::max(yielded[h - 1].peak_links, rt.CountLinks());
+    }
   }
   // Lookups still running at the end are let go: not counted.
 
@@ -517,7 +575,14 @@ void RunLookupLab(const LookupLabSetup& setup) {
                 << " asker=" << s.help_refused_asker - b.help_refused_asker
                 << "} deadline=" << s.help_deadline_answers - b.help_deadline_answers
                 << " asks_refused_here=" << s.help_asks_refused_here - b.help_asks_refused_here << "/"
-                << s.help_asks - b.help_asks << "}";
+                << s.help_asks - b.help_asks;
+    const pp::amp::PeerLinkCapStats caps = net.nodes[h].Runtime().CapStats();
+    const pp::amp::PeerLinkCapStats& cb = caps_before[h - 1];
+    helper_line << " by{paced=" << s.help_dials_paced - b.help_dials_paced
+                << " yielded_dial_cap=" << yielded[h - 1].dial_cap << " yielded_table=" << yielded[h - 1].table
+                << " own_at_cap=" << caps.dials_refused_at_cap - cb.dials_refused_at_cap
+                << " own_table_full=" << caps.dials_refused_table_full - cb.dials_refused_table_full
+                << " peak_links=" << yielded[h - 1].peak_links << "}}";
   }
   if (scripted.net) {
     helper_line << " scripted{asks=" << scripted.asks << "}";
@@ -532,6 +597,12 @@ void RunLookupLab(const LookupLabSetup& setup) {
       repeats.after_miss_not_found, repeats.after_other, repeats.after_other_asked, helper_line.str().c_str());
   if (setup.one_network > 0) {
     std::printf(" | %s | %s", Describe("shared_net", shared_net).c_str(), Describe("own_net", own_net).c_str());
+  }
+  if (mixed) {
+    std::printf(" | known=%zu flooders=%zu flood_every=%llds flood_one_network=%d | %s | %s | %s", setup.known,
+                setup.flooders, static_cast<long long>(setup.flood_every_ms / 1000), setup.flood_one_network ? 1 : 0,
+                Describe("known", known_record).c_str(), Describe("strangers", stranger_record).c_str(),
+                Describe("flood", flood).c_str());
   }
   std::printf("\n");
   std::fflush(stdout);
@@ -591,6 +662,31 @@ TEST(DhtHelpedLookupLab, DISABLED_OneOfTheHelpersIsBad) {
                         .order = order == 0 ? DhtHelperOrder::InTurn : DhtHelperOrder::ByTarget,
                         .bad = static_cast<BadHelper>(static_cast<int>(bad)),
                         .seed = static_cast<uint32_t>(seed)});
+        }
+      }
+    }
+  }
+}
+
+// The flood (§ 8.8): 40 askers the helpers know and 10 honest strangers, each looking up a record once a minute,
+// beside strangers that look up only PeerIds with no record at the per-asker limit (one each 10 s), from many networks
+// or all from one. LAB_SEEDS, LAB_FLOODERS, LAB_FLOOD_ONE_NETWORK (0, 1), LAB_ORDER, LAB_GONE narrow the loops.
+TEST(DhtHelpedLookupLab, DISABLED_AFloodOfLookupsWithNoRecord) {
+  ASSERT_GE(sodium_init(), 0);
+  for (const double seed : Values("LAB_SEEDS", {1, 2, 3, 4, 5})) {
+    for (const double flooders : Values("LAB_FLOODERS", {0, 10, 20, 40, 80})) {
+      for (const double one_network : Values("LAB_FLOOD_ONE_NETWORK", {0, 1})) {
+        for (const double order : Values("LAB_ORDER", {0})) {
+          for (const double gone : Values("LAB_GONE", {0.0})) {
+            RunLookupLab({.gone = gone,
+                          .order = order == 0 ? DhtHelperOrder::InTurn : DhtHelperOrder::ByTarget,
+                          .askers = 50,
+                          .every_ms = 60'000,
+                          .seed = static_cast<uint32_t>(seed),
+                          .known = 40,
+                          .flooders = static_cast<size_t>(flooders),
+                          .flood_one_network = one_network != 0});
+          }
         }
       }
     }
