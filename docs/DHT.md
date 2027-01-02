@@ -1250,10 +1250,10 @@ queued. On it the same lab lost no answer and dropped no asker's link in any of 
 
 **Second number: hosts that look up only through helpers** (`DhtHelpedLookupLab`, run by hand). 150 hosts take part,
 each on its own /24 with an 80 ms round trip. Three of them are helpers; askers set `lookup` to `Helped` and list the
-three. The helpers run the serving-node preset, as a node runs (`MakeMeshLinkConfig(MeshRole::ServingNode)` at
-v16.38.2: 16384 links, 128 handshakes pending), at the starting help limits and Amp's dial cap of 6, so 4 yielding
-dials. Askers and the other hosts have a desktop's settings. Each cell is 5 seeds; an asker looks up once a minute
-toward a live host's record or toward a PeerId with none. The bars, set before the runs:
+three. The helpers run the serving-node preset, as a node runs (`MakeMeshLinkConfig(MeshRole::ServingNode)` at v16.38.2:
+16384 links, 128 handshakes pending), at the starting help limits and Amp's dial cap of 6, so 4 yielding dials. Askers
+and the other hosts have a desktop's settings. Each cell is 5 seeds; an asker looks up once a minute (each 30 s in the
+bad helper's case) toward a live host's record or toward a PeerId with none. The bars, set before the runs:
 
 - known askers keep the record bar under any flood of strangers (T1);
 - a flood from one network leaves honest strangers of other networks within 1 % (T2);
@@ -1311,7 +1311,7 @@ network's minute limit, since it shares its network with them. Beside that cell:
 their circuits in the lab than in real time (16 new targets a minute per dialer), since its minute runs on the real
 clock and the lab's virtual minutes outrun it.
 
-One helper of three bad, lookups toward records, warm:
+One helper of three bad, 40 askers each looking up a record each 30 s, warm:
 
 | The bad helper | Found | p95 |
 |----------------|-------|-----|

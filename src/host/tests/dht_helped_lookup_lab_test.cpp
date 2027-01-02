@@ -8,9 +8,15 @@
 // LAB_SEEDS (comma-separated choice seeds, default 1,2,3,4,5) and the case's other LAB_ variables narrow its loops. The
 // hosts' PeerIds come from fresh ML-DSA keys in each run, so a seed fixes the choices (hosts gone, targets, the order of
 // lookups), not the PeerIds. LAB_HELPERS_SERVING, LAB_HOSTS_SERVING, LAB_DIAL_CAP and LAB_NETWORK_PER_MINUTE set the
-// helpers' settings in every case (RunLookupLab). § 8.8's flood rows from one /24: DISABLED_AFloodOfLookupsWithNoRecord
-// with LAB_FLOOD_ONE_NETWORK=1, at the default network_per_minute, then with LAB_NETWORK_PER_MINUTE=90 (the in-flight
-// limit alone).
+// helpers' settings in every case (RunLookupLab). § 8.8's tables, each case as it stands unless named here:
+// - the honest mix: DISABLED_HostsThatLookUpOnlyThroughHelpers;
+// - the worst asker: the same with LAB_NO_RECORD=1 LAB_ORDER=0 LAB_COLD=0 LAB_GONE=0, LAB_ASKERS at 5, 10, 20, 30, 40;
+//   at a dial cap of 12 or 24, LAB_DIAL_CAP as well;
+// - the bad helper: DISABLED_OneOfTheHelpersIsBad;
+// - the flood: DISABLED_AFloodOfLookupsWithNoRecord; its second one-/24 row with LAB_FLOOD_ONE_NETWORK=1
+//   LAB_NETWORK_PER_MINUTE=90 (the in-flight limit alone); at a dial cap of 12 or 24, LAB_DIAL_CAP;
+// - askers behind one carrier: DISABLED_AskersBehindOneCarrier;
+// - the cells at Amp's defaults (tried and not taken): LAB_HELPERS_SERVING=0.
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/L3/ChannelSession.h"
 #include "amp/link/InboundReply.h"
@@ -100,8 +106,8 @@ struct LookupLabSetup {
   size_t helper_max_links = 0;
   /** The helpers' max_concurrent_dials (0: their preset's; Amp's yielding headroom of 2 stays). */
   size_t helper_dial_cap = 0;
-  /** The helpers' DhtHelpLimits::network_per_minute (0: its default; the strangers' minute is the in-flight limit
-   * alone, as the limit holds it within strangers_per_minute). */
+  /** The helpers' DhtHelpLimits::network_per_minute (0: its default, 45). At 90, the strangers' minute, only the
+   * in-flight limit binds, since the limiter holds it within strangers_per_minute. */
   size_t network_per_minute = 0;
   /**
    * Beside the rest: a stranger on its own /24 that looks up records directly, one each `every_ms`, and relays this
@@ -899,14 +905,14 @@ std::vector<double> Values(const char* name, const std::vector<double>& defaults
   return values;
 }
 
-// L1: helper-only hosts, warm and cold, under each order, at none / a quarter / half gone, with none, half and all of
-// the first lookups toward PeerIds with no record. 40 askers, one lookup each 30 s.
+// L1: helper-only hosts, warm and cold, under each order, at none / a quarter / half gone, with 5 % and 25 % of the
+// first lookups toward PeerIds with no record (§ 8.8's honest mix). 40 askers, one lookup each a minute.
 TEST(DhtHelpedLookupLab, DISABLED_HostsThatLookUpOnlyThroughHelpers) {
   ASSERT_GE(sodium_init(), 0);
   // LAB_SEEDS, LAB_NO_RECORD, LAB_ORDER (0 InTurn, 1 ByTarget), LAB_COLD (0, 1), LAB_GONE narrow the loops; LAB_ASKERS
   // and LAB_EVERY_S set the load.
   for (const double seed : Values("LAB_SEEDS", {1, 2, 3, 4, 5})) {
-    for (const double no_record : Values("LAB_NO_RECORD", {0.0, 0.5, 1.0})) {
+    for (const double no_record : Values("LAB_NO_RECORD", {0.05, 0.25})) {
       for (const double order : Values("LAB_ORDER", {0, 1})) {
         for (const double cold : Values("LAB_COLD", {0, 1})) {
           for (const double gone : Values("LAB_GONE", {0.0, 0.25, 0.5})) {
@@ -915,7 +921,7 @@ TEST(DhtHelpedLookupLab, DISABLED_HostsThatLookUpOnlyThroughHelpers) {
                           .no_record = no_record,
                           .cold = cold != 0,
                           .askers = static_cast<size_t>(Values("LAB_ASKERS", {40}).front()),
-                          .every_ms = static_cast<int64_t>(Values("LAB_EVERY_S", {30}).front() * 1000),
+                          .every_ms = static_cast<int64_t>(Values("LAB_EVERY_S", {60}).front() * 1000),
                           .seed = static_cast<uint32_t>(seed)});
           }
         }
