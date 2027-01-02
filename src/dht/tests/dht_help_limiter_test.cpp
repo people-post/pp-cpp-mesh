@@ -108,6 +108,44 @@ TEST(DhtHelpLimiterTest, StrangersFromOneNetworkHaveHalfTheStrangersPool) {
       << "known askers are not held to it";
 }
 
+// The walks a network's strangers begin in a minute count though each has ended: the entry lasts the minute.
+TEST(DhtHelpLimiterTest, StrangersFromOneNetworkBeginHalfTheStrangersMinute) {
+  Clock clock;
+  DhtHelpLimiter limiter({}, clock.Clocks());
+  for (int i = 0; i < 45; ++i) {
+    const auto walk = limiter.Admit(Stranger("QmS" + std::to_string(i), "ip4:203.0.113"));
+    ASSERT_TRUE(walk.admitted) << i;
+    limiter.Release(walk.slot);
+  }
+  clock.Advance(10'000);
+  const auto refused = limiter.Admit(Stranger("QmS45", "ip4:203.0.113"));
+  EXPECT_FALSE(refused.admitted);
+  EXPECT_EQ(refused.refused_by, Limit::Network);
+  EXPECT_EQ(refused.retry_after_ms, 50'000) << "until the network's first walk is a minute old";
+  EXPECT_TRUE(limiter.Admit(Stranger("QmS46", "ip4:192.0.2")).admitted) << "another network";
+  EXPECT_TRUE(limiter.Admit({"QmK", "ip4:203.0.113", DhtHelpPriority::Known}).admitted)
+      << "known askers are not held to it";
+  clock.Advance(50'000);
+  EXPECT_TRUE(limiter.Admit(Stranger("QmS47", "ip4:203.0.113")).admitted);
+}
+
+// At the most, a network's minute is the strangers' whole minute: past it, the strangers' pool refuses.
+TEST(DhtHelpLimiterTest, AtTheMostOneNetworkBeginsTheStrangersWholeMinute) {
+  Clock clock;
+  DhtHelpLimits limits;
+  limits.network_per_minute = 1000;
+  DhtHelpLimiter limiter(limits, clock.Clocks());
+  EXPECT_EQ(limiter.Limits().network_per_minute, 90u);
+  for (int i = 0; i < 90; ++i) {
+    const auto walk = limiter.Admit(Stranger("QmS" + std::to_string(i), "ip4:203.0.113"));
+    ASSERT_TRUE(walk.admitted) << i;
+    limiter.Release(walk.slot);
+  }
+  const auto refused = limiter.Admit(Stranger("QmS90", "ip4:192.0.2"));
+  EXPECT_FALSE(refused.admitted);
+  EXPECT_EQ(refused.refused_by, Limit::Strangers);
+}
+
 TEST(DhtHelpLimiterTest, StrangersWithNoNetworkKnownShareOne) {
   Clock clock;
   DhtHelpLimiter limiter({}, clock.Clocks());
@@ -168,6 +206,7 @@ TEST(DhtHelpLimiterTest, EachLimitIsHeldWithinTheOneAboveIt) {
   limits.strangers_in_flight = 9;
   limits.strangers_per_minute = 50;
   limits.network_in_flight = 7;
+  limits.network_per_minute = 30;
   limits.asker_in_flight = 0;
   limits.asker_per_minute = 20;
   DhtHelpLimiter limiter(limits);
@@ -175,6 +214,7 @@ TEST(DhtHelpLimiterTest, EachLimitIsHeldWithinTheOneAboveIt) {
   EXPECT_EQ(held.strangers_in_flight, 4u);
   EXPECT_EQ(held.strangers_per_minute, 10u);
   EXPECT_EQ(held.network_in_flight, 4u);
+  EXPECT_EQ(held.network_per_minute, 10u);
   EXPECT_EQ(held.asker_in_flight, 1u);
   EXPECT_EQ(held.asker_per_minute, 10u);
 }
@@ -195,6 +235,15 @@ TEST(DhtHelpLimiterTest, AClosedPoolSaysTheLongestWait) {
   limits.strangers_per_minute = 0;
   limiter.Configure(limits);
   EXPECT_EQ(limiter.Admit(Stranger("QmS2", "ip4:192.0.2")).retry_after_ms, DhtHelpLimiter::kClosedLimitRetryMs);
+
+  limits = {};
+  limits.network_per_minute = 0;
+  limiter.Configure(limits);
+  const auto network_closed = limiter.Admit(Stranger("QmS3", "ip4:192.0.2"));
+  EXPECT_FALSE(network_closed.admitted);
+  EXPECT_EQ(network_closed.refused_by, Limit::Network);
+  EXPECT_EQ(network_closed.retry_after_ms, DhtHelpLimiter::kClosedLimitRetryMs);
+  EXPECT_TRUE(limiter.Admit(Known("QmK2")).admitted) << "known askers are not held to it";
 }
 
 TEST(DhtHelpLimiterTest, OnlyAdmittedWalksLeaveAnEntryAndIdleOnesGo) {

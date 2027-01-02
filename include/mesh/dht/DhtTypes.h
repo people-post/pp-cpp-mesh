@@ -291,9 +291,10 @@ struct DhtHelpLimits {
   size_t strangers_per_minute = 90;
   /**
    * Strangers from one network (an IPv4 /24 or IPv6 /48, for a carried asker that of the direct link under its carrier),
-   * in flight: half the strangers' pool. 0 closes the pool to strangers.
+   * in flight and begun in a minute: half the strangers' pool. 0 in either closes the pool to strangers.
    */
   size_t network_in_flight = 3;
+  size_t network_per_minute = 45;
   /** One asker (PeerId), whatever kind of host it is. */
   size_t asker_in_flight = 1;
   size_t asker_per_minute = 6;
