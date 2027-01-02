@@ -26,6 +26,8 @@ struct LabTune {
   /** Its max_concurrent_dials and dial_timeout. */
   size_t dial_cap = 0;
   int64_t dial_timeout_ms = 0;
+  /** Its max_links. */
+  size_t max_links = 0;
 };
 
 struct LabNode {
@@ -68,6 +70,9 @@ struct LabNetwork {
       }
       if (tune.dial_timeout_ms > 0) {
         c.dial_timeout = std::chrono::milliseconds(tune.dial_timeout_ms);
+      }
+      if (tune.max_links > 0) {
+        c.max_links = tune.max_links;
       }
     });
     auto ma = pp::amp::FormatAdpMultiaddr(addr, *peer_id);

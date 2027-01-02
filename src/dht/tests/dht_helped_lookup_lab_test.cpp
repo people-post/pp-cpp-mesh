@@ -85,6 +85,13 @@ struct LookupLabSetup {
   int64_t flood_every_ms = 10'000;
   /** The flooders share one /24; else each has its own. */
   bool flood_one_network = false;
+  /** The helpers' max_links (0: Amp's). */
+  size_t helper_max_links = 0;
+  /**
+   * A helper's yielding link to a host is dropped 1 s after the last helped ask opened on it: the lab's stand-in for
+   * a helped walk's links let go at its answer (neither Amp nor the DHT has a setting for it).
+   */
+  bool drop_walk_links = false;
 };
 
 struct Outcomes {
@@ -264,8 +271,11 @@ void RunLookupLab(const LookupLabSetup& setup) {
   LabNetwork net;
   net.nodes.resize(kHosts);
   for (size_t i = 0; i < kHosts; ++i) {
-    ASSERT_TRUE(net.MakeNode(net.nodes[i], pp::adp::IpEndpoint::V4(10, static_cast<uint8_t>(100 + i / 100),
-                                                                   static_cast<uint8_t>(i % 100), 10, 1000)));
+    const lab::LabTune tune{.max_links = i >= 1 && i <= kHelpers ? setup.helper_max_links : 0};
+    ASSERT_TRUE(net.MakeNode(
+        net.nodes[i],
+        pp::adp::IpEndpoint::V4(10, static_cast<uint8_t>(100 + i / 100), static_cast<uint8_t>(i % 100), 10, 1000),
+        tune));
   }
   // Hosts 1..3 help; every asker is a stranger to them (no help_priority), as most askers are in step 1, unless
   // `known` names some: those the helpers know.
@@ -381,7 +391,27 @@ void RunLookupLab(const LookupLabSetup& setup) {
     size_t peak_links = 0;
   };
   std::vector<Yielded> yielded(kHelpers);
-  const size_t kMaxLinks = pp::amp::PeerLinkConfig{}.max_links; // the lab's helpers keep Amp's table size
+  const size_t kMaxLinks = setup.helper_max_links > 0 ? setup.helper_max_links : pp::amp::PeerLinkConfig{}.max_links;
+  // What fills a helper's table, by kind, sampled each 500 ms: the peak sample and the sum for the mean.
+  struct Fill {
+    size_t total = 0, askers = 0, flooders = 0, walk_links = 0, host_links = 0, rest = 0;
+  };
+  struct Fills {
+    Fill peak;
+    Fill sum;
+    size_t samples = 0;
+  };
+  std::vector<Fills> fills(kHelpers);
+  std::vector<std::map<std::string, int64_t>> last_ask_ms(kHelpers);
+  for (size_t h = 1; h <= kHelpers; ++h) {
+    net.nodes[h].Runtime().AddChannelOpenListener([&last_ask_ms, &net, h](const pp::amp::ChannelOpenEvent& event) {
+      if (event.outbound && event.protocol_id == kDhtProtocolId) {
+        last_ask_ms[h - 1][event.peer_id] = net.clock->NowMs();
+      }
+    });
+  }
+  int64_t next_sample_ms = 0;
+  int64_t next_drop_ms = 0;
   for (size_t h = 1; h <= kHelpers; ++h) {
     before.push_back(net.nodes[h].dht->Stats());
     caps_before.push_back(net.nodes[h].Runtime().CapStats());
@@ -556,6 +586,62 @@ void RunLookupLab(const LookupLabSetup& setup) {
       (table_bound ? yielded[h - 1].table : yielded[h - 1].dial_cap) += fresh;
       yielded[h - 1].peak_links = std::max(yielded[h - 1].peak_links, rt.CountLinks());
     }
+    const int64_t now_ms = net.clock->NowMs();
+    if (now_ms >= next_sample_ms) {
+      next_sample_ms = now_ms + 500;
+      for (size_t h = 1; h <= kHelpers; ++h) {
+        pp::amp::AmpRuntime& rt = net.nodes[h].Runtime();
+        Fill fill;
+        fill.total = rt.CountLinks();
+        for (LookupAsker& asker : askers) {
+          if (!rt.LinksOfPeer(asker.node.peer_id).empty()) {
+            ++(asker.flooder ? fill.flooders : fill.askers);
+          }
+        }
+        for (size_t i = 0; i < net.nodes.size(); ++i) {
+          if (i == h) {
+            continue;
+          }
+          const std::vector<pp::amp::LinkSnapshotEx> links = rt.LinksOfPeer(net.nodes[i].peer_id);
+          if (!links.empty()) {
+            ++(links.front().yielding ? fill.walk_links : fill.host_links);
+          }
+        }
+        const size_t counted = fill.askers + fill.flooders + fill.walk_links + fill.host_links;
+        fill.rest = fill.total > counted ? fill.total - counted : 0;
+        Fills& f = fills[h - 1];
+        if (fill.total >= f.peak.total) {
+          f.peak = fill;
+        }
+        f.sum.total += fill.total;
+        f.sum.askers += fill.askers;
+        f.sum.flooders += fill.flooders;
+        f.sum.walk_links += fill.walk_links;
+        f.sum.host_links += fill.host_links;
+        f.sum.rest += fill.rest;
+        ++f.samples;
+      }
+    }
+    if (setup.drop_walk_links && now_ms >= next_drop_ms) {
+      next_drop_ms = now_ms + 100;
+      for (size_t h = 1; h <= kHelpers; ++h) {
+        pp::amp::AmpRuntime& rt = net.nodes[h].Runtime();
+        for (size_t i = 0; i < net.nodes.size(); ++i) {
+          if (i == h) {
+            continue;
+          }
+          const std::string& peer = net.nodes[i].peer_id;
+          const auto asked = last_ask_ms[h - 1].find(peer);
+          if (asked == last_ask_ms[h - 1].end() || now_ms - asked->second < 1000) {
+            continue;
+          }
+          const std::vector<pp::amp::LinkSnapshotEx> links = rt.LinksOfPeer(peer);
+          if (!links.empty() && links.front().yielding) {
+            (void)rt.RequestDropLink(peer);
+          }
+        }
+      }
+    }
   }
   // Lookups still running at the end are let go: not counted.
 
@@ -582,7 +668,16 @@ void RunLookupLab(const LookupLabSetup& setup) {
                 << " yielded_dial_cap=" << yielded[h - 1].dial_cap << " yielded_table=" << yielded[h - 1].table
                 << " own_at_cap=" << caps.dials_refused_at_cap - cb.dials_refused_at_cap
                 << " own_table_full=" << caps.dials_refused_table_full - cb.dials_refused_table_full
-                << " peak_links=" << yielded[h - 1].peak_links << "}}";
+                << " peak_links=" << yielded[h - 1].peak_links << "}";
+    const Fills& f = fills[h - 1];
+    const auto mean = [&f](const size_t sum) {
+      return f.samples ? static_cast<double>(sum) / static_cast<double>(f.samples) : 0.0;
+    };
+    helper_line << " fill{peak=" << f.peak.total << "(askers=" << f.peak.askers << " flooders=" << f.peak.flooders
+                << " walk_links=" << f.peak.walk_links << " host_links=" << f.peak.host_links << " rest=" << f.peak.rest
+                << ") mean=" << mean(f.sum.total) << "(askers=" << mean(f.sum.askers)
+                << " flooders=" << mean(f.sum.flooders) << " walk_links=" << mean(f.sum.walk_links)
+                << " host_links=" << mean(f.sum.host_links) << " rest=" << mean(f.sum.rest) << ")}}";
   }
   if (scripted.net) {
     helper_line << " scripted{asks=" << scripted.asks << "}";
@@ -599,10 +694,13 @@ void RunLookupLab(const LookupLabSetup& setup) {
     std::printf(" | %s | %s", Describe("shared_net", shared_net).c_str(), Describe("own_net", own_net).c_str());
   }
   if (mixed) {
-    std::printf(" | known=%zu flooders=%zu flood_every=%llds flood_one_network=%d | %s | %s | %s", setup.known,
-                setup.flooders, static_cast<long long>(setup.flood_every_ms / 1000), setup.flood_one_network ? 1 : 0,
-                Describe("known", known_record).c_str(), Describe("strangers", stranger_record).c_str(),
-                Describe("flood", flood).c_str());
+    std::printf(
+        " | known=%zu flooders=%zu flood_every=%llds flood_one_network=%d max_links=%zu drop_walk_links=%d | %s"
+        " | %s | %s",
+        setup.known, setup.flooders, static_cast<long long>(setup.flood_every_ms / 1000),
+        setup.flood_one_network ? 1 : 0, kMaxLinks, setup.drop_walk_links ? 1 : 0,
+        Describe("known", known_record).c_str(), Describe("strangers", stranger_record).c_str(),
+        Describe("flood", flood).c_str());
   }
   std::printf("\n");
   std::fflush(stdout);
@@ -670,22 +768,23 @@ TEST(DhtHelpedLookupLab, DISABLED_OneOfTheHelpersIsBad) {
 
 // The flood (§ 8.8): 40 askers the helpers know and 10 honest strangers, each looking up a record once a minute,
 // beside strangers that look up only PeerIds with no record at the per-asker limit (one each 10 s), from many networks
-// or all from one. LAB_SEEDS, LAB_FLOODERS, LAB_FLOOD_ONE_NETWORK (0, 1), LAB_ORDER, LAB_GONE narrow the loops.
+// or all from one. LAB_SEEDS, LAB_FLOODERS, LAB_FLOOD_ONE_NETWORK (0, 1) narrow the loops; LAB_MAX_LINKS (the helpers'
+// table, 0 Amp's) and LAB_DROP_WALK_LINKS (0, 1) set the levers.
 TEST(DhtHelpedLookupLab, DISABLED_AFloodOfLookupsWithNoRecord) {
   ASSERT_GE(sodium_init(), 0);
   for (const double seed : Values("LAB_SEEDS", {1, 2, 3, 4, 5})) {
     for (const double flooders : Values("LAB_FLOODERS", {0, 10, 20, 40, 80})) {
       for (const double one_network : Values("LAB_FLOOD_ONE_NETWORK", {0, 1})) {
-        for (const double order : Values("LAB_ORDER", {0})) {
-          for (const double gone : Values("LAB_GONE", {0.0})) {
-            RunLookupLab({.gone = gone,
-                          .order = order == 0 ? DhtHelperOrder::InTurn : DhtHelperOrder::ByTarget,
-                          .askers = 50,
+        for (const double max_links : Values("LAB_MAX_LINKS", {0})) {
+          for (const double drop : Values("LAB_DROP_WALK_LINKS", {0})) {
+            RunLookupLab({.askers = 50,
                           .every_ms = 60'000,
                           .seed = static_cast<uint32_t>(seed),
                           .known = 40,
                           .flooders = static_cast<size_t>(flooders),
-                          .flood_one_network = one_network != 0});
+                          .flood_one_network = one_network != 0,
+                          .helper_max_links = static_cast<size_t>(max_links),
+                          .drop_walk_links = drop != 0});
           }
         }
       }
