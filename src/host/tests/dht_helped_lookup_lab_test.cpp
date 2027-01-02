@@ -7,7 +7,10 @@
 //   pp_mesh_host_test --gtest_also_run_disabled_tests --gtest_filter='DhtHelpedLookupLab.*'
 // LAB_SEEDS (comma-separated choice seeds, default 1,2,3,4,5) and the case's other LAB_ variables narrow its loops. The
 // hosts' PeerIds come from fresh ML-DSA keys in each run, so a seed fixes the choices (hosts gone, targets, the order of
-// lookups), not the PeerIds.
+// lookups), not the PeerIds. LAB_HELPERS_SERVING, LAB_HOSTS_SERVING, LAB_DIAL_CAP and LAB_NETWORK_PER_MINUTE set the
+// helpers' settings in every case (RunLookupLab). § 8.8's flood rows from one /24: DISABLED_AFloodOfLookupsWithNoRecord
+// with LAB_FLOOD_ONE_NETWORK=1, at the default network_per_minute, then with LAB_NETWORK_PER_MINUTE=90 (the in-flight
+// limit alone).
 #include "amp/L3/ChannelPolicy.h"
 #include "amp/L3/ChannelSession.h"
 #include "amp/link/InboundReply.h"
@@ -97,6 +100,9 @@ struct LookupLabSetup {
   size_t helper_max_links = 0;
   /** The helpers' max_concurrent_dials (0: their preset's; Amp's yielding headroom of 2 stays). */
   size_t helper_dial_cap = 0;
+  /** The helpers' DhtHelpLimits::network_per_minute (0: its default; the strangers' minute is the in-flight limit
+   * alone, as the limit holds it within strangers_per_minute). */
+  size_t network_per_minute = 0;
   /**
    * Beside the rest: a stranger on its own /24 that looks up records directly, one each `every_ms`, and relays this
    * many strangers, whose only links to the helpers are nested over carriers it opens on its own links to them. They
@@ -290,8 +296,9 @@ struct ScriptedHelper {
 std::vector<double> Values(const char* name, const std::vector<double>& defaults);
 
 /**
- * One run; prints its LAB line. LAB_HELPERS_SERVING and LAB_HOSTS_SERVING (0, 1), when set, choose the presets, and
- * LAB_DIAL_CAP the helpers' dial cap.
+ * One run; prints its LAB line. LAB_HELPERS_SERVING and LAB_HOSTS_SERVING (0, 1), when set, choose the presets,
+ * LAB_DIAL_CAP the helpers' dial cap, and LAB_NETWORK_PER_MINUTE the helpers' network_per_minute (90, the strangers'
+ * minute: the in-flight limit alone, the flood case's second one-/24 row).
  */
 void RunLookupLab(const LookupLabSetup& given) {
   LookupLabSetup setup = given;
@@ -299,6 +306,8 @@ void RunLookupLab(const LookupLabSetup& given) {
   setup.hosts_serving = Values("LAB_HOSTS_SERVING", {setup.hosts_serving ? 1.0 : 0.0}).front() != 0;
   setup.helper_dial_cap =
       static_cast<size_t>(Values("LAB_DIAL_CAP", {static_cast<double>(setup.helper_dial_cap)}).front());
+  setup.network_per_minute =
+      static_cast<size_t>(Values("LAB_NETWORK_PER_MINUTE", {static_cast<double>(setup.network_per_minute)}).front());
   constexpr size_t kHosts = 150;
   constexpr size_t kHelpers = 3;
   LabNetwork net;
@@ -320,6 +329,9 @@ void RunLookupLab(const LookupLabSetup& given) {
     AmpDhtProtocolConfig cfg = LabNetwork::BaseConfig(node, seed);
     cfg.participate = true;
     cfg.help = help;
+    if (setup.network_per_minute > 0) {
+      cfg.help_limits.network_per_minute = setup.network_per_minute;
+    }
     if (help && setup.known > 0) {
       cfg.help_priority = [known_ids](const std::string& asker) {
         return known_ids->count(asker) ? DhtHelpPriority::Known : DhtHelpPriority::Stranger;
@@ -828,14 +840,16 @@ void RunLookupLab(const LookupLabSetup& given) {
   if (scripted.net) {
     helper_line << " scripted{asks=" << scripted.asks << "}";
   }
+  const size_t cfg_network_per_minute =
+      setup.network_per_minute > 0 ? setup.network_per_minute : DhtHelpLimits{}.network_per_minute;
   std::printf(
       "LAB seed=%u gone=%.0f%% order=%s no_record=%.0f%% %s bad=%s askers=%zu every=%llds one_network=%zu "
-      "helpers=%s hosts=%s helper_max_links=%zu helper_dial_cap=%zu | "
+      "helpers=%s hosts=%s helper_max_links=%zu helper_dial_cap=%zu network_per_minute=%zu | "
       "%s | %s | repeats{after_miss=%zu asked=%zu not_found=%zu after_other=%zu asked=%zu} |%s",
       setup.seed, setup.gone * 100, setup.order == DhtHelperOrder::InTurn ? "InTurn" : "ByTarget",
       setup.no_record * 100, setup.cold ? "cold" : "warm", BadHelperName(setup.bad), setup.askers,
       static_cast<long long>(setup.every_ms / 1000), setup.one_network, setup.helpers_serving ? "serving" : "desktop",
-      setup.hosts_serving ? "serving" : "desktop", kMaxLinks, setup.helper_dial_cap,
+      setup.hosts_serving ? "serving" : "desktop", kMaxLinks, setup.helper_dial_cap, cfg_network_per_minute,
       Describe("record", with_record).c_str(), Describe("no_record", no_record).c_str(), repeats.after_miss,
       repeats.after_miss_asked, repeats.after_miss_not_found, repeats.after_other, repeats.after_other_asked,
       helper_line.str().c_str());

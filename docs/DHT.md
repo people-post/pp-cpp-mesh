@@ -1289,15 +1289,17 @@ found by the honest strangers:
 | Flooders | 10 | 20 | 40 | 80 |
 |----------|----|----|----|----|
 | from one /24, with `network_per_minute` (§ 8.3) | 100 % | 100 % | 100 % | 100 % |
-| from one /24, the in-flight limit alone | 100 % | 100 % | 100 % | 94 % |
+| from one /24, the in-flight limit alone | 100 % | 100 % | 100 % | 94–96 % |
 | from many networks | 100 % | 99–100 % | 87–88 % | 78–83 % |
 
-Known askers find every lookup but one: at 40 flooders from many networks with `network_per_minute` set, 395 of 396. T1
-is met, and T2 is met with the network's minute limit set: with the in-flight limit alone, at 80 from one /24 the
-network's walks take the strangers' minute and the misses are `rate_limited` by the strangers' pool. A flood from many
-networks is a limit of step 1: it meets the strangers' pool (90 walks a minute, 6 in flight), which every honest
-stranger shares, and honest strangers' misses pass 1 % between 20 and 40 flooders whatever the dial cap (85 % found at
-80 with a dial cap of 12 or 24). What bounds it is that pool; the step that prices help answers it.
+The in-flight limit alone is `network_per_minute` at 90, the strangers' minute (`LAB_NETWORK_PER_MINUTE=90`); its cell
+at 80 is two runs of the five seeds, whose hosts' PeerIds are fresh in each run. Known askers find every lookup but one:
+at 40 flooders from many networks with `network_per_minute` set, 395 of 396. T1 is met, and T2 is met with the network's
+minute limit set: with the in-flight limit alone, at 80 from one /24 the network's walks take the strangers' minute and
+the misses are `rate_limited` by the strangers' pool. A flood from many networks is a limit of step 1: it meets the
+strangers' pool (90 walks a minute, 6 in flight), which every honest stranger shares, and honest strangers' misses pass
+1 % between 20 and 40 flooders whatever the dial cap (85 % found at 80 with a dial cap of 12 or 24). What bounds it is
+that pool; the step that prices help answers it.
 
 Askers behind one carrier: one stranger on its own /24 looks up records directly and relays N strangers, whose only
 links to the helpers are nested over circuits through it, beside the flood case's known askers and honest strangers.
